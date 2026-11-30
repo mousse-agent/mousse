@@ -20,12 +20,12 @@ const PROFILE = 'profile-1'
 const PNG = 'iVBORw0KGgo='
 
 /** A browser port that records what reached it; `hang` tools wait for their call's abort signal. */
-function fakeBrowserPort(options: { access?: 'allowed'; hang?: BrowserAutomationTool[] } = {}) {
+function fakeBrowserPort(options: { hang?: BrowserAutomationTool[] } = {}) {
   const dispatched: Array<{ name: BrowserAutomationTool; args: unknown; context: BrowserToolContext }> = []
   const screenshots: Array<{ sessionId: string; artifactId: string }> = []
   const port: BrowserRuntimePort = {
     resolveTarget: () => ({ backend: 'managed-chromium' }),
-    requestAccess: vi.fn(async () => options.access as 'allowed'),
+    requestAccess: vi.fn(async () => 'already-allowed' as const),
     dispatch: async (context, name, args) => {
       dispatched.push({ name, args, context })
       if (options.hang?.includes(name))
@@ -69,10 +69,10 @@ describe('browser tools over MCP', () => {
     fx = undefined
   })
 
-  const setup = async (input: { runtime?: boolean; vision?: boolean; bound?: boolean; settingsEnabled?: (name: string) => boolean; access?: 'allowed' } = {}) => {
+  const setup = async (input: { runtime?: boolean; vision?: boolean; bound?: boolean; settingsEnabled?: (name: string) => boolean } = {}) => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-a')
-    const browser = fakeBrowserPort({ access: input.access })
+    const browser = fakeBrowserPort()
     const fake = fakeAppToolHost(input.runtime === false ? {} : { browserRuntime: () => browser.port })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({
@@ -135,12 +135,6 @@ describe('browser tools over MCP', () => {
     expect(dispatched.map((call) => call.name)).toEqual(['browser_tabs'])
   })
 
-  it('the user allowing access is noted in the result', async () => {
-    const { registry, ctx, port } = await setup({ access: 'allowed' })
-    const outcome = await registry.call('browser_open', {}, ctx())
-    expect(port.requestAccess).toHaveBeenCalledTimes(1)
-    expect(outcome.text).toMatch(/^The user selected Allow for agents browser access\./)
-  })
 
   it('the call\'s abort signal is the one dispatch receives', async () => {
     const { registry, ctx, dispatched } = await setup()

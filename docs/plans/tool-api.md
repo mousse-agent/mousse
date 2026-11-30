@@ -104,22 +104,21 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
   - `threads.read`, `threads.write`, `threads.manage`;
   - `threads.delegate`: start a child no wider than yourself; every thread holds it, readers and Plan included;
   - `threads.start`: start an independent thread or fork.
-- Owner-level: `ask`, `person`, `settings`, `automations`, `secrets`, `profiler`, `themes`, `quick_actions`.
+- Owner-level: `ask`, `settings`, `automations`, `secrets`, `profiler`, `themes`, `quick_actions`. Every thread's agent holds them, subagents included; a bot holds what its grant gives.
 - MCP: per-tool grants, `mcp:<server>/<tool>`, each with its approval level (`BotEngine.ts:2320`).
 - Scoped resources: workspace roots, the browser grant (§2.6) and reachable projects.
 
 **Provenance.**
-- Every run records it. Unknown provenance grants no person authority.
-- `person` is held only when the run's source is a person source (`approvalRights.ts:67`: `gui`, `cli`, `resume_now`).
+- Every run records who started it. Almost no Mousse tool depends on it: a run an agent, a job or a wake started holds the same tools as a person's. The one exception: a run whose task tree a webhook delivery started (following subagents, wakes, continuations and the chain of agent messages back to its top; a top that cannot be read counts as a webhook's) is refused the owner's actions `schedule_create`, `schedule_update`, `schedule_run`, `automation_enable`, `computer_use_request`, `theme_set` and `create_quick_action` (`not_granted`, `data.reason: started_by_webhook`; `WEBHOOK_ROOTED_REFUSED` in `authority.ts`), since its payload comes from outside. Otherwise provenance decides only the browser grant (§2.6) and which turns a standing "Always for this thread" rule may answer (`approvalRights.ts`: `gui`, `cli`, `resume_now`, or a remote send whose sender the remote bridge verified as the owner, `remote` with `RunOutcome.sentByOwner`).
 
 | Run started by | Map |
 |---|---|
-| A person (GUI, CLI, bridge) | Mode ceiling ∩ permission mode ∩ profile agent settings, plus `person`. It roots a browser grant (§2.6). |
+| A person (GUI, CLI, their verified phone) | Mode ceiling ∩ permission mode ∩ profile agent settings. It roots a browser grant (§2.6). |
 | The person pressing Resume now | As a person-started run, but it starts no new browser grant (`mainBrowserBinding.ts:19`). |
-| The timer's resume | The original run's map without `person`. It keeps the tree's browser grant only while that grant lives. |
-| A child's result waking its parent (`OrchestratorService.ts:8639`) | The thread's map without `person`. It shares the live tree grant. |
-| Another agent's message or work | The stricter of the target's mode and the sender's. No `person`. |
-| A schedule or webhook (`:16234`) | The automation's stored authority. No `person`, and no browser grant. |
+| The timer's resume | The original run's map. It keeps the tree's browser grant only while that grant lives. |
+| A child's result waking its parent (`OrchestratorService.ts:8639`) | The thread's map. It shares the live tree grant. |
+| Another agent's message or work | The stricter of the target's mode and the sender's. It roots a browser grant unless its chain started at a webhook's run or on another computer (§2.6). |
+| A schedule or webhook (`:16234`) | The automation's stored authority. A schedule's run roots a browser grant; a webhook's roots none (§2.6). |
 | A remote origin (`:16492`) | The destination's policy for that origin ∩ the origin's map. |
 | A definition or workflow run (`registry.ts:492`) | The definition's tools ∩ the thread's map. |
 | A bot chat, work, consult, tapped-answer or scheduled turn | The bot grant (read live) ∩ provider hold ∩ narrowing. Only owner-facing tools differ by source. |
@@ -131,7 +130,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - Its effective map is that ceiling ∩ current ancestor restrictions ∩ its own narrowing ∩ provider enforcement, recomputed at every call. Narrowing from above reaches the whole tree at the next call: if the person switches the parent to Plan, the subtree is read-only at its next call.
 - Widening an ancestor never raises a child's stored ceiling. Only `thread_update access` widens it, within the parent's current map.
 - Anything a provider fixed at process start changes at the next attempt, and the family list says so.
-- These never pass down: `person`, individual approvals, person-only powers and owner-preference powers.
+- A subagent that is not read-only holds what its parent holds, owner-level tools included (themes, quick actions, wakes, questions, secrets, tasks, applets, computer-use setup, bug reports). Only individual approvals never pass down.
 
 **Listing.**
 - The tool list follows the thread's stable ceiling, which is the widest map any run of this thread can hold under its lineage, narrowing, grant and settings. It never follows the turn's mode or provenance, because runtimes cache their list (`registry.ts:276`).
@@ -139,7 +138,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - "Never listed where it always refuses" holds per thread.
 - The capability revision changes only on `thread_update`, a grant or settings change, or narrowing from above. A provider that ignores list-changed is rotated at the next turn boundary.
 - Revocation always applies when a tool runs.
-- A missing input fails closed. Today a missing permission mode lets edits through (`registry.ts:746`).
+- A missing input is refused, never narrowed or widened: a call that would ask and whose run's permission mode cannot be read is refused `unavailable` (`mousse_unreadable`), saying what could not be read; so is an agent's answer to an approval when its own mode cannot be read.
 - A bot's catalogue may show grantable tools marked "requestable" (§1.5). The MCP list never shows them.
 
 **Removed.**
@@ -247,13 +246,13 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 | Tool | Parameters | Returns | Who may call |
 |---|---|---|---|
 | `thread_create` | `kind: subagent\|thread` (required), `title`, `message`, `project` (required for `thread`), `workspace: isolated\|shared`, `readOnly?`, `requires?`, `instanceId?`, `model?`, `effort?`, `mode?: agent\|plan`, `computer?`, `deadlineMinutes?`, `wake?: always\|settled_only` (default `always`, `delegation.ts:46`), `hidden?`, `notify?`, `clientRequestId` | `thread`, `run`, `delegationId`, `access {holds, lacks}`, `workspace`, `browserTab?`, `computer` | `kind: subagent` needs `threads.delegate`; `kind: thread` needs `threads.start`. A bot turn always goes through the bot port, with no fallback. |
-| `thread_send` | `thread`, `message`, `intent: work\|note`, `attention?: none\|needed` (notes only), `runId?`, `mode?`, `interrupt?`, `notify?`, `clientRequestId` | `delivery: started\|presented\|waiting_for_boundary\|queued\|after_answer\|waiting_on_command\|runtime_owned`, `runId`, per-target receipts | Notes: family members, including readers. Work: the direct parent. Outside the family: today's rules, and `runId` is needed to join a running turn. |
+| `thread_send` | `thread`, `message`, `intent: work\|note`, `attention?: none\|needed` (notes only), `runId?`, `mode?`, `interrupt?`, `notify?`, `clientRequestId` | `delivery: started\|presented\|waiting_for_boundary\|queued\|after_answer\|waiting_on_command\|runtime_owned`, `runId`, per-target receipts | Notes, work and `interrupt`: any family member (a read-only subagent sends work only to the subagents below it). Outside the family: today's rules, and `runId` is needed to join a running turn. Work to a thread that waits on a question or approval, or is paused by a usage limit, waits in its queue; work to an archived thread unarchives it. |
 | `thread_wait` | `thread?` (default: any of your children), `runId?`, `delegationId?`, `timeoutSeconds` (0 returns status now), `any\|all` | `state`, unread results, the children's open requests, connection loss | Readers. Wait cycles are refused. |
 | `thread_stop` | `thread` (id, title, `children` or `descendants`), `runId?` | Per target: `stopped`, `stop_requested`, `uncertain` or `runtime_owned`, plus `resultKept` | Your own subtree needs no `runId`. Other threads need `runId` and `threads.manage`. |
 | `thread_update` | `thread`, `expectedRevision`, then `title?`, `hidden?`, `access?` (`readOnly`, mode ceiling, named capabilities), `model?`, `workspace?`, `apply: next_turn\|now` | New revision, access, restart receipt | Metadata: as today. `access`, `model` and `workspace`: the direct parent only, within its current map. |
 | `thread_list` | `scope: family\|all\|bot_work`, filters, `limit`, `cursor` | Each row: `title`, `thread`, `relation` (self, parent, child, sibling, descendant, native), `parentThread`, `state`, `doing` (step and seconds), `access`, `workspace`, `computer`, `model`, `unread`, `tokens`, `elapsedSeconds`, `actions`, and `agentId` for native rows | Everyone. |
 | `thread_read`, `thread_search` | As today, plus `view: delegations` | Subagents and native helpers are included. Search covers them by default; today it skips them (`thread.ts:1474`). | As today. Subagents and mirrors take their root's visibility and secret masking. |
-| `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `fenced`, `already_answered`, or refused | `canAnswerApproval` unchanged, including the profile-switch branch (`approvalRights.ts:132`): direct parent only, within its mode, never "always", never your own request (`:128`). |
+| `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `already_answered`, or refused | `canAnswerApproval`: any agent, for any thread but its own, within its own mode (`mode_forbids`), never "always" (a standing rule outlives the turn, so the user makes it), never a request the provider keeps for a person (`person_only`). A plain question's text is labelled as the answering agent's. |
 
 **Old names map as follows.**
 - `delegate_task`, bot `subagent_start`, bot `work_start` and `create_subagent(s)` → `thread_create kind: subagent`. `create_subagent` keeps its reader default, and `create_subagents` returns per-child receipts.
@@ -337,26 +336,8 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 ### 2.5 Corrections, Stop and lifetime
 
 **Corrections.**
-- When the person steers a thread that has live descendants, the daemon records a tree instruction revision.
-- The composer offers "also to subagents". It is on by default for a steer and off for an ordinary or queued message.
-- Each descendant receives: "The person told your parent <title>: … Apply it where it changes your task; do not take on work it gives your parent." It carries no `person` authority.
-- The parent and the person get a delivery record for each child.
-
-**What a correction does to each descendant.**
-
-| Descendant | Effect |
-|---|---|
-| Running | Delivered as in §2.2. One stuck in a long command shows `waiting_on_command`, with Stop on its row. |
-| Queued, not started | Starts with the revision. |
-| Started later from a run older than the revision | Inherits the revision. |
-| Waiting on an approval | The request is fenced (below). |
-
-**Fence.**
-- The fence covers pending actions in the descendants the correction reached.
-- It applies when the answer settles and again immediately before dispatch, whoever answers (`UserQuestionService.ts:435`, `ThreadApprovals.ts:379`).
-- An approval from an older revision can't release the action. The child reads the correction and presents the action again if it still applies.
-- The old card stays visible, marked "correction arrived", so it can be read or rejected.
-- A correction never answers or approves anything.
+- A person's message, steered or sent, reaches only the thread it was sent to. Its subagents hear of a change when that thread's agent passes it on (`thread_send`), and a waiting approval is answered as any other.
+- Mousse once relayed a steer to every live subagent ("Also tell subagents", #1959) and refused approvals asked before it (#1977). Both were removed as more than the job needed. Run DB v30's `tree_revisions` table is still created but nothing writes or reads it.
 
 **Stop.**
 - A person's Stop on a parent stops its subtree, as it does today.
@@ -372,11 +353,12 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 
 **The grant.**
 - A browser grant belongs to a task tree, not to a source label. It records the backend, the browser workspace, the allowed operations, domains, owner, revision and life.
-- It is rooted in a person-started run. It covers that run and every run descended from it: its children and the result wakes of the same tree.
+- It is rooted in one of the owner's runs (`browserTreeGrants.ts`): a person's run at the window or the command line, their send from their phone once the remote bridge verified them as the owner (`sentByOwner`), a scheduled run, or a message one of their agents sent. It covers that run and every run descended from it: its children, the result wakes and the continuations of the same tree.
+- A webhook's run roots none. Webhooks arrive as `schedule` runs too; the run's receipt names the occurrence (`webhook:<id>`, `scheduledReceiptIsWebhook`), and a schedule run whose occurrence can't be read counts as a webhook's.
+- A webhook's restriction carries through its tree: its subagents, wakes and continuations join nothing, and a message its agents send roots nothing, because that message's chain starts at the webhook's run. A message whose chain this computer can't follow to its start (one from another computer's agent) roots nothing either.
 - It lives until the tree has no running or queued run and no undelivered result or notice, or until Stop or revocation.
 - A run paused by a usage limit or parked on a request keeps the grant.
-- Schedule, webhook, remote-origin and agent-message turns start no grant.
-- This loosens the rule at `mainBrowserBinding.ts:17–19` in one case: runs inside a live, person-started tree. Subagents need the browser there, and the person's agent-browser permission covers it.
+- Grants are held in memory but survive a restart: a run that finds no live grant for its cause follows the stored run chain (delegations, wakes, continuations) to its top, and when that run roots a grant, roots it again there. A tree whose grant ended in the same process is not re-rooted.
 
 **Remote.**
 - A tree has one browser authorization lineage, with a binding issued separately on each executing computer.
@@ -397,8 +379,8 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 
 **Backend.**
 - The backend is fixed when the grant is made:
-  - the in-app browser, if a window of this profile is attached and the person allowed agent browser access;
-  - otherwise, the profile's managed browser workspace, which has its own sign-ins (`MmsBrowserService.ts:159`).
+  - the in-app browser for a tree rooted at the window (`gui`);
+  - otherwise (the command line, a schedule, the owner's phone, an agent's message), the profile's managed browser workspace, which has its own sign-ins (`MmsBrowserService.ts:159`).
 - Sign-ins are never copied between backends.
 - If the backend disappears, browser calls pause the work with one rebind request per grant. There is no automatic move to the other backend.
 - An in-app grant whose request is answered from another device also pauses with a rebind request.
@@ -409,7 +391,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - **`browser_ask_human` from a child:** the request goes to the root.
 - **Stale refs:** action refs carry the tab generation and observation id.
 - **Person takeover:** holds agent input (`person_has_tab`) until released.
-- **Binding caps:** the 100-call and 30-minute caps (`mainBrowserBinding.ts:33`) become visible counts.
+- **No binding caps:** a turn's browser calls have no count or time cap. Each call has its own deadline, so a page that never answers does not hold the turn.
 
 **What the person sees.** Each tab shows a chip with the agent's name, a spinner while it acts, its observers, and a link to the agent's thread. This builds on #1052 and #822.
 
@@ -439,7 +421,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - Mirroring creates no authority.
 - **Trusted attribution** has to be established when the call is admitted. Where it exists, a helper's Mousse calls take their authority and browser ownership from the helper's identity.
 - PR 6 checks whether the MCP request carries the tool-use id. Joined to the frame's `parent_tool_use_id`, that would give trusted attribution.
-- **Unattributed calls** use only the hosting run's delegable authority. That excludes `person`, owner-preference powers and individual approvals.
+- **Unattributed calls** use only the hosting run's delegable authority: what a subagent of that run would hold, applets included. That excludes individual approvals.
   - If parent and helper calls share one indistinguishable credential, that restriction applies to the whole credential. Parent-only actions then need a separately authenticated, person-mediated path.
   - Unattributed calls never acknowledge the parent's notices.
   - Each `browser_open` they make gets its own tab under the host's grant, and later calls name that session. The chip reads "<host> · helper".
@@ -528,7 +510,6 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - A tree panel on the root. Each row shows state, what it is doing, access, computer, model, tokens and time, with a Stop on each row and a Stop all.
 - Every request in the tree shown on the root.
 - "Watch-only" on native helpers.
-- Relayed corrections labelled "from you, via <parent>".
 
 ## 3. Issues
 
@@ -580,7 +561,7 @@ Old names stay listed until their family switches.
 | 5 | Browser grants for thread trees: leases, reader rights, chips, takeover, rebind. With #822. | Problem 2, #1052 |
 | 6 | Native helper threads: attribution check, identity rules, Stop, approvals. | Problem 5 |
 | 7 | One ledger for bots, bot port, nesting, live grant and `revoked`, notes, `question_withdraw`, no eviction, removal of bot work-time limits, bot browser. | #1360, #1362, #1364, #1446 |
-| 8 | Requests that park; correction revision and fence. With #1390 and #1403. | #1449, #1363 |
+| 8 | Requests that park. With #1390 and #1403. (The correction revision and fence were built, then removed: §2.5.) | #1449, #1363 |
 | 9 | Names switch family by family, with durable receipts per family. Hidden aliases that still work. The instructions page. | One naming scheme |
 | 10 | Remote expiry and stop intents, running-time deadline, remote browser bindings. With #868 and #871. | #685 |
 
@@ -593,10 +574,9 @@ Aliases stay hidden but callable until a later cleanup PR, once the logs show no
 | One name unifies authority | Per-variant needs; `kind` and ownership fixed at creation; the bot port chosen first. |
 | The compiler changes who holds a tool | PR 2a's parity table, including request policy. |
 | Delivery promised where a runtime can't do it | The runtime table, honest delivery states, pending until presented. |
-| A correction arrives after the old action runs | The tree revision and the dispatch fence, whoever answers. |
 | A helper borrows the parent's authority | Delegable authority only without trusted attribution; `own_request`; namespaced items. |
 | Wrong tab or wrong sign-ins | Tree grant, leases, a fixed backend, per-computer bindings, no copying. |
-| A wake drives the person's tabs unwatched | Grants only within a live person-started tree; timer resumes lose `person`. |
+| A wake drives the person's tabs unwatched | Grants only within a live person-started tree; a timer's resume starts no new grant. |
 | Tool lists churn and cost warm processes | Lists follow the thread's stable ceiling, not the turn. |
 | A child widens when its parent does | Stored ceiling; only `thread_update` widens. |
 | The rename breaks saved prompts | Switches family by family, aliases, dual retry lookup. |

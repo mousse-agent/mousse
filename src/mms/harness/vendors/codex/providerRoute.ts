@@ -24,7 +24,7 @@ export const CUSTOM_MODEL_PROVIDER = 'mousse_api_key'
 /** Codex kills the helper after this (`managedRuntime` uses the same). */
 const TOKEN_COMMAND_TIMEOUT_MS = 80_000
 /** Codex's own providers: selecting one is not a custom provider Mousse can offer. */
-const BUILT_IN_PROVIDERS = new Set(['openai', 'ollama', 'lmstudio', 'oss', 'amazon-bedrock'])
+export const BUILT_IN_PROVIDERS = new Set(['openai', 'ollama', 'lmstudio', 'oss', 'amazon-bedrock'])
 /** Fields Mousse copies into its own table. */
 const COPIED = new Set(['name', 'base_url', 'wire_api', 'experimental_bearer_token'])
 /** Fields that only tune retries and timeouts: Codex's defaults apply instead. */

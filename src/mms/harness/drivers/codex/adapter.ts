@@ -8,7 +8,8 @@ import {
   type CodexTurnUsage
 } from '../../vendors/codex/CodexProviderService'
 import { codexErrorKind } from '../../vendors/codex/protocol'
-import type { ChildPreflightContext, SubagentRefusal } from '../../../run/policy/featureGates'
+import { readOnlyCodexMcpNotice, readOnlyCodexMcpOff } from '../../vendors/codex/botApprovals'
+import type { ChildPreflight, ChildPreflightContext } from '../../../run/policy/featureGates'
 import type { ProviderRef } from '../../../run/types'
 import type {
   AdapterHost,
@@ -146,11 +147,20 @@ export class CodexAdapter implements ProviderAdapter {
   readonly driver = 'codex' as const
   readonly capabilities = CODEX_CAPABILITIES
 
-  /** `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness errors. */
+  /**
+   * `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness
+   * errors. A function is asked at each failure: a managed entry on a model route reports its
+   * provider's own error, as the user's Codex does.
+   */
   constructor(
     private readonly service: () => CodexClient | null,
-    private readonly options: { managed?: boolean } = {}
+    private readonly options: { managed?: boolean | (() => boolean) } = {}
   ) {}
+
+  private managedNow(): boolean {
+    const managed = this.options.managed
+    return typeof managed === 'function' ? managed() : managed === true
+  }
 
   /** Codex reports token usage and the model's context window. */
   describe(_model: string): ModelInfo {
@@ -168,19 +178,18 @@ export class CodexAdapter implements ProviderAdapter {
   /**
    * What the user's own Codex setup allows for a child; nothing is changed. Mousse cannot deny a
    * Codex MCP tool call (it answers command, file and permission approvals and elicitations, but a
-   * tool the user's server offers runs under Codex's own rules), so a read-only child is refused
-   * while the config has any enabled MCP server, a Mousse-managed one included, or cannot be read;
-   * any other child still works. Codex's own subagents are left on: see `NativeHelpers`.
+   * tool the user's server offers runs under Codex's own rules), so a read-only child runs with every
+   * MCP server of the user's config switched off for its thread (`codexUserMcpOff`), and the caller is
+   * told which. It is refused only while the config can't be read, or names a server that can't be
+   * switched off; any other child still works. Codex's own subagents are left on: see `NativeHelpers`.
    */
-  async childPreflight(context: ChildPreflightContext): Promise<SubagentRefusal | null> {
+  async childPreflight(context: ChildPreflightContext): Promise<ChildPreflight> {
     const service = this.service()
     if (!service || !context.readOnly) return null
     const { mcpServers } = await service.userSetup(context.cwd)
-    if (mcpServers === null)
-      return { code: 'shared_unsupported_for_provider', message: 'A read-only Codex subagent needs Mousse to read your Codex config, and it could not. Leave readOnly out, or choose another provider or model.' }
-    return mcpServers.length
-      ? { code: 'shared_unsupported_for_provider', message: `A read-only Codex subagent is not possible while your Codex config has MCP servers (${mcpServers.join(', ')}): Mousse cannot stop one of their tools from writing and does not change your Codex config. Leave readOnly out, or choose another provider or model.` }
-      : null
+    if (mcpServers === null || !readOnlyCodexMcpOff(mcpServers))
+      return { code: 'shared_unsupported_for_provider', message: `A read-only Codex subagent needs Mousse to read your Codex config and switch its MCP servers off for it, and it could not${mcpServers?.length ? ` (${mcpServers.join(', ')})` : ''}. Leave readOnly out, or choose another provider or model.` }
+    return mcpServers.length ? { notice: readOnlyCodexMcpNotice(mcpServers) } : null
   }
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
@@ -317,7 +326,7 @@ export class CodexAdapter implements ProviderAdapter {
       else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
       // A managed run still reports the failure behind a usage limit to the harness gateway, which maps it itself.
       // The typed limit stays on the mapped error as its cause: that is how the run's pause reads the reset time and window.
-      if (this.options.managed && !input.signal.aborted) {
+      if (this.managedNow() && !input.signal.aborted) {
         // Every limit the service read (`usageLimitExceeded`, `rateLimitExceeded`, a 429, or an old server's text alone)
         // is `rate_limited` here, whatever kind the failure behind it carried.
         if (limited) {

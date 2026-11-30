@@ -26,7 +26,24 @@ export interface ModelRouteOffer {
   name: string
   baseUrl: string
   host: string
-  keyMasked: string
+  /** "•••• 1a2b"; absent in the summary another computer reads (`routeSummary`). */
+  keyMasked?: string
+}
+
+/**
+ * The view another computer reads (a routed `providers.instances.modelRoute`): the same rows without any part of the
+ * key, not even masked. The base URL stays: agreeing names it, and the owner checks it against its file again.
+ */
+export function routeSummary(view: ModelRouteView): ModelRouteView {
+  const offer = view.offer ? { offer: withoutKey(view.offer) } : {}
+  if (view.kind === 'chatgpt') return { kind: 'chatgpt', ...offer, ...(view.problem ? { problem: view.problem } : {}) }
+  const { keyMasked: _key, offer: _offer, ...rest } = view
+  return { ...rest, ...offer }
+}
+
+function withoutKey(offer: ModelRouteOffer): ModelRouteOffer {
+  const { keyMasked: _key, ...rest } = offer
+  return rest
 }
 
 /** `providers.instances.setModelRoute`: agree to the offer (its table and base URL), or `null` for ChatGPT. */

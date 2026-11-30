@@ -45,8 +45,7 @@ function fakeService(shots: Array<string | undefined> = []): BotBrowserService {
       }
     },
     sessions: {
-      trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } },
-      retireViewerBudget: () => {}
+      trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } }
     },
     artifacts: {
       read: async (_scope: unknown, artifactId: string) => {

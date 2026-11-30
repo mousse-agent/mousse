@@ -1,20 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type Socket } from 'node:net'
 import { win32 } from 'node:path'
+import { getMousseHomeDir } from '../data/paths'
 
 // The supervisor owns the job handle and stays outside it. The kernel assigns the provider to the
 // job in CreateProcessW, before it can run, including when the supervisor itself is interrupted.
 // The provider inherits the protocol streams. A dedicated control pipe tells the supervisor to
 // drain the job even if the provider ignores stdin, or Mousse itself exits.
-const SUPERVISOR = String.raw`
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-try {
-  $launch = ConvertFrom-Json $env:MOUSSE_WINDOWS_PROVIDER_LAUNCH
-  Remove-Item Env:MOUSSE_WINDOWS_PROVIDER_LAUNCH
-  Add-Type -TypeDefinition @'
-using System;
+const JOB_SOURCE = String.raw`using System;
 using System.ComponentModel;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -216,13 +210,66 @@ public static class MousseProviderJob {
     }
   }
 }
+`
+
+/**
+ * Where the compiled job helper is kept between starts, named after its source. The first start compiles it
+ * (Add-Type, about a quarter of a second, on every start before) and later starts load the compiled bytes. It is kept
+ * in Mousse's own data, out of the reach of a bot's commands, which can write the shared temporary folder.
+ */
+const JOB_ASSEMBLY_NAME = `provider-job-${createHash('sha256').update(JOB_SOURCE).digest('hex').slice(0, 16)}.dll`
+
+const SUPERVISOR = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+  # Read and cleared with .NET calls: the cmdlets that would do it load a PowerShell module each (about 0.1 s).
+  $launch = @{}
+  foreach ($name in 'COMMAND', 'PIPE', 'JOB', 'ASSEMBLY') {
+    $launch[$name] = [string][Environment]::GetEnvironmentVariable('MOUSSE_WINDOWS_PROVIDER_' + $name)
+    [Environment]::SetEnvironmentVariable('MOUSSE_WINDOWS_PROVIDER_' + $name, $null)
+  }
+  $assembly = $launch.ASSEMBLY
+  $loaded = $false
+  $stale = $false
+  if ($assembly -and [IO.File]::Exists($assembly)) {
+    try { [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes($assembly)); $loaded = $true } catch { $stale = $true }
+  }
+  if (-not $loaded) {
+    $source = @'
+${JOB_SOURCE}
 '@
-  exit [MousseProviderJob]::Run($launch.command, $launch.pipeName, [string]$launch.jobName)
+    $partial = $null
+    if ($assembly) {
+      # Compiled into a file of its own, then moved into place: a start alongside never reads half a file.
+      try {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($assembly))
+        $partial = $assembly + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+        Add-Type -TypeDefinition $source -OutputAssembly $partial -OutputType Library
+        $bytes = [IO.File]::ReadAllBytes($partial)
+        # One that could not be loaded is replaced; one another start is reading stays as it is.
+        try { if ($stale) { [IO.File]::Delete($assembly) }; [IO.File]::Move($partial, $assembly) } catch { }
+        [void][Reflection.Assembly]::Load($bytes)
+        $loaded = $true
+      } catch {
+      } finally {
+        if ($partial -and [IO.File]::Exists($partial)) { Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue }
+      }
+    }
+    if (-not $loaded) { Add-Type -TypeDefinition $source }
+  }
+  exit [MousseProviderJob]::Run($launch.COMMAND, $launch.PIPE, $launch.JOB)
 } catch {
   [Console]::Error.WriteLine($_.Exception.Message)
   exit 253
 }
 `
+
+/**
+ * The script as PowerShell's `-EncodedCommand` takes it, made once. It goes on the command line, which Windows caps
+ * at 32,767 characters, so its indentation is left out.
+ */
+const ENCODED_SUPERVISOR = Buffer.from(SUPERVISOR.replace(/^[ \t]+/gm, ''), 'utf16le').toString('base64')
 
 function quoteWindowsArgument(argument: string): string {
   return '"' + argument.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, '$&$&') + '"'
@@ -254,7 +301,13 @@ export function spawnProviderProcess(
   const root = process.env.SystemRoot || 'C:\\Windows'
   const powershell = win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
   const pipeName = 'mousse-provider-' + randomUUID()
-  const launch = JSON.stringify({ command: [command, ...args].map(quoteWindowsArgument).join(' '), pipeName, jobName: options.jobName ?? '' })
+  // What the supervisor reads, then clears before it starts the provider (which must not inherit it).
+  const launch = {
+    MOUSSE_WINDOWS_PROVIDER_COMMAND: [command, ...args].map(quoteWindowsArgument).join(' '),
+    MOUSSE_WINDOWS_PROVIDER_PIPE: pipeName,
+    MOUSSE_WINDOWS_PROVIDER_JOB: options.jobName ?? '',
+    MOUSSE_WINDOWS_PROVIDER_ASSEMBLY: win32.join(getMousseHomeDir(), 'cache', JOB_ASSEMBLY_NAME)
+  }
   let socket: Socket | undefined
   let stopRequested = false
   const control = createServer((connection) => {
@@ -265,9 +318,9 @@ export function spawnProviderProcess(
   control.listen('\\\\.\\pipe\\' + pipeName)
   let child: ChildProcessWithoutNullStreams
   try {
-    child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(SUPERVISOR, 'utf16le').toString('base64')], {
+    child = spawn(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', ENCODED_SUPERVISOR], {
       cwd: options.cwd,
-      env: { ...(options.env ?? process.env), MOUSSE_WINDOWS_PROVIDER_LAUNCH: launch },
+      env: { ...(options.env ?? process.env), ...launch },
       windowsHide: true,
       stdio: 'pipe'
     })

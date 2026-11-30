@@ -3,7 +3,8 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ComposerProjectPicker, ComposerThreadSettings, workspaceChoiceLabel, workspaceWithBranch, workspaceWithMode, type ComposerDeviceProps } from '../../src/renderer/components/ComposerWorkspaceToolbar'
-import type { Device } from '../../src/renderer/lib/netDevices'
+import { WORKS_ON_THREADS, type Device } from '../../src/renderer/lib/netDevices'
+import type { DraftProjectPlaces, ProjectOnComputer } from '../../src/renderer/lib/addToMachine'
 import type { ComposerWorkspace } from '../../src/renderer/lib/newThread'
 import type { NodeId } from '../../src/shared/net'
 import type { Project } from '../../src/shared/types'
@@ -31,6 +32,11 @@ function computer(node: string, name: string, self = false): Device {
   return { node: node as NodeId, name, caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self, revoked: false, state: 'open' }
 }
 
+/** Where the draft's project p1 is: each other computer's answer, from its project list. */
+function places(computers: Record<string, ProjectOnComputer>): DraftProjectPlaces {
+  return { source: { id: 'p1', name: 'app', path: '/p1' }, here: true, computers: new Map(Object.entries(computers)), unlisted: 'no' }
+}
+
 function deviceProps(devices: Device[]): ComposerDeviceProps {
   return {
     localName: 'Studio Mac',
@@ -41,7 +47,7 @@ function deviceProps(devices: Device[]): ComposerDeviceProps {
   }
 }
 
-function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void } = {}) {
+function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void; onExpiryChange?: (ms: number | null, stopsRun: boolean) => void } = {}) {
   const onChange = vi.fn()
   act(() => root.render(createElement(ComposerThreadSettings, { workspace, disabled: false, device, onChange, ...extra })))
   return { onChange }
@@ -300,6 +306,18 @@ describe('new thread settings row', () => {
     expect(host.querySelector('button[aria-label="Make private"]')!.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('offers Archive after for a chat on another computer, as for one on this computer', () => {
+    const devices = deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')])
+    for (const node of [undefined, 'n-mini' as NodeId]) {
+      const onExpiryChange = vi.fn()
+      renderSettings({ worktreeEnabled: false, ...(node ? { node } : {}) }, devices, { onExpiryChange })
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Archive this thread after a while"]')!.click())
+      const hour = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')].find((item) => item.textContent === 'After 1 hour')!
+      act(() => hour.click())
+      expect(onExpiryChange).toHaveBeenCalledWith(60 * 60 * 1000, false)
+    }
+  })
+
   it('reads "This computer", not a menu, when there is no other one to pick', () => {
     for (const device of [undefined, deviceProps([computer('n-self', 'Studio Mac', true)])]) {
       renderSettings({ projectId: 'p1', worktreeEnabled: false }, device)
@@ -322,7 +340,7 @@ describe('new thread settings row', () => {
   it('with a project, lists only the computers that have it, then Add to machine', () => {
     const onAddToMachine = vi.fn()
     const devices = [computer('n-self', 'Studio Mac', true), computer('n-linux', 'Build Linux'), computer('n-mini', 'Mac mini')]
-    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), projectComputers: new Set(['n-linux']), onAddToMachine })
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), places: places({ 'n-linux': 'yes', 'n-mini': 'no' }), onAddToMachine })
     act(() => computerButton()!.click())
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Run on"] button')]
     expect(items.map((item) => item.textContent)).toEqual(['Studio Mac', 'Build Linux', 'Add to machine'])
@@ -332,8 +350,28 @@ describe('new thread settings row', () => {
 
   it('offers Add to machine even when no other computer has the project yet', () => {
     const devices = [computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')]
-    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), projectComputers: new Set(), onAddToMachine: () => {} })
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), places: places({ 'n-mini': 'no' }), onAddToMachine: () => {} })
     act(() => computerButton()!.click())
     expect([...document.querySelectorAll('[role="menu"][aria-label="Run on"] button')].map((item) => item.textContent)).toEqual(['Studio Mac', 'Add to machine'])
+  })
+
+  it('names a computer whose projects are still being read, and one whose read failed with Retry, instead of leaving them out', () => {
+    const onSelect = vi.fn()
+    const onRetryProjects = vi.fn()
+    // This computer may work on threads elsewhere, so only the project lists decide the rows.
+    const self = { ...computer('n-self', 'Studio Mac', true), caps: [WORKS_ON_THREADS] }
+    const devices = [self, computer('n-linux', 'Build Linux'), computer('n-mini', 'Mac mini')]
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), onSelect, places: places({ 'n-linux': 'loading', 'n-mini': 'failed' }), onRetryProjects, onAddToMachine: () => {} })
+    act(() => computerButton()!.click())
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Run on"] button')]
+    expect(items.map((item) => item.textContent)).toEqual(['Studio Mac', 'Build Linux', 'Mac mini', 'Add to machine'])
+    expect(items[2]!.getAttribute('aria-label')).toMatch(/couldn’t read mac mini’s projects\. click to try again/i)
+    // Still loading: not pickable yet, and it says why.
+    expect(items[1]!.disabled).toBe(true)
+    expect(items[1]!.getAttribute('aria-label')).toMatch(/reading build linux’s projects/i)
+    // Failed: picking it reads the list again, and does not move the chat there.
+    act(() => items[2]!.click())
+    expect(onRetryProjects).toHaveBeenCalledWith('n-mini')
+    expect(onSelect).not.toHaveBeenCalled()
   })
 })

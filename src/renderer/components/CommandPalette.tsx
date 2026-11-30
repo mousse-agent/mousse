@@ -258,7 +258,7 @@ function PaletteDialog({ closing = false, onClosed }: { closing?: boolean; onClo
       switch (item.kind) {
         case 'command': {
           // A scoped binding (a surface letter) works only inside its view, so the palette does not offer it.
-          const binding = getCommand(item.id).scope === 'global' ? bindings[item.id] : null
+          const binding = getCommand(item.id).scope === 'app' ? bindings[item.id] : null
           return { ...row, shortcut: binding ? formatBinding(binding, platform) : undefined }
         }
         case 'message':

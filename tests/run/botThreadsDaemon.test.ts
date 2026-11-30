@@ -28,6 +28,9 @@ import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase
 
 vi.setConfig({ testTimeout: 60_000 })
 
+/** The bot's look, which its messages carry. */
+const ALPHA_LOOK = { colour: 'teal', accessory: 'crown', eyes: 'heart' }
+
 describe('a bot\'s threads in the service ("use your threads")', () => {
   let previousHome: string | undefined
   const homes: string[] = []
@@ -71,7 +74,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     turnRun('act-1')
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? options.role ?? 'activation' : undefined),
-      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha' } : undefined),
+      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha', look: ALPHA_LOOK } : undefined),
       ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {}),
       ownerDevice: () => (options.device ? { botId: 'b1', ...options.device } : undefined)
     })
@@ -112,6 +115,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const message = w.d.orch.getMessages(made.threadId).find((entry) => entry.role === 'user')!
     expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
     expect(message.content).toContain('Look at the login page.')
+    // Its first message, sent from the launch's stored intent, carries the bot's face as any of its messages does.
+    expect(message.origin).toMatchObject({ kind: 'agent', bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     // The transcript row names the bot, never "an agent in" its chat thread.
     w.orch.showAgentAction(made.threadId, w.actor, 'started this thread')
     expect(w.d.orch.getMessages(made.threadId).filter((entry) => entry.role === 'system').map((entry) => entry.content)).toContain('By alpha, your bot: started this thread')
@@ -120,7 +125,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(named.model).toMatchObject({ model: PI.model })
   })
 
-  it('its message runs in the thread\'s own mode, as the owner\'s would, and is refused while a question waits there', async () => {
+  it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {
     const w = world()
     const full = w.d.store.createThread('Full thread', w.project.id)
     w.d.orch.setThreadPermissionMode(full.id, 'full')
@@ -133,10 +138,10 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.runMode(toFull.runId)).toBe('full')
     expect(w.runMode(toAsk.runId)).toBe('ask')
     expect(w.d.orch.getMessages(full.id).find((entry) => entry.role === 'user')!.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-    // A question waiting in a thread is the owner's: the bot's message never answers or skips it.
+    // A question waiting in a thread is the owner's: the bot's message never answers or skips it; it queues behind it.
     const waiting = w.d.store.createThread('Waiting', w.project.id)
     void w.orch.questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], waiting.id, {})
-    await expect(w.send(waiting.id, 's3')).rejects.toMatchObject({ code: 'questions_pending' })
+    expect(await w.send(waiting.id, 's3')).toMatchObject({ queued: true })
     expect(w.orch.questions.listPendingForThread(waiting.id)).toHaveLength(1)
   })
 
@@ -269,7 +274,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'w2')
     // Waiting in the queue, as read back from it.
     const item = w.d.orch.listQueue(target.id).find((entry) => entry.origin?.kind === 'agent')!
-    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     expect(agentMessageWords(item.content, item.origin)).toBe('Please also check the signup page.')
     release()
     await w.settled(atOnce.runId)
@@ -279,7 +284,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       const message = w.d.orch.getMessages(threadId).find((entry) => entry.role === 'user' && entry.origin)!
       // The model still reads whose words they are; the chat shows the words alone, under the bot.
       expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+      // With its face, so a computer that does not list the bot shows it too.
+      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
       expect(agentMessageWords(message.content, message.origin)).toBe('Please also check the signup page.')
     }
   })
@@ -392,7 +398,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
-    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    // The refusal names what an Archive would stop, so the bot can tell its owner or stop it first.
+    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'turn', label: 'A turn is running' }] })
     expect(w.d.store.getThread(target.id)!.archivedAt).toBeUndefined()
     expect(w.d.engine.getRun(owner.runId!)!.status).toBe('running')
     // So is a thread whose subagent is still working.
@@ -402,7 +409,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = child.id
     const childRun = await w.d.orch.send('Sub work.', false, { threadId: child.id, clientRequestId: 'child-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(childRun.runId!)?.status === 'running', 'the subagent\'s turn running')
-    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'subagent', label: 'Child' }] })
+    expect(w.d.store.getThread(parent.id)!.archivedAt).toBeUndefined()
     release()
     await w.settled(owner.runId!)
     await w.settled(childRun.runId!)
@@ -500,7 +508,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'q1')
     expect(queued).toMatchObject({ queued: true })
     const queues = vi.spyOn(w.d.orch as unknown as { mutateQueue: (threadId: string, change: unknown) => unknown }, 'mutateQueue')
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(1)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(1)
     expect(queues.mock.calls.map(([threadId]) => threadId)).toEqual([target.id])
     queues.mockRestore()
     // Shown in the thread as Mousse's own line (a `warning` row is drawn; Mousse's other system rows are not).
@@ -513,7 +521,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // Only the owner's turn ran there; nothing more is withdrawn.
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(w.pi.turns.filter((turn) => turn.threadId === target.id)).toHaveLength(1)
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(0)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(0)
   })
 
   it('a thread it starts is what it manages while its run works, waits on the owner while it asks, and is listed as done once it ends; each change tells its chat thread', async () => {
@@ -566,11 +574,15 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
 
     // A question left open would keep it busy, until the thread is archived: an archived thread is never managed,
-    // whatever it left behind, and archiving it tells the chat thread.
+    // whatever it left behind, and archiving it tells the chat thread. The bot's own archive never ends that work: it is
+    // refused with what an Archive would stop, and the thread stays managed. The owner's Archive (a Stop) archives it.
     void w.orch.questions.requestAnswers([{ id: 'q2', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], made.threadId, {}).catch(() => undefined)
     expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
+    expect(await w.archive(made.threadId)).toEqual({ status: 'rejected', reason: 'thread_busy', blockers: [{ kind: 'queued', label: '1 queued message', count: 1 }, { kind: 'question', label: 'A question waits for you' }] })
+    expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeUndefined()
+    expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
     seen = changed.length
-    await w.archive(made.threadId)
+    await w.d.orch.archiveThread(made.threadId, true)
     expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeTruthy()
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
     expect(changed.length).toBeGreaterThan(seen)

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { ownerUpdateLaunch, wingetHasNoUpgrade, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
+import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, wingetNotInstalled, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
 
 const noPath = { env: { PATH: '' }, searchPath: [] }
 const dirs: string[] = []
@@ -63,5 +63,68 @@ describe('owner update command', () => {
     expect(wingetHasNoUpgrade(winget, 0, 'No available upgrade found.\nNo newer package versions are available from the configured sources.')).toBe(true)
     expect(wingetHasNoUpgrade(winget, 1, 'Installer failed with exit code: 1603')).toBe(false)
     expect(wingetHasNoUpgrade('npm install -g @openai/codex@latest', 0x8a15002b, '')).toBe(false)
+  })
+
+  it('tells WinGet having no such package installed from other failures', () => {
+    const winget = 'winget upgrade --id OpenAI.Codex --exact'
+    // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND either way Node reports it, or WinGet's own words (issue #2295).
+    expect(wingetNotInstalled(winget, 0x8a150014, '')).toBe(true)
+    expect(wingetNotInstalled(winget, 0x8a150014 - 0x1_0000_0000, '')).toBe(true)
+    expect(wingetNotInstalled(winget, 1, 'No installed package found matching input criteria.')).toBe(true)
+    expect(wingetNotInstalled(winget, 0x8a15002b, 'No available upgrade found.')).toBe(false)
+    expect(wingetNotInstalled('npm install -g @openai/codex@latest', 0x8a150014, '')).toBe(false)
+  })
+
+  it('a WinGet update of a package no longer installed fails in plain words', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    // A stand-in `winget`, run as the instance's own executable (its name is the command's first word): it answers as
+    // WinGet does for a package removed since Mousse checked.
+    const script = join(dir, 'node_modules', 'winget', 'cli.js')
+    mkdirSync(join(script, '..'), { recursive: true })
+    writeFileSync(join(dir, 'node_modules', 'winget', 'package.json'), JSON.stringify({ name: 'winget', bin: 'cli.js' }))
+    writeFileSync(script, `#!/usr/bin/env node\nprocess.stdout.write('No installed package found matching input criteria.'); process.exit(${0x8a150014 - 0x1_0000_0000} & 255)\n`)
+    let winget = join(dir, 'winget')
+    if (process.platform === 'win32') {
+      winget = join(dir, 'winget.cmd')
+      writeFileSync(winget, `@ECHO off\r\n"%~dp0\node_modules\winget\cli.js" %*\r\n`)
+    } else {
+      writeFileSync(winget, `#!/usr/bin/env node\nrequire(${JSON.stringify(script)})\n`)
+      chmodSync(winget, 0o755)
+    }
+    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
+    const update = runOwnerUpdate({ command: 'winget upgrade --id OpenAI.Codex', binary: { path: winget, version: '0.171.0' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'Codex' })
+    await expect(update).rejects.toThrow('WinGet no longer has Codex installed. Check again to find the copy Mousse runs now.')
+  })
+
+  it('npm updates the copy under the Node beside its shim, not the first npm on PATH (fnm, nvm-windows)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-fnm-node-'))
+    dirs.push(dir)
+    const cli = join(dir, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+    mkdirSync(join(cli, '..'), { recursive: true })
+    writeFileSync(cli, '')
+    writeFileSync(join(dir, 'node.exe'), '')
+    const resolved = ownerUpdateLaunch('npm install -g @openai/codex@latest', { path: join(dir, 'codex.cmd') }, noPath, 'win32')
+    expect(resolved?.launch).toEqual({ path: cli, command: join(dir, 'node.exe'), args: [cli] })
+    expect(resolved?.args).toEqual(['install', '-g', '@openai/codex@latest'])
+  })
+
+  it('names the file a running program keeps WinGet from replacing, instead of the end of its output', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    // WinGet's output when a Codex file is still open (issue #2264), then its failing exit.
+    const output = [
+      'Found Codex [OpenAI.Codex] Version 0.172.0',
+      'Successfully verified installer hash',
+      'Starting package install...',
+      'An unexpected error occurred while executing the command:',
+      'remove: Access is denied.: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe\\codex-code-mode-host.exe"',
+      'Installer failed with exit code: 0x8a150003'
+    ].join('\n')
+    const script = join(dir, 'winget.js')
+    writeFileSync(script, `process.stdout.write(${JSON.stringify(output)}); process.exit(1)`)
+    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
+    const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '0.171.0' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'Codex' })
+    await expect(update).rejects.toThrow("Close Codex first: codex-code-mode-host.exe is still running and can't be replaced.")
   })
 })

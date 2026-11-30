@@ -288,23 +288,25 @@ describe('another computer’s lists over a real link', () => {
     expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(thread.id))
   }, 90_000)
 
-  it('archives a thread of the other computer first, and leaves its permanent delete to that computer', async () => {
+  it('archives a thread of the other computer first, then deletes it there for good', async () => {
     const thread = t.owner.threads.createThread('Archive me elsewhere')
     const threadId = t.qualified(thread.id)
     // Not archived: refused, with what to do first.
     await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Archive the thread before deleting it.')
     await t.dispatch('threads.archive', { threadId, archived: true })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
-    // Archived: deleting for good is done on the computer that runs it, never from another one.
-    await expect(t.dispatch('threads.delete', { threadId })).rejects.toThrow('Delete the thread on the computer that runs it.')
     // The trash and restore steps of a delete are not methods anyone can call, here or there.
     await expect(t.dispatch('threads.trash', { threadId })).rejects.toThrow()
     await expect(t.dispatch('threads.restore', { threadId })).rejects.toThrow()
-    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeTruthy()
     expect(t.owner.threads.lifecycleStore.get(thread.id)?.state ?? 'active').toBe('active')
     // Unarchive is routed too: the thread is back where it was.
     await t.dispatch('threads.archive', { threadId, archived: false })
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    // Archived again, a window's confirmed delete removes it on the computer that runs it.
+    await t.dispatch('threads.archive', { threadId, archived: true })
+    await t.dispatch('threads.delete', { threadId, discard: true })
+    expect(t.owner.threads.getThread(thread.id)).toBeUndefined()
+    expect(t.owner.threads.lifecycleStore.get(thread.id)?.state).toBe('purged')
   }, 90_000)
 
   it('archives and unarchives a thread here when a computer that runs an older Mousse calls threads.settle', async () => {

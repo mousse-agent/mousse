@@ -1,12 +1,13 @@
 import { findLocalTtsModel, type LocalTtsModel, type LocalTtsModelId } from '../../shared/readAloud'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import { MAX_START_DELAY_SECONDS, gapAfter, startDelaySeconds, trimSilence, type SegmentTiming } from './localPlayback'
-import type { SpeakOptions } from './playback'
+import { playClipStream, type SpeakOptions, type StreamOutput } from './playback'
 import { createLevelMeter } from '../speech/audioLevels'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { spokenShortForms, spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechSegments, type SpeechSegment } from './speechText'
+import { splitSpeechSegments, type SentenceCut, type SpeechSegment } from './speechText'
+import { errorText } from '../lib/errorText'
 
 /**
  * The models run on one WebAssembly thread per worker (only dictation asks for more), at roughly
@@ -31,7 +32,7 @@ const IDLE_DISPOSE_MS = 5 * 60_000
  * running reads and phone jobs use each worker, so a stopped one can tell whether a worker still
  * voicing its segment is needed by anyone else.
  */
-let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>> } | null = null
+let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>>; openedByStream?: true } | null = null
 /** True while `disposeLocalEngine` ends the jobs; no worker is replaced meanwhile. */
 let disposing = false
 let lastRequestId = 0
@@ -83,7 +84,7 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
   if (pool && pool.model.id !== model.id) disposeLocalEngine('Reading stopped because another voice model started')
   pool ??= { model, workers: [], leases: new Map() }
   const size = Math.min(runsNatively(model) ? NATIVE_POOL_SIZE : (model.maxWorkers ?? POOL_SIZE), segments)
-  while (pool.workers.length < size) pool.workers.push(createWorker(model))
+  while (pool.workers.length < size) pool.workers.push(createPoolWorker(model))
   const workers = pool.workers.slice(0, size)
   for (const worker of workers) {
     const holders = pool.leases.get(worker) ?? new Set<object>()
@@ -91,6 +92,15 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
     pool.leases.set(worker, holders)
   }
   return workers
+}
+
+/** Watch a slot for its whole lifetime, including while a stream is waiting for the next sentence. */
+function createPoolWorker(model: LocalTtsModel): TtsWorker {
+  const worker = createWorker(model)
+  worker.addEventListener('error', (event) => {
+    if (pool?.workers.includes(worker)) disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
+  })
+  return worker
 }
 
 /**
@@ -108,7 +118,7 @@ function releaseWorkers(lease: object, workers: readonly TtsWorker[], inFlight: 
     if (current && index >= 0 && !worker.cancelsInPlace && !current.leases.get(worker)?.size) {
       current.leases.delete(worker)
       worker.terminate()
-      current.workers[index] = createWorker(current.model)
+      current.workers[index] = createPoolWorker(current.model)
     } else {
       send(worker, { type: 'cancel', id })
     }
@@ -215,7 +225,6 @@ export function speakWithLocalModel(
       unsubscribePause()
       for (const worker of workers) {
         worker.removeEventListener('message', onMessage)
-        worker.removeEventListener('error', onWorkerError)
       }
       releaseWorkers(lease, workers, inFlight)
       inFlight.clear()
@@ -318,13 +327,10 @@ export function speakWithLocalModel(
       dispatch()
       drain()
     }
-    // Ends every job on the pool, this one included, without replacing the failed worker first.
-    const onWorkerError = (event: ErrorEvent): void => disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
     const onAbort = (): void => settle()
 
     for (const worker of workers) {
       worker.addEventListener('message', onMessage)
-      worker.addEventListener('error', onWorkerError)
     }
     signal.addEventListener('abort', onAbort)
     sessionStops.add(settle)
@@ -343,7 +349,9 @@ export interface SynthesizeOptions {
    * handed over only after this returns, and voicing runs only a few segments ahead of what was
    * handed over, so a slow receiver does not pile up audio.
    */
-  onClip: (samples: Float32Array, sampleRate: number) => void | Promise<void>
+  onClip: (samples: Float32Array, sampleRate: number, cut: SentenceCut) => void | Promise<void>
+  /** Number of extra segments that can be voiced before the current one is handed over. */
+  lookahead?: number
 }
 
 /**
@@ -355,7 +363,7 @@ export interface SynthesizeOptions {
 export function synthesizeWithLocalModel(
   modelId: LocalTtsModelId,
   text: string,
-  { signal, voice, speed, onClip }: SynthesizeOptions
+  { signal, voice, speed, onClip, lookahead = LOOKAHEAD_SEGMENTS }: SynthesizeOptions
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve()
@@ -383,7 +391,6 @@ export function synthesizeWithLocalModel(
       if (activeSessions === 0) scheduleIdleDispose()
       for (const worker of workers) {
         worker.removeEventListener('message', onMessage)
-        worker.removeEventListener('error', onWorkerError)
       }
       releaseWorkers(lease, workers, inFlight)
       inFlight.clear()
@@ -394,7 +401,7 @@ export function synthesizeWithLocalModel(
 
     const dispatch = (): void => {
       for (const worker of workers) {
-        if (nextDispatch >= segments.length || nextDispatch - nextEmit > LOOKAHEAD_SEGMENTS) return
+        if (nextDispatch >= segments.length || nextDispatch - nextEmit > lookahead) return
         if (busy.has(worker)) continue
         const id = ++lastRequestId
         busy.add(worker)
@@ -426,7 +433,7 @@ export function synthesizeWithLocalModel(
         while (!settled && nextEmit < segments.length && results[nextEmit]) {
           const clip = results[nextEmit]!
           results[nextEmit] = undefined
-          if (clip.samples.length > 0) await onClip(clip.samples, clip.sampleRate)
+          if (clip.samples.length > 0) await onClip(clip.samples, clip.sampleRate, segments[nextEmit])
           // Counted done only now, so voicing stays within the lookahead of what was handed over.
           nextEmit++
           if (signal.aborted || settled) return
@@ -434,21 +441,97 @@ export function synthesizeWithLocalModel(
         }
         if (!settled && nextEmit >= segments.length) settle()
       } catch (error) {
-        settle(error instanceof Error ? error : new Error(String(error)))
+        settle(error instanceof Error ? error : new Error(errorText(error)))
       } finally {
         emitting = false
       }
     }
-    // Ends every job on the pool, this one included, without replacing the failed worker first.
-    const onWorkerError = (event: ErrorEvent): void => disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
     const onAbort = (): void => settle()
 
     for (const worker of workers) {
       worker.addEventListener('message', onMessage)
-      worker.addEventListener('error', onWorkerError)
     }
     signal.addEventListener('abort', onAbort)
     sessionStops.add(settle)
     dispatch()
+  })
+}
+
+/** Voices one sentence at a time, starting the next clip while the previous one plays. */
+export async function speakWithLocalStream(
+  modelId: LocalTtsModelId,
+  sentences: AsyncIterable<string>,
+  options: SpeakOptions
+): Promise<void> {
+  const { voice, speed, pause } = options
+  let gap = 0
+  let fail!: (error: Error) => void
+  const failed = new Promise<never>((_, reject) => { fail = reject })
+  cancelIdleDispose()
+  activeSessions++
+  try {
+    await playClipStream(options, async (queueClip, signal) => {
+      for await (const sentence of sentences) {
+        if (signal.aborted) break
+        const previousPool = pool
+        const synthesis = synthesizeWithLocalModel(modelId, sentence, {
+          signal,
+          voice,
+          speed: speed(),
+          lookahead: 1,
+          onClip: (samples, sampleRate, cut) => queueClip((output) => {
+            const playing = playLocalClip(samples, sampleRate, gap, output, signal, pause)
+            gap = gapAfter(cut)
+            return playing
+          })
+        })
+        if (pool && pool !== previousPool) pool.openedByStream = true
+        if (pool?.model.id === modelId) sessionStops.add(fail)
+        await synthesis
+      }
+    }, failed)
+  } finally {
+    sessionStops.delete(fail)
+    activeSessions--
+    // Leave Read aloud's warm pool alone and keep workers leased by another job.
+    if (activeSessions === 0 && pool) {
+      if (pool.openedByStream) disposeLocalEngine()
+      else scheduleIdleDispose()
+    }
+  }
+}
+
+function playLocalClip(
+  samples: Float32Array,
+  sampleRate: number,
+  gap: number,
+  { context, node, onStart }: StreamOutput,
+  signal: AbortSignal,
+  pause: SpeakOptions['pause']
+): Promise<void> {
+  return new Promise((resolve) => {
+    const buffer = context.createBuffer(1, samples.length, sampleRate)
+    buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0)
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(node)
+    source.start(context.currentTime + gap)
+    const unsubscribe = pause.subscribe((paused) => {
+      void (paused ? context.suspend() : context.resume()).catch(() => undefined)
+    })
+    const finish = (): void => {
+      source.onended = null
+      unsubscribe()
+      signal.removeEventListener('abort', abort)
+      source.disconnect()
+      resolve()
+    }
+    const abort = (): void => {
+      source.stop()
+      finish()
+    }
+    source.onended = finish
+    signal.addEventListener('abort', abort, { once: true })
+    onStart()
   })
 }

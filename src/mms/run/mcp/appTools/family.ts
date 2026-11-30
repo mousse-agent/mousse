@@ -1,7 +1,7 @@
 import { isNativeHelperThread } from '../../../../shared/threadLineage'
 import type { RunEngine } from '../../RunEngine'
 import type { AppToolHost } from './host'
-import { McpToolError, type FamilyRelation, type McpCaller, type MessageIntent, type MousseTool, type ToolScope } from './types'
+import { type FamilyRelation, type McpCaller, type MessageIntent, type MousseTool, type ToolScope } from './types'
 
 /** How far up a chain of parents the family is followed; deeper chains are not family. */
 const FAMILY_MAX_DEPTH = 32
@@ -68,14 +68,14 @@ export function familyWords(relation: FamilyRelation): string {
 }
 
 /**
- * Who may send a message to a thread of the caller's family (docs/plans/tool-api.md §2.1 `thread_send`): a note goes
- * to any family member, from a read-only subagent too, because it grants nothing; work goes only from a thread's direct
- * parent. A native helper's mirror takes either, as nothing is sent to it (the result says which runtime tool reaches
- * the helper). Returns the scope, or undefined for a target outside the family, which today's rules decide.
+ * Who may send a message to a thread of the caller's family (docs/plans/tool-api.md §2.1 `thread_send`): a note or work
+ * goes to any family member (a read-only subagent sends work only below itself: `centralScope`). A native helper's
+ * mirror takes either, as nothing is sent to it (the result says which runtime tool reaches the helper). Returns the
+ * scope, or undefined for a target outside the family, which today's rules decide.
  */
 export function familyMessageScope(
   tool: Pick<MousseTool, 'name' | 'target'>,
-  intent: MessageIntent,
+  _intent: MessageIntent,
   args: Record<string, unknown>,
   caller: McpCaller,
   family: ((caller: McpCaller, threadId: string) => FamilyRelation | null) | undefined
@@ -91,7 +91,5 @@ export function familyMessageScope(
     relation = null
   }
   if (relation === null) return undefined
-  if (intent === 'work' && relation !== 'child' && relation !== 'native')
-    throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is ${familyWords(relation)}: only a thread's direct parent sends it work. Send it a note instead (intent "note"), which it reads as information.`, { fix: 'Send a note (intent "note").' })
   return relation === 'child' || relation === 'descendant' ? 'descendant' : 'ancestor_or_sibling'
 }

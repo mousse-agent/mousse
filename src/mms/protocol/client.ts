@@ -8,6 +8,7 @@ import { randomBytes } from 'crypto'
 import { EnvelopeAssembler, requestFrames } from './envelopeChunks'
 import { FrameDecoder, encodeFrame, FrameDecodeError, FrameTooLargeError } from './framing'
 import { parseEnvelope } from './validators'
+import { APPEND_TRACKED_MESSAGES, appendKey, applyAppend, MESSAGE_APPENDED_EVENT, RecentMap, streamedText, type MessageAppend, type StreamedText } from './messageAppend'
 import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
 import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import {
@@ -127,7 +128,7 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'actions.list',
   'agentDefinitions.list',
   'bridge.editorAsks',
-  'browser.access.status',
+  'browser.tabRequests',
   'capabilities',
   'chats.snapshot',
   'files.root',
@@ -316,6 +317,8 @@ export class LocalMmsClient implements MmsClient {
     }
 
     // Reconnect-safe: clear prior socket/listeners/state before a new attempt.
+    // A new connection starts its appends from whole messages (`MESSAGE_APPEND_CAPABILITY`).
+    this.streamedMessages.clear()
     this.commands.unbindWriter()
     this.teardownSocket()
     this.closing = false
@@ -810,6 +813,45 @@ export class LocalMmsClient implements MmsClient {
     }
   }
 
+  /**
+   * The texts of each message being written, from the last live event about it, by `appendKey`: what the next append
+   * is applied to. The service follows the same messages for this connection: live events only, from the first event
+   * of a message still being written to its last update.
+   */
+  private readonly streamedMessages = new RecentMap<{ sequence: number; text: StreamedText }>(APPEND_TRACKED_MESSAGES)
+
+  /**
+   * A message event as listeners take it: an append (`thread.message-appended`) becomes the whole message
+   * (`thread.message-updated`) on top of the update it follows. One this client cannot apply (it does not hold that
+   * update) still reaches listeners as it is, which they do not apply, with a resnapshot asked for: the window reads
+   * the thread again at once, and that read makes the service send this thread's next updates whole.
+   */
+  private wholeMessageEvent(event: ProtocolEvent, live: boolean): ProtocolEvent {
+    if (event.type === MESSAGE_APPENDED_EVENT) {
+      const append = event.data as MessageAppend | null
+      const id = (append?.message as { id?: unknown } | undefined)?.id
+      const key = typeof id === 'string' ? appendKey(event.profileId, event.threadId, id) : undefined
+      const held = key !== undefined ? this.streamedMessages.get(key) : undefined
+      const message = held && append && held.sequence === append.base ? applyAppend(held.text, append) : undefined
+      if (!message) {
+        if (key !== undefined) this.streamedMessages.delete(key)
+        this.needsResnapshot = true
+        return event
+      }
+      event = { ...event, type: 'thread.message-updated', data: { message } }
+    }
+    if (live && (event.type === 'thread.message' || event.type === 'thread.message-updated')) {
+      const message = (event.data as { message?: { id?: unknown } } | null)?.message
+      if (typeof message?.id === 'string') {
+        const key = appendKey(event.profileId, event.threadId, message.id)
+        const text = streamedText(message)
+        if (text) this.streamedMessages.set(key, { sequence: event.sequence, text })
+        else this.streamedMessages.delete(key)
+      }
+    }
+    return event
+  }
+
   private deliverEvent(
     event: ProtocolEvent,
     opts?: { fromReplay?: boolean }
@@ -829,6 +871,7 @@ export class LocalMmsClient implements MmsClient {
       return
     }
 
+    event = this.wholeMessageEvent(event, !opts?.fromReplay)
     for (const h of this.eventHandlers) {
       try {
         h(event, { replay: opts?.fromReplay === true })

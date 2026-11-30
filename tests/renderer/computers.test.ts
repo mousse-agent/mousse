@@ -113,16 +113,31 @@ describe('reading the computers', () => {
     expect(Object.keys(useComputersStore.getState().byNode)).toEqual(['nod_studio'])
   })
 
-  it('asks for no devices while threads of other computers are not routed, or Net is locked', async () => {
+  it('shows no computers for threads while threads of other computers are not routed, and asks for no devices while Net is locked', async () => {
+    // Storage and the network task picker still reach the other computers over Net without routed threads.
     status = { ...status, features: { netBridge: true, netSpaces: true, netBridgeThreads: false } }
     await refreshComputers()
-    expect(asked).toEqual(['net.status', 'netEngine.status'])
-    expect(useComputersStore.getState()).toMatchObject({ loaded: true, routed: false, byNode: {} })
+    expect(asked).toEqual(['net.status', 'netEngine.status', 'bridge.nodes'])
+    expect(useComputersStore.getState()).toMatchObject({ loaded: true, routed: false, byNode: {}, devices: [] })
+    expect(useComputersStore.getState().reachable.map((device) => device.node)).toContain('nod_studio')
     asked.length = 0
     status = { ...status, features: { netBridge: true, netSpaces: true, netBridgeThreads: true }, keystore: 'locked' }
     await refreshComputers()
     expect(asked).toEqual(['net.status', 'netEngine.status'])
     expect(useComputersStore.getState().byNode).toEqual({})
+  })
+
+  it('drops the computers of the new networking when it is turned off while v1 Spaces is on without Bridge', async () => {
+    status = { ...status, features: { netBridge: false, netSpaces: true, netBridgeThreads: true } }
+    engine = { enabled: true, on: true, helper: { state: 'running' }, devices: [] }
+    await refreshComputers()
+    expect(useComputersStore.getState().reachable.map((device) => device.node)).toContain('nod_studio')
+    asked.length = 0
+    engine = { ...engine, on: false }
+    await refreshComputers()
+    // v1 lists no computers without Bridge, so there is nothing to ask for.
+    expect(asked).toEqual(['net.status', 'netEngine.status'])
+    expect(useComputersStore.getState()).toMatchObject({ routed: false, byNode: {}, devices: [], reachable: [] })
   })
 
   it('lists the computers of the new networking with v1 networking off', async () => {

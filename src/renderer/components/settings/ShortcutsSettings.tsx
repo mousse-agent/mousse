@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getCommand, type CommandId, type CommandScope, type ShortcutOverrides } from '../../../shared/commands'
+import { PILL_SHORTCUT_ACTIONS, type PillShortcutCommand } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
 import { setRecording } from '../../commands/commandRegistry'
 import {
@@ -17,11 +18,14 @@ import {
   type ShortcutRow
 } from '../../commands/shortcutEditing'
 import { Pencil, RotateCcw } from '../../lib/icons'
+import { openSettingsSection } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
 import { SettingsSearch } from './SettingsSearch'
+import { showToast } from '../ui/Toast'
 
 const SCOPE_NOTES: Record<CommandScope, string | null> = {
+  app: null,
   global: null,
   'surface-picker': 'Works while the Open menu is showing',
   'model-picker': 'Works while the model picker is open',
@@ -33,13 +37,13 @@ const title = (id: CommandId): string => {
   const command = getCommand(id)
   const short = shortRowTitle(id)
   if (!short) return command.title
-  return command.scope === 'global' ? short : `${short} (${command.category})`
+  return command.scope === 'app' ? short : `${short} (${command.category})`
 }
 
-/** The scope every row of a section shares, said once under its heading; null when the rows are global or mixed. */
+/** The scope every row of a section shares, said once under its heading; null when the rows are app-wide or mixed. */
 export function sectionScope(rows: readonly ShortcutRow[]): CommandScope | null {
   const scope = rows[0]?.command.scope
-  if (!scope || scope === 'global') return null
+  if (!scope || scope === 'app') return null
   return rows.every((row) => row.command.scope === scope) ? scope : null
 }
 
@@ -55,14 +59,25 @@ export function rowNotes(row: ShortcutRow, scopeOfSection: CommandScope | null):
   return notes.filter((note): note is string => Boolean(note))
 }
 
+/** Words that find the pointer to Settings › Pill: the desktop commands' names and what they are called. */
+const DESKTOP_WORDS = [
+  ...(Object.keys(PILL_SHORTCUT_ACTIONS) as PillShortcutCommand[]).map((id) => getCommand(id).title),
+  'pill', 'desktop', 'global', 'other apps'
+].join(' ').toLowerCase()
+
+/** Whether the pointer to the desktop shortcuts shows under this filter: always without one. */
+export function showsDesktopPointer(query: string): boolean {
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => DESKTOP_WORDS.includes(word))
+}
+
 /** A row waiting for the user: a refused binding, or one that needs a choice before it is saved. */
-type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
+export type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
 
 /**
  * Listens for one chord. While it is mounted the keyboard dispatcher and the menu run nothing, so
  * the chord reaches this button instead of the command that owns it.
  */
-function ShortcutRecorder({
+export function ShortcutRecorder({
   platform,
   onDone,
   onBlur
@@ -111,7 +126,7 @@ function ShortcutRecorder({
   )
 }
 
-function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
+export function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
   const { others, winner, losers, reasons } = proposal
   return (
     <div className="shortcut-notice" role="alert">
@@ -156,13 +171,13 @@ export function ShortcutsSettings({
   const [query, setQuery] = useState(initialQuery)
   const [recordingId, setRecordingId] = useState<CommandId | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
-  const [confirmingResetAll, setConfirmingResetAll] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const changeButtons = useRef(new Map<CommandId, HTMLButtonElement>())
   const focusAfterRecording = useRef<CommandId | null>(null)
 
   const groups = useMemo(() => shortcutGroups(query, overrides, platform), [query, overrides, platform])
-  const anyCustom = Object.keys(overrides).length > 0
+  const resetAll = useMemo(() => resetAllPatch(overrides, platform), [overrides, platform])
+  const anyCustom = Object.keys(resetAll).length > 0
 
   useEffect(() => {
     if (recordingId !== null || !focusAfterRecording.current) return
@@ -170,23 +185,26 @@ export function ShortcutsSettings({
     focusAfterRecording.current = null
   }, [recordingId])
 
-  useEffect(() => {
-    if (!confirmingResetAll) return
-    const timer = setTimeout(() => setConfirmingResetAll(false), 4000)
-    return () => clearTimeout(timer)
-  }, [confirmingResetAll])
-
-  /** Saves a patch and rebinds at once: the dispatcher reads the store, not the settings round trip. */
-  const save = async (patch: ShortcutOverrides) => {
+  /** Saves a patch and rebinds at once: the dispatcher reads the store, not the settings round trip. True once saved. */
+  const save = async (patch: ShortcutOverrides): Promise<boolean> => {
     const { setShortcuts, shortcuts: before } = useAppStore.getState()
     setSaveError(null)
     setShortcuts(applyPatch(overrides, patch, platform))
     try {
       await onUpdate({ shortcuts: patch })
+      return true
     } catch {
       setShortcuts(before)
       setSaveError('Could not save the shortcut. Try again.')
+      return false
     }
+  }
+
+  /** Every custom shortcut back on its default at once; Undo puts the custom ones back. */
+  const resetAllShortcuts = async () => {
+    const undo: ShortcutOverrides = {}
+    for (const id of Object.keys(resetAll) as CommandId[]) undo[id] = overrides[id]
+    if (await save(resetAll)) showToast({ message: 'Shortcuts reset', key: 'shortcuts-reset', action: { label: 'Undo', run: () => void save(undo) } })
   }
 
   const finishRecording = (id: CommandId, action: RecorderAction) => {
@@ -208,7 +226,6 @@ export function ShortcutsSettings({
 
   const startRecording = (id: CommandId) => {
     setPending(null)
-    setConfirmingResetAll(false)
     setRecordingId(id)
   }
 
@@ -287,20 +304,8 @@ export function ShortcutsSettings({
     <section id="shortcuts" className="settings-section">
       <div className="shortcuts-toolbar">
         <SettingsSearch className="shortcuts-search" value={query} ariaLabel="Search shortcuts" placeholder="Search shortcuts" onChange={setQuery} />
-        <button
-          type="button"
-          className={`settings-btn${confirmingResetAll ? ' danger confirm' : ''}`}
-          disabled={!anyCustom}
-          onClick={() => {
-            if (!confirmingResetAll) {
-              setConfirmingResetAll(true)
-              return
-            }
-            setConfirmingResetAll(false)
-            void save(resetAllPatch(overrides, platform))
-          }}
-        >
-          {confirmingResetAll ? 'Confirm reset' : 'Reset all'}
+        <button type="button" className="settings-btn" disabled={!anyCustom} onClick={() => void resetAllShortcuts()}>
+          Reset all
         </button>
       </div>
       {saveError && <p className="settings-error" role="alert">{saveError}</p>}
@@ -313,6 +318,14 @@ export function ShortcutsSettings({
         )
       })}
       {groups.length === 0 && <p className="settings-muted">No matching shortcuts</p>}
+      {showsDesktopPointer(query) && (
+        <SettingsGroup title="Desktop shortcuts" className="shortcuts-group">
+          <SettingsRow
+            description="The pill's shortcuts work in every app. They are set on the Pill page."
+            control={<button type="button" className="settings-btn" onClick={() => openSettingsSection('pill', 'pill-shortcuts')}>Open Pill</button>}
+          />
+        </SettingsGroup>
+      )}
     </section>
   )
 }

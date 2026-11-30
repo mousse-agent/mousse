@@ -382,7 +382,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused. Look here when your owner names another of their bots (\"tell Alpha\"), or before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
     parameters: Type.Object({})
   },
   {
@@ -582,12 +582,12 @@ const NO_IMAGE_MODEL_LINE = "Your owner hasn't picked an image model for you. Te
 const CHAT_ONLY = 'Only your chat hands out, stops and adds to work, and sets wake-ups. In a run, do the work yourself and say in your report what should happen next.'
 /** `question_answer` outside the chat: only the chat hears the owner's words to pass on. */
 const ANSWER_CHAT_ONLY = 'Only your chat passes on your owner\'s answers to your work.'
-/** `show_card` where it is never offered (a consult, a subagent): what it would show goes in words. */
+/** `show_card` where it is never offered (a consult): what it would show goes in words. */
 const CARDS_OFF = "You can't show cards from here: say it in words."
 /** What a bot is told of a step held for its owner (issue #1443): it waits for their Continue or Stop. */
 export const BOT_HELD_NOTE = 'Your owner sees it with Continue and Stop: Continue sends it, Stop drops it and you are told. Do not send it again. End your turn, and tell your owner in a few words where things stand.'
 
-/** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult, a subagent). */
+/** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult). */
 const BOT_MESSAGES_OFF = "You can't message your owner's other bots from here. Say in your report what you would have told them."
 const OWNER_ONLY = 'Only the owner can change this, in your chat. Suggest it in your report instead.'
 const error = (text: string): ToolOutcome => ({ text, isError: true })
@@ -1077,9 +1077,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (result !== 'noted') return json({ result, note: workNoteAnswer(result, args.content, title, provenance) })
         // When the work takes it in, truly: the bot tells the owner that, as its own, when the owner's message asked for it.
         const reaches = call.deps.host.work.reach?.(call.botId, args.runId) ?? 'step_end'
-        // The owner's own correction also reaches the work's subagents still working, through the bot port (§2.5).
-        const subagents = provenance ? [] : call.deps.host.work.noteSubagents?.(call.botId, args.runId, args.content) ?? []
-        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance), ...(subagents.length ? { subagents } : {}) })
+        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance) })
       }
     }),
     ownTool(byName.get('remind')!, deps, {
@@ -1390,10 +1388,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           return shown.shown ? json({ shown: true, note: shown.text }) : error(shown.text)
         }
       }),
-      // A bot's main turns hold it, in both lanes (`compileBotThread`); a consult and a subagent never list it.
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_CARD_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_CARD_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : CARDS_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CARD_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      // A bot's main turns hold it, in both lanes, and the subagents of its work (`compileBotThread`); a consult never lists it.
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_CARD_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_CARD_TOOL) && deps?.() ? true : CARDS_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CARD_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_LIST_TOOL)!, deps, {
@@ -1404,13 +1402,19 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (isOutcome(call)) return call
           if (!call.deps.host.bots) return error(BOT_MESSAGES_OFF)
           const bots = call.deps.host.bots.list(call.botId).map(({ botId: _botId, ...bot }) => bot)
-          return json({ bots, ...(bots.length ? {} : { note: 'Your owner has no other bots.' }) })
+          // The owner's other computers whose bots can't be messaged now, each with why: never a bot left out unsaid.
+          const computers = call.deps.host.bots.elsewhere?.() ?? []
+          return json({
+            bots,
+            ...(computers.length ? { computers } : {}),
+            ...(bots.length ? {} : { note: computers.length ? 'Your owner has no other bots you can message now: computers says why.' : 'Your owner has no other bots.' })
+          })
         }
       }),
-      // A chat turn and work the owner asked for hold it (`compileBotThread`); nothing else lists it.
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_LIST_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_LIST_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : BOT_MESSAGES_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_LIST_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      // A chat turn, work that messages other bots and its subagents hold it (`compileBotThread`); nothing else lists it.
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_LIST_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_LIST_TOOL) && deps?.() ? true : BOT_MESSAGES_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_LIST_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_SEND_TOOL)!, deps, {
@@ -1441,9 +1445,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           }
         }
       }),
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_SEND_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : BOT_MESSAGES_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_SEND_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.() ? true : BOT_MESSAGES_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_QUESTION_ANSWER_TOOL)!, deps, {
@@ -1470,12 +1474,33 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        // Only the owner names a model, in the chat: a run never switches on its own.
-        if (call.lane !== 'chat') return error(OWNER_ONLY)
         const model = typeof args.model === 'string' ? args.model.trim().slice(0, 100) : ''
-        if (!model) return error('use_model needs the model, as the owner said it.')
+        if (!model) return error(call.lane === 'chat' ? 'use_model needs the model, as the owner said it.' : 'use_model needs the model, by a name model_list gives.')
         const scope = args.scope === 'always' ? 'always' : args.scope === 'now' ? 'now' : undefined
         if (!scope) return error('scope is now or always.')
+        const stamp = (option: BotModelOption) => ({ instanceId: option.instanceId, model: option.model, ...(option.credential ? { credential: option.credential } : {}), ...(option.account ? { account: option.account } : {}) })
+        // Work picks its own model for the rest of this run, among the choices About → Runs on offers. Changing the rows
+        // for good stays the owner's, in the chat.
+        if (call.lane !== 'chat') {
+          if (scope === 'always') return error(OWNER_ONLY)
+          const offered = call.deps.models ? await call.deps.models.pickable().catch(() => []) : []
+          // By a full name, as `use_model` reads the owner's words; the same model on two entries is one model, and the
+          // entry named with it ("Anthropic API Claude Opus 4.6") decides which.
+          const models = modelsNamedBy(model, offered, shortModelName)
+          const options = models.length === 1 ? models[0]!.options : []
+          const onEntry = options.filter((option) => ownerNamesModel(model, [option.entry]))
+          const named = options.length > 1 && onEntry.length === 1 ? onEntry : options
+          if (named.length !== 1)
+            return error(models.length > 1 || named.length > 1 ? `More than one model matches "${model}": name one, with its entry when two entries offer it, as model_list gives them.` : `No model offered here matches "${model}". Pick one from model_list by its full name, or carry on with your own.`)
+          try {
+            call.deps.host.setModel(call.botId, call.activationId, 'now', { pick: stamp(named[0]!) })
+          } catch (failure) {
+            return error(failure instanceof Error ? failure.message : String(failure))
+          }
+          const result = { ok: true as const, scope }
+          call.deps.activity?.onAppResult(call.activity, 'use_model', result)
+          return json(result)
+        }
         const rows = args.for === undefined ? 'all' : args.for === 'talk' || args.for === 'work' || args.for === 'all' ? args.for : undefined
         if (!rows) return error('for is talk, work or all.')
         // Only among the choices About → Runs on offers, each on its own entry, and only the model the owner's own message
@@ -1488,7 +1513,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const named = chosen && Object.values(chosen)[0]
         if (!chosen || !named || ![named.label, shortModelName(named.label), named.model, ...(named.names ?? [])].some((name) => ownerNamesModel(name, [model])))
           return json({ ok: false, reason: USE_MODEL_REFUSED })
-        const stamp = (option: BotModelOption) => ({ instanceId: option.instanceId, model: option.model, ...(option.credential ? { credential: option.credential } : {}), ...(option.account ? { account: option.account } : {}) })
         try {
           if (scope === 'now') host.setModel(call.botId, call.activationId, 'now', { pick: stamp(named) })
           else host.setModel(call.botId, call.activationId, 'always', { slots: Object.fromEntries(Object.entries(chosen).map(([key, option]) => [key, stamp(option)])) })

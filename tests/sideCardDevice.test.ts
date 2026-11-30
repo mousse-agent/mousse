@@ -14,6 +14,7 @@ import {
   localDeviceName,
   menuRowLabel,
   runOnLabel,
+  runOnRows,
   notSharingReason,
   thisComputerLacksGrant,
   workspaceDraftForChoice
@@ -29,7 +30,9 @@ import {
   workspaceOnOtherComputer,
   workspaceOnThisComputer
 } from '../src/renderer/lib/newThread'
-import { addTargets, computersWithProject, draftLocalProject, runOnWithProject } from '../src/renderer/lib/addToMachine'
+import { addTargets, computersWithProject, draftLocalProject, draftProjectPlaces, HERE } from '../src/renderer/lib/addToMachine'
+import { withRows } from '../src/renderer/lib/computerProjects'
+import type { ComputerProjectList } from '../src/shared/bridge/computerProjects'
 import { workspaceOnDevice } from '../src/renderer/lib/remoteComputers'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import type { Thread } from '../src/shared/types'
@@ -104,6 +107,15 @@ describe('picking where a new chat runs', () => {
     { id: 'node-1:remote-x', name: 'other', path: '/home/studio/other', node },
     { id: 'node-2:other-a', name: 'app', path: 'D:\\app', node: other, sameAs: 'b' }
   ] as never[]
+  /** Each other computer's project list as the service says it (`MergedLists`), with its rows from `listed`. */
+  const lists = (states: Record<string, Partial<ComputerProjectList>>) => ({
+    service: 'answered' as const,
+    byNode: withRows(
+      Object.fromEntries(Object.entries(states).map(([key, state]) => [key, { node: key, kind: 'ready', revision: 1, live: true, ...state } as ComputerProjectList])),
+      listed
+    )
+  })
+  const allReady = lists({ [node]: {}, [other]: {}, 'node-3': {} })
 
   it('carries a project to another computer when that computer lists the same repository', () => {
     expect(workspaceOnDevice({ projectId: 'a', worktreeEnabled: true }, listed, node))
@@ -130,15 +142,43 @@ describe('picking where a new chat runs', () => {
     expect(draftLocalProject({ worktreeEnabled: false, node, localProjectId: 'b' }, listed)).toMatchObject({ id: 'b' })
     expect(draftLocalProject({ worktreeEnabled: false }, listed)).toBeUndefined()
     // Project a is on Studio only: Run on lists this computer and Studio, and keeps a computer already picked.
-    const withA = computersWithProject(listed, 'a')
-    expect([...withA]).toEqual([node])
-    expect(runOnWithProject(buildRunOnOptions({ localName: 'PC', devices }), withA).map((option) => option.name)).toEqual(['PC', 'Studio'])
-    expect(runOnWithProject(buildRunOnOptions({ localName: 'PC', devices, node: other }), withA).map((option) => option.name)).toEqual(['PC', 'Studio', 'Laptop'])
+    expect(Object.fromEntries(computersWithProject(allReady, 'a'))).toEqual({ [node]: 'yes', [other]: 'no', 'node-3': 'no' })
+    const withA = draftProjectPlaces({ projectId: 'a', worktreeEnabled: false }, listed, allReady)!
+    expect(runOnRows({ localName: 'PC', devices, workspace: {}, places: withA }).map((option) => option.name)).toEqual(['PC', 'Studio'])
+    expect(runOnRows({ localName: 'PC', devices, workspace: { node: other }, places: withA }).map((option) => option.name)).toEqual(['PC', 'Studio', 'Laptop'])
     // The rest can take it, the connected ones first; an offline one is named and cannot be picked; phones never.
     expect(addTargets(devices, withA)).toEqual([
       { node: other, name: 'Laptop', online: true },
       { node: third, name: 'Mac mini', online: false, reason: 'Mac mini is offline' }
     ])
+  })
+
+  it('while a computer\'s list is loading or failed, says so in Run on and still offers it to Add to machine; never as lacking the project', () => {
+    const devices = [device({ node, name: 'Studio' }), device({ node: other, name: 'Laptop' })]
+    const hasA = listed.filter((row) => (row as { node?: string }).node !== other)
+    const lacksA = listed.filter((row) => (row as { id: string }).id !== 'node-1:remote-a')
+    // Studio's list state and rows, and what Run on and Add to machine then show of Studio for project a.
+    type Service = 'unknown' | 'answered' | 'failed'
+    const rows: Array<[string, Service, Record<string, Partial<ComputerProjectList>>, readonly never[], { runOn?: object; target?: object }]> = [
+      ['ready, has it', 'answered', { [node]: {} }, hasA, { runOn: { disabled: false, projects: undefined } }],
+      ['ready, lacks it', 'answered', { [node]: {} }, lacksA, { target: { projects: undefined } }],
+      ['loading', 'answered', { [node]: { kind: 'loading' } }, hasA, { runOn: { disabled: true, projects: 'loading' }, target: { projects: 'loading' } }],
+      ['failed', 'answered', { [node]: { kind: 'failed', failure: 'error', code: 'timeout' } }, hasA, { runOn: { disabled: false, projects: 'failed' }, target: { projects: 'failed' } }],
+      ['before the service answered', 'unknown', {}, hasA, { runOn: { disabled: true, projects: 'loading' }, target: { projects: 'loading' } }],
+      ['not merged by the service: lists nothing', 'answered', {}, hasA, { target: { projects: undefined } }],
+      ['the service could not be asked', 'failed', {}, hasA, { runOn: { disabled: false, projects: 'failed' }, target: { projects: 'failed' } }]
+    ]
+    for (const [label, service, states, projects, expected] of rows) {
+      const byNode = withRows(
+        Object.fromEntries(Object.entries(states).map(([key, state]) => [key, { node: key, kind: 'ready', revision: 1, live: true, ...state } as ComputerProjectList])),
+        projects
+      )
+      const places = draftProjectPlaces({ projectId: 'a', worktreeEnabled: false }, projects, { service, byNode })!
+      const runOn = runOnRows({ localName: 'PC', devices, workspace: {}, places }).find((option) => option.id === node)
+      const target = addTargets(devices, places).find((entry) => entry.node === node)
+      expect(runOn && { disabled: runOn.disabled, projects: runOn.projects }, label).toEqual(expected.runOn)
+      expect(target && { projects: target.projects }, label).toEqual(expected.target)
+    }
   })
 
   it('restores the project the draft had here when this computer is picked again', () => {
@@ -157,9 +197,36 @@ describe('picking where a new chat runs', () => {
     expect(workspaceOnDevice(first, listed, other)).toEqual({ projectId: undefined, worktreeEnabled: false, node: other, localProjectId: 'a' })
     expect(workspaceOnDevice({ projectId: 'b', worktreeEnabled: false }, listed, other))
       .toEqual({ projectId: 'node-2:other-a', worktreeEnabled: false, node: other, localProjectId: 'b' })
-    // Without a remembered local project, the next computer starts empty.
+    // A project picked there stands for this computer's project of the same repository, which is remembered.
     expect(workspaceOnDevice({ projectId: 'node-1:remote-a', worktreeEnabled: false, node }, listed, other))
+      .toEqual({ projectId: undefined, worktreeEnabled: false, node: other, localProjectId: 'a' })
+    // Without one here, the next computer starts empty.
+    expect(workspaceOnDevice({ projectId: 'node-1:remote-x', worktreeEnabled: false, node }, listed, other))
       .toEqual({ projectId: undefined, worktreeEnabled: false, node: other })
+  })
+
+  it("going back to this computer from a project picked there opens this computer's project of the same repository", () => {
+    expect(workspaceOnDevice({ projectId: 'node-1:remote-a', worktreeEnabled: true, node }, listed, undefined))
+      .toEqual({ projectId: 'a', worktreeEnabled: true })
+  })
+
+  it('reads where a project is the same way on every computer: with a project only another computer has, it lists that one, and Add to machine offers this computer first', () => {
+    const devices = [device({ node, name: 'Studio' }), device({ node: other, name: 'Laptop' })]
+    // This computer has a (and Studio has it too): from here or from Studio's copy, the same answer.
+    const fromHere = draftProjectPlaces({ projectId: 'a', worktreeEnabled: false }, listed, allReady)
+    const fromThere = draftProjectPlaces({ projectId: 'node-1:remote-a', worktreeEnabled: false, node }, listed, allReady)
+    for (const places of [fromHere, fromThere]) {
+      expect(places).toMatchObject({ source: { id: 'a' }, here: true })
+      expect(places!.computers.get(node)).toBe('yes')
+      expect(places!.computers.get(other)).toBe('no')
+    }
+    // Studio's project x, which this computer does not have: Studio has it, and this computer can take it.
+    const remoteOnly = draftProjectPlaces({ projectId: 'node-1:remote-x', worktreeEnabled: false, node }, listed, allReady)!
+    expect(remoteOnly).toMatchObject({ source: { id: 'node-1:remote-x' }, here: false })
+    expect([...remoteOnly.computers]).toEqual([[node, 'yes']])
+    expect(runOnRows({ localName: 'PC', devices, workspace: { node }, places: remoteOnly }).map((option) => option.name)).toEqual(['PC', 'Studio'])
+    expect(addTargets(devices, remoteOnly, undefined, 'PC').map((target) => [target.node, target.name])).toEqual([[HERE, 'PC'], [other, 'Laptop']])
+    expect(draftProjectPlaces({ worktreeEnabled: false, node }, listed, allReady)).toBeUndefined()
   })
 
   it('names the project a draft has on this computer, wherever it runs', () => {

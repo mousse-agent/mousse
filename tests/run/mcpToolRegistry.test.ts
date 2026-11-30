@@ -11,7 +11,7 @@ import {
   type ThreadSearchHit,
   type ToolOutcome
 } from '../../src/mms/run/mcp/appTools'
-import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
+import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { THREAD_MESSAGE_MAX_CHARS, THREAD_READ_MAX_BYTES, THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage } from '../../src/mms/run/mcp/appTools/agentMessage'
@@ -210,7 +210,7 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
       const port = {
         dispatch: vi.fn(async (_context: unknown, name: string) => { dispatched.push(name); return { text: 'ok' } }),
         resolveTarget: () => ({ backend: 'managed-chromium' as const }),
-        requestAccess: async () => 'allowed' as const
+        requestAccess: async () => 'already-allowed' as const
       }
       const s = await setup({ browserRuntime: () => port as never })
       const browser = { mode: 'structured', execution: { source: 'gui', threadId: 'parent' }, policy: { allowedTools: ['browser_open'] } } as never
@@ -353,19 +353,22 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
   })
 
   describe('thread_fork and thread_merge_back (SPEC §16.2)', () => {
-    /** A finished child run on `child-1`, so `parent` has a lineage thread to fork. */
+    /** A finished child run on `child-1`, so `parent` has a lineage thread to fork; the host knows `child-1` and `stranger`. */
     const withFinishedChild = async () => {
-      const s = await setup()
+      const known = new Set(['child-1', 'stranger'])
+      const s = await setup({ threadMeta: (id) => (known.has(id) ? ({ id, name: `Thread ${id}`, projectId: 'p1' }) as Thread : undefined) })
       const child = await s.fx.delegate(s.run.runId, 'call-child')
       s.fx.finish(child.childRunId, 'child answer')
       return { ...s, child }
     }
 
-    it('thread_fork refuses a thread outside the caller lineage, creating nothing', async () => {
+    it('thread_fork forks a thread outside the caller lineage too; one it cannot read is refused, creating nothing', async () => {
       const open = await withFinishedChild()
-      await open.fx.runningRun('stranger')
-      expect(await refusalIn(open.registry.call('thread_fork', { sourceThreadId: 'stranger' }, open.ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
+      open.fx.finish((await open.fx.runningRun('stranger')).runId, 'stranger answer')
+      expect(await refusalIn(open.registry.call('thread_fork', { sourceThreadId: 'nowhere' }, open.ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
       expect([...open.fx.threads]).toEqual(['child-1'])
+      const forked = JSON.parse((await open.registry.call('thread_fork', { sourceThreadId: 'stranger' }, open.ctx())).text) as { threadId: string }
+      expect(open.fx.engine.delegations.getLineage(forked.threadId)).toMatchObject({ parentThreadId: 'stranger', relationship: 'fork' })
     })
 
     it('thread_fork forks a lineage thread, and a retry with the same clientRequestId returns the same fork', async () => {
@@ -958,10 +961,11 @@ describe('workspace-changing tools and the permission mode', () => {
     await expect(dismissed.call()).resolves.toMatchObject({ isError: true })
   })
 
-  it('asks as under Ask when the host knows no permission mode', async () => {
-    const { call, asked } = await setup(undefined, 'reject')
-    await expect(call()).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(asked).toHaveLength(1)
+  it('refuses, saying the permission mode could not be read, when the host cannot read it: it neither asks nor runs as Ask', async () => {
+    const { call, asked } = await setup(undefined, 'allow')
+    const outcome = await call()
+    expect(refusalOf(outcome)).toMatchObject({ code: 'mousse_unreadable', message: expect.stringContaining('permission mode could not be read'), refused: { code: 'unavailable' } })
+    expect(asked).toEqual([])
   })
 
   it.each(['accept_edits', 'full'] as const)('runs without asking under %s', async (mode) => {

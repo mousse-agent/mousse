@@ -13,6 +13,7 @@ import { GitSectionView, PullRequestList } from '../../src/renderer/components/s
 import { pullRequestList, pullRequestRow, type PullRequestFoundRow } from '../../src/renderer/components/sideCard/gitSectionLogic'
 import { useRetiredWorktreeNote } from '../../src/renderer/components/sideCard/useRetiredWorktreeNote'
 import { retiredWorktreeNote } from '../../src/renderer/lib/storageCopy'
+import { startRenderCounts, stopRenderCounts } from '../../src/renderer/chat/components/agent-elements/render-counts'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { EMPTY_GIT_ENTRY, type GitStatusView } from '../../src/renderer/stores/gitStatusStore'
 import type { GitPullRequestInfo, PullRequestDetail } from '../../src/shared/pullRequests'
@@ -100,6 +101,20 @@ describe('the side card Git section, mounted', () => {
     await mount({})
     await click(host.querySelector('.side-card-git-branch'))
     expect(dialog('Switch branch')?.textContent).toContain('main')
+  })
+
+  it('builds no branch list while it is closed, however often the section draws, and the whole list once opened', async () => {
+    const many = Array.from({ length: 2000 }, (_, index) => `branch-${index}`)
+    const branches = { current: 'feature/login', branches: ['feature/login', ...many] }
+    const counts = startRenderCounts()
+    onTestFinished(stopRenderCounts)
+    await mount({ git: view({ branches }) })
+    // A status read again (each turn starts and ends with one) draws the section again.
+    await mount({ git: view({ branches, status: status({ ahead: 1 }) }) })
+    expect(counts.BranchOption ?? 0).toBe(0)
+    await click(host.querySelector('.side-card-git-branch'))
+    expect(counts.BranchOption).toBeGreaterThanOrEqual(many.length)
+    expect(dialog('Switch branch')?.textContent).toContain('branch-1999')
   })
 
   it('opens the reason the branch stays fixed for a thread with its own worktree', async () => {

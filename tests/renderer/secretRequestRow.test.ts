@@ -58,3 +58,21 @@ describe('a secret request in the transcript', () => {
     expect(show(secretOutcomeText({ kind: 'declined' }).text, 'error')).toContain('Not given.')
   })
 })
+
+describe('a secret request of a thread on another computer', () => {
+  it('names that computer while it waits, whether or not the thread has a project', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const previous = useAppStore.getState()
+    useComputersStore.setState({ loaded: true, routed: true, byNode: { [node]: { node, name: 'Laptop', online: true } }, devices: [] })
+    ;(window as unknown as { mousse: unknown }).mousse = {}
+    const at = new Date().toISOString()
+    useAppStore.setState({ activeThreadId: `${node}:t1`, threads: [{ id: `${node}:t1`, name: 'T', createdAt: at, updatedAt: at, order: 0, node }] as never })
+    expect(show(undefined, 'pending')).toContain('Answer it on Laptop.')
+    // This computer's own thread: the card above the message box.
+    useAppStore.setState({ activeThreadId: 't2', threads: [{ id: 't2', name: 'T', createdAt: at, updatedAt: at, order: 0 }] as never })
+    expect(show(undefined, 'pending')).toContain('enter it in the card above the message box')
+    useAppStore.setState({ activeThreadId: previous.activeThreadId, threads: previous.threads })
+  })
+})

@@ -41,8 +41,7 @@ export interface RemoteSettleHost {
    * launch recorded; for any other thread there, the computer's name from the device list and no title.
    */
   launched(node: string, remoteThreadId: string): { computer: string; title?: string } | undefined
-  /** Why agents here may not work on that computer now (the person turned it off since); undefined when they may. */
-  denial(node: string, computer: string): { code: string; message: string } | undefined
+
   /**
    * The count of agent messages in a row the watched send carried there: the least the run there counts (it takes the
    * larger of that and its own count), and what a notice carries when that run's count cannot be read.
@@ -179,8 +178,7 @@ export class RemoteSettleFollower {
       lastRound = this.now()
       const target = { node: watch.targetNode, remoteThreadId: watch.targetThreadId, computer: this.host.launched(watch.targetNode, watch.targetThreadId)?.computer ?? 'that computer' }
       try {
-        const denied = this.host.denial(target.node, target.computer)
-        if (denied) throw new DomainRpcError(denied.code, denied.message)
+
         const reads = this.host.reads()
         if (!reads) throw new DomainRpcError('computer_offline', 'Connecting to your other computers is turned off on this computer.')
         if (locate) {

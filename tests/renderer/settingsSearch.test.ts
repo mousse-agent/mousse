@@ -58,7 +58,7 @@ describe('the settings search', () => {
   })
 
   it('finds the Agents groups, the automation limits and the read-only rows', () => {
-    for (const title of ['Models', 'Context', 'Access', 'Subagents', 'Automations']) {
+    for (const title of ['Models', 'Context', 'Subagents', 'Automations']) {
       expect(searchSettings(title, PAGES).find((result) => result.section === 'agents')?.title, title).toBe(title)
     }
     expect(searchSettings('at most', PAGES)[0]).toEqual({ title: 'At most', section: 'agents', anchor: 'agents-automations-active' })
@@ -66,7 +66,6 @@ describe('the settings search', () => {
     expect(searchSettings('end after', PAGES)[0]).toMatchObject({ title: 'End after', anchor: 'agents-automations-lifetime' })
     expect(searchSettings('cache time', PAGES)[0]).toMatchObject({ title: 'Cache time', anchor: 'agents-cache-time' })
     // Old titles still find the renamed rows.
-    expect(searchSettings('agent access', PAGES)[0]).toMatchObject({ anchor: 'agents-access' })
     expect(searchSettings('own worktree', PAGES)[0]).toMatchObject({ title: 'Worktree per subagent' })
   })
 
@@ -77,6 +76,7 @@ describe('the settings search', () => {
     expect(searchSettings('favorites', PAGES)[0]).toEqual({ title: 'Models', section: 'providers', anchor: 'providers-models' })
     expect(searchSettings('custom model', PAGES)[0]).toMatchObject({ anchor: 'providers-models' })
     expect(searchSettings('settings.json', PAGES)[0]).toEqual({ title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings' })
+    expect(searchSettings('config.toml', PAGES)[0]).toEqual({ title: 'Codex settings', section: 'providers', anchor: 'providers-codex-settings' })
     expect(searchSettings('sign in', PAGES)[0]).toMatchObject({ title: 'Sign in', section: 'providers', anchor: 'providers-status' })
     expect(searchSettings('prompt cache', PAGES).map((result) => result.title)).toContain('Keep prompt cache 1 hour')
   })

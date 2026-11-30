@@ -110,7 +110,7 @@ export interface ListsSnapshot {
       settledAt?: string
     } &
       /** Out of the sidebar, and the bot that started it ("a bot" for a reader that may not see that bot). */
-      Partial<Pick<Thread, 'hidden' | 'startedByBot'>> &
+      Partial<Pick<Thread, 'hidden' | 'startedByBot' | 'answeredAs'>> &
       /**
        * Only in a private lists stream: the subagent rows' place in the tree, what the thread runs with, and who started
        * it, so another computer lists, nests and links it as this one does.
@@ -128,6 +128,7 @@ export interface ListsSnapshot {
           | 'native'
           | 'automationManager'
           | 'runsOn'
+          | 'goal'
         >
       >
   >
@@ -432,6 +433,7 @@ export class MmsListsSource {
           // The Bot threads filter, the bot's face and its Started-by bar there read the bot (`Thread.startedByBot`).
           // A bot of another computer (`node`) goes as "a bot" (`withHiddenBots`).
           ...(thread.startedByBot ? { startedByBot: { botId: thread.startedByBot.botId, name: thread.startedByBot.name, ...(thread.startedByBot.node ? { node: thread.startedByBot.node } : {}) } } : {}),
+          ...(thread.answeredAs ? { answeredAs: thread.answeredAs } : {}),
           ...(own
             ? {
                 lineage: thread.lineage,
@@ -452,11 +454,13 @@ export class MmsListsSource {
                 ...(thread.runsOn ? { runsOn: thread.runsOn } : {}),
                 // A chat made for its first message: a window binds that message (`Thread.firstSendPending`).
                 ...(thread.firstSendPending ? { firstSendPending: true } : {}),
+                // Its goal (`/goal`), which the composer there shows and changes as here.
+                ...(thread.goal ? { goal: thread.goal } : {}),
                 // A title still being named shows dimmed there as here; the other sources look the same, so only this one is sent.
                 ...(thread.titleSource === 'provisional' ? { titleSource: 'provisional' as const } : {})
               }
             : {})
-        })), s.botReach?.hiddenFor(this.options.reader)),
+        })), s.botReach?.hiddenFor(this.options.reader), !s.botReach || !this.options.reader),
         status,
         chats,
         bots

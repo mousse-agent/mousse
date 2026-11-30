@@ -7,7 +7,7 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  * (text, emoji, attach by button, drop or paste, dictation, and send or Stop); and the one menu with About, Rename,
  * Change look, Pause and Delete.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
@@ -22,10 +22,18 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// Voice chat's session, without a microphone or speech models: only the target the chat gave it.
+const voice = vi.hoisted(() => ({ options: null as import('../../src/renderer/voice/VoiceSession').VoiceSessionOptions | null }))
+vi.mock('../../src/renderer/voice/VoiceSession', () => ({
+  VoiceSession: class {
+    constructor(options: NonNullable<typeof voice.options>) { voice.options = options }
+    async start() { voice.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
+    end() { voice.options!.onChange({ state: 'ended', partial: '', levels: null }) }
+  }
+}))
 const markdown = vi.hoisted(() => ({ renders: 0 }))
 // The bot chat draws its messages with the thread's Markdown: each draw is counted.
 vi.mock('../../src/renderer/chat/components/agent-elements/markdown', async (importOriginal) => {
@@ -51,7 +59,9 @@ vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => {
   }
 })
 
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/stores/chatsStore')
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -102,6 +112,23 @@ it('shows a permission switch notice as one quiet line', async () => {
   const line = [...host.querySelectorAll('[role="note"]')].find((item) => item.textContent?.includes("I can't run commands"))
   expect(line).toBeTruthy()
   expect(host.querySelector('[data-message-id="bm_permission_check"] button')).toBeNull()
+})
+
+it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat does, and nothing without one', async () => {
+  const { showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+  await open()
+  const chat = host.querySelector('section[data-mousse="chat"]')!
+  expect(chat.querySelector('[data-mousse="wallpaper"]')).toBeNull()
+  try {
+    await act(async () => showWallpaperLayerForTests({ url: 'blob:wall', fit: 'cover', position: 'center', base: 'rgb(0 0 0)', opacity: 1, scrim: 0.76, dim: 0.76, floor: 0.4 }))
+    const layer = chat.querySelector<HTMLElement>(':scope > [data-mousse="wallpaper"]')!
+    expect(layer.style.backgroundImage).toContain('url("blob:wall")')
+    expect(layer.style.backgroundImage).toContain('76%')
+    expect(layer.style.backgroundSize).toBe('auto, cover')
+  } finally {
+    await act(async () => showWallpaperLayerForTests(null))
+  }
+  expect(chat.querySelector('[data-mousse="wallpaper"]')).toBeNull()
 })
 
 beforeEach(() => {
@@ -336,14 +363,14 @@ describe('the transcript', () => {
     expect(panel()!.querySelector('.bot-about')).toBeNull()
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     expect(panel()!.textContent).toContain('Inbox helper hasn’t used its browser yet.')
-    // A view already open is brought to the front, not opened twice.
+    // A view already open is brought to the front, not opened twice: the picker gives way to its tab.
     await click(button('New tab', panel()!))
     await click(pick('Files'))
-    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser'])
     expect(panel()!.getAttribute('data-view')).toBe('files')
     await click(tab('Agent settings'))
     await click(button('Close Agent settings', panel()!))
-    expect(tabs()).toEqual(['Files', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Browser'])
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     await click(button('Close side panel'))
     expect(button('Show side panel')?.getAttribute('aria-expanded')).toBe('false')
@@ -1243,6 +1270,22 @@ describe('a reply as it is written', () => {
     expect(live()?.textContent).toBe('One more thing.')
   })
 
+  it('the next turn types, never showing the reply before it again when an update of that reply comes late', async () => {
+    // Another computer's window gets the home thread's events over the link: the last update of the earlier reply can
+    // come after the next turn started and before that turn's own message reaches the home thread.
+    const before = '2026-11-07T08:59:58.000Z'
+    await openWriting()
+    await write('The first drive is faster.\n\n', { timestamp: before })
+    await act(async () => fake.emit.message('inbox', message(2, { text: 'The first drive is faster.', activationId: 'act_c1' })))
+    fake.bots = [{ ...writer, chat: { activationId: 'act_c2' } }]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    clearBotLiveReplies()
+    await write('The first drive is faster.\n\n', { timestamp: before, streaming: false })
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('.bot-typing .bot-typing-dots')).not.toBeNull()
+    expect(transcript().textContent?.match(/The first drive is faster\./g)).toHaveLength(1)
+  })
+
   it('shows the dots alone until the bot says what it does; Mousse adds no words of its own; the bot’s words then stay', async () => {
     await openWriting()
     const status = () => transcript().querySelector('.bot-typing .bot-typing-status')
@@ -1382,20 +1425,37 @@ describe('what renders again', () => {
 })
 
 describe('the composer', () => {
-  it('is the thread composer with emoji, attach, dictation and send, and no model, context, permission, thread commands or skills', async () => {
+  it('is the thread composer with emoji, attach, dictation and voice chat or send, and no model, context, permission, thread commands or skills', async () => {
     await open()
     const form = composer()
     expect(form.querySelectorAll('textarea')).toHaveLength(1)
     expect(box().placeholder).toBe('Message Inbox helper')
     expect([...form.querySelectorAll('input')].map((element) => element.type)).toEqual(['file'])
-    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Send message'])
+    // Empty, the send slot offers voice chat with the bot (pill plan 6.4).
+    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Voice chat'])
     expect(form.querySelector('.composer-run-controls, .composer-model-btn, .composer-context-anchor, .composer-permission-chip')).toBeNull()
-    expect(button('Send message')?.disabled).toBe(true)
     // A thread's `/` commands and `@` skills open no list; `/` opens the bot's own commands (below).
     for (const text of ['/skills', '/compact', '@']) {
       await type(box(), text)
       expect(host.querySelector('#composer-command-suggestions')).toBeNull()
     }
+  })
+
+  it('voice chat sends what was said through the chat, and the face in the header listens, thinks and speaks with it', async () => {
+    await open()
+    const face = () => host.querySelector('.bot-header-about .bot-face')!
+    expect(face().getAttribute('data-state')).toBe('idle')
+    await click(button('Voice chat'))
+    await settle()
+    expect(face().getAttribute('data-state')).toBe('listening')
+    await act(async () => { await voice.options!.target.send('which emails need a reply?') })
+    expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['which emails need a reply?'])
+    expect(box().value).toBe('')
+    await act(async () => voice.options!.onChange({ state: 'speaking', partial: '', levels: null }))
+    expect(face().getAttribute('data-state')).toBe('speaking')
+    await click(button('End voice chat'))
+    expect(face().getAttribute('data-state')).toBe('idle')
+    expect(button('Voice chat')).toBeTruthy()
   })
 
   describe('/ commands', () => {
@@ -1563,6 +1623,55 @@ describe('the composer', () => {
     // Up in the empty box brings the message back, as in a thread.
     await press('ArrowUp')
     expect(box().value).toBe('Do this every weekday at 9.')
+  })
+
+  it('text selected in a bot message gets the thread’s bar: Read aloud reads it, Reply puts it in the box at the caret and the bot gets it as a quote', async () => {
+    const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
+    const { useReadAloudStore } = await import('../../src/renderer/readAloud/readAloudStore')
+    fake.chats.inbox = [message(1, { id: 'b1', text: 'Your flight leaves at 9:40 from gate 12.' })]
+    // The bar is mounted once for the whole app, outside the chat (App.tsx).
+    const barHost = document.body.appendChild(document.createElement('div'))
+    const barRoot = createRoot(barHost)
+    await act(async () => barRoot.render(createElement(SelectionReplyButton)))
+    // jsdom has no layout: the selection is given a place on screen.
+    const rangeRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+    Range.prototype.getClientRects = () => [{ top: 10, bottom: 30, left: 10, right: 80 }] as unknown as DOMRectList
+    try {
+      await open()
+      transcript().getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 500 }) as DOMRect
+      await type(box(), 'Which gate? ')
+      // Selects "gate 12" in the bot's message, as a drag would, and lets the bar find it.
+      const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))) })
+      // The box takes the focus a frame after an edit, which would end a selection made before it.
+      await frame()
+      const walker = document.createTreeWalker(transcript().querySelector('.bot-bubble')!, NodeFilter.SHOW_TEXT)
+      let textNode = walker.nextNode()
+      while (textNode && !textNode.textContent!.includes('gate 12')) textNode = walker.nextNode()
+      const at = textNode!.textContent!.indexOf('gate 12')
+      const range = document.createRange()
+      range.setStart(textNode!, at)
+      range.setEnd(textNode!, at + 'gate 12'.length)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await frame()
+      const bar = document.querySelector('[role="toolbar"][aria-label="Selected text actions"]')
+      expect(bar).not.toBeNull()
+      // Read aloud keeps the selection: with no voice chosen yet, it asks for one, then reads the selected words, as
+      // this bot's reading and no thread's.
+      await click(button('Read aloud', bar!))
+      expect(useReadAloudStore.getState().pending).toMatchObject({ text: 'gate 12', botId: 'inbox', threadId: null })
+      await click(button('Reply to the selected text', bar!))
+      expect(box().value).toMatch(/^Which gate\? \u2068\u2003\u00a0“gate\u00a012”\u2069 $/)
+      await press('Enter')
+      expect(vi.mocked(fake.client.send).mock.calls.at(-1)?.[1]).toBe('Which gate?\n\n> gate 12')
+    } finally {
+      if (rangeRects) Object.defineProperty(Range.prototype, 'getClientRects', rangeRects)
+      else delete (Range.prototype as { getClientRects?: unknown }).getClientRects
+      useReadAloudStore.setState({ pickerOpen: false, pending: null })
+      act(() => barRoot.unmount())
+      barHost.remove()
+    }
   })
 
   it('two identical messages on their way are two bubbles, and each confirmation clears only its own', async () => {
@@ -1758,6 +1867,12 @@ describe('the menu', () => {
     await click(button('About this bot'))
     expect(host.querySelector('.bot-about')).not.toBeNull()
     expect(host.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('a built-in bot keeps Rename, Change look and Pause, without Delete bot', async () => {
+    await open({ ...inbox, name: 'Mousse', builtIn: 'mousse' })
+    await click(button('Bot menu'))
+    expect([...host.querySelectorAll('[role="menuitem"]')].map((element) => element.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Pause'])
   })
 
   it('shows the name and its presence in the header, and opens About from the face', async () => {
@@ -2429,7 +2544,9 @@ describe('loading and labels', () => {
 describe('memory', () => {
   const entry = (id: string, kind: 'owner' | 'note' | 'run_note', text: string, learnedAt = AT) => ({ id, version: 1, ref: id, kind, text, since: learnedAt, learnedAt, by: 'you said' as const, status: 'active' as const })
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
-  const group = (label: string) => [...dialog()!.querySelectorAll<HTMLElement>('section')].find((element) => element.getAttribute('aria-label') === label)
+  // One side shows at a time: the list is named after the chosen tab.
+  const group = (label: string) => dialog()!.querySelector<HTMLElement>(`ul[aria-label="${label}"]`)
+  const tab = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((element) => element.textContent?.startsWith(label))!
   const texts = (scope: ParentNode | null | undefined) => [...(scope?.querySelectorAll('.bot-memory-text') ?? [])].map((element) => element.textContent)
   const entryOf = (text: string) => [...dialog()!.querySelectorAll<HTMLElement>('li')].find((element) => element.querySelector('.bot-memory-text')?.textContent === text)!
   beforeEach(() => {
@@ -2441,16 +2558,41 @@ describe('memory', () => {
     ]
   })
 
-  it("About's one row opens Memory: the owner's wishes, then the bot's notes, newest first, each with its date", async () => {
+  it("About's one row opens Memory on the owner's wishes; the other tab has the bot's notes, newest first, each with its date", async () => {
     await open()
     await click(button('About Inbox helper'))
     const row = host.querySelector<HTMLButtonElement>('[data-testid="bot-about-memory"]')!
     expect(row.textContent).toBe('Memory2 wishes · 2 notes')
     await click(row)
     expect(dialog()?.querySelector('h2')?.textContent).toBe('Memory')
+    expect(tab('Your wishes').getAttribute('aria-checked')).toBe('true')
     expect(texts(group('Your wishes'))).toEqual(['Call me Sam.', 'No em dashes in my messages.'])
-    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     expect(entryOf('Call me Sam.').querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-05T09:00:00.000Z')
+    await click(tab("Inbox helper's notes"))
+    expect(group('Your wishes')).toBeNull()
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it("opens on the bot's notes when the owner has no wishes", async () => {
+    fake.memory.inbox = fake.memory.inbox!.filter((item) => item.kind !== 'owner')
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    expect(tab("Inbox helper's notes").getAttribute('aria-checked')).toBe('true')
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it('shows a web address in an entry as a link without its scheme, opened in the browser outside the app', async () => {
+    fake.memory.inbox = [entry('m5', 'owner', 'The guide (https://example.com/guide/start).')]
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    const link = dialog()!.querySelector<HTMLAnchorElement>('.bot-memory-text a')!
+    expect(link.closest('.bot-memory-text')?.textContent).toBe('The guide (example.com/guide/start).')
+    expect(link.textContent).toBe('example.com/guide/start')
+    await click(link)
+    expect(opened).toHaveBeenCalledWith('https://example.com/guide/start', '_blank', 'noopener,noreferrer')
   })
 
   it('/memory in the composer opens Memory and sends nothing', async () => {
@@ -2462,12 +2604,15 @@ describe('memory', () => {
     expect(box().value).toBe('')
   })
 
-  it('search narrows both groups', async () => {
+  it('search narrows both sides and each tab counts its matches', async () => {
     await open()
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 2', "Inbox helper's notes 2"])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'the')
-    expect(texts(group('Your wishes'))).toEqual([])
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 0', "Inbox helper's notes 2"])
+    expect(dialog()!.textContent).toContain('Nothing matches.')
+    await click(tab("Inbox helper's notes"))
     expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'zebra')
     expect(dialog()!.textContent).toContain('Nothing matches.')
@@ -2507,6 +2652,7 @@ describe('memory', () => {
     await type(box(), 'Why?')
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    await click(tab("Inbox helper's notes"))
     await click(button('Ask Inbox helper about this', entryOf('The owner reads mail at 8.')))
     expect(dialog()).toBeNull()
     expect(box().value).toMatch(/^Why\? \u2068\u2003\u00a0“The\u00a0owner\u00a0reads\u00a0mail\u00a0at\u00a08\.”\u2069 $/)
@@ -3242,21 +3388,149 @@ it.each(['local', 'device'])('keeps the changed-schedule sentence and closes but
   expect(button('Send', transcript())).toBeUndefined()
 })
 
-describe('a message from another of the owner\'s bots', () => {
-  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
-  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
-  async function openWith(row: { id: string; text: string }, sender = alpha) {
-    fake.bots = [inbox, sender]
-    fake.chats[inbox.id] = [
-      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
-      message(2, { id: row.id, kind: 'notice', text: row.text }),
-      message(3, { text: 'Alpha says the nightly passed.' })
-    ]
+describe('tagging another of the owner\'s bots with @', () => {
+  const coxy = summary('coxy', { name: 'Coxy', description: 'Reviews pull requests.', look: { colour: 'teal', accessory: 'cap' } })
+  const cobalt = summary('cobalt', { name: 'Cobalt', look: { colour: 'blue', accessory: 'beret' } })
+  // A bot of another computer: this bot can't message it, so it is not offered.
+  const far = summary('far', { name: 'Comet', lives: { node: 'node-b', name: 'Laptop' } })
+  const list = () => host.querySelector('#composer-command-suggestions')
+  /** The words a person reads: the faces' drawings (and their titles) left out. */
+  const words = (element: Element | null | undefined) => {
+    const copy = element?.cloneNode(true) as Element | undefined
+    copy?.querySelectorAll('svg, canvas').forEach((drawing) => drawing.remove())
+    return copy?.textContent
+  }
+  const rows = () => [...(list()?.querySelectorAll('[role="option"]') ?? [])].map(words)
+  // A chip's words without the invisible marks and slots its token is made of.
+  const chips = () => [...composer().querySelectorAll('.composer-bot-chip')].map((chip) => words(chip)?.replace(/[^\w]/g, ''))
+
+  async function openWithBots() {
+    fake.bots = [inbox, coxy, cobalt, far]
     await act(async () => useChatsStore.getState().activate('p1'))
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot(inbox.id))
   }
+
+  it('@ lists the owner\'s other bots here, typing narrows them, and a pick leaves the bot\'s chip among the words', async () => {
+    await openWithBots()
+    await type(box(), 'ask @')
+    expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
+    // Not the bot this chat is with, nor one on another computer.
+    expect(rows()).toEqual(['CoxyReviews pull requests.', 'CobaltWhat cobalt does.'])
+    await type(box(), 'ask @cox')
+    expect(rows()).toEqual(['CoxyReviews pull requests.'])
+    await press('Enter')
+    expect(list()).toBeNull()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value.startsWith('ask ')).toBe(true)
+    expect(box().value.endsWith(' ')).toBe(true)
+  })
+
+  it('sends the tag, which names the bot exactly; the sent message shows its face and name, which open its chat', async () => {
+    await openWithBots()
+    await type(box(), 'ask @Co')
+    await press('Enter')
+    await type(box(), `${box().value}for a second opinion`)
+    await press('Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith('inbox', 'ask [@Coxy](mousse://bot/coxy) for a second opinion', expect.any(String), [], undefined)
+    const tag = transcript().querySelector<HTMLButtonElement>('.bot-you .bot-tag')
+    expect(words(tag)).toBe('Coxy')
+    expect(tag?.title).toBe("Open Coxy's chat")
+    await click(tag)
+    await settle()
+    expect(useChatsStore.getState().activeBotId).toBe('coxy')
+  })
+
+  it('brings a sent tag back as its chip with Up; a tag of a bot that is gone reads as its name', async () => {
+    fake.chats.inbox = [
+      message(1, { author: 'owner', text: 'and [@Old](mousse://bot/gone) too' }),
+      message(2, { author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy) about it' })
+    ]
+    await openWithBots()
+    await settle()
+    expect(transcript().querySelector('.bot-you .bot-tag.is-gone')?.textContent).toBe('@Old')
+    await press('ArrowUp')
+    await settle()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value).not.toContain('mousse://bot/')
+  })
+
+  it('edits as one character: Copy takes the tag, and Backspace right after the chip takes it out whole', async () => {
+    await openWithBots()
+    await type(box(), 'ask @cox')
+    await press('Enter')
+    const value = box().value
+    box().setSelectionRange(0, value.length)
+    const setData = vi.fn()
+    await fire(box(), 'copy', 'clipboardData', { setData, getData: () => '' })
+    expect(setData).toHaveBeenCalledWith('text/plain', 'ask [@Coxy](mousse://bot/coxy) ')
+    // The caret right after the chip, before the space the pick left.
+    box().setSelectionRange(value.length - 1, value.length - 1)
+    await press('Backspace')
+    expect(chips()).toEqual([])
+    expect(box().value.trim()).toBe('ask')
+  })
+
+  it('a tag in the bot\'s own reply is the same face and name', async () => {
+    fake.chats.inbox = [message(1, { text: 'Sent it to [@Coxy](mousse://bot/coxy).' })]
+    await openWithBots()
+    await settle()
+    expect(words(transcript().querySelector('.bot-message .bot-tag'))).toBe('Coxy')
+  })
+})
+
+describe('a message from another of the owner\'s bots', () => {
+  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
+  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
+  /** Opens the inbox's chat with these rows between the owner's ask and the bot's answer, the fold opened unless `folded`. */
+  async function openWith(row: { id: string; text: string } | Array<{ id: string; text: string }>, sender = alpha, folded = false) {
+    fake.bots = [inbox, sender, beta]
+    const between = Array.isArray(row) ? row : [row]
+    fake.chats[inbox.id] = [
+      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
+      ...between.map((entry, index) => message(2 + index, { id: entry.id, kind: 'notice', text: entry.text })),
+      message(2 + between.length, { id: 'answer', text: 'Alpha says the nightly passed.' })
+    ]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    if (!folded) await click(fold())
+  }
+  const beta = summary('bot-beta', { name: 'Beta', look: { colour: 'blue', accessory: 'cap' } })
   const sent = (id: string) => host.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+  const fold = () => host.querySelector<HTMLButtonElement>('.bot-exchange-line button')
+  const ID = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
+  const SECOND = 'bm_botmsg_bot-beta_7a2d3b4c-1e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const fromBeta = '**Message from your bot Beta**\n\n> Verdict: tighten, don\'t revert.'
+
+  it('folds behind one line that says who sent how many, which opens the run and folds it again; the chat around it stays', async () => {
+    await openWith([{ id: ID, text }, { id: SECOND, text: fromBeta }], alpha, true)
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(host.querySelector(`[data-message-id="${SECOND}"]`)).toBeNull()
+    expect(transcript().textContent).toContain('Ask Alpha about the nightly.')
+    expect(transcript().textContent).toContain('Alpha says the nightly passed.')
+    const line = fold()
+    await click(line)
+    // The same button, so the focus a keyboard opened it with stays on it.
+    expect(fold()).toBe(line)
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(sent(SECOND).textContent).toContain('Verdict: tighten')
+    await click(fold())
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+  })
+
+  it('opens its run when find or a quote lands on a folded message', async () => {
+    await openWith({ id: ID, text }, alpha, true)
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(await botMessageScroller(inbox.id)(ID, { isCurrent: () => true })).toBe(true)
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+  })
 
   it('reads as that bot\'s own message: its name on top and its words, with no header or quote, and Copy takes the words alone', async () => {
     const id = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'

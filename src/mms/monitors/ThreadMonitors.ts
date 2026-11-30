@@ -37,15 +37,16 @@ export {
  * input, its Working state, its notices and the record a restart reads.
  */
 
-/** A monitor's time limit unless the agent sets one, and the most it may set. */
+/**
+ * A monitor's time limit unless the agent sets one. Any longer one is the agent's to set: nothing caps it, and it still
+ * ends when its script exits, its socket closes or its thread is stopped.
+ */
 export const MONITOR_DEFAULT_MINUTES = 10
-export const MONITOR_MAX_MINUTES = 30
 /** A background command's, as a bot's background commands (`watch_start`). */
 export const BACKGROUND_DEFAULT_MINUTES = 30
 export const BACKGROUND_MAX_MINUTES = MAX_WATCHER_MINUTES
-/** A `keep_working` hold's. */
+/** A `keep_working` hold's unless the agent sets one; any longer one is the agent's to set, and a release or a Stop ends it. */
 export const KEEP_WORKING_DEFAULT_MINUTES = 30
-export const KEEP_WORKING_MAX_MINUTES = 6 * 60
 /** How often at most a new latest line alone tells the app (the composer's status row); a start or an end tells it at once. */
 export const MONITOR_CHANGE_THROTTLE_MS = 2_000
 /** Most characters of a description, a command and a URL. */
@@ -133,8 +134,8 @@ export function withShellPath(env: NodeJS.ProcessEnv, entries: readonly string[]
 
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
 
-/** Clamps a number of minutes to [1, max]; anything that is not a number is the default. */
-export function monitorMinutes(value: unknown, fallback: number, max: number): number {
+/** A number of minutes, at least 1 and at most `max` when one is given; anything that is not a number is the default. */
+export function monitorMinutes(value: unknown, fallback: number, max = Number.POSITIVE_INFINITY): number {
   const minutes = typeof value === 'number' && Number.isFinite(value) ? value : fallback
   return Math.min(Math.max(minutes, 1), max)
 }
@@ -196,7 +197,7 @@ export class ThreadMonitors {
     const command = input.command?.trim()
     const url = input.url?.trim()
     if (Boolean(command) === Boolean(url)) throw new MonitorInputError('Give either command or url.')
-    const minutes = monitorMinutes(input.timeoutMinutes, MONITOR_DEFAULT_MINUTES, MONITOR_MAX_MINUTES)
+    const minutes = monitorMinutes(input.timeoutMinutes, MONITOR_DEFAULT_MINUTES)
     if (command) {
       if (command.length > MONITOR_COMMAND_CHARS) throw new MonitorInputError(`Keep command to ${MONITOR_COMMAND_CHARS} characters.`)
       if (!input.cwd) throw new MonitorInputError('A command monitor needs a project folder, and this thread has none.')
@@ -225,7 +226,7 @@ export class ThreadMonitors {
     const replay = this.replayed(input.requestKey)
     if (replay) return replay
     const description = this.description(input.reason, 'reason')
-    const minutes = monitorMinutes(input.minutes, KEEP_WORKING_DEFAULT_MINUTES, KEEP_WORKING_MAX_MINUTES)
+    const minutes = monitorMinutes(input.minutes, KEEP_WORKING_DEFAULT_MINUTES)
     return this.start({ threadId: input.threadId, kind: 'keep_working', description, minutes }, input.requestKey)
   }
 

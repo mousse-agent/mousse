@@ -8,7 +8,7 @@ import type { Thread } from '../../src/shared/types'
 import type { AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { AGENT_MESSAGE_END, agentMessage, agentMessageText } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
-import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD, THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
+import { THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
 import type { RunPause } from '../../src/mms/run/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -171,18 +171,17 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       threads.set(theirs.childThreadId, thread(theirs.childThreadId))
       const error = await denied(call('thread_send', { threadId: theirs.childThreadId, content: 'x' }))
       expect(error!.code).toBe('mousse_scope_denied')
-      expect(error!.message).toContain('only its parent')
+      expect(error!.message).toContain('through its parent')
       expect(delegation.continueSubagent).toHaveBeenCalledTimes(2)
       expect(host.sendToThread).not.toHaveBeenCalled()
     })
 
-    it('refuses an archived thread as a conflict, and a trashed or unknown one like any thread the caller may not reach', async () => {
+    it('sends work to an archived thread (the host unarchives it), refuses a steer there, and refuses a trashed or unknown one like any thread the caller may not reach', async () => {
       const { call, denied, threads, host } = await world()
       threads.set('target', thread('target', { archivedAt: NOW }))
-      const archived = await denied(call('thread_send', { threadId: 'target', content: 'x' }))
-      expect(archived).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_archived', threadId: 'target' } })
-      // The agent is told how to bring it back when the user wants that.
-      expect(archived!.message).toContain('thread_archive (threadId, archived: false)')
+      expect((await call('thread_send', { threadId: 'target', content: 'x' })).isError).toBeFalsy()
+      expect(host.sendToThread).toHaveBeenCalledTimes(1)
+      host.sendToThread.mockClear()
       const steer = await denied(call('thread_steer', { threadId: 'target', runId: 'any', text: 'x' }))
       expect(steer!.details).toMatchObject({ conflict: 'thread_archived' })
       // A Stop removes work: an archived thread that still has a live or paused run may be stopped.
@@ -195,7 +194,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
 
     it.each([
       ['questions_pending', /waiting for the user to answer a question or an approval/],
-      ['thread_paused', /paused by a usage limit.*thread_stop/],
+      ['thread_paused', /paused by a usage limit.*after it has resumed/],
       ['merge_back_pending', /merge-back/]
     ])('a thread the engine refuses because of its state (%s) is a mousse_conflict that says why', async (code, message) => {
       const { call, denied, answers } = await world()
@@ -368,8 +367,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
     // agents looking for the wrong cause).
     it.each([
       ['agent_hops_exceeded', /agent messages in a row/],
-      ['agent_queue_full_per_sender', new RegExp(`${AGENT_QUEUE_MAX_PER_SENDER} messages from your thread .*the most one thread may have`)],
-      ['agent_queue_full', new RegExp(`${AGENT_QUEUE_MAX_PER_THREAD} messages from agents .*from all agents together`)],
       ['duplicate_message', /same text .*same clientRequestId/]
     ])('a send refused by the limit %s is a conflict that names it and what to do', async (code, message) => {
       const { call, denied, answers } = await world()

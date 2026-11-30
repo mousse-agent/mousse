@@ -229,6 +229,13 @@ describe('naming a thread', () => {
     expect(h.oneShot).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a model title a little over the asked length whole instead of cutting it into half a phrase', async () => {
+    const h = setup({ answers: ['Update all providers once, not per instance'] })
+    h.orch.nameThreadOnFirstSend('t1', 'agy updates each provider on its own', 0)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Update all providers once, not per instance', titleSource: 'auto' })
+  })
+
   it('names a "continue" thread from its first reply', async () => {
     const h = setup({ answers: ['UNTITLED', 'Checkout retry limit'] })
     h.orch.nameThreadOnFirstSend('t1', 'continue', 0)
@@ -438,8 +445,8 @@ describe('Automatic naming', () => {
     expect(h.thread()).toMatchObject({ name: 'OAuth callback loop', titleSource: 'auto' })
   })
 
-  it('a failure after the request was sent counts toward the three, a tool a legacy route stopped included', async () => {
-    const stopped = await ranFailure('policy_unenforceable', { sent: true })
+  it('a failure after the request was sent counts toward the three, a tool the agent reported included', async () => {
+    const stopped = await ranFailure('one_shot_tool_refused', { sent: true })
     const h = setup({ providers: connected(), answer: () => stopped })
     h.orch.nameThreadOnFirstSend('t1', 'Please fix the OAuth loop', 0)
     await h.settle()

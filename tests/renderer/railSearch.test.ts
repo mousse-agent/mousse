@@ -18,6 +18,7 @@ vi.mock('../../src/renderer/components/downloads/DownloadsIndicator', () => ({ D
 
 const { NavigationRail } = await import('../../src/renderer/components/NavigationRail')
 const { CommandPalette } = await import('../../src/renderer/components/CommandPalette')
+const { registerCommand } = await import('../../src/renderer/commands/commandRegistry')
 const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
@@ -68,6 +69,29 @@ const groups = () => [...host.querySelectorAll('.thread-search-group')].map((gro
   `${group.getAttribute('aria-label')}: ${[...group.querySelectorAll('.thread-search-result-title')].map((title) => title.textContent).join(', ')}`)
 
 describe('search in the navigation rail', () => {
+  it('shows app-wide shortcut labels in the palette and omits labels for surface commands', async () => {
+    const { appInfo, shortcuts } = useAppStore.getState()
+    const dispose = [registerCommand('thread.new', { run: vi.fn() }), registerCommand('surface.git', { run: vi.fn() })]
+    try {
+      useAppStore.setState({
+        appInfo: { platform: 'win32', repoRoot: '', llmProvider: '' },
+        shortcuts: { 'thread.new': 'Ctrl+Alt+N' }
+      })
+      render()
+      await act(async () => useAppStore.getState().setPaletteOpen(true, 'all'))
+      const row = (title: string) => [...host.querySelectorAll('[role="option"]')]
+        .find((option) => option.textContent?.startsWith(title))
+      expect(row('New thread')?.querySelector('kbd')?.textContent).toBe('Ctrl+Alt+N')
+      expect(row('Open Changes')).toBeDefined()
+      expect(row('Open Changes')?.querySelector('kbd')).toBeNull()
+    } finally {
+      act(() => {
+        for (const unregister of dispose) unregister()
+        useAppStore.setState({ appInfo, shortcuts })
+      })
+    }
+  })
+
   it('comes right after Home, styled like the others, and the title bar has none', () => {
     render()
     expect(railLabels()).toEqual(['Home', 'Search everything', 'Automations', 'Subscription usage', 'Settings'])

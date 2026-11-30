@@ -833,11 +833,9 @@ CREATE INDEX delegations_child_run ON delegations(child_run_id);
 `
   },
   {
-    // Tree instruction revisions (docs/plans/tool-api.md §2.5): a person's correction to a thread, or to a bot's work,
-    // that was relayed to its live subagents at every depth. `run_id` is the thread's run the correction reached (NULL
-    // when none ran). `deliveries` is the record for each subagent (JSON): its thread, title and where the correction
-    // stands (delivered, pending or not sent, and why); `title` is the thread's when it was corrected. A subagent a run older than the revision starts later inherits
-    // it and is added. Kept so a pending approval can be fenced against the revision it predates.
+    // Tree instruction revisions: a person's correction to a thread, relayed to its live subagents ("Also tell
+    // subagents"). That feature was removed (docs/plans/tool-api.md §2.5); nothing writes or reads this table now. The
+    // migration stays because profiles already ran it.
     version: 30,
     sql: `
 CREATE TABLE tree_revisions(
@@ -886,6 +884,44 @@ CREATE TABLE agent_chain_holds(
   settled_at       TEXT
 ) STRICT;
 CREATE INDEX agent_chain_holds_chain ON agent_chain_holds(chain_id, status);
+`
+  },
+  {
+    // A message an agent here sent to a thread on another computer that the computer held at its chain's limit (issue
+    // #2045), followed until the person there answers: the sender is told of a Stop or a failed Continue, and a notify
+    // it asked for watches the run Continue started (with the sender's Stop generation when it sent it). Keyed by the
+    // sender's request key and the thread there (its retry finds this row). `settling`: the outcome is decided and
+    // written, its note or watch not yet made; a restart finishes it.
+    version: 32,
+    sql: `
+CREATE TABLE remote_held_sends(
+  request_key      TEXT NOT NULL,
+  node             TEXT NOT NULL,
+  remote_thread_id TEXT NOT NULL,
+  computer         TEXT NOT NULL,
+  hold_id          TEXT NOT NULL,
+  sender_thread_id TEXT NOT NULL,
+  sender_run_id    TEXT NOT NULL,
+  mark             TEXT NOT NULL,
+  notify           INTEGER NOT NULL DEFAULT 0 CHECK(notify IN (0, 1)),
+  stop_generation  INTEGER NOT NULL,
+  preview          TEXT NOT NULL,
+  state            TEXT NOT NULL CHECK(state IN ('held','settling','settled')),
+  outcome          TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL,
+  PRIMARY KEY(request_key, node, remote_thread_id)
+) STRICT;
+CREATE INDEX remote_held_sends_state ON remote_held_sends(state, created_at);
+`
+  },
+  {
+    // A remote subagent held read-only on its computer (`threads.create` `readOnly`): 1 for such a task, 0 for any other
+    // new task, NULL for a task from before this column (one whose `chat_mode` is `plan` was started read-only through
+    // the retired Plan mode, and is never started or continued again).
+    version: 33,
+    sql: `
+ALTER TABLE remote_subagents ADD COLUMN read_only INTEGER CHECK(read_only IS NULL OR read_only IN (0,1));
 `
   }
 ]

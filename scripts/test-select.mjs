@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Run the tests related to a change: the import graph Vitest already builds, plus the
 // explicit runtime edges in tests/test-dependencies.json for tests that spawn built
 // output or read data files, with a full run for anything that affects every test.

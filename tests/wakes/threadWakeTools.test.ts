@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
-import { SUBAGENT_WAKE_REFUSAL, shareWakeTools, threadWakeTools } from '../../src/mms/run/mcp/appTools/threadWakes'
+import { shareWakeTools, threadWakeTools } from '../../src/mms/run/mcp/appTools/threadWakes'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { ThreadWakeError, type ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
@@ -35,12 +35,12 @@ describe('thread wake tools', () => {
     expect([...tools.keys()].filter((name) => name === 'wake')).toHaveLength(1)
   })
 
-  it('a subagent neither sees nor sets one', async () => {
+  it('a subagent sees and sets one like any thread', async () => {
     const { tools, call, add } = setup({ subagent: true })
-    expect(tools.get('wake')!.listed?.({ threadId: 'child-1' } as never)).toBe(false)
-    expect(tools.get('wake')!.available?.({ threadId: 'child-1' } as never)).toBe(SUBAGENT_WAKE_REFUSAL)
-    expect(await call('wake', { brief: 'x', inMinutes: 5 })).toEqual({ text: SUBAGENT_WAKE_REFUSAL, isError: true })
-    expect(add).not.toHaveBeenCalled()
+    expect(tools.get('wake')!.listed?.({ threadId: 'child-1', subagent: true } as never)).toBe(true)
+    expect(tools.get('wake')!.available?.({ threadId: 'child-1' } as never)).toBe(true)
+    expect((await call('wake', { brief: 'x', inMinutes: 5 })).isError).toBeFalsy()
+    expect(add).toHaveBeenCalledTimes(1)
   })
 
   it('checks its arguments as the bot\'s wake does, and sets it on the caller\'s own thread', async () => {

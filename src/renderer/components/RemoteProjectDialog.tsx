@@ -3,14 +3,18 @@ import { ArrowUp, Folder } from '../lib/icons'
 import type { BrowsedFolders } from '../lib/sourceControl'
 import { Modal } from './ui/Modal'
 import '../styles/composer-workspace.css'
+import { errorText } from '../lib/errorText'
 
 /**
  * Adds a folder of another computer as a project there: picked by browsing that computer's folders, or by its path.
  * That computer decides whether the folder can be a project; its refusal is shown here and the dialog stays open for
  * another try.
  */
-export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onClose }: {
+export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onClose, title, submitLabel = 'Add' }: {
   deviceName: string
+  /** Default: "Add project on <computer>". */
+  title?: string
+  submitLabel?: string
   /** Paths of the projects that computer already has. */
   recents: readonly string[]
   /** That computer's folders (`folders.browse`): its places without a path, else the folders in it. */
@@ -44,7 +48,7 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
       }
     } catch (cause) {
       if (ask !== asked.current) return
-      setBrowseError(cause instanceof Error ? cause.message : String(cause))
+      setBrowseError(errorText(cause))
     } finally {
       if (ask === asked.current) setLoading(false)
     }
@@ -67,7 +71,7 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
       if (refusal) setError(refusal)
       else onClose()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setBusy(false)
     }
@@ -75,9 +79,9 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
   return (
     <Modal
       open
-      title={`Add project on ${deviceName}`}
+      title={title ?? `Add project on ${deviceName}`}
       onClose={onClose}
-      footer={<button type="submit" form={`${id}-form`} className="settings-btn" disabled={busy || loading || !path.trim()}>Add</button>}
+      footer={<button type="submit" form={`${id}-form`} className="settings-btn" disabled={busy || loading || !path.trim()}>{submitLabel}</button>}
     >
       <form id={`${id}-form`} className="remote-project-dialog" onSubmit={(event) => void submit(event)}>
         <label className="remote-project-field">

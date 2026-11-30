@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { ChevronDown } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { listingServes } from '../../../shared/providerInstances'
+import { providerInstanceBadges } from '../../lib/providerSnapshots'
+import { listingKey, listingServes } from '../../../shared/providerInstances'
 import { modelPickerRunSettings, runFasterSpeed, runLevelText } from '../ComposerEffortPicker'
 import { getGroupedModelButtonParts, ModelFamilyMenu, type UnavailableModelProvider } from '../ModelFamilyMenu'
 import '../../styles/settingsModelPicker.css'
@@ -66,6 +67,7 @@ export function SettingsModelPicker({
   // The menus offer each level of a model as an id of its own.
   const pickerId = pickerModelId({ model: modelId, effort })
   const listing = providers.find((provider) => listingServes(provider, { instanceId, llmProvider: providerId }))
+  const badge = listing ? providerInstanceBadges(providers).get(listingKey(listing)) : undefined
   const selection = { providerId, modelId: pickerId, models: listing?.models ?? [] }
   // The level and a faster speed follow the model's name ("Opus 5.5 · High · Fast"); the name drops its "(fast)".
   const faster = selected ? runFasterSpeed(selection) : ''
@@ -115,7 +117,7 @@ export function SettingsModelPicker({
         disabled={disabled || (providers.length === 0 && !unavailableProviders?.length && (!clear || clearActive))}
         onClick={() => setOpen((current) => !current)}
       >
-        {selected && <ProviderIcon providerId={providerId} size={14} />}
+        {selected && <ProviderIcon providerId={providerId} size={14} badge={badge} />}
         {/* With an entry, model and entry each shrink and cut with an ellipsis, so a narrow control still shows both. */}
         <span className={`settings-model-btn-label${where ? ' with-entry' : ''}`}>
           {where ? <><span className="settings-model-btn-model">{label}</span><span className="settings-model-btn-entry">· {where}</span></> : label}

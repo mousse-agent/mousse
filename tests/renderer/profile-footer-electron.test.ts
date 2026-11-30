@@ -73,14 +73,14 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     expect(report.keyboard.afterSecondEscape).toEqual({ menuOpen: false, trigger: true })
     expect(report.keyboard.kebabTabbable).toBe(true)
 
-    // Row menu actions: Colour, validation, Archive (with confirmation), New profile, archiving the current profile.
+    // Row menu actions: Colour, validation, Archive (in one click), New profile, archiving the current profile.
     const actions = report.actions
     expect(actions.studioActions).toEqual(['Rename', 'Colour', 'Archive'])
     expect(actions.colourDialog).toMatchObject({ value: 'Studio', swatches: 8, selected: 'Violet', focus: 'Violet', archive: true, submitDisabled: true })
     expect(actions.colourUpdates).toEqual([{ id: 'prf_beta', displayName: 'Studio', color: '#2f7a6a' }])
     expect(actions.recoloured).toEqual(['rgb(77, 96, 136)', 'rgb(47, 122, 106)', 'rgb(47, 122, 106)'])
-    expect(actions.afterDialogArchive).toEqual({ archives: ['prf_gamma'], confirms: ['Archive Design?'] })
-    expect(actions.afterRowArchive).toMatchObject({ archives: ['prf_gamma', 'prf_beta'], confirms: ['Archive Design?', 'Archive Studio?'], rows: ['Adithya'] })
+    expect(actions.afterDialogArchive).toEqual({ archives: ['prf_gamma'] })
+    expect(actions.afterRowArchive).toMatchObject({ archives: ['prf_gamma', 'prf_beta'], rows: ['Adithya'] })
     expect(actions.createDialog).toMatchObject({ title: 'New profile', value: '', submit: 'Create profile', submitDisabled: true, archive: false, selected: 'Violet' })
     expect(actions.created).toEqual({ creates: [{ displayName: 'Docs', color: '#604880' }], binds: ['prf_new1'] })
     expect(actions.docsActions).toEqual(['Rename', 'Colour', 'Archive'])

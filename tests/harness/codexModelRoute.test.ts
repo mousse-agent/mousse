@@ -106,10 +106,10 @@ describe('the view the provider editor reads', () => {
     expect(JSON.stringify(changed)).not.toContain(KEY)
   })
 
-  it("keeps a stored route on an entry on the user's Codex, never on a managed one", () => {
+  it("keeps a stored route on an entry on the user's Codex and on a managed one", () => {
     const stored = { modelRoute: { kind: 'custom', table: 'mine', baseUrl: BASE } }
     expect(decodeCodexConfig(stored, 'codex').modelRoute).toEqual(stored.modelRoute)
-    expect(decodeCodexConfig({ ...stored, setup: 'managed' }, 'codex:managed').modelRoute).toBeUndefined()
+    expect(decodeCodexConfig({ ...stored, setup: 'managed' }, 'codex:managed')).toMatchObject({ setup: 'managed', home: 'private', modelRoute: stored.modelRoute })
     expect(decodeCodexConfig({ modelRoute: { kind: 'custom', table: 'mine' } }, 'codex').modelRoute).toBeUndefined()
   })
 })
@@ -163,10 +163,17 @@ describe('the gateway', () => {
     expect(changed).toHaveBeenCalledTimes(2)
   })
 
-  it('refuses a managed entry', async () => {
-    const { gateway, changed } = harness(home(GOOD), { setup: 'managed' })
-    await expect(gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })).rejects.toThrow('runs on its ChatGPT plan')
-    expect(changed).not.toHaveBeenCalled()
+  it("marks only the entry whose runtime reads a route as one whose editor offers it", async () => {
+    const { gateway } = harness(home(GOOD))
+    const shown = await gateway.instances.snapshots({ kind: 'device' })
+    expect(shown.filter((entry) => entry.canRouteModels).map((entry) => entry.instanceId)).toEqual(['codex'])
+  })
+
+  it('records the agreement for a managed entry too, on its own config.toml', async () => {
+    const { gateway, changed, stored } = harness(home(GOOD), { setup: 'managed' })
+    await gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })
+    expect(stored().modelRoute).toEqual({ kind: 'custom', table: 'mine', baseUrl: BASE })
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -189,9 +196,11 @@ describe('the model-route methods', () => {
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: 'mine' })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
-  it('are never routed to another computer, and refuse one', async () => {
+  // Another of the user's computers reaches them through their routed rows (tests/net/bridge/routed/remoteProviders.test.ts):
+  // it reads a summary without the key. A bridge client that is not such a computer is refused.
+  it('reach another computer only through their routed rows, and refuse any other bridge client', async () => {
     for (const method of ['providers.instances.modelRoute', 'providers.instances.setModelRoute'])
-      expect(classifyRoutedMethod(method)?.kind).toBe('local')
+      expect(classifyRoutedMethod(method)?.kind).toBe('routed')
     const { mms, modelRoute, setModelRoute } = services()
     await expect(call(mms, 'providers.instances.modelRoute', { instanceId: 'codex' }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: null }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })

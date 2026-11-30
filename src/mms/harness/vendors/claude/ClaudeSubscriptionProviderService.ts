@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { trackChildProcess, untrackChildProcess } from '../../../diagnostics/liveCounts'
+import { turnBoundaryMark, turnBoundaryPromptSent } from '../../../diagnostics/turnBoundary'
 import { turnTimingEnd, turnTimingFirstText, turnTimingMark } from '../../../diagnostics/turnTiming'
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -57,7 +58,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -540,6 +541,8 @@ function signInIdentity(result: AuthProbe | undefined): string | undefined {
 
 /** How long a live `claude auth status` result stands before it is checked again. */
 export const CLAUDE_AUTH_STATUS_TTL_MS = 5 * 60_000
+/** How old a sign-in reading a turn started for itself may be when the turn takes it (`turnSignIn`). */
+const TURN_SIGN_IN_FRESH_MS = 30_000
 
 /** Each thread permission mode as the Claude Code permission mode a turn runs in. */
 export const CLAUDE_PERMISSION_MODES: Readonly<Record<ThreadPermissionMode, PermissionMode>> = Object.freeze({
@@ -1077,8 +1080,13 @@ export class ClaudeSubscriptionProviderService {
   private readonly loginSessions = new Set<LoginSession>()
   private readonly controllers = new Set<AbortController>()
   private readonly activeThreads = new Set<string>()
-  /** Last live `claude auth status` check. */
-  private cliProbe?: { at: number; result: AuthProbe }
+  /**
+   * The last live `claude auth status` reading: when it started and ended, and the account subject it was taken under
+   * (`accountSubject`), when one is known.
+   */
+  private cliProbe?: { at: number; startedAt: number; result: AuthProbe; subject?: string }
+  /** Each thread's sign-in reading started as its turn's setup began (`warm`), for that turn to take (`turnSignIn`). */
+  private readonly warmReadings = new Map<string, { since: number; reading: Promise<unknown> }>()
   private signInRead = 0
   private signInObserved = 0
   private signInEpoch = 0
@@ -1848,9 +1856,20 @@ export class ClaudeSubscriptionProviderService {
     const name = this.entrypointEnv(this.environment()).CLAUDE_CODE_ENTRYPOINT
     return name !== MOUSSE_CLAUDE_ENTRYPOINT || saved.entrypoint === MOUSSE_CLAUDE_ENTRYPOINT ? { CLAUDE_CODE_ENTRYPOINT: name! } : {}
   }
-  /** The variable that keeps a turn's prompt cache for an hour, when `promptCacheHourOn` says so. */
-  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined): Record<string, string> {
-    return this.promptCacheHour(cwd, undefined, choice).on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+  /**
+   * The variable that sets a turn's prompt cache lifetime: an hour when `promptCacheHourOn` says so. A locked turn loads
+   * none of the user's settings files and starts from an allowlist, so a lifetime the user chose there or in their
+   * environment never reaches it (a bot would write five-minute caches while their threads keep an hour): it carries
+   * that choice as the variable instead, or Mousse's own rule when the choice is not a lifetime Claude Code takes.
+   */
+  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined, locked = false): Record<string, string> {
+    const state = this.promptCacheHour(cwd, undefined, choice)
+    if (locked && state.userSetting) {
+      const chosen = claudeCacheTtlChoice(this.environment())
+      if (chosen) return { CLAUDE_CODE_PROMPT_CACHE_TTL: chosen }
+      return promptCacheHourOn({ basis: state.basis }, choice) ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+    }
+    return state.on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
   }
   /** When each proxy origin's seats were last asked for here, so a proxy that does not list them is not asked every turn. */
   private readonly seatsAsked = new Map<string, number>()
@@ -1888,6 +1907,9 @@ export class ClaudeSubscriptionProviderService {
 
   private async readSignIn(env: NodeJS.ProcessEnv, signal?: AbortSignal, owner = true) {
     const read = ++this.signInRead
+    const startedAt = Date.now()
+    // The account the check runs under: a change while it runs makes the probe's own subject differ, or fails it.
+    const subjectBefore = this.accountSubject(env)
     let result = await this.probe(env, signal)
     signal?.throwIfAborted()
     const identity = signInIdentity(result)
@@ -1912,13 +1934,58 @@ export class ClaudeSubscriptionProviderService {
           this.dropOneShotSpare()
         }
         this.signInAccount = identity
-        this.cliProbe = { at: Date.now(), result }
+        const probed = result.kind === 'signed_in' ? result.account?.subject : undefined
+        const subject = probed === undefined || probed === subjectBefore ? subjectBefore : undefined
+        this.cliProbe = { at: Date.now(), startedAt, result, ...(subject ? { subject } : {}) }
         for (const live of this.live.values()) {
           if (!identity || live.meta.hardParts?.[ACCOUNT_PART] !== identity) this.closeLiveSession(live.threadId, live)
         }
       }
     }
     return { result, identity, epoch: this.signInEpoch }
+  }
+  /**
+   * A turn of `threadId` is being set up (`DriverRuntime.warm`, before its workspace and snapshots): its own sign-in
+   * check starts now, so the turn has the answer when it needs it instead of starting `claude auth status` then (a
+   * quarter to a third of a second on every turn). The SDK is loaded too. Never waits and never fails.
+   */
+  warm(threadId?: string): void {
+    if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
+    if (!this.dependencies.query) void import('@anthropic-ai/claude-agent-sdk').catch(() => undefined)
+    if (!threadId) return
+    const since = Date.now()
+    // A due check goes through `status`, as the turn's own would, so the two never start a check each.
+    const reading = (this.checkDue() ? this.status() : this.readSignIn(this.environment())).catch(() => undefined)
+    const entry = { since, reading }
+    this.warmReadings.set(threadId, entry)
+    // A turn that never reaches its provider (refused, stopped) leaves its reading behind.
+    setTimeout(() => {
+      if (this.warmReadings.get(threadId) === entry) this.warmReadings.delete(threadId)
+    }, TURN_SIGN_IN_FRESH_MS).unref?.()
+  }
+  /**
+   * The sign-in a turn starts on. Every turn waits for a reading of its own, started after it was asked for (`since`,
+   * or its setup's `warm`) and under `TURN_SIGN_IN_FRESH_MS` old, never one taken for an earlier turn. A turn of the
+   * instance's own account takes the one its setup started, or the check its start ran (`status`), when nothing that
+   * names the account changed since: no other reading since, and the same account subject read now
+   * (`claudeAccountSubject`). Any other turn, a bot's included, reads again.
+   */
+  private async turnSignIn(threadId: string, since: number, env: NodeJS.ProcessEnv, signal: AbortSignal, owner: boolean, own: boolean) {
+    const warmed = this.warmReadings.get(threadId)
+    this.warmReadings.delete(threadId)
+    if (own) {
+      if (warmed) {
+        await warmed.reading
+        signal.throwIfAborted()
+      }
+      const reading = this.cliProbe
+      if (
+        reading?.result.kind === 'signed_in' && reading.subject !== undefined && reading.startedAt >= Math.min(since, warmed?.since ?? since) &&
+        Date.now() - reading.at < TURN_SIGN_IN_FRESH_MS && !this.stopped && !this.signedOut() && this.signInRead === this.signInObserved &&
+        this.signInAccount === signInIdentity(reading.result) && this.accountSubject(env) === reading.subject
+      ) return { result: reading.result, identity: this.signInAccount, epoch: this.signInEpoch }
+    }
+    return this.readSignIn(env, signal, owner)
   }
   private probedSubject(env: NodeJS.ProcessEnv, result: Extract<AuthProbe, { kind: 'signed_in' }>): string | undefined {
     return this.dependencies.probe ? this.accountSubject(env) : result.account?.subject
@@ -2185,11 +2252,14 @@ export class ClaudeSubscriptionProviderService {
     const startup = { servers: mcp.startup, piped: false, stderr }
     // Held until the servers are registered: a start that fails leaves `prompt` unread, for the start that follows.
     const query = await this.createQuery(promptAfter(ready, prompt), options, startup, context.beforeStart)
+    // Where a new process's start goes (`turnBoundary`): its launch, then its start until it has Mousse's tools.
+    turnBoundaryMark(context.threadId, 'processStart')
     try {
       let servers = claudeLiteralServers(mcp.registered, 'input')
       if (Object.keys(servers).length > 0) {
         const { failed } = await registerClaudeMcpServers(query, servers, { timeoutMs: context.timeoutMs, ...(context.signal ? { signal: context.signal } : {}), threadId: context.threadId, explain: () => stderr.said(startup.piped ? 1_000 : 250) })
         if (failed.length > 0) context.leftOut(failed)
+        turnBoundaryMark(context.threadId, 'tools')
       }
       if (Object.keys(mcp.startup).length > 0 && !startup.piped) servers = registerUserServersLater(query, servers, mcp.startup, context.threadId, context.leftOut)
       if (this.stopped) throw new Error('Claude provider is stopped')
@@ -3349,6 +3419,8 @@ export class ClaudeSubscriptionProviderService {
     }
   }
   private async chatTurn(input: ClaudeSubscriptionChatInput, branching: boolean, fresh = false): Promise<string> {
+    /** When this attempt began: a sign-in reading from before it is never this turn's (`turnSignIn`). */
+    const since = Date.now()
     input.signal?.throwIfAborted()
     // The thread's last one-shot query answered but may still be writing its session: it is resumed once it has exited.
     const previousExit = this.oneShotExits.get(input.threadId)
@@ -3400,7 +3472,7 @@ export class ClaudeSubscriptionProviderService {
     // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd) }
+    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()
@@ -3697,7 +3769,7 @@ export class ClaudeSubscriptionProviderService {
     let lockedSettingsFolder: string | undefined
     try {
       const owner = !locked || locked.ownerEntry === true
-      const signIn = await this.readSignIn(env, controller.signal, owner)
+      const signIn = await this.turnSignIn(input.threadId, since, env, controller.signal, owner, !locked)
       if (signIn.result.kind !== 'signed_in')
         throw new AppError({ code: 'claude_subscription_sign_in_required', message: signIn.result.message, errorInfo: { category: 'unavailable', retryable: false } })
       const turnCredentials = () => locked ? 'locked' : this.turnCredentialKey(input.cwd, turnSettings)
@@ -3730,7 +3802,7 @@ export class ClaudeSubscriptionProviderService {
         if (cut) branch = { from: saved.sessionId, at: cut.at, id: randomUUID(), turns: cut.turns, fork: false }
       }
       metrics.beginQuery(resume ?? branch?.from, saved?.usageBaseline)
-      if (locked) turnTimingMark(input.threadId, 'signIn')
+      turnTimingMark(input.threadId, 'signIn')
       controller.signal.throwIfAborted()
       input.signal?.throwIfAborted()
       const chosen = claudeSpeedOf(input.model)
@@ -4007,6 +4079,7 @@ export class ClaudeSubscriptionProviderService {
               try {
                 assertSignIn('live')
                 promptId = live.push(liveRun, userMessage(live.sessionId ?? resume ?? branch?.id ?? ''))
+                turnBoundaryPromptSent(input.threadId, 'prompt')
                 turnTimingMark(input.threadId, 'prompt')
                 break
               } catch (error) {
@@ -4086,6 +4159,7 @@ export class ClaudeSubscriptionProviderService {
         const threadId = input.threadId
         let nextPrompt: AsyncIterable<SDKUserMessage> = (async function* (): AsyncGenerator<SDKUserMessage> {
           assertSignIn('fresh')
+          turnBoundaryPromptSent(threadId, 'prompt')
           turnTimingMark(threadId, 'prompt')
           yield* messages()
         })()

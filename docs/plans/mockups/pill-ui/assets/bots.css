@@ -1,0 +1,56 @@
+/* Page 10: faces of the person's own bots, baked from the shipped clay-mouse shader (source/bake-bots.mjs).
+   Use with .pet, e.g. <span class="pet pet-inbox-idle">. */
+.pet-inbox-idle { background-image: url(bots/inbox-idle.webp); background-size: 6000% 100%; animation: pet-play 6s steps(60, jump-none) infinite; }
+.reduced .pet-inbox-idle, .pet-inbox-idle.still { background-image: url(bots/inbox-idle-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-idle { background-image: url(bots/inbox-idle-still.webp); } }
+.pet-inbox-working { background-image: url(bots/inbox-working.webp); background-size: 4600% 100%; animation: pet-play 3.8s steps(46, jump-none) infinite; }
+.reduced .pet-inbox-working, .pet-inbox-working.still { background-image: url(bots/inbox-working-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-working { background-image: url(bots/inbox-working-still.webp); } }
+.pet-inbox-needs_you { background-image: url(bots/inbox-needs_you.webp); background-size: 3600% 100%; animation: pet-play 3s steps(36, jump-none) infinite; }
+.reduced .pet-inbox-needs_you, .pet-inbox-needs_you.still { background-image: url(bots/inbox-needs_you-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-needs_you { background-image: url(bots/inbox-needs_you-still.webp); } }
+.pet-inbox-happy { background-image: url(bots/inbox-happy.webp); background-size: 3600% 100%; animation: pet-play 3s steps(36, jump-none) infinite; }
+.reduced .pet-inbox-happy, .pet-inbox-happy.still { background-image: url(bots/inbox-happy-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-happy { background-image: url(bots/inbox-happy-still.webp); } }
+.pet-inbox-stuck { background-image: url(bots/inbox-stuck.webp); background-size: 5400% 100%; animation: pet-play 4.5s steps(54, jump-none) infinite; }
+.reduced .pet-inbox-stuck, .pet-inbox-stuck.still { background-image: url(bots/inbox-stuck-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-stuck { background-image: url(bots/inbox-stuck-still.webp); } }
+.pet-inbox-paused { background-image: url(bots/inbox-paused.webp); background-size: 3100% 100%; animation: pet-play 3.93s steps(31, jump-none) infinite; }
+.reduced .pet-inbox-paused, .pet-inbox-paused.still { background-image: url(bots/inbox-paused-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-paused { background-image: url(bots/inbox-paused-still.webp); } }
+.pet-inbox-listening { background-image: url(bots/inbox-listening.webp); background-size: 3800% 100%; animation: pet-play 3.2s steps(38, jump-none) infinite; }
+.reduced .pet-inbox-listening, .pet-inbox-listening.still { background-image: url(bots/inbox-listening-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-listening { background-image: url(bots/inbox-listening-still.webp); } }
+.pet-inbox-thinking { background-image: url(bots/inbox-thinking.webp); background-size: 4800% 100%; animation: pet-play 4s steps(48, jump-none) infinite; }
+.reduced .pet-inbox-thinking, .pet-inbox-thinking.still { background-image: url(bots/inbox-thinking-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-thinking { background-image: url(bots/inbox-thinking-still.webp); } }
+.pet-inbox-speaking { background-image: url(bots/inbox-speaking.webp); background-size: 6700% 100%; animation: pet-play 5.6s steps(67, jump-none) infinite; }
+.reduced .pet-inbox-speaking, .pet-inbox-speaking.still { background-image: url(bots/inbox-speaking-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-inbox-speaking { background-image: url(bots/inbox-speaking-still.webp); } }
+.pet-chef-idle { background-image: url(bots/chef-idle.webp); background-size: 6000% 100%; animation: pet-play 6s steps(60, jump-none) infinite; }
+.reduced .pet-chef-idle, .pet-chef-idle.still { background-image: url(bots/chef-idle-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-idle { background-image: url(bots/chef-idle-still.webp); } }
+.pet-chef-working { background-image: url(bots/chef-working.webp); background-size: 4600% 100%; animation: pet-play 3.8s steps(46, jump-none) infinite; }
+.reduced .pet-chef-working, .pet-chef-working.still { background-image: url(bots/chef-working-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-working { background-image: url(bots/chef-working-still.webp); } }
+.pet-chef-needs_you { background-image: url(bots/chef-needs_you.webp); background-size: 3600% 100%; animation: pet-play 3s steps(36, jump-none) infinite; }
+.reduced .pet-chef-needs_you, .pet-chef-needs_you.still { background-image: url(bots/chef-needs_you-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-needs_you { background-image: url(bots/chef-needs_you-still.webp); } }
+.pet-chef-happy { background-image: url(bots/chef-happy.webp); background-size: 3600% 100%; animation: pet-play 3s steps(36, jump-none) infinite; }
+.reduced .pet-chef-happy, .pet-chef-happy.still { background-image: url(bots/chef-happy-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-happy { background-image: url(bots/chef-happy-still.webp); } }
+.pet-chef-stuck { background-image: url(bots/chef-stuck.webp); background-size: 5400% 100%; animation: pet-play 4.5s steps(54, jump-none) infinite; }
+.reduced .pet-chef-stuck, .pet-chef-stuck.still { background-image: url(bots/chef-stuck-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-stuck { background-image: url(bots/chef-stuck-still.webp); } }
+.pet-chef-paused { background-image: url(bots/chef-paused.webp); background-size: 3100% 100%; animation: pet-play 3.93s steps(31, jump-none) infinite; }
+.reduced .pet-chef-paused, .pet-chef-paused.still { background-image: url(bots/chef-paused-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-paused { background-image: url(bots/chef-paused-still.webp); } }
+.pet-chef-listening { background-image: url(bots/chef-listening.webp); background-size: 3800% 100%; animation: pet-play 3.2s steps(38, jump-none) infinite; }
+.reduced .pet-chef-listening, .pet-chef-listening.still { background-image: url(bots/chef-listening-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-listening { background-image: url(bots/chef-listening-still.webp); } }
+.pet-chef-thinking { background-image: url(bots/chef-thinking.webp); background-size: 4800% 100%; animation: pet-play 4s steps(48, jump-none) infinite; }
+.reduced .pet-chef-thinking, .pet-chef-thinking.still { background-image: url(bots/chef-thinking-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-thinking { background-image: url(bots/chef-thinking-still.webp); } }
+.pet-chef-speaking { background-image: url(bots/chef-speaking.webp); background-size: 6700% 100%; animation: pet-play 5.6s steps(67, jump-none) infinite; }
+.reduced .pet-chef-speaking, .pet-chef-speaking.still { background-image: url(bots/chef-speaking-still.webp); }
+@media (prefers-reduced-motion: reduce) { .pet-chef-speaking { background-image: url(bots/chef-speaking-still.webp); } }

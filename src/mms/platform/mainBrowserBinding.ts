@@ -4,7 +4,8 @@ import { snapshotBrowserExecutionBinding, type BrowserExecutionBinding } from '.
 import { BROWSER_AUTOMATION_TOOLS } from '../../shared/browser/automation'
 import { browserToolCapability, browserToolReads } from '../orchestrator/browser/tools'
 import { ExecutionPolicyService } from '../execution/ExecutionPolicyService'
-import { BrowserTreeGrants, runEngineTreeFacts } from './browserTreeGrants'
+import type { ExecutionSource } from '../../shared/execution/types'
+import { BrowserTreeGrants, runEngineTreeFacts, type BrowserGrantRoot } from './browserTreeGrants'
 
 export interface MainBrowserTurn {
   threadId: string
@@ -28,10 +29,18 @@ function grantsOf(services: MmsProfileServices): BrowserTreeGrants {
   return grants
 }
 
+/** The backend source of a tree: the in-app browser only for a tree rooted at the window, the managed one otherwise. */
+function executionSourceOf(root: BrowserGrantRoot): ExecutionSource {
+  if (root === 'gui' || root === 'schedule' || root === 'remote') return root
+  // A command-line run and an agent's message both drive the profile's managed browser.
+  return 'cli'
+}
+
 /**
- * Called once for an admitted turn, never a shared mutable LLM default. A turn is bound only inside a live tree a person
- * started (`BrowserTreeGrants`): the person's own run, and the subagents, result wakes and continuations it caused.
- * Schedules, webhooks, remote origins and other agents' messages get no browser.
+ * Called once for an admitted turn, never a shared mutable LLM default. A turn is bound only inside a live tree the
+ * owner's run rooted (`BrowserTreeGrants`): their run at the window or the command line, their send from their phone, a
+ * scheduled run, or one of their agents' messages, and the subagents, result wakes and continuations it caused. A
+ * webhook's run gets no browser, and nothing it causes does.
  */
 export function mainBrowserBinding(services: MmsProfileServices, turn: MainBrowserTurn): BrowserExecutionBinding | undefined {
   const grant = grantsOf(services).admit(turn)
@@ -53,8 +62,7 @@ export function mainBrowserBinding(services: MmsProfileServices, turn: MainBrows
     allowedTools: tools,
     allowedCapabilities: [...new Set(tools.map(browserToolCapability))],
     allowedEffects: readOnly ? ['read'] : ['read', 'external'],
-    maxToolCalls: 100,
-    maxElapsedMs: 30 * 60_000,
+    // No count or time cap of its own: a turn uses the browser as long as it runs.
     maxArtifactBytes: 16 * 1024 * 1024
   })
   return snapshotBrowserExecutionBinding({
@@ -63,7 +71,7 @@ export function mainBrowserBinding(services: MmsProfileServices, turn: MainBrows
       profileId: services.profileId, threadId: thread.id, projectId: thread.projectId,
       turnId: turn.turnId, actor: { kind: 'main' },
       // The backend is the tree's: the in-app browser for a tree a person started at the window, else the managed one.
-      source: grant.rootSource,
+      source: executionSourceOf(grant.rootSource),
       policySnapshotId: policy.id, cancellationId: turn.turnId,
       browserGrant: { grantId: grant.id, rootThreadId: grant.rootThreadId, lease: !readOnly }
     }

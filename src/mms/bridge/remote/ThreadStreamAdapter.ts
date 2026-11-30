@@ -61,6 +61,9 @@ export const PRIVATE_DELTA_TYPES = [
   'workspace.updated',
   'git.selectionChanged',
   'thread.title-generation-failed',
+  // What the thread runs in the background (the composer's status row): the whole picture, which is small. A reader
+  // from before it ignores it, as it ignores any note it does not know.
+  'thread.backgroundWork',
   // A Send now click's outcome (`applied` or `stale`): the window that clicked leaves "Sending…". Phones cannot Send now.
   'steer.now',
   // A bot's live chip (one per activation) and its reply as its chat turn writes it, on that bot's own stream.
@@ -357,7 +360,7 @@ export class ThreadStreamAdapter {
 
   /**
    * Opens a stream only `spec.reader` may read (see `privateStreams.ts`), or returns the one that is
-   * open. One computer may hold 16 thread streams, one lists, one channel and 4 terminals; together
+   * open. One computer may hold 16 thread streams, one lists, one channel and 16 terminals; together
    * the computers hold 32 thread streams. A stream left idle is released first to make room.
    */
   openPrivate(spec: PrivateSpec): StreamDescriptor {
@@ -687,8 +690,14 @@ export class ThreadStreamAdapter {
           }
           if (!durableTypes.includes(event.type)) throw new NetError('bad_request')
           // A settled record supersedes any streaming delta for the same message.
-          if (event.type === 'thread.messages') this.dropDeltas(thread, isMessageKey)
-          else {
+          if (event.type === 'thread.messages') {
+            // The rows a turn changed (`partial`) supersede only their own streaming deltas.
+            const sync = event.data as { partial?: unknown; messages?: unknown } | undefined
+            const ids = sync?.partial === true && Array.isArray(sync.messages)
+              ? new Set((sync.messages as Array<{ id?: unknown }>).map((row) => 'message:' + String(row?.id)))
+              : undefined
+            this.dropDeltas(thread, ids ? (key) => ids.has(key) : isMessageKey)
+          } else {
             const key = deltaKey(event)
             if (key) this.dropDeltas(thread, (candidate) => candidate === key)
           }

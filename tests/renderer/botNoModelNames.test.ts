@@ -5,7 +5,7 @@
  * the Bots section, New bot, the chat, its menu, About and the dialogs shows none of them.
  */
 import { readFileSync } from 'node:fs'
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
@@ -17,7 +17,6 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ OpenNetworkChatDialog: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
@@ -28,7 +27,9 @@ vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
 })
 
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { NewBotDialogHost } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
@@ -147,17 +148,15 @@ describe('no model name on any bot screen', () => {
     }
   })
 
-  it('is absent from every step of New bot', async () => {
+  it('is absent from New bot', async () => {
     await click(button('New bot'))
     expect(host.querySelector('[role="dialog"] h2')?.textContent).toBe('New bot')
     expect(found()).toEqual([])
-    await click(button('Next'))
     const text = host.querySelector<HTMLTextAreaElement>('#bot-new-text')!
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
     await act(async () => { setter.call(text, 'Remind me to water the plants.'); text.dispatchEvent(new Event('input', { bubbles: true })) })
     expect(found()).toEqual([])
     // Runs on names no model until one is picked by hand.
-    await click(button('Next'))
     expect(host.querySelector('[data-testid="bot-new-runs-on"]')).not.toBeNull()
     expect(found()).toEqual([])
   })

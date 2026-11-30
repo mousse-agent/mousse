@@ -10,11 +10,11 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 let f: BotFixture | undefined
 afterEach(() => { f?.close(); disposeFixtures() })
 
-// Owner messages (including continuations), tapped answers, all bot-started chat kinds,
-// and an unknown future kind: memory rights must never come from the requested kind.
+// Owner messages (including continuations), tapped answers and all bot-started chat kinds: memory rights must never come
+// from the requested kind. A kind no build names does not run at all (botTurnKinds).
 it.each([
   ['chat:message', true], ['chat:after:message', true], ['answer:question', true],
-  ['create:bot', false], ['wake:event', false], ['question:q:default', false], ['botmsg:sender:message', false], ['future:start', false]
+  ['create:bot', false], ['wake:event', false], ['question:q:default', false], ['botmsg:sender:message', false]
 ])('%s saves and forgets only with its turn’s memory rights', async (key, ownerStarted) => {
   f = botFixture()
   const { botId } = await createBot(f, { reply: 'Hello' })

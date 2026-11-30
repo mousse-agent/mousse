@@ -154,7 +154,8 @@ export class AttachedBots {
             role: data.role,
             ...(typeof data.kind === 'string' ? { kind: data.kind } : {}),
             ...(typeof data.text === 'string' ? { text: data.text } : {}),
-            added: data.added
+            added: data.added,
+            ...(typeof data.timestamp === 'string' ? { timestamp: data.timestamp } : {})
           })
       },
       // The stream ended; the windows' leases stay, and it opens again when the bot is listed and reached.

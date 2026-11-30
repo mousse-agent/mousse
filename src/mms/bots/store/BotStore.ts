@@ -1372,8 +1372,21 @@ const SUBAGENT_DISPATCH = /:s\d+$/
 /** The key a subagent's thread is kept under in `bots.db`, as a context thread no definition can name. */
 export const SUBAGENT_THREAD_KEY = '@subagent:'
 
-/** A thread's role as the engine reads it: a context thread kept under a subagent's key is a subagent's. */
-function roleOfRow(row: Row): 'home' | BotThreadRole {
+/**
+ * The key the notices thread is kept under in `bots.db`: a `home` row, so `bots.db` needs no new version. Its chat turns
+ * are the notices' (`ChatSide`), beside the owner's on the home thread.
+ */
+export const NOTICES_THREAD_KEY = '@notices'
+
+/**
+ * A bot's thread as the engine reads it: the home thread runs the owner's chat turns, the notices thread the notices'
+ * chat turns, and the rest are a run's, a context's or a subagent's (`BotThreadRole`).
+ */
+export type BotThreadKind = 'home' | 'notices' | BotThreadRole
+
+/** A thread's role as the engine reads it: a context thread kept under a subagent's key is a subagent's; a home row under the notices key is the notices thread. */
+function roleOfRow(row: Row): BotThreadKind {
+  if (row.role === 'home' && row.key === NOTICES_THREAD_KEY) return 'notices'
   return row.role === 'context' && typeof row.key === 'string' && row.key.startsWith(SUBAGENT_THREAD_KEY) ? 'subagent' : row.role as 'home' | BotThreadRole
 }
 
@@ -1630,18 +1643,27 @@ export class BotStore {
 
   // -- Threads ---------------------------------------------------------------------------------
 
-  /** A subagent's thread is kept as a context thread under `SUBAGENT_THREAD_KEY`, so `bots.db` needs no new version. */
-  putThread(input: { threadId: string; botId: string; role: 'home' | BotThreadRole; key: string; activationId?: string }): void {
+  /**
+   * A subagent's thread is kept as a context thread under `SUBAGENT_THREAD_KEY`, and the notices thread as a home thread
+   * under `NOTICES_THREAD_KEY`, so `bots.db` needs no new version.
+   */
+  putThread(input: { threadId: string; botId: string; role: BotThreadKind; key: string; activationId?: string }): void {
     const subagent = input.role === 'subagent'
+    const notices = input.role === 'notices'
     this.run(
       'INSERT INTO bot_threads(thread_id, bot_id, role, key, activation_id) VALUES(?, ?, ?, ?, ?) ON CONFLICT(thread_id) DO NOTHING',
-      input.threadId, input.botId, subagent ? 'context' : input.role, subagent ? `${SUBAGENT_THREAD_KEY}${input.key}` : input.key, input.activationId ?? null
+      input.threadId, input.botId, subagent ? 'context' : notices ? 'home' : input.role, subagent ? `${SUBAGENT_THREAD_KEY}${input.key}` : notices ? NOTICES_THREAD_KEY : input.key, input.activationId ?? null
     )
   }
 
-  threadRole(threadId: string): 'home' | BotThreadRole | undefined {
+  threadRole(threadId: string): BotThreadKind | undefined {
     const row = this.get('SELECT role, key FROM bot_threads WHERE thread_id = ?', threadId)
     return row ? roleOfRow(row) : undefined
+  }
+
+  /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */
+  noticesThread(botId: string): string | undefined {
+    return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, NOTICES_THREAD_KEY)?.thread_id) ?? undefined
   }
 
   threadBot(threadId: string): string | undefined {
@@ -1904,6 +1926,31 @@ export class BotStore {
   dispatch(activationId: string, n: number): BotDispatchRow | undefined {
     const row = this.get('SELECT * FROM bot_dispatches WHERE activation_id = ? AND n = ?', activationId, n)
     return row ? dispatchOf(row) : undefined
+  }
+
+  /**
+   * The queued notices a chat turn of `botId` that has not ended took in (`BotDispatchRow.prompt.merged`): they stay
+   * queued while it goes on, and no other turn takes them meanwhile.
+   */
+  takenNotices(botId: string): Set<string> {
+    const rows = this.all(`SELECT d.prompt_json FROM bot_dispatches d JOIN bot_activations a ON a.id = d.activation_id
+      WHERE a.bot_id = ? AND a.lane = 'chat' AND d.n = 1 AND a.status NOT IN ('done', 'failed', 'cancelled')`, botId)
+    return new Set(rows.flatMap((row) => {
+      const merged = (JSON.parse(String(row.prompt_json)) as { merged?: unknown }).merged
+      return Array.isArray(merged) ? merged.filter((id): id is string => typeof id === 'string') : []
+    }))
+  }
+
+  /**
+   * Notices a running notice turn read at a step (`BotEngine.noticesToSteer`) join the ones its first dispatch took in
+   * (`BotDispatchRow.prompt.merged`): they end `merged` with it when it ends done, and run after it as they were when not.
+   */
+  addMergedNotices(activationId: string, ids: readonly string[]): void {
+    const row = this.get('SELECT prompt_json FROM bot_dispatches WHERE activation_id = ? AND n = 1', activationId)
+    if (!row) return
+    const prompt = JSON.parse(String(row.prompt_json)) as { merged?: string[] }
+    const merged = [...new Set([...(prompt.merged ?? []), ...ids])]
+    this.run('UPDATE bot_dispatches SET prompt_json = ? WHERE activation_id = ? AND n = 1', JSON.stringify({ ...prompt, merged }), activationId)
   }
 
   dispatches(activationId: string): BotDispatchRow[] {
@@ -2359,7 +2406,7 @@ export class BotStore {
     return next
   }
 
-  allThreads(): Array<{ threadId: string; botId: string; role: 'home' | BotThreadRole; key: string; activationId: string | null }> {
+  allThreads(): Array<{ threadId: string; botId: string; role: BotThreadKind; key: string; activationId: string | null }> {
     return this.all('SELECT * FROM bot_threads').map((row) => ({ threadId: row.thread_id as string, botId: row.bot_id as string, role: roleOfRow(row), key: row.key as string, activationId: str(row.activation_id) }))
   }
 
@@ -2368,7 +2415,7 @@ export class BotStore {
    * deleted bot's memory is not added to, and a purge may have removed it), each with the
    * activation and lane of the latest dispatch that ran on it (a home or context thread serves many).
    */
-  captureThreads(): Array<{ threadId: string; botId: string; role: 'home' | BotThreadRole; activationId: string | null; lastActivation: { id: string; lane: BotLane } | null }> {
+  captureThreads(): Array<{ threadId: string; botId: string; role: BotThreadKind; activationId: string | null; lastActivation: { id: string; lane: BotLane } | null }> {
     return this.all(`SELECT t.*, a.id AS last_id, a.lane AS last_lane FROM bot_threads t
       JOIN bot_registry r ON r.bot_id = t.bot_id AND r.deleted_at IS NULL
       LEFT JOIN bot_activations a ON a.id = (SELECT d.activation_id FROM bot_dispatches d WHERE d.thread_id = t.thread_id ORDER BY d.rowid DESC LIMIT 1)`)
@@ -3021,6 +3068,14 @@ export class BotStore {
     return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND seq > ? LIMIT 1", botId, text, afterSeq) !== undefined
   }
 
+  /**
+   * Whether bot `botId`'s chat got a message from another bot reading exactly `text` at or after `at` (ISO): the repeat
+   * guard for a message from a bot of another computer, whose owner's last word is a time there.
+   */
+  botMessageRowSince(botId: string, text: string, at: string): boolean {
+    return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND at >= ? LIMIT 1", botId, text, at) !== undefined
+  }
+
   /** Every bot's waiting wakes on an event that has not happened yet, oldest first. */
   waitingEventWakes(): BotReminderRow[] {
     return this.all("SELECT * FROM bot_reminders WHERE status = 'waiting' AND wake = 1 AND event_json IS NOT NULL AND fired_json IS NULL ORDER BY created_at, id").map(reminderOf)
@@ -3166,7 +3221,7 @@ export class BotStore {
   }
 
   /** The bot's threads, for the delete and the purge. */
-  botThreads(botId: string): Array<{ threadId: string; role: 'home' | BotThreadRole; activationId: string | null }> {
+  botThreads(botId: string): Array<{ threadId: string; role: BotThreadKind; activationId: string | null }> {
     return this.all('SELECT * FROM bot_threads WHERE bot_id = ? ORDER BY role, thread_id', botId).map((row) => ({ threadId: row.thread_id as string, role: roleOfRow(row), activationId: str(row.activation_id) }))
   }
 }

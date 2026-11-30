@@ -182,11 +182,13 @@ describe('project icon methods', () => {
     return { id, folder, projects, call }
   }
 
-  it('answers a window on this computer and nobody else', async () => {
-    const { id, call } = setup()
+  it('answers a window here and another of the user’s computers alike', async () => {
+    const { id, projects, call } = setup()
     expect(await call('gui', 'projects.icon', { projectId: id })).toMatchObject({ icon: { source: 'auto', path: 'favicon.svg' } })
+    expect(await call('bridge', 'projects.icon', { projectId: id })).toMatchObject({ icon: { source: 'auto', path: 'favicon.svg' } })
+    await call('bridge', 'projects.setIcon', { projectId: id, mode: 'off' })
+    expect(projects.getProject(id)?.iconOff).toBe(true)
     expect(await call('bridge', 'projects.icon', { projectId: id })).toEqual({ icon: null })
-    await expect(call('bridge', 'projects.setIcon', { projectId: id, mode: 'off' })).rejects.toMatchObject({ code: 'forbidden' })
   })
 
   it('refuses a chosen file that is not an image', async () => {

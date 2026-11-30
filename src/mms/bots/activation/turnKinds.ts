@@ -61,8 +61,9 @@ const CHAT_ACTING: BotTurnRights = {
  * - `subagents` never in the chat: it hands long jobs to work.
  * - A run started by hand (`manual`) asks nobody, waits for nothing and messages no bot: nobody asked it to and nobody
  *   waits on its report.
- * - `unknown`, a start no build writes (a newer build's row, or a provenance on the wrong lane): it may only read and
- *   answer, until a build names it here.
+ * - `unknown`, a start no build writes (a newer build's row, or a provenance on the wrong lane): what it may do is not
+ *   known, so its turn does not run (`BotEngine.prepare` refuses it with `bot_turn_unreadable`, saying what it read).
+ *   Its cells, all no, answer only a reader that asks about the row without running it.
  */
 export const BOT_TURN_KINDS: Readonly<Record<BotActivationProvenance, BotTurnRights>> = {
   owner_message: { ...CHAT_ACTING, ownerWords: true, memoryLane: 'chat', relayAnswer: true },
@@ -113,8 +114,6 @@ const TURN_TOOLS: ReadonlyArray<readonly [string, keyof BotTurnRights]> = [
   ['automation_enable', 'threadsAct']
 ]
 
-/** What a turn whose start no build names is told. */
-export const BOT_TURN_UNKNOWN_TEXT = "Not on this turn: Mousse can't tell what started it, so it only reads and answers. Say what you would do; your owner's next message can ask for it."
 /** `question_answer` from a turn the owner did not start. */
 export const BOT_RELAY_OWNER_ONLY_TEXT = "Only a chat turn your owner's own message or tapped answer started can pass on their answer."
 
@@ -126,8 +125,7 @@ export function turnRefusals(rights: BotTurnRights, held: ReadonlySet<string>): 
   const refused = new Map<string, string>()
   for (const [tool, cell] of TURN_TOOLS) {
     if (rights[cell] || !held.has(tool)) continue
-    refused.set(tool, tool === 'question_answer' ? BOT_RELAY_OWNER_ONLY_TEXT
-      : rights === BOT_TURN_KINDS.unknown ? BOT_TURN_UNKNOWN_TEXT : `Not on this kind of turn: ${tool} is not for it. Say in your reply what you would do.`)
+    refused.set(tool, tool === 'question_answer' ? BOT_RELAY_OWNER_ONLY_TEXT : `Not on this kind of turn: ${tool} is not for it. Say in your reply what you would do.`)
   }
   return refused
 }

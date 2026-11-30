@@ -8,7 +8,6 @@ import { ANTIGRAVITY_CAPABILITIES, ANTIGRAVITY_LABEL } from '../acp/presets/anti
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver } from '../driver'
 import { cliNames } from '../env'
 import { LAUNCH_MIRROR_FIELDS } from '../vendorMirror'
-import { compatibilityFields } from '../compatibility'
 import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
 import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
@@ -72,7 +71,6 @@ export function antigravityDriver(options: {
     label: 'Google Antigravity',
     // The user's own `agy`; Google's installer folder is searched too (`agyStandalonePaths`).
     binaryNames: cliNames('agy'),
-    ...compatibilityFields('antigravity'),
     // The release Google's feed names, while Mousse's own install or the user's own `agy` runs (Update
     // runs `agy update` for the latter). Read on every update check; it starts a feed read when one is due.
     get latestVersion() {
@@ -154,6 +152,7 @@ export function antigravityDriver(options: {
           onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
         cancelInstall: () => service.cancelInstall(),
         installState: () => service.installState(),
+        holdExecutable: (held) => service.holdExecutable(held),
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
         validateOverride: (path) => void manualAntigravityRuntime(path),

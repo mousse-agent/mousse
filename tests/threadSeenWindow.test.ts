@@ -26,6 +26,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { seenReporter, showsDone } from '../src/main/ipc/threadSeen'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
@@ -62,7 +63,7 @@ const finished = (threadId: string, rest: Record<string, string> = {}): void =>
   windowEvent('activity', { state: 'completed', activity: { ...rest, [threadId]: 'completed' } }, threadId)
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(async () => {
   focused = true

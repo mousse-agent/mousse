@@ -49,6 +49,64 @@ describe('thread database workers', () => {
     expect(warmed.coldLoads).toBe(0)
   })
 
+  it('writes a save in the background, and a later save takes its answer first', async () => {
+    const { mkdirSync } = await import('node:fs')
+    const folder = join(out, 'background')
+    mkdirSync(folder)
+    client.callSync('create', folder)
+    const store = new ThreadDbStore(client)
+    const message = (id: string) => ({ id, role: 'user', content: id, timestamp: 't' }) as ChatMessage
+    store.save(folder, { messages: [message('a')] })
+    const live = store.load(folder).messages
+    live.push(message('b'))
+    const saving = store.saveInBackground(folder, { messages: live })
+    expect(store.hasBackgroundSave(folder)).toBe(true)
+    live.push(message('c'))
+    // Made while the first is on its way: it runs after it, and writes only its own row.
+    expect(store.save(folder, { messages: live }).inserted).toBe(1)
+    expect(store.hasBackgroundSave(folder)).toBe(false)
+    expect((await saving).inserted).toBe(1)
+    expect(new ThreadDbStore(client).load(folder).messages.map((item) => item.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('stores, row for row, what the save that waits stores', async () => {
+    const { mkdirSync } = await import('node:fs')
+    const waited = join(out, 'same-waited')
+    const background = join(out, 'same-background')
+    for (const folder of [waited, background]) { mkdirSync(folder); client.callSync('create', folder) }
+    type Live = { messages: ChatMessage[]; agents: unknown[] }
+    // The changes a streaming thread sees, applied the same way to two copies; each step is saved, waited for in one
+    // and in the background in the other (some awaited, some taken by the next save).
+    const steps: Array<(live: Live) => void> = [
+      (live) => { live.messages.push(...Array.from({ length: 30 }, (_, i) => ({ id: `m${i}`, role: 'user', content: `text ${i}`, timestamp: 't' }) as ChatMessage)) },
+      (live) => { live.messages.push({ id: 'reply', role: 'assistant', content: '', timestamp: 't', streaming: true } as unknown as ChatMessage) },
+      (live) => { live.messages.at(-1)!.content += 'Partly written' },
+      (live) => { live.messages.at(-1)!.content += ' and finished.'; delete (live.messages.at(-1) as { streaming?: boolean }).streaming },
+      (live) => { live.messages.splice(5, 2) },
+      (live) => { const [moved] = live.messages.splice(0, 1); live.messages.push(moved!) },
+      (live) => { (live.messages[3] as unknown as { toolCall: unknown }).toolCall = { id: 't1', name: 'Read', status: 'done', output: 'x'.repeat(70_000) } },
+      (live) => { live.agents = [{ id: 'agent-1', status: 'ready' }] },
+      (live) => { live.messages.length = 10 }
+    ]
+    const copies = { waited: { messages: [], agents: [] } as Live, background: { messages: [], agents: [] } as Live }
+    const waitedStore = new ThreadDbStore(client)
+    const backgroundStore = new ThreadDbStore(client)
+    for (const [index, step] of steps.entries()) {
+      step(copies.waited)
+      step(copies.background)
+      waitedStore.save(waited, { messages: copies.waited.messages, agents: copies.waited.agents as never })
+      const saving = backgroundStore.saveInBackground(background, { messages: copies.background.messages, agents: copies.background.agents as never })
+      if (index % 2 === 0) await saving
+    }
+    backgroundStore.settleBackgroundSave(background)
+    const rows = (folder: string) => {
+      const load = client.callSync('load', folder)
+      return { rows: load.rows.map((row) => [row.coll, row.ord, row.payload, row.hasBlobs ?? false]), state: load.state.map((row) => [row.key, row.payload]) }
+    }
+    expect(rows(background)).toEqual(rows(waited))
+    expect(new ThreadDbStore(client).load(background).messages).toEqual(new ThreadDbStore(client).load(waited).messages)
+  })
+
   it('answers a page while a large import is being built', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs')
     const { legacyFingerprint } = await import('../src/mms/data/legacyThreadData')
@@ -120,7 +178,7 @@ describe('workers that are slow or die', () => {
       const { role, flag, port } = workerData
       if (role === 'write') parentPort.on('message', (request) => {
         port.postMessage({ id: request.id, ok: true, value: request.op })
-        Atomics.store(flag, 0, 1)
+        Atomics.add(flag, 0, 1)
         Atomics.notify(flag, 0)
       })
       else parentPort.on('message', (request) => {
@@ -141,6 +199,24 @@ describe('workers that are slow or die', () => {
       // The idle time counts from the answer: the same worker answers right after.
       expect(await client.callIndex('info' as never)).toBe(first)
       expect(client.workerRoles()).toContain('index')
+    } finally {
+      await client.close()
+      rmSync(out, { recursive: true, force: true })
+    }
+  })
+
+  it('closing the index answers what was already sent, then ends the index and import workers until the next request', async () => {
+    const { client, out } = await fakeClient(60_000)
+    try {
+      const first = await client.callIndex('info' as never) as unknown as string
+      const sent = [client.callIndex('slow' as never), client.callImport('slow' as never)]
+      await client.closeIndex()
+      // Answered, not cut off: a worker ended under a request rejects it with "stopped".
+      expect(await Promise.all(sent)).toEqual([expect.stringMatching(/^slow:/), expect.stringMatching(/^slow:/)])
+      expect(client.workerRoles()).toEqual(['write', 'read'])
+      const next = await client.callIndex('info' as never) as unknown as string
+      expect(next).toMatch(/^info:/)
+      expect(next).not.toBe(first)
     } finally {
       await client.close()
       rmSync(out, { recursive: true, force: true })
@@ -253,6 +329,51 @@ describe('workers that are slow or die', () => {
   }, 30_000)
 })
 
+describe('a write worker that answers before it rings', () => {
+  it('takes every answer, whatever the doorbell says, without calling itself', async () => {
+    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-doorbell-')))
+    const script = join(out, 'late-bell.mjs')
+    // Speaks the write worker's protocol, but after answering "late" it waits 600 ms before ringing the doorbell: the
+    // daemon can take that answer off the port while the doorbell still counts one answer fewer.
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(script, `
+      import { parentPort, workerData } from 'node:worker_threads'
+      const { role, flag, port } = workerData
+      if (role === 'write') parentPort.on('message', (request) => {
+        port.postMessage({ id: request.id, ok: true, value: request.op })
+        if (request.op === 'late') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600)
+        Atomics.add(flag, 0, 1)
+        Atomics.notify(flag, 0)
+      })
+    `)
+    const client = new ThreadDbClient({ script })
+    const failures: unknown[] = []
+    const onFailure = (error: unknown) => { failures.push(error) }
+    process.on('unhandledRejection', onFailure)
+    try {
+      const first = client.writeInBackground('first' as never)
+      const late = client.writeInBackground('late' as never)
+      const third = client.writeInBackground('third' as never)
+      // The loop is busy while the worker answers "first" and "late" (not yet rung): both answers wait on the port.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+      const answers = await Promise.race([
+        Promise.all([first.done, late.done, third.done]),
+        new Promise((resolve) => setTimeout(() => resolve('stalled'), 5_000))
+      ])
+      expect(answers).toEqual(['first', 'late', 'third'])
+      // A synchronous request in the same state takes its own answer too.
+      const again = client.writeInBackground('late' as never)
+      expect(client.callSync('info' as never)).toBe('info')
+      expect(again.settled()).toEqual({ ok: true, value: 'late' })
+      expect(failures).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onFailure)
+      await client.close()
+      rmSync(out, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a write worker that does not answer in time', () => {
   it('is replaced, and its late reply never answers the next request', async () => {
     const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-slow-')))
@@ -274,6 +395,12 @@ describe('a write worker that does not answer in time', () => {
       expect(() => slow.callSync('slow' as never)).toThrow(/did not finish/)
       await new Promise((resolve) => setTimeout(resolve, 500))
       expect(slow.callSync('info' as never)).toBe('info')
+
+      // A background write it had fails the same way when the next request finds the worker stuck; that request runs
+      // on the new worker.
+      const stuck = slow.writeInBackground('slow' as never)
+      expect(slow.callSync('info' as never)).toBe('info')
+      await expect(stuck.done).rejects.toThrow(/did not finish/)
     } finally {
       await slow.close()
       rmSync(out, { recursive: true, force: true })

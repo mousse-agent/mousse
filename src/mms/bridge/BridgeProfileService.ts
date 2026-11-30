@@ -1,7 +1,8 @@
 import { join } from 'node:path'
+import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
-import type { BotRuntimeAdapter, Clock, SyncSession } from '../net/contracts'
+import type { BotRuntimeAdapter, Clock, RpcCaller, SyncSession } from '../net/contracts'
 import { systemClock } from '../net/clock'
 import { NodeStreamAuthority } from '../net/sync/nodeAuthority'
 import {
@@ -26,6 +27,7 @@ import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
 import { createBotReach, keepMakerInReach } from './remote/botReach'
+import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
 import type { BotReachPort } from '../protocol/botReachPort'
@@ -143,8 +145,21 @@ export class BridgeProfileService {
         (listener) => this.peers.onChange(listener)
       ]
     })
+    // Who last opened each device's bots feed, as the gate checked it: the feed's `grant` is that caller's check now.
+    // A device that changes keys connects again and opens its feed again, so the one kept is its current one.
+    const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
+      grant: (node) => {
+        const caller = feedCallers.get(node)
+        if (!caller) return undefined
+        try {
+          return net.botGrant(caller)
+        } catch {
+          // Not enrolled now: the device asks `bridge.access.mine`, which says why.
+          return undefined
+        }
+      },
       // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
       // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
       turnLimit: (botId, node) => {
@@ -210,6 +225,7 @@ export class BridgeProfileService {
       offPeers()
       offWithdraw()
       reach.close()
+      feedCallers.clear()
       if (services.botReach === botReach) services.botReach = undefined
     })
     this.clock = options.clock ?? systemClock
@@ -378,7 +394,7 @@ export class BridgeProfileService {
       }
     })
     this.remote = new RemoteApi(
-      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode),
+      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
       this.clock
     )
     for (const method of this.remote.methods())
@@ -415,7 +431,9 @@ export class BridgeProfileService {
       store: this.threads.store,
       clock: this.clock,
       // The upload belongs to the staging request, so it is read through its request-bound artifact.
-      readInput: (ref, context) => this.artifacts.input(ref, context, 'routed.stage')
+      readInput: (ref, context) => this.artifacts.input(ref, context, 'routed.stage'),
+      // Values sent a part at a time (`routed.stage.part`).
+      folder: join(services.getProfileHomeDir(), 'bridge', 'staging')
     })
     // Settings → Providers of this computer, worked on from another one: what its operations and changes were, kept in
     // memory for that computer's `providers.events` reads.
@@ -597,6 +615,8 @@ export class BridgeProfileService {
     for (const method of remoteBotMethods({
       browsers: this.botViews,
       staging: botStaging,
+      // A memory export from another device goes in a folder here it could make a project, never in or above these.
+      saveFolders: { homes: () => [services.getProfileHomeDir(), services.getHomeDir()] },
       // Each bot's applets, kept where its thread published them; read and saved only through a message of that bot.
       applets: services.applets,
       bots: () => services.personalBots?.service ?? undefined,
@@ -614,7 +634,8 @@ export class BridgeProfileService {
         changed: (botId) => services.personalBots?.reachChanged(botId)
       },
       // The bots feed and one bot's chat, read by the device that opened them alone.
-      openStream: async (reader, stream) => {
+      openStream: async (reader, stream, caller) => {
+        if (stream.kind === 'bots') feedCallers.set(reader, caller)
         const spec: PrivateSpec = { reader, kind: stream.kind, subject: stream.kind === 'bot' ? stream.botId : '' }
         const descriptor = this.threads.openPrivate(spec)
         return { descriptor, head: this.threads.store.head(descriptor.id), kind: stream.kind, subject: privateRecordSubject(spec) }
@@ -653,6 +674,10 @@ export class BridgeProfileService {
       client: (node) => this.peers.client(node),
       engine: {
         isEngine: (node) => this.peers.isEngine(node),
+        // Through the one call path: the computer's status gates the request, and an error on the way is told as
+        // a routed call's is.
+        reach: (node, signal) => this.router.client.reach(node, signal),
+        explain: (error, node, method) => this.router.client.explain(error, node, method),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
@@ -734,7 +759,7 @@ export class BridgeProfileService {
       services,
       client: this.router.client,
       computers: () => (this.router.enabled() ? this.router.pairedComputers() : undefined),
-      online: (node) => this.router.isOnline(node),
+      status: (node) => this.router.statusOf(node),
       self: () => rt.identity.self()?.node
     })
     services.orchestrator.setRemoteComputers(computersPort)
@@ -785,17 +810,17 @@ export class BridgeProfileService {
       folder: join(services.getProfileHomeDir(), 'bots', 'remote-files'),
       read: async (node, botId, path, offset, signal) =>
         (await this.router.client.callBot(node, 'bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteFilePage,
-      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+      enabled: () => this.bridgeOn()
     })
     // Their applets, read from the bot's computer when a window opens one, with a copy kept here for when it is away.
     const remoteBotApplets = new RemoteBotApplets({
       folder: join(services.getProfileHomeDir(), 'bots', 'remote-applets'),
       call: (node, method, params, { write, signal }) => this.router.client.callBot(node, method, params, { write, ...(signal ? { signal } : {}) }),
-      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+      enabled: () => this.bridgeOn()
     })
     this.remoteBots = new RemoteBotRegistry({
       hub: this.hub,
-      client: (node) => this.peers.client(node),
+      client: this.router.client,
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),
       marks: services.botMarks,
       files: remoteBotFiles,
@@ -821,6 +846,7 @@ export class BridgeProfileService {
     // The live views of those bots' browsers, each on a stream of its own, while a window shows one.
     const botViewsHere = new RemoteBotViews({
       open: (node) => this.peers.openBotView(node),
+      status: (node) => this.peers.status(node),
       online: (node) => this.router.isOnline(node),
       computer: (node) => this.router.computer(node),
       counted: (count) => {
@@ -849,6 +875,14 @@ export class BridgeProfileService {
       onConnectionClosed: (listener) => services.domains?.onConnectionClosed(listener) ?? (() => undefined)
     })
     services.botRouter = this.botRouter
+    // The bots here message those bots (`bot_list`, `bot_send`), each on its own computer, which checks this one's access.
+    const otherBots = otherComputersBots({
+      registry: this.remoteBots,
+      callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
+      offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
+      enabled: () => this.bridgeOn()
+    })
+    services.otherComputersBots = otherBots
     // The windows list those bots beside this computer's own: a feed that arrived, a computer that went or came back,
     // a bot lost, each has them read the list again (`bots.remote.list`).
     const offBotRows = this.remoteBots.onChange(() =>
@@ -857,6 +891,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offBotRows()
       if (services.botRouter === this.botRouter) services.botRouter = undefined
+      if (services.otherComputersBots === otherBots) services.otherComputersBots = undefined
       offBotPolicy()
       offBotConnections()
       offBotPeers()

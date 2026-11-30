@@ -24,6 +24,9 @@ import { zoomKey } from './watchedBrowserZoom'
  *
  * Keys land in a hidden text field over the page (`keys`), which holds the focus while the person
  * types and moves to where they last clicked, so an IME's candidates show there.
+ *
+ * While the window does not hold the browser, a wheel turn on the page takes it (`take`) and then scrolls, by every turn
+ * made meanwhile.
  */
 
 /** A press read when it was made: its point on the page (and on the picture) and the picture it was made on. */
@@ -76,6 +79,8 @@ export function useBrowserInput(options: {
   zoom?(change: 'in' | 'out' | 'reset'): void
   /** Opens the view's menu at a point of the window (a right click on the page). */
   menu?(at: { x: number; y: number }): void
+  /** The window does not hold the browser yet: takes it, resolving true once it does. Absent: the page can't be taken here. */
+  take?(): Promise<boolean>
 }) {
   const { owner, frame, keys } = options
   const [marks, setMarks] = useState<InputMark[]>([])
@@ -170,12 +175,33 @@ export function useBrowserInput(options: {
     send({ kind: 'scroll', x: at.x, y: at.y, deltaX: Math.round(dx * at.scale), deltaY: Math.round(dy * at.scale), ...(modifiers ? { modifiers } : {}) })
   }
 
+  /** Wheel turns made while the browser is being taken: they scroll once it is, from where the first was made. */
+  const taking = useRef<{ clientX: number; clientY: number; dx: number; dy: number } | undefined>(undefined)
+
   // Wheel: a listener that may prevent the app scrolling under it (React's own is passive).
   useEffect(() => {
     const target = frame.current
     if (!target) return
     const onWheel = (event: WheelEvent) => {
-      if (!ownerRef.current) return
+      if (!ownerRef.current) {
+        const take = optionsRef.current.take
+        if (!take || event.ctrlKey || onPanel(event)) return
+        event.preventDefault()
+        const unit = event.deltaMode === 1 ? 40 : 1
+        const pending = taking.current
+        if (pending) {
+          pending.dx += event.deltaX * unit
+          pending.dy += event.deltaY * unit
+          return
+        }
+        const turn = { clientX: event.clientX, clientY: event.clientY, dx: event.deltaX * unit, dy: event.deltaY * unit }
+        taking.current = turn
+        void take().then((held) => {
+          taking.current = undefined
+          if (held) scrollBy(turn, turn.dx, turn.dy)
+        }, () => { taking.current = undefined })
+        return
+      }
       event.preventDefault()
       // A pinch (or Control with the wheel) zooms the view, a step for each notch's worth: not sent.
       if (event.ctrlKey) {

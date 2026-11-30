@@ -26,14 +26,22 @@ describe('project icons in the window', () => {
     expect(reader).toHaveBeenCalledTimes(2)
   })
 
-  it("keeps the folder for another computer's project and for icons off, without asking", async () => {
+  it('keeps the folder for icons off, without asking', async () => {
     const reader = vi.fn(async () => icon)
     setProjectIconReaderForTests(reader)
-    ensureProjectIcon(project({ node: 'mac' }))
     ensureProjectIcon(project({ iconOff: true }))
     await settle()
     expect(reader).not.toHaveBeenCalled()
-    expect(projectIconUrl(project({ node: 'mac' }))).toBeNull()
+  })
+
+  it("reads another computer's project's icon by its qualified id", async () => {
+    const reader = vi.fn(async () => icon)
+    setProjectIconReaderForTests(reader)
+    const there = project({ id: 'mac:p1', node: 'mac' })
+    ensureProjectIcon(there)
+    await settle()
+    expect(reader).toHaveBeenCalledWith('mac:p1')
+    expect(projectIconUrl(there)).toBe(icon.dataUrl)
   })
 
   it('shows folders when an older daemon does not know icons, and stops asking', async () => {
@@ -62,10 +70,18 @@ describe('project icon menu items', () => {
     return api
   }
 
-  it('offers nothing without icon support or for another computer', () => {
+  it('offers nothing without icon support', () => {
     expect(projectIconMenuActions(project(), () => {})).toEqual({})
-    withApi()
-    expect(projectIconMenuActions(project({ node: 'mac' }), () => {})).toEqual({})
+  })
+
+  it('offers another computer’s project Reset and Use folder icon, never a file of this computer', () => {
+    const api = withApi()
+    const there = project({ id: 'mac:p1', node: 'mac', iconOff: true, detectedIconPath: 'favicon.svg' })
+    const actions = projectIconMenuActions(there, () => {})
+    expect(Object.keys(actions)).toEqual(['onResetIcon'])
+    actions.onResetIcon!()
+    expect(api.setIcon).toHaveBeenCalledWith('mac:p1', { mode: 'auto' })
+    expect(Object.keys(projectIconMenuActions(project({ id: 'mac:p1', node: 'mac', detectedIconPath: 'favicon.svg' }), () => {}))).toEqual(['onUseFolderIcon'])
   })
 
   it('offers Reset only after a choice, and Use folder icon only while an image shows', () => {

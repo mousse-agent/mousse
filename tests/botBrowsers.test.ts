@@ -48,7 +48,8 @@ async function fixture() {
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
     threadExists: () => true, createManagedBackend: () => broker })
   const idle: Array<() => void> = []
-  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => HOMES[botId], setTimer: (fn) => { idle.push(fn); return { clear: () => { idle.splice(idle.indexOf(fn) >>> 0, 1) } } } })
+  // The bot's actions don't wait for an owner who holds the browser here: they are refused at once.
+  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => HOMES[botId], ownerWaitMs: 0, setTimer: (fn) => { idle.push(fn); return { clear: () => { idle.splice(idle.indexOf(fn) >>> 0, 1) } } } })
   const site = await startFixtureSite()
   cleanups.push(async () => {
     await bots.removeBot(BOT_A, true)
@@ -81,7 +82,20 @@ async function fixture() {
     }
     return methods
   }
-  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls }
+  /** From now on the worker takes `ms` longer to list the tabs for the owner's view; how many such lists were asked. */
+  const slowTabList = (ms: number) => {
+    const asked = { count: 0 }
+    const original = broker.call.bind(broker)
+    broker.call = async (request, options) => {
+      if (request.method === 'tabs.list' && request.params.viewer === true) {
+        asked.count += 1
+        await sleep(ms)
+      }
+      return original(request, options)
+    }
+    return asked
+  }
+  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls, slowTabList }
 }
 
 /** A view watching a bot's browser: what it was sent, and how long each delivery takes. */
@@ -342,6 +356,113 @@ describe.skipIf(!chrome.ok)('a bot\'s own browser', () => {
     expect(b.observation!.url).toBe(`${origin}/nav-b.html`)
     expect((await call(one, 'browser_tabs', { operation: 'list' })).tabs!.map((tab) => tab.id)).toEqual([a.observation!.tabId])
     expect((await call(two, 'browser_tabs', { operation: 'list' })).tabs!.map((tab) => tab.id)).toEqual([b.observation!.tabId])
+  }, 60_000)
+
+  it('the owner opens, shows and closes tabs from their view; the bot sees the owner\'s tab as free and keeps it open for them after its work', async () => {
+    const { bots, browser, turn, call, origin } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const own = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 480, fps: 5, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    expect((await bots.view(BOT_A, { viewId: 'view-a', connectionId: 'c1' })).tabs!.map((tab) => tab.id)).toEqual([own])
+
+    // New tab: the owner's own, held in their view, unmarked as theirs from its first script; the view lists both.
+    const added = await bots.tab(BOT_A, 'view-a', { op: 'new', url: `${origin}/automation-page.html?name=owner` }, 'c1')
+    expect(added.hold).toBeDefined()
+    const mine = added.browser.tabId!
+    expect(mine).not.toBe(own)
+    expect(added.browser).toMatchObject({ control: 'owner', holder: 'this-view' })
+    expect(added.browser.tabs!.map((tab) => tab.id)).toEqual([own, mine])
+    await expect.poll(async () => (await bots.view(BOT_A, { viewId: 'view-a', connectionId: 'c1' })).tabs!.find((tab) => tab.id === mine)?.url).toBe(`${origin}/automation-page.html?name=owner`)
+    await expect.poll(() => view.events.some((event) => event.tabs?.length === 2)).toBe(true)
+    const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...BROWSER_AUTOMATION_TOOLS], allowedCapabilities: ['browser.session', 'browser.observe'], allowedEffects: ['read', 'external'], maxToolCalls: 10, maxElapsedMs: 60_000 })
+    const home: BrowserToolContext = { execution: { profileId, threadId: 'home-a', turnId: 'owner-check', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'owner-check' }, policy, target: { backend: 'managed-chromium' }, keeper: BOT_BROWSER_KEEPER }
+    const sessionId = browser.sessions.listThreadSessions({ profileId, threadId: 'home-a', keeper: BOT_BROWSER_KEEPER })[0]!.id
+    const seen = await browser.tools.invoke('browser_observe', { sessionId, tabId: mine }, home)
+    expect(seen.ok && seen.value.observation!.elements.map((element) => `${element.name ?? ''} ${element.text ?? ''}`).join(' ')).toContain('owner-first:false')
+
+    // Show: the hold moves to the tab shown, and the views follow it.
+    expect((await bots.tab(BOT_A, 'view-a', { op: 'show', tabId: own }, 'c1')).browser).toMatchObject({ tabId: own, control: 'owner' })
+    // Another window can't move or close tabs while this one holds the browser.
+    await expect(bots.tab(BOT_A, 'view-b', { op: 'close', tabId: mine }, 'c2')).rejects.toMatchObject({ code: 'held_elsewhere' })
+    await bots.hold(BOT_A, 'view-a', { op: 'release', holdId: added.hold!.id }, 'c1')
+
+    // Another run sees the owner's tab as free beside its own, takes it by switching to it, and opens one of its own.
+    const work = turn(BOT_A, 'act-work', 'run')
+    const workOwn = (await call(work, 'browser_tabs', { operation: 'new', url: `${origin}/nav-b.html` })).tabs!.find((tab) => tab.id !== mine && tab.id !== own)!.id
+    const listed = (await call(work, 'browser_tabs', { operation: 'list' })).tabs!
+    expect(listed).toEqual(expect.arrayContaining([expect.objectContaining({ id: workOwn }), expect.objectContaining({ id: mine, free: true })]))
+    expect(listed.some((tab) => tab.id === own)).toBe(false)
+    expect((await call(work, 'browser_tabs', { operation: 'switch', tabId: mine })).error).toBeUndefined()
+    expect((await call(work, 'browser_observe', {})).observation!.tabId).toBe(mine)
+    // The chat's own tab stays the chat's.
+    expect((await call(work, 'browser_observe', { tabId: own })).error).toMatch(/another of your runs/)
+
+    // The work ends while the chat goes on: the tab it opened closes, the owner's stays open for them.
+    bots.activationEnded({ botId: BOT_A, activationId: 'act-work' })
+    await expect.poll(async () => (await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id).sort()).toEqual([own, mine].sort())
+
+    // Close: a run that names the tab is told its owner closed it; the last tab closes the browser.
+    await bots.tab(BOT_A, 'view-a', { op: 'close', tabId: mine }, 'c1')
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    expect((await call(chat, 'browser_observe', { tabId: mine })).error).toMatch(/owner closed that tab/)
+    const closed = await bots.tab(BOT_A, 'view-a', { op: 'close', tabId: own }, 'c1')
+    expect(closed.browser.open).toBe(false)
+    view.close()
+  }, 90_000)
+
+  it('a tab the owner chose to see closes with its run\'s end: the view goes back to the run still working, not the closed tab', async () => {
+    const { bots, turn, call, origin } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const chatTab = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    const work = turn(BOT_A, 'act-work', 'run')
+    const workTab = (await call(work, 'browser_open', { url: `${origin}/nav-b.html` })).observation!.tabId
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 480, fps: 5, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    expect((await bots.tab(BOT_A, 'view-a', { op: 'show', tabId: workTab }, 'c1')).browser.tabId).toBe(workTab)
+    bots.activationEnded({ botId: BOT_A, activationId: 'act-work' })
+    await expect.poll(async () => (await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([chatTab])
+    expect((await call(chat, 'browser_observe', {})).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabId).toBe(chatTab)
+    view.close()
+  }, 60_000)
+
+  it('a run that closes the tab its owner is using is told they are using it, and the tab stays; its other tabs still close', async () => {
+    const { bots, turn, call, origin } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const own = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    const second = (await call(chat, 'browser_tabs', { operation: 'new', url: `${origin}/nav-b.html` })).tabs!.find((tab) => tab.id !== own)!.id
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 480, fps: 5, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    const added = await bots.tab(BOT_A, 'view-a', { op: 'new', url: `${origin}/nav-a.html` }, 'c1')
+    const mine = added.browser.tabId!
+    // The owner is using their new tab: the run's close of it is refused as acting is, and it stays open.
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: mine })).error).toMatch(/^human_controlled: Your owner is using your browser now/)
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, second, mine])
+    // A tab of its own they are not using closes meanwhile.
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: second })).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, mine])
+    // Given back, the tab is the run's to close.
+    await bots.hold(BOT_A, 'view-a', { op: 'release', holdId: added.hold!.id }, 'c1')
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: mine })).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    view.close()
+  }, 60_000)
+
+  it('a read of the browser\'s state answers from its tabs as last listed, never waiting for the worker to list them again, except for a tab just opened', async () => {
+    const { bots, turn, call, origin, slowTabList } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const own = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    const asked = slowTabList(2_000)
+    const started = Date.now()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    expect(Date.now() - started).toBeLessThan(1_000)
+    // They were read again behind the answer.
+    await expect.poll(() => asked.count).toBeGreaterThan(0)
+    // A tab the run just opened is in the next answer: that read waits for the list.
+    const second = (await call(chat, 'browser_tabs', { operation: 'new', url: `${origin}/nav-b.html` })).tabs!.find((tab) => tab.id !== own)!.id
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, second])
   }, 60_000)
 
   it('the owner\'s view comes from the tab\'s screencast: a still page is the same picture, a change shows as it is painted', async () => {

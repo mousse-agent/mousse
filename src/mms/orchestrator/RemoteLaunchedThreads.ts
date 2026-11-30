@@ -1,4 +1,5 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -9,6 +10,7 @@ import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
+import { computerFailureLine, isUnreachedCode } from '../../shared/bridge/computerErrors'
 
 /**
  * The thread tools on a thread of another of the user's computers (issue #1160): `thread_read`, `thread_wait`,
@@ -20,11 +22,10 @@ import { archivedAtOf } from '../../shared/archivedAt'
  *   may work on that computer (`computerRefusal`): read as that computer shares it, and changed only by a marked call
  *   that computer decides by the reach its person gave this one ("Agents on … may change"). A refusal names why; never
  *   a bare not-found.
- * - **Calls.** Every call is a routed call through Bridge, the writes marked as the calling agent's. Each first reaches
- *   the computer (its row versions, with a connect deadline of its own), then runs with its own deadline. A call that finds
- *   the computer unreachable is tried once more about a second later before the computer is called offline. A refusal
- *   names which it was (offline, not shared, outdated, not allowed) from that computer's answer to this call, never from
- *   a state kept from before.
+ * - **Calls.** Every call is a routed call through Bridge (`RoutedClient`), the writes marked as the calling agent's.
+ *   The client alone decides whether it goes (the computer's status: a computer connecting is waited for, an offline one
+ *   refused at once), and owns its deadlines and its retries after a lost link. A refusal names which it was (offline,
+ *   needs an update, not shared, outdated, not allowed) from the call's own failure, never from a status read here.
  * - **Ids.** Results are named the way this computer names things before a tool sees them: that computer's threads
  *   qualified, this computer's own plain, and an agent sender (`origin.from`) named by its thread on its computer.
  * - **Stops.** A Stop that cannot be delivered is kept in its row (`remote_launches.stop_*`), survives a restart and is
@@ -32,12 +33,6 @@ import { archivedAtOf } from '../../shared/archivedAt'
  *   the user's computers. The launcher's transcript says when it is still on its way.
  */
 
-/** Codes of a call that did not reach the computer: tried once more before the computer is called offline. */
-const UNREACHED: ReadonlySet<string> = new Set(['computer_offline', 'peer_offline', 'route_unreachable'])
-/** How long reaching a computer may take, apart from the call's own deadline. */
-const CONNECT_MS = 10_000
-/** The deadline of a quick call (a read, a send, a Stop). */
-const CALL_MS = 30_000
 /** How long a search waits for the computer (reaching it, then its answer) before it is named as not searched. */
 export const SEARCH_MS = 10_000
 /** Without `runs.wait`, how often a wait asks the run's status. */
@@ -60,8 +55,18 @@ export type RemoteReach =
 
 /** A computer the caller may list and search now, or why not. */
 export type RemoteComputerReach =
-  | { ok: true; node: string; computer: string; online: boolean }
+  | { ok: true; node: string; computer: string; status: ComputerStatusKind }
   | { ok: false; code: string; message: string; computer?: string; computers?: Array<{ id: string; name: string }> }
+
+
+/**
+ * The refusal while this computer cannot read the list of the user's other computers (`RemoteComputersPort.computers`
+ * undefined): never taken as a list with none of them.
+ */
+export const COMPUTERS_UNREADABLE = {
+  code: 'computers_unreadable',
+  message: "This computer can't read the list of your other computers right now (Settings → Devices), so it can't tell which one that is. Try again shortly."
+} as const
 
 /** One thread of `threads.list` there, its ids named the way this computer names things. */
 export interface RemoteListedThread {
@@ -111,17 +116,12 @@ export interface RemoteLaunchedThreadsDeps {
   records: RemoteLaunchRecords
   /** The Bridge side; undefined while Bridge is off. */
   port: () => RemoteComputersPort | undefined
-  /** Why agents here may not work on `node` now (the switch in Agent access, that computer not ticked); undefined when they may. */
-  denial: (node: string, name: string) => { code: string; message: string } | undefined
+
   /** Whether a thread of the caller's lineage is `launcherThreadId` (the caller itself, an ancestor or a descendant). */
   related: (callerThreadId: string, launcherThreadId: string) => boolean
   /** Whether the thread is private (it stays on this computer). */
   localOnly: (threadId: string) => boolean
-  /**
-   * Whether the thread (or the thread at the top of its lineage) was started from another device: work another device
-   * started here never reaches a further computer (one computer deep).
-   */
-  startedElsewhere?: (threadId: string) => boolean
+
   /**
    * The thread on `node` that a subagent of this computer runs in, when `threadId` is that subagent's id here (the
    * childThreadId its parent knows it by). Undefined for any other id.
@@ -133,8 +133,6 @@ export interface RemoteLaunchedThreadsDeps {
   sleep?: (ms: number) => Promise<void>
   /** How often kept Stops are tried again (default 5 s). */
   stopPollMs?: number
-  /** How long until a later attempt after one that found the computer unreachable (default 1 s). */
-  retryMs?: number
 }
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms).unref?.())
@@ -148,10 +146,14 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
   const message = messageOf(error)
   switch (code) {
     case 'computer_offline':
+    case 'computer_connecting':
     case 'peer_offline':
     case 'route_unreachable':
     case 'bridge_off':
-      return new RemoteThreadRefusal('computer_offline', `${computer} is offline, so ${what} did not reach it.`, computer)
+      return new RemoteThreadRefusal('computer_offline', `${computerFailureLine('offline', computer)}, so ${what} did not reach it.`, computer)
+    case 'computer_needs_update':
+      // Cut off for its version until one of the two computers is updated; its message says which.
+      return new RemoteThreadRefusal('computer_needs_update', `${message} ${what[0]!.toUpperCase()}${what.slice(1)} did not reach it.`, computer)
     case 'computer_forbidden': {
       // Why it refused (it blocked this device, turned sharing off), for a settle notice that says so.
       const reason = error instanceof DomainRpcError && isRecord(error.details) && typeof error.details.reason === 'string' ? error.details.reason : undefined
@@ -182,6 +184,18 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
       return new RemoteThreadRefusal(code, message || `${computer} refused ${what}.`, computer)
   }
 }
+
+/** A message that computer took. */
+export type RemoteSent = { status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string }
+/** A message that computer keeps at its chain's limit for a person there to Continue or Stop (issue #2045). */
+export type RemoteHeld = { status: 'held'; holdId: string; replayed: boolean; joined?: true; note: string }
+/** What became of a held message there (`ROUTED_HELD_SEND_METHOD`): sent by Continue, still held, stopped, failed, or unknown. */
+export type RemoteHeldState =
+  | { status: 'sent'; runId?: string; queued: boolean }
+  | { status: 'held'; holdId: string }
+  | { status: 'stopped' }
+  | { status: 'failed'; reason: string }
+  | { status: 'unknown' }
 
 export class RemoteLaunchedThreads {
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -246,6 +260,8 @@ export class RemoteLaunchedThreads {
         return { ok: false, code: 'launch_abandoned', message: `The launch of «${record.title}» on ${computer} was given up (${record.lastError ?? 'refused'}); the thread there was archived.`, computer }
       return { ok: true, record, node: ref.node, remoteThreadId: ref.id, computer, threadId: qualifyId(ref.node, ref.id) }
     }
+    // A device list that cannot be read is not a list without that computer: say so, never "not one of yours".
+    if (!listed && !found && port?.computers() === undefined) return { ok: false, ...COMPUTERS_UNREADABLE, computer }
     if (!listed && !found)
       return { ok: false, code: 'unknown_computer', message: `${ref.node} is not one of the user's other computers (computer_list names them), so thread ${threadId} cannot be reached.` }
     const refused = this.computerRefusal(callerThreadId, ref.node, computer)
@@ -254,15 +270,13 @@ export class RemoteLaunchedThreads {
   }
 
   /**
-   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller,
-   * a caller another device started (one computer deep), or the user's switch and list in Agent access.
+   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller.
+   * Anything else is that computer's to decide, by the access level it gives this one and its agent reach.
    */
-  private computerRefusal(callerThreadId: string, node: string, computer: string): { code: string; message: string } | undefined {
+  private computerRefusal(callerThreadId: string, _node: string, _computer: string): { code: string; message: string } | undefined {
     if (this.deps.localOnly(callerThreadId))
       return { code: 'private_thread', message: 'This is a private thread: it stays on this computer, so it cannot reach threads on other computers.' }
-    if (this.deps.startedElsewhere?.(callerThreadId))
-      return { code: 'remote_from_remote', message: `This thread was started from another device, so it cannot reach threads on ${computer}: work another device started stays one computer deep.` }
-    return this.deps.denial(node, computer)
+    return undefined
   }
 
   /**
@@ -272,7 +286,9 @@ export class RemoteLaunchedThreads {
   computerFor(callerThreadId: string, ref: string): RemoteComputerReach {
     const port = this.deps.port()
     if (!port) return { ok: false, code: 'remote_unavailable', message: 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).' }
-    const computers = port.computers() ?? []
+    const listed = port.computers()
+    if (!listed) return { ok: false, ...COMPUTERS_UNREADABLE }
+    const computers = listed
     const wanted = ref.trim()
     const byNode = computers.find((entry) => entry.node === wanted)
     const byName = computers.filter((entry) => entry.name.trim().toLowerCase() === wanted.toLowerCase())
@@ -285,57 +301,31 @@ export class RemoteLaunchedThreads {
     }
     const refused = this.computerRefusal(callerThreadId, found.node, found.name)
     if (refused) return { ok: false, ...refused, computer: found.name }
-    return { ok: true, node: found.node, computer: found.name, online: found.online }
+    return { ok: true, node: found.node, computer: found.name, status: found.status }
   }
 
-  /** Refuses a call agents here may no longer make on that computer (the user turned it off since the launch). */
-  private assertAllowed(target: RemoteTarget): void {
-    const denied = this.deps.denial(target.node, target.computer)
-    if (denied) throw new RemoteThreadRefusal(denied.code, denied.message, target.computer)
-  }
 
   // ------------------------------------------------------------------ calls
 
   /**
-   * One routed call: reach the computer within the connect deadline, then the call within its own. A call that did not
-   * reach it is tried once more a second later; only then is the computer called offline. A write carries `idem`, so the
-   * second attempt can never act twice there.
+   * One routed call. Whether it goes, how long it may wait for the computer, its deadline and its retry after a lost link
+   * are the routed client's; a write carries `idem`, so a retry never acts twice there. `signal` is this caller's own
+   * give-up (a search's deadline, the caller's run ending).
    */
   private async call(
     target: { node: string; computer: string },
     method: string,
     params: Record<string, unknown>,
-    options: { idem?: string; deadlineMs?: number; what: string; signal?: AbortSignal; connectMs?: number; retry?: boolean }
-  ): Promise<{ result: unknown; versions: Record<string, number> | undefined }> {
-    const attempts = options.retry === false ? 1 : 2
-    for (let attempt = 0; ; attempt++) {
-      if (attempt > 0) await this.sleep(this.deps.retryMs ?? 1_000)
-      const port = this.deps.port()
-      if (!port) throw new RemoteThreadRefusal('computer_offline', `Connecting to your other computers is turned off on this computer, so ${options.what} did not reach ${target.computer}.`, target.computer)
-      let versions: Record<string, number> | undefined
-      try {
-        const connect = AbortSignal.timeout(options.connectMs ?? CONNECT_MS)
-        versions = port.versions ? await port.versions(target.node, options.signal ? AbortSignal.any([connect, options.signal]) : connect) : undefined
-      } catch (error) {
-        // Nothing was sent: the computer was not reached.
-        if (attempt + 1 < attempts && UNREACHED.has(codeOf(error))) continue
-        throw error
-      }
-      try {
-        const deadline = AbortSignal.timeout(options.deadlineMs ?? CALL_MS)
-        const result = await port.call(target.node, method, params, {
-          ...(options.idem ? { idem: options.idem } : {}),
-          signal: options.signal ? AbortSignal.any([deadline, options.signal]) : deadline
-        })
-        return { result, versions }
-      } catch (error) {
-        const lost = UNREACHED.has(codeOf(error))
-        // A write the link dropped after it was reached may have gone through there: it is not known, so not retried here.
-        if (lost && options.idem) throw new DomainRpcError('outcome_uncertain', `${target.computer} went offline while ${options.what} was on its way.`)
-        if (lost && attempt + 1 < attempts) continue
-        throw error
-      }
-    }
+    options: { idem?: string; what: string; signal?: AbortSignal }
+  ): Promise<unknown> {
+    const port = this.deps.port()
+    if (!port) throw new RemoteThreadRefusal('computer_offline', `Connecting to your other computers is turned off on this computer, so ${options.what} did not reach ${target.computer}.`, target.computer)
+    return port.call(target.node, method, params, { ...(options.idem ? { idem: options.idem } : {}), ...(options.signal ? { signal: options.signal } : {}) })
+  }
+
+  /** The versions of the routed rows `node` takes, as the routed client keeps them for its session (never a probe of its own). */
+  private async versions(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+    return this.deps.port()?.versions?.(node, signal)
   }
 
   /** A result named as this computer names things: that computer's threads qualified, this computer's own plain. */
@@ -344,10 +334,10 @@ export class RemoteLaunchedThreads {
     return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}) }), self)
   }
 
-  private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<{ value: unknown; versions: Record<string, number> | undefined }> {
+  private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<{ value: unknown }> {
     try {
-      const { result, versions } = await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what, ...(signal ? { signal } : {}) })
-      return { value: this.named(target.node, method, result), versions }
+      const result = await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what, ...(signal ? { signal } : {}) })
+      return { value: this.named(target.node, method, result) }
     } catch (error) {
       throw remoteReachRefusal(error, target.computer, what)
     }
@@ -365,7 +355,6 @@ export class RemoteLaunchedThreads {
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
   async events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }> {
-    this.assertAllowed(target)
     const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread')
     const events = isRecord(value) && Array.isArray(value.events) ? (value.events as ThreadEvent[]) : []
     const maxSeq = isRecord(value) && typeof value.maxSeq === 'number' ? value.maxSeq : events.at(-1)?.seq ?? page.afterSeq
@@ -377,7 +366,6 @@ export class RemoteLaunchedThreads {
    * limit, so only what the tool returns crosses.
    */
   async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }> {
-    this.assertAllowed(target)
     const { value } = await this.read(target, 'thread.messages', {
       index: page.afterIndex,
       limit: page.limit,
@@ -391,7 +379,6 @@ export class RemoteLaunchedThreads {
 
   /** `thread_read` view `summary`: the thread record there (`threads.get`) and its newest runs (`runs.list`). */
   async summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }> {
-    this.assertAllowed(target)
     const [got, listed] = await Promise.all([
       this.read(target, 'threads.get', {}, 'reading the thread'),
       this.read(target, 'runs.list', { limit: 20 }, 'reading its runs')
@@ -441,29 +428,16 @@ export class RemoteLaunchedThreads {
   private async waitOnce(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<{ reply: RunWaitReply; via: RemoteWaitResult['via'] }> {
     const port = this.deps.port()
     if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
-    const versions = port.versions ? await this.reachVersions(target, request.signal) : undefined
+    const versions = await this.versions(target.node, request.signal)
     if (versions?.['runs.wait'] !== undefined) {
-      const { result } = await this.call(target, 'runs.wait', {
+      const result = await this.call(target, 'runs.wait', {
         threadId: target.remoteThreadId,
         ...(request.runId ? { runId: request.runId } : {}),
         timeoutMs: request.timeoutMs
-      }, { what: 'the wait', deadlineMs: Math.min(ROUTED_RUN_WAIT_DEADLINE_MS, request.timeoutMs + 10_000), ...(request.signal ? { signal: request.signal } : {}) })
+      }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) })
       return { reply: this.named(target.node, 'runs.wait', result) as RunWaitReply, via: 'wait' }
     }
     return { reply: await this.pollOnce(target, request), via: 'poll' }
-  }
-
-  private async reachVersions(target: Pick<RemoteTarget, 'node' | 'computer'>, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
-    const port = this.deps.port()!
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const connect = AbortSignal.timeout(CONNECT_MS)
-        return await port.versions!(target.node, signal ? AbortSignal.any([connect, signal]) : connect)
-      } catch (error) {
-        if (attempt > 0 || !UNREACHED.has(codeOf(error))) throw error
-        await this.sleep(this.deps.retryMs ?? 1_000)
-      }
-    }
   }
 
   /**
@@ -474,7 +448,7 @@ export class RemoteLaunchedThreads {
     const until = this.now() + request.timeoutMs
     let runId = request.runId
     const ask = async (method: string, params: Record<string, unknown>): Promise<unknown> =>
-      this.named(target.node, method, (await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) })).result)
+      this.named(target.node, method, await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what: 'the wait', ...(request.signal ? { signal: request.signal } : {}) }))
     for (;;) {
       let run: RunRecord | undefined
       if (runId) {
@@ -516,29 +490,33 @@ export class RemoteLaunchedThreads {
 
   /**
    * `thread_send`: a marked `orchestrator.send` there, keyed by the caller's request key, so a retry reaches the first
-   * send and never makes a second run. A send that computer may or may not have taken is `uncertain`.
+   * send and never makes a second run. A send that computer may or may not have taken is `uncertain`. With the sender's
+   * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
-  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot }): Promise<{ status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string } | RemoteUncertain> {
-    this.assertAllowed(target)
+  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
     const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
     if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
     let result: unknown
     try {
-      result = (await this.call(target, 'orchestrator.send', {
+      result = await this.call(target, 'orchestrator.send', {
         threadId: target.remoteThreadId,
         content: outgoingMessageText(input.content, { node: target.node, ...(self ? { self } : {}) }),
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face (one from before it, the agent label).
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
+        // A computer from before it drops it (`ROUTED_DROPPABLE_KEYS`), and refuses past the limit as it always did.
+        ...(options.chain ? { [ROUTED_AGENT_CHAIN_KEY]: options.chain } : {}),
         [ROUTED_AGENT_KEY]: options.mark
-      }, { idem: options.clientRequestId, what: 'the message' })).result
+      }, { idem: options.clientRequestId, what: 'the message' })
     } catch (error) {
       if (codeOf(error) === 'outcome_uncertain' || codeOf(error) === 'cancelled')
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the message. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
       throw remoteReachRefusal(error, target.computer, 'the message')
     }
     const sent = isRecord(result) ? result : {}
+    if (sent.status === 'held' && typeof sent.holdId === 'string')
+      return { status: 'held', holdId: sent.holdId, replayed: sent.replayed === true, ...(sent.joined === true ? { joined: true as const } : {}), note: typeof sent.note === 'string' ? sent.note : '' }
     return {
       status: 'sent',
       ...(typeof sent.runId === 'string' ? { runId: sent.runId } : {}),
@@ -548,25 +526,52 @@ export class RemoteLaunchedThreads {
     }
   }
 
-  /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
-  async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
-    this.assertAllowed(target)
+  /**
+   * What became of a message from here that computer held for a person (issue #2045), sent with `clientRequestId`: a read
+   * marked as the agent's, so that computer looks it up under this computer's own name. A failure is the refusal that
+   * says why (an older computer: `computer_outdated`).
+   */
+  async heldSend(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, clientRequestId: string, mark: RoutedAgentMark, signal?: AbortSignal): Promise<RemoteHeldState> {
     let result: unknown
     try {
-      result = (await this.call(target, 'orchestrator.steer', {
+      result = await this.call(target, ROUTED_HELD_SEND_METHOD, { threadId: target.remoteThreadId, clientRequestId, [ROUTED_AGENT_KEY]: mark }, { what: 'reading what became of the message', ...(signal ? { signal } : {}) })
+    } catch (error) {
+      throw remoteReachRefusal(error, target.computer, 'reading what became of the message')
+    }
+    const state = isRecord(result) ? result : {}
+    switch (state.status) {
+      case 'sent':
+        return { status: 'sent', ...(typeof state.runId === 'string' ? { runId: state.runId } : {}), queued: state.queued === true }
+      case 'held':
+        return { status: 'held', holdId: typeof state.holdId === 'string' ? state.holdId : '' }
+      case 'stopped':
+        return { status: 'stopped' }
+      case 'failed':
+        return { status: 'failed', reason: typeof state.reason === 'string' ? state.reason : 'it could not be sent' }
+      default:
+        return { status: 'unknown' }
+    }
+  }
+
+  /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
+  async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
+    const self = this.deps.port()?.self?.()
+    let result: unknown
+    try {
+      result = await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text,
+        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
-      }, { idem: options.clientRequestId, what: 'the steer' })).result
+      }, { idem: options.clientRequestId, what: 'the steer' })
     } catch (error) {
       const code = codeOf(error)
       if (code === 'outcome_uncertain' || code === 'cancelled')
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the steer. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
       if (code === 'run_not_found') return { status: 'ignored', reason: 'run_not_found', runId }
       // A refusal of that computer about the run or the thread (a looser run, a question waiting) keeps its own code and details.
-      if (error instanceof DomainRpcError && !UNREACHED.has(code) && !['computer_forbidden', 'computer_outdated', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
+      if (error instanceof DomainRpcError && !isUnreachedCode(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
         throw new RemoteThreadRefusal(code, error.message, target.computer, isRecord(error.details) ? error.details : undefined)
       throw remoteReachRefusal(error, target.computer, 'the steer')
     }
@@ -582,15 +587,14 @@ export class RemoteLaunchedThreads {
   async interrupt(target: RemoteTarget, runId: string | undefined, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain> {
     // An agent may always stop work it launched, even after the user turned agents on that computer off; any other
     // thread there only while it may work there.
-    if (!target.record) this.assertAllowed(target)
     let result: unknown
     try {
-      result = (await this.call(target, 'orchestrator.abort', {
+      result = await this.call(target, 'orchestrator.abort', {
         threadId: target.remoteThreadId,
         ...(runId ? { runId } : {}),
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
-      }, { idem: options.clientRequestId, what: 'the Stop' })).result
+      }, { idem: options.clientRequestId, what: 'the Stop' })
     } catch (error) {
       const code = codeOf(error)
       if (code === 'outcome_uncertain' || code === 'cancelled')
@@ -620,17 +624,15 @@ export class RemoteLaunchedThreads {
   ): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain> {
     // As a Stop: an agent may always tidy away its own work there (a thread it launched, its subagent's); any other
     // thread there only while it may work there.
-    if (!target.record && !options.own) this.assertAllowed(target as RemoteTarget)
     const what = archived ? 'the archive' : 'the unarchive'
     let result: unknown
     try {
-      const port = this.deps.port()
-      if (port?.versions) {
-        const versions = await this.reachVersions(target)
+      if (this.deps.port()?.versions) {
+        const versions = await this.versions(target.node)
         if ((versions?.['threads.archive'] ?? 0) < ROUTED_AGENT_ARCHIVE_SINCE)
           throw new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${target.computer}: it is too old to ${archived ? 'archive' : 'unarchive'} a thread for an agent on this computer, so nothing was changed there or here.`, target.computer)
       }
-      result = (await this.call(target, 'threads.archive', { threadId: target.remoteThreadId, archived, [ROUTED_AGENT_KEY]: options.mark }, { idem: options.idem, what })).result
+      result = await this.call(target, 'threads.archive', { threadId: target.remoteThreadId, archived, [ROUTED_AGENT_KEY]: options.mark }, { idem: options.idem, what })
     } catch (error) {
       if (error instanceof RemoteThreadRefusal) throw error
       const code = codeOf(error)
@@ -654,7 +656,7 @@ export class RemoteLaunchedThreads {
     const what = 'the list'
     const ask = async (method: string, params: Record<string, unknown>): Promise<unknown> => {
       try {
-        return this.named(target.node, method, (await this.call(target, method, params, { what })).result)
+        return this.named(target.node, method, await this.call(target, method, params, { what }))
       } catch (error) {
         throw remoteReachRefusal(error, target.computer, what)
       }
@@ -701,15 +703,14 @@ export class RemoteLaunchedThreads {
 
   /**
    * `thread_search` with `computer`: that computer's own search (`threads.search`: titles, project names and the
-   * transcripts of its newest threads only, never a private thread or a bot's), within `SEARCH_MS`. A computer that
-   * cannot be reached, or does not answer in time, is named as not searched, with why.
+   * transcripts of its newest threads only, never a private thread or a bot's), within `SEARCH_MS`. A computer whose call
+   * is refused (offline, needs an update, not sharing), or that does not answer in time, is named as not searched, with why.
    */
-  async search(target: { node: string; computer: string; online: boolean }, query: string, limit: number): Promise<RemoteSearchResult> {
-    if (!target.online) return { searched: false, code: 'computer_offline', message: `${target.computer} is offline, so it was not searched.` }
-    // One deadline for the whole search, the second attempt after an unreached first one included.
+  async search(target: { node: string; computer: string }, query: string, limit: number): Promise<RemoteSearchResult> {
+    // One deadline for the whole search, a wait for a computer connecting included.
     const deadline = AbortSignal.timeout(SEARCH_MS)
     try {
-      const { result } = await this.call(target, 'threads.search', { query, limit }, { what: 'the search', deadlineMs: SEARCH_MS, connectMs: SEARCH_MS, signal: deadline })
+      const result = await this.call(target, 'threads.search', { query, limit }, { what: 'the search', signal: deadline })
       const found = this.named(target.node, 'threads.search', result)
       const results = isRecord(found) && Array.isArray(found.results) ? found.results.filter(isRecord) : []
       return { searched: true, results }
@@ -762,7 +763,8 @@ export class RemoteLaunchedThreads {
     for (const row of this.deps.records.listPendingStops()) {
       if (this.closed) return
       const stop = row.stop!
-      // A computer that left the user's device list can never take it; one listed as offline is tried once it answers.
+      // A computer that left the user's device list can never take it. Any other is called at every pass: the routed
+      // client refuses one offline at once, sending nothing, and the Stop goes once that computer answers.
       const listed = this.deps.port()?.computers()
       const computer = listed?.find((entry) => entry.node === row.node)
       if (listed && !computer) {
@@ -771,7 +773,6 @@ export class RemoteLaunchedThreads {
           this.safeNote(row.launcherThreadId, `The Stop cannot reach «${row.title}»: ${row.computerName} is no longer one of your computers, so Mousse stopped trying. Its run there may still be going.`)
         continue
       }
-      if (computer && !computer.online && stop.result?.startsWith('undelivered')) continue
       try {
         const target: RemoteTarget = { ok: true, record: row, node: row.node, remoteThreadId: row.remoteThreadId!, computer: row.computerName, threadId: qualifyId(row.node, row.remoteThreadId!) }
         const done = await this.interrupt(target, undefined, { clientRequestId: stop.key, mark: { ...row.mark, hops: 1 } })
@@ -785,7 +786,8 @@ export class RemoteLaunchedThreads {
         const current = this.deps.records.get(row.creationKey)?.stop
         if (!current || current.state !== 'pending' || current.key !== stop.key) continue
         const first = !current.result?.startsWith('undelivered')
-        this.deps.records.updateStopResult(row.creationKey, stop.key, `undelivered: ${messageOf(error)}`)
+        const result = `undelivered: ${messageOf(error)}`
+        if (current.result !== result) this.deps.records.updateStopResult(row.creationKey, stop.key, result)
         if (first && stop.reason === 'stopped')
           this.safeNote(row.launcherThreadId, `The Stop has not reached «${row.title}» on ${row.computerName} yet (${messageOf(error)}), so its run there may still be going. Mousse sends it when ${row.computerName} answers.`)
       }

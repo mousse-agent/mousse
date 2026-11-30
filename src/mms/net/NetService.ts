@@ -1757,8 +1757,11 @@ export class NetService {
     owns(node: NodeId): boolean
     /** Its paired computers, for the editor aliases. */
     computers(): LiveComputer[]
-    /** The engine's tunnels and the link to `node`; throws `TunnelError('offline')` when it is not connected. */
-    link(node: NodeId): { tunnels: EditorTunnels; link: TunnelLink }
+    /**
+     * The engine's tunnels and the link to `node`, once the computer's status lets a call through (a connecting one is
+     * waited for); a `TunnelError` with the kind's words when it does not.
+     */
+    link(node: NodeId, signal?: AbortSignal): Promise<{ tunnels: EditorTunnels; link: TunnelLink }>
   }
   setEngineEditor(editor: NetService['engineEditor']): void {
     this.engineEditor = editor
@@ -3184,14 +3187,7 @@ export class NetService {
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
       policy = rt.policy.get(caller.node)
-    const passes = (method: string): boolean => {
-      try {
-        rt.rpc.authorizedMethod(method, caller)
-        return true
-      } catch {
-        return false
-      }
-    }
+    const passes = this.gatePasses(caller)
     const threads = passes('routed.threads.list')
     return {
       v: 1,
@@ -3204,11 +3200,38 @@ export class NetService {
         threads &&
         passes('routed.editor.folder') &&
         (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
-      // The level the gate lets through: Off where no bot call passes (blocked, or no read in the grant), and Full only
-      // where a Full call passes too (its grant has write), else Use.
-      bots: !passes('bots.chat.list') ? 'off' : policy.bots === 'full' && !passes('bots.update') ? 'use' : policy.bots,
+      bots: this.botGrantWith(passes, policy.bots),
       maxPermissionMode: policy.maxPermissionMode,
       agentReach: policy.agentReach
+    }
+  }
+  /**
+   * The bot level the gate here lets `caller` through now: `bridge.access.mine`'s `bots`, and what the bots feed tells
+   * the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. Every call is
+   * still checked as it arrives; this decides nothing.
+   */
+  botGrant(caller: RpcCaller): BotLevel {
+    const rt = this.requireEnrolled()
+    return this.botGrantWith(this.gatePasses(caller), rt.policy.get(caller.node).bots)
+  }
+  /**
+   * Off where no bot call passes (blocked, or no read in the grant), and Full only where a Full call passes too (its
+   * grant has write), else the device's bot level.
+   */
+  private botGrantWith(passes: (method: string) => boolean, level: BotLevel): BotLevel {
+    if (!passes('bots.chat.list')) return 'off'
+    return level === 'full' && !passes('bots.update') ? 'use' : level
+  }
+  /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
+  private gatePasses(caller: RpcCaller): (method: string) => boolean {
+    const rt = this.requireEnrolled()
+    return (method) => {
+      try {
+        rt.rpc.authorizedMethod(method, caller)
+        return true
+      } catch {
+        return false
+      }
     }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
@@ -3285,7 +3308,7 @@ export class NetService {
     node: NodeId,
     signal?: AbortSignal
   ): Promise<{ tunnel: ClientTunnel; info: EditorTunnelInfo }> {
-    const { tunnels, editor, link } = await this.editorLink(node)
+    const { tunnels, editor, link } = await this.editorLink(node, signal)
     return this.track(
       (async () => {
         const tunnel = await tunnels.open(link, signal)
@@ -3334,7 +3357,7 @@ export class NetService {
     }
   }
   /** What opening or checking an editor connection to `node` needs: the service, this computer's editor settings, a session. */
-  private async editorLink(node: NodeId): Promise<{
+  private async editorLink(node: NodeId, signal?: AbortSignal): Promise<{
     tunnels: EditorTunnels
     editor: EditorSshConfig | undefined
     link: TunnelLink
@@ -3347,7 +3370,7 @@ export class NetService {
           'unknown_computer',
           'This computer has no editor alias for that computer yet.'
         )
-      return { ...this.engineEditor.link(node), editor }
+      return { ...(await this.engineEditor.link(node, signal)), editor }
     }
     this.assertFeature('netBridge')
     const rt = this.requireEnrolled(),

@@ -79,7 +79,6 @@ beforeAll(async () => {
   git(copy, 'clone', '-q', path, '.')
   git(copy, 'remote', 'set-url', 'origin', remote)
   t.owner.projects.openProject(copy)
-  t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, remoteSubagents: true, computers: [t.node] } } as never)
   // A watch that did not reach the computer tries again in a fifth of a second here, not in 5 s.
   callerOrch().remoteWatchRetryMs = 200
   restartWatches()
@@ -301,16 +300,20 @@ describe('notify on a thread launched on another computer (issue #1160)', () => 
     running(runId!)
     idle()
     // The link goes down, and this daemon restarts: the new service has only the watch's row.
-    const versions = vi.spyOn(portOf(), 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const offline = t.statusIs('offline')
+    const port = portOf()
+    const calls = vi.spyOn(port, 'call')
+    const versions = vi.spyOn(port, 'versions')
+    const asked = (): number => calls.mock.calls.length + versions.mock.calls.length
     const fresh = restartWatches()
     expect(fresh.remote!.following()).toContain(body.notify.watchId)
     // The run ends there while nobody can ask: no notice, the watch stays, and it keeps trying.
     finish(runId!, 'Built.')
-    await vi.waitFor(() => expect(versions.mock.calls.length).toBeGreaterThan(4), { timeout: 20_000 })
+    await vi.waitFor(() => expect(asked()).toBeGreaterThan(4), { timeout: 20_000 })
     expect(noticesFor(thread.id)).toHaveLength(0)
     expect(watchRow(body.notify.watchId)).toMatchObject({ state: 'active', end_notice: null })
     // The link is back.
-    versions.mockRestore()
+    offline.restore()
     fresh.remoteReachable()
     await vi.waitFor(() => expect(noticesFor(thread.id)).toHaveLength(1), { timeout: 20_000 })
     expect(noticesFor(thread.id)[0]!.notice.item).toMatchObject({ event: 'ended', status: 'completed', runId })

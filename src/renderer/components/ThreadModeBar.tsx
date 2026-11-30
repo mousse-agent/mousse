@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/appStore'
 import { ExpiryMenu } from './ExpiryMenu'
 import { SunglassesIcon } from './IncognitoGlasses'
 import '../styles/private-threads.css'
+import { errorText } from '../lib/errorText'
 
 interface ThreadModeBarViewProps {
   /** A started private thread; an empty one says so on its logo (EmptyThreadHeading). */
@@ -14,7 +15,7 @@ interface ThreadModeBarViewProps {
   /** When the thread archives itself (its own expiry, or its root thread's for a subagent). */
   expiresAt?: string
   expiryStopsRun?: boolean
-  /** The expiry can be changed here: a thread of this computer that is not a subagent. */
+  /** The expiry can be changed here: a thread that is not a subagent, on this computer or another (`threads.setExpiry` routes). */
   editable: boolean
   now: number
   onExpiryChange: (expiresAt: string | null, stopsRun: boolean) => void
@@ -73,7 +74,7 @@ export function ThreadModeBar() {
   }, [expiresAt])
   if (!thread) return null
   const root: Thread | undefined = thread.lineage ? threads.find((entry) => entry.id === thread.lineage!.rootThreadId) : thread
-  const editable = !thread.node && !thread.lineage && !isThreadExpired(thread, threads, now)
+  const editable = !thread.lineage && !isThreadExpired(thread, threads, now)
   return (
     <>
       <ThreadModeBarView
@@ -86,7 +87,7 @@ export function ThreadModeBar() {
           setError(null)
           void window.mousse.threads.setExpiry(thread.id, next, stopsRun)
             .then((updated) => upsertThread(updated))
-            .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
+            .catch((reason: unknown) => setError(errorText(reason)))
         }}
       />
       {error && <div className="thread-mode-bar thread-mode-bar-error" role="alert">{error}</div>}

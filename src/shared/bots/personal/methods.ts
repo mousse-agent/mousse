@@ -60,8 +60,6 @@ export interface BotRunsOnChoices {
   /** The computer that holds (or will hold) the bot: always `this_computer` for now. */
   computer: string
   computers: BotComputerChoice[]
-  /** By entry, the line Runs on shows once when a row is picked there, and its tooltip: a Codex not checked for bots. */
-  notes?: Record<string, { text: string; title: string }>
   /**
    * The Images row's choices (#1088): each ready entry with the models Mousse can make pictures with on it. Absent from an
    * older service, whose app shows no Images row; empty when none of the owner's entries can, and `imagesMissing` says
@@ -211,7 +209,7 @@ export interface BotsPersonalV2Api {
     /** `live`: the working activation, its live chip and its status (the bot's latest line before a step). */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
@@ -382,7 +380,8 @@ export interface BotsElsewhereApi {
 /**
  * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
  * text so far (`text`, assistant rows only), or a new message or step in its home thread (`added`) that ends the reply
- * shown. Display only, never stored; the posted message replaces it.
+ * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
+ * never stored; the posted message replaces it.
  */
 export interface BotReplyEvent {
   botId: string
@@ -391,4 +390,5 @@ export interface BotReplyEvent {
   kind?: string
   text?: string
   added: boolean
+  timestamp?: string
 }

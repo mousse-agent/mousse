@@ -55,11 +55,12 @@ describe('what a window sends', () => {
     send.mockRestore()
   }, 120_000)
 
-  it('refuses what a window may not route: a CLI, two computers in one call, and the CLI-only paths', async () => {
+  it('refuses what may not route: a caller that is neither a window nor the command line, two computers in one call, and the paths that stay on the computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    // The CLI and the agents of the caller never route.
-    for (const clientType of ['cli', 'test', 'bridge'] as const)
+    // Only a window and the command line route (the command line's call: routerReview.test.ts); any other caller, such
+    // as a call that came from another computer, never does.
+    for (const clientType of ['test', 'bridge'] as const)
       expect(
         await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'x' }, t.connection('c', clientType)))
       ).toMatchObject({ code: 'forbidden' })

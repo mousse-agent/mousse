@@ -295,9 +295,10 @@ describe('Mousse tools that wait for the user', () => {
     fx = delegationFixture()
     const run = await fx.runningRun('thread-1')
     const fixture = fakeAppToolHost()
-    const approve = vi.fn(async () => true)
-    const quickActions = new QuickActionTools(approve, () => {})
-    const { registry: tools, turns, request } = appToolRegistry(fx.engine, { ...fixture.host, quickActions })
+    // create_quick_action is an edit: under Ask it asks through the approval card, like any edit.
+    const approve = vi.fn(async () => ({ permission: 'allow' }))
+    const quickActions = new QuickActionTools(() => {})
+    const { registry: tools, turns, request } = appToolRegistry(fx.engine, { ...fixture.host, quickActions, permissionModeFor: () => 'ask', askApproval: approve })
     const call = (name: string, args: Record<string, unknown>, approvals?: 'never') => {
       turns.register(appTurn({ threadId: 'thread-1', runId: run.runId, ...(approvals ? { approvals } : {}) }))
       return tools.call(name, args, request({ threadId: 'thread-1', runId: run.runId }))
@@ -377,12 +378,13 @@ describe('an ACP session carries the turn prompter\'s approvals to client file w
 describe('Mousse tools that wait for the user are not usable under `never`', () => {
   it('the registry holds them only when the run may ask', () => {
     const fixture = fakeAppToolHost()
-    const quickActions = new QuickActionTools(async () => true, () => {})
+    const quickActions = new QuickActionTools(() => {})
     const { registry: tools } = createAppToolRegistry({ host: { ...fixture.host, quickActions } })
     const offered = (approvals?: 'never') => tools.usableNow({ ...appTurn({ threadId: 'thread-1', runId: 'run-1', ...(approvals ? { approvals } : {}) }), turnToken: '' } as AppToolTurn)
     expect(offered()).toEqual(expect.arrayContaining(['question_ask', 'create_quick_action']))
     expect(offered('never')).not.toContain('question_ask')
-    expect(offered('never')).not.toContain('create_quick_action')
+    // An edit that asks first only when the mode does not allow edits stays usable; its call is refused if it would ask.
+    expect(offered('never')).toContain('create_quick_action')
     expect(offered('never')).toContain('task_create')
   })
 })

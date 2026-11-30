@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { parseAst } from 'vite'
 
 /**
@@ -76,19 +77,28 @@ export function asciiSourcePlugin() {
 }
 
 /**
- * esbuild plugin: rewrites `outfile` after esbuild writes it. A rewritten character shifts the source map's columns
- * on its own line only, and almost all of them are in comments.
+ * esbuild plugin: rewrites each JavaScript file esbuild writes (`outfile`, or every entry and chunk of a split
+ * build). A rewritten character shifts the source map's columns on its own line only, and almost all of them are
+ * in comments.
  */
 export function asciiSourceEsbuildPlugin() {
   return {
     name: 'ascii-source',
     setup(build) {
-      const outfile = build.initialOptions.outfile
+      const { outfile } = build.initialOptions
+      if (!outfile) build.initialOptions.metafile = true
       build.onEnd((result) => {
-        if (result.errors.length || !outfile) return
-        const code = readFileSync(outfile, 'utf8')
-        const out = toAsciiSource(code)
-        if (out !== code) writeFileSync(outfile, out)
+        if (result.errors.length) return
+        const files = outfile
+          ? [outfile]
+          : Object.keys(result.metafile?.outputs ?? {})
+              .filter((path) => path.endsWith('.js'))
+              .map((path) => resolve(build.initialOptions.absWorkingDir ?? process.cwd(), path))
+        for (const file of files) {
+          const code = readFileSync(file, 'utf8')
+          const out = toAsciiSource(code)
+          if (out !== code) writeFileSync(file, out)
+        }
       })
     }
   }

@@ -2,7 +2,7 @@ import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { Type, type Tool } from '@earendil-works/pi-ai'
 import { APPLET_SOURCE_LIMIT } from '../../../../shared/applets'
-import { BOT_APPLET_TOOL } from '../../../../shared/bots/personal/manifest'
+import { BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL } from '../../../../shared/bots/personal/manifest'
 import { refused } from './refusal'
 import { plainSchema, type MousseTool } from './types'
 
@@ -124,10 +124,10 @@ export function appletTools(): MousseTool[] {
     definition: () => READ_APPLET_TOOL,
     access: 'reads',
     class: 'read',
-    // A bot's applets live in its activations' threads, and its turns have no list of them yet: threads only.
-    listed: (listing) => !listing.botRole,
-    available: (turn) => (turn.onReadApplet && !turn.bot ? true : 'Applets are off for this turn.'),
-    offered: (turn) => Boolean(turn.onReadApplet) && !turn.bot,
+    // A bot's main turn reads the applets its own thread shows, as it publishes them there.
+    listed: (listing) => !listing.botRole || (listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_READ_APPLET_TOOL))),
+    available: (turn) => (turn.onReadApplet && (!turn.bot || turn.bot.appTools.has(BOT_READ_APPLET_TOOL)) ? true : 'Applets are off for this turn.'),
+    offered: (turn) => Boolean(turn.onReadApplet) && (!turn.bot || turn.bot.appTools.has(BOT_READ_APPLET_TOOL)),
     describe: (args) => `Read applet${typeof args.appletId === 'string' ? ` ${args.appletId}` : ''}`,
     handler: (args, ctx) => {
       const read = ctx.turn.onReadApplet

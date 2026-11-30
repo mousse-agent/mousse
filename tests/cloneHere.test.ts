@@ -95,6 +95,23 @@ describe('a clone for another computer', () => {
     }
   })
 
+  it('a failed clone removes only the folders it made that are empty again: another clone in the same new folder keeps its project', async () => {
+    mkdirSync(join(root, 'code'))
+    // While this clone runs, another clone into the same new folder puts its project there.
+    const meanwhile: Partial<CloneHereServices> = {
+      clone: async () => {
+        mkdirSync(join(root, 'code', 'new', 'other-app'), { recursive: true })
+        writeFileSync(join(root, 'code', 'new', 'other-app', 'README.md'), 'theirs')
+        throw new Error('gh failed')
+      }
+    }
+    await expect(cloneHere({ repository: 'acme/web-app', path: join(root, 'code', 'new', 'deeper', 'web-app') }, services(meanwhile), action)).rejects.toThrow()
+    // Its own empty folder went; the shared one stays with the other project in it, and so does the folder above.
+    expect(existsSync(join(root, 'code', 'new', 'deeper'))).toBe(false)
+    expect(readdirSync(join(root, 'code', 'new'))).toEqual(['other-app'])
+    expect(readdirSync(join(root, 'code', 'new', 'other-app'))).toEqual(['README.md'])
+  })
+
   it('refuses before cloning or making a folder: one with files, one in the data folder, a file in the way, and a new hidden folder', async () => {
     const full = join(root, 'full')
     mkdirSync(full)
@@ -113,5 +130,19 @@ describe('a clone for another computer', () => {
     expect(existsSync(join(root, 'mousse-home', 'new'))).toBe(false)
     expect(existsSync(join(root, 'out'))).toBe(false)
     expect(existsSync(join(root, 'streamed'))).toBe(false)
+  })
+
+  it('a device with Full control here may name a hidden folder or one in the data folder; a network path stays refused for it too', async () => {
+    const here = services({ fullControl: true })
+    const hidden = join(root, 'full-control', '.config', 'web-app')
+    const data = join(root, 'mousse-home', 'clones', 'web-app')
+    for (const path of [hidden, data]) await cloneHere({ repository: 'acme/web-app', path }, here, action)
+    expect(here.projects.map((project) => project.path)).toEqual([hidden, data])
+    expect(git(hidden, 'branch', '--show-current')).toBe('main')
+    if (process.platform === 'win32') {
+      const clone = vi.fn(async () => '')
+      await expect(cloneHere({ repository: 'acme/web-app', path: '\\\\server\\share\\web-app' }, services({ clone, fullControl: true }), action)).rejects.toThrow(/Network/)
+      expect(clone).not.toHaveBeenCalled()
+    }
   })
 })

@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
+import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_DISPLAY_ONLY_KEYS,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
-  ROUTED_FORBIDDEN_KEYS,
+  routedKeyForbidden,
   ROUTED_JOB_METHODS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
@@ -22,6 +25,8 @@ import {
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
   isStageId,
@@ -98,7 +103,7 @@ export interface OwnerRoutesOptions {
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** What this computer lets each device do here. */
   policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
-  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has' | 'countAgentCalls'>
+  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
   /**
@@ -174,6 +179,39 @@ function exactKeys(
   return value
 }
 
+/** A part as base64: `ROUTED_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
+const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
+ * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
+ */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
+  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  const { offset, dataB64, size, blob, stage } = value
+  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
+  const ok = (test: boolean): void => {
+    if (!test) throw new NetError('bad_request')
+  }
+  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
+  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
+  if (stage === undefined) {
+    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
+    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
+  }
+  ok(isStageId(stage) && size === undefined && blob === undefined)
+  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
+}
+
+/** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
+function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
+  const { size, blob } = exactKeys('stage.open', ROUTED_TRANSPORT_METHODS['stage.open'].keys, params)
+  if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+    throw new NetError('bad_request')
+  return { size: size as number, blob }
+}
+
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
 function looksAbsolute(path: string): boolean {
   return (
@@ -197,7 +235,7 @@ export function validateRoutedParams(
 ): Record<string, unknown> {
   if (!isPlainObject(value)) throw new NetError('bad_request', 'A routed call takes an object.')
   for (const key of Object.keys(value)) {
-    if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key))
+    if (routedKeyForbidden(row, key) || !row.keys.includes(key))
       throw new NetError('bad_request', `${method} does not take ${key}.`)
     if (key === '__proto__' || key === 'constructor' || key === 'prototype')
       throw new NetError('bad_request')
@@ -229,6 +267,9 @@ export function validateRoutedParams(
     if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
     parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
   }
+  // So does the sender's chain, which only lets an agent's message be held there instead of refused.
+  if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -296,6 +337,12 @@ export function validateRoutedParams(
   return value
 }
 
+/** `params` without `keys`, for what a retry is matched on; anything but a plain object is kept as it is. */
+function withoutKeys(params: unknown, keys: readonly string[]): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !keys.includes(key)))
+}
+
 /**
  * The owner side of the routed API: every row of `ROUTED_METHODS` is a Net method `routed.<method>`
  * that runs the same protocol handler a Mousse window on this computer would, as a person on another
@@ -317,7 +364,8 @@ export class OwnerRoutes {
       options.services,
       () => options.services.protocolSequence(),
       undefined,
-      (node) => options.policy.get(node).maxPermissionMode
+      (node) => options.policy.get(node).maxPermissionMode,
+      (node) => accessPresetOf(options.policy.get(node)) === 'full'
     )
     this.clock = options.clock ?? systemClock
     this.pages = options.pages ?? new ReplyPages(this.clock)
@@ -331,12 +379,12 @@ export class OwnerRoutes {
       sweepMs: options.terminalSweepMs
     })
     options.services.routedTerminals = this.terminals
+    // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
+    options.services.orchestrator.remoteSenderPolicy = (node) => options.policy.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
       policy: options.policy,
-      audit: options.audit,
-      deviceName: (node) => options.deviceName?.(node) ?? 'another computer',
-      clock: this.clock
+      deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
@@ -485,6 +533,36 @@ export class OwnerRoutes {
             )
           )
       })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.open'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
+        mutating: true,
+        validate: validateStageOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openParts(params as ReturnType<typeof validateStageOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.part'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
+        mutating: true,
+        validate: validateStagePart,
+        handle: (params, context) => {
+          const part = params as ReturnType<typeof validateStagePart>
+          return track(
+            Promise.resolve().then(() =>
+              this.options.staging!.stagePart({ ...part, data: Buffer.from(part.dataB64, 'base64') }, context.caller.node)
+            )
+          )
+        }
+      })
   }
 
   private async openStream(
@@ -522,10 +600,7 @@ export class OwnerRoutes {
         // The device's terminal switch decides whether it may see terminal output, here and on every record.
         if (!policy.get(node).terminal)
           throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
-        if (
-          !(await this.belongs('pty', request.ptyId!, request.threadId!)) ||
-          !this.terminals.owns(node, request.ptyId!, request.threadId!)
-        )
+        if (!(await this.belongs('pty', request.ptyId!, request.threadId!)))
           throw notFoundFor('pty', request.ptyId!, request.threadId!)
       }
       const opened = await streams!.open(node, request, stillAllowed)
@@ -554,6 +629,8 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
+      ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>
         this.options.track(this.run(method, row, params as Record<string, unknown>, context))
     }
@@ -607,7 +684,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        method === 'files.write' &&
+        (method === 'files.write' || method === 'files.save') &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -652,15 +729,15 @@ export class OwnerRoutes {
       // terminal, so the same switch.
       if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
-      // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
+      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
+      // whenever it uses Git there: as much as a terminal, so the same switch.
+      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
+      // Terminals: a device whose terminal switch is on (the row's own check) works in every terminal of the thread, as
+      // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
-      // A device reads, types into, resizes and stops only the terminals it opened.
-      if (row.terminal && typeof params.ptyId === 'string') {
-        const ptyId = params.ptyId
-        if (!this.terminals.owns(node, ptyId, thread!)) throw notFoundFor('pty', ptyId, thread!)
-        if (method === 'pty.kill') this.terminals.markKilled(ptyId)
-      }
+      if (method === 'pty.kill' && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)
@@ -684,7 +761,9 @@ export class OwnerRoutes {
         if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
-      if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
+      // A durable reply can be replayed from the ledger after a bot's Reach changes.
+      const reach = this.options.services.botReach
+      if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
@@ -703,7 +782,7 @@ export class OwnerRoutes {
         ok: true,
         result: row.durable
           ? withoutLocalLists(method, result)
-          : this.withTerminalState(method, result)
+          : this.withTerminalState(node, method, result)
       }
       const bytes = byteLength(reply)
       if (stagedIds.length) {
@@ -804,16 +883,16 @@ export class OwnerRoutes {
     }
   }
 
-  /** What a device needs to know about a terminal it reads: where this computer's input numbers are (`lastSeq`). */
-  private withTerminalState(method: string, result: unknown): unknown {
+  /** What a device needs to know about a terminal it reads: where this computer is in its input numbers (`lastSeq`). */
+  private withTerminalState(node: NodeId, method: string, result: unknown): unknown {
     if (!isPlainObject(result)) return result
     if ((method === 'pty.isAlive' || method === 'pty.lookup') && result.alive === true)
-      return { ...result, lastSeq: this.terminals.lastSeq(String(result.ptyId)) }
+      return { ...result, lastSeq: this.terminals.lastSeq(node, String(result.ptyId)) }
     if (method === 'pty.list' && Array.isArray(result.ptys))
       return {
         ...result,
         ptys: result.ptys.map((entry) =>
-          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(String(entry.ptyId)) } : entry
+          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(node, String(entry.ptyId)) } : entry
         )
       }
     return result
@@ -969,7 +1048,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write') &&
+      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )
@@ -1080,7 +1159,7 @@ export class OwnerRoutes {
           node: context.caller.node
         })
       )
-      if (method !== 'projects.open') return result
+      if (method !== 'projects.open' && method !== 'projects.setPath') return result
       // A folder the backend will not register answers `{ ok: false, error }` inside a successful result so a
       // phone sees the reason; here it is a refusal like any other.
       const opened = result as { ok?: boolean; error?: string; project?: unknown }
@@ -1121,6 +1200,7 @@ export class OwnerRoutes {
         node,
         user: context.caller.user,
         maxPermissionMode: policy.get(node).maxPermissionMode,
+        ...(accessPresetOf(policy.get(node)) === 'full' ? { fullControl: true } : {}),
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },

@@ -13,6 +13,8 @@
  *   request in its words, never "it may have run". Allow everything above the thread ceiling is refused in the owner's
  *   words.
  */
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
@@ -72,7 +74,8 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.schedules.remove', { botId, scheduleId: 'no-such-schedule' }],
     ['bots.reminders.cancel', { botId, reminderId: 'rem_00000000-0000-4000-8000-000000000000' }],
     ['bots.permissions.revoke', { botId, permissionId: 'no-such-permission' }],
-    ['bots.asks.answer', { botId, askId: 'esc_00000000-0000-4000-8000-000000000000', answer: 'not_now' }]
+    ['bots.asks.answer', { botId, askId: 'esc_00000000-0000-4000-8000-000000000000', answer: 'not_now' }],
+    ['bots.memory.export', { botId, dir: join(tmpdir(), `mousse-no-such-folder-${process.pid}`) }]
   ]
   /** The viewer's bot level here (its device row's bot switch): the grant stays as it is. */
   const level = async (fields: Record<string, unknown>) => {
@@ -131,11 +134,15 @@ describe('setting up a bot of another computer from a window', () => {
   }, 120_000)
 
   it('at Full, each setup row runs on the bot’s computer, the viewer always reaches it, and a bot made there is deleted from here', async () => {
+    const from = fabric.crossed.length
     await level({ bots: 'full' })
-    // The viewer learns its level there in the background, and Lives on offers that computer.
+    // The viewer learns its level there from its bots feed, and Lives on offers that computer.
     await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
-    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.level).toBe('full')
+    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
+    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.levelProblem).toBeUndefined()
+    // Nothing was asked: the feed carried it.
+    expect(fabric.crossed.slice(from).filter((row) => row.from === viewer.endpoint && row.method === 'bridge.access.mine')).toEqual([])
 
     expect((await viewer.dispatch('bots.update', { botId: q, name: 'Renamed' })).bot).toMatchObject({ id: q, name: 'Renamed' })
     expect(service().get(keeper).summary.name).toBe('Renamed')
@@ -196,7 +203,6 @@ describe('setting up a bot of another computer from a window', () => {
   it('at Full, a row kept to the bot’s own computer is still refused at once, and nothing is sent', async () => {
     const from = fabric.crossed.length
     for (const [method, params] of [
-      ['bots.memory.export', { botId: q, dir: viewer.home }],
       ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }],
       ['bots.browser.window', { botId: q, viewId: 'v', holdId: 'h', op: 'open' }],
       ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }],
@@ -217,6 +223,8 @@ describe('setting up a bot of another computer from a window', () => {
       expect(no.details?.reason ?? '', method).not.toMatch(/^bots_/)
       expect(no.code, method).not.toBe('not_available_remotely')
       expect(sent(from), method).toEqual([method])
+      // A memory export's folder that is not there: said in the words of the bot's computer.
+      if (method === 'bots.memory.export') expect(no).toMatchObject({ code: 'invalid_params', message: 'That folder is not there. Pick another one.' })
     }
   }, 60_000)
 

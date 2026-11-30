@@ -31,6 +31,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
@@ -40,7 +41,7 @@ const writeImage = (bytes: unknown) => Promise.resolve().then(() => handlers.get
 beforeAll(() => {
   const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
   const guiMms = { request: async () => ({}), runWithSender: (_sender: unknown, run: () => unknown) => run(), getCurrentSenderId: () => null, getWindowBindingForSender: () => undefined, getBaseBinding: () => undefined }
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { electron.writeImage.mockClear(); electron.createFromBuffer.mockClear() })
 

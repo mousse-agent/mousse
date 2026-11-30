@@ -28,6 +28,7 @@ export interface RemoteAutomationsOptions {
   client: Pick<RoutedClient, 'call'>
   /** The user's other computers (as the router lists them); undefined while the roster cannot be read. */
   computers(): ComputerRef[] | undefined
+  /** Whether it is online, shown on the page only: whether it is asked is the routed client's to decide. */
   online(node: NodeId): boolean
   /** Whether routing is on: off, nothing of another computer's automations is read or kept. */
   enabled(): boolean
@@ -58,9 +59,9 @@ export function qualifyAutomationIndex(node: string, self: string | undefined, r
 }
 
 /**
- * The automations of the user's other computers (the Bridge side of `RemoteAutomationsPort`). Each online computer
- * is asked for its list when the page reads it; what each last sent is kept on disk, so an offline computer's rows
- * stay listed from that copy, marked offline. Nothing is kept while routing is off, and a computer that leaves the
+ * The automations of the user's other computers (the Bridge side of `RemoteAutomationsPort`). Each computer is asked
+ * for its list when the page reads it (the routed client refuses one offline at once); what each last sent is kept on
+ * disk, so the rows of a computer that did not answer stay listed from that copy, marked offline. Nothing is kept while routing is off, and a computer that leaves the
  * device list takes its copy with it.
  */
 export class RemoteAutomations implements RemoteAutomationsPort {
@@ -92,24 +93,23 @@ export class RemoteAutomations implements RemoteAutomationsPort {
     const parts = await Promise.all(listed.map(async (ref): Promise<RemoteAutomationsPart> => {
       const known = cache[ref.node]
       const base: AutomationComputer = { name: ref.name, timeZone: known?.timeZone ?? '', local: false, node: ref.node }
-      if (this.options.online(ref.node)) {
-        try {
-          const deadline = AbortSignal.timeout(this.options.readDeadlineMs ?? READ_DEADLINE_MS)
-          const raw = await this.options.client.call(ref.node, 'automations.list', {}, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline })
-          if (isRecord(raw) && Array.isArray(raw.items)) {
-            const index = raw as unknown as AutomationIndex
-            const { items, jobs } = qualifyAutomationIndex(ref.node, this.options.self(), index)
-            const timeZone = typeof index.computer?.timeZone === 'string' && index.computer.timeZone ? index.computer.timeZone : base.timeZone
-            const computer: AutomationComputer = { ...base, timeZone }
-            const copy: CachedPart = { name: ref.name, timeZone, seenAt: new Date(this.now()).toISOString(), items, jobs }
-            if (Buffer.byteLength(JSON.stringify(copy)) <= CACHE_MAX_BYTES) cache[ref.node] = copy
-            else delete cache[ref.node]
-            dirty = true
-            return { computer, items: items.map((item) => ({ ...item, computer })), jobs }
-          }
-        } catch {
-          // Not reached in time, refused or outdated: its last copy shows, marked offline.
+      // Every computer is asked: the routed client refuses one it cannot reach at once, and waits for one connecting.
+      try {
+        const deadline = AbortSignal.timeout(this.options.readDeadlineMs ?? READ_DEADLINE_MS)
+        const raw = await this.options.client.call(ref.node, 'automations.list', {}, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline })
+        if (isRecord(raw) && Array.isArray(raw.items)) {
+          const index = raw as unknown as AutomationIndex
+          const { items, jobs } = qualifyAutomationIndex(ref.node, this.options.self(), index)
+          const timeZone = typeof index.computer?.timeZone === 'string' && index.computer.timeZone ? index.computer.timeZone : base.timeZone
+          const computer: AutomationComputer = { ...base, timeZone }
+          const copy: CachedPart = { name: ref.name, timeZone, seenAt: new Date(this.now()).toISOString(), items, jobs }
+          if (Buffer.byteLength(JSON.stringify(copy)) <= CACHE_MAX_BYTES) cache[ref.node] = copy
+          else delete cache[ref.node]
+          dirty = true
+          return { computer, items: items.map((item) => ({ ...item, computer })), jobs }
         }
+      } catch {
+        // Not reached in time, refused or outdated: its last copy shows, marked offline.
       }
       return offlinePart(base, known)
     }))

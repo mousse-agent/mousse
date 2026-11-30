@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Modal } from '../ui/Modal'
 import { pauseUntil, type PauseChoice } from './automationList'
+import { errorText } from '../../lib/errorText'
 
 const PAUSE_CHOICES: Array<{ value: PauseChoice; label: string }> = [
   { value: 'resume', label: 'Until I resume' },
@@ -27,7 +28,7 @@ export function PausePicker({ count, onCancel, onPause }: { count: number; onCan
     try {
       await onPause(until)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
       setBusy(false)
     }
   }
@@ -71,7 +72,7 @@ export function DeleteConfirm({ names, onCancel, onDelete }: { names: string[]; 
     try {
       await onDelete()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
       setBusy(false)
     }
   }

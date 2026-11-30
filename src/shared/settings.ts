@@ -1,6 +1,7 @@
 import { normalizeErrorReportSettings, type ErrorReportSettings } from './bugReports'
 import { normalizeProfilerSettings, type ProfilerSettings } from './diagnostics/profiler'
 import { normalizeDriverPath } from './computerUse'
+import type { PillSettings } from './pill'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
 import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
 import type { LocalModelFacts } from './localServers'
@@ -324,19 +325,6 @@ export function settingCompactionPoint(
 export type AgentAccessLevel = 'lineage' | 'read' | 'manage'
 
 export interface AgentAccessSettings {
-  /** An agent may answer a pending approval on another thread. */
-  answerApprovals: boolean
-  /**
-   * "Let agents work on your other devices" (named "Subagents on other devices" before). Off, the default, refuses every remote subagent
-   * whatever `computers` lists; the list is kept, so turning it back on restores the same computers.
-   */
-  remoteSubagents: boolean
-  /**
-   * With `remoteSubagents` on, the user's other computers an agent may start subagents on (their Net node
-   * ids). Empty means none: a remote subagent runs under that computer's provider accounts, so each one is
-   * chosen here.
-   */
-  computers: string[]
   /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
@@ -363,17 +351,13 @@ export function narrowAgentAccess(...levels: Array<AgentAccessLevel | null | und
 }
 
 /**
- * The setting as the daemon reads it. The removed `level`, `projectIds` and `projectsUnreadable` of older profiles
- * are dropped: they no longer limit anything.
+ * The setting as the daemon reads it. The removed `level`, `projectIds`, `projectsUnreadable` and `answerApprovals` of
+ * older profiles are dropped: they no longer limit anything. So are the removed switches for the user's other computers
+ * (`remoteSubagents`, `computers`, `fromOtherDevices`): the receiving computer's access level for this one and its
+ * agent reach decide what this computer's agents may do there.
  */
 export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> | null): AgentAccessSettings {
-  // A computer list that cannot be read allows none, whatever else the setting says.
-  const nodes: unknown = raw?.computers
-  const computers = Array.isArray(nodes) && nodes.every((node) => typeof node === 'string' && node.length > 0) ? [...new Set(nodes as string[])] : []
   return {
-    answerApprovals: raw?.answerApprovals === true,
-    remoteSubagents: raw?.remoteSubagents === true,
-    computers,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }
@@ -552,6 +536,8 @@ export interface MousseSettings {
   notifications: NotificationSettings
   /** Keyboard shortcut overrides by command id; only changes are stored, `null` unbinds. */
   shortcuts: ShortcutOverrides
+  /** Absent until set. The pill's defaults live in DEFAULT_PILL_SETTINGS. */
+  pill?: PillSettings
   permissions: PermissionSettings
   context: ContextSettings
   agentAccess: AgentAccessSettings
@@ -684,25 +670,22 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
-  /**
-   * At least one of its models is admitted for a single request with no tools (chat titles, pull request drafts,
-   * commit messages): derived from the per-model `title` listing, for computers that read only this flag.
-   */
-  oneShot?: boolean
 }
 
 /**
- * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held`, `best_effort`, or `legacy` for
- * a provider still on its own one-shot code) or `unavailable` with its reason.
+ * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held` or `best_effort`) or
+ * `unavailable` with its reason.
  */
 export interface TitleModelListing {
-  state: 'held' | 'best_effort' | 'legacy' | 'unavailable'
+  state: 'held' | 'best_effort' | 'unavailable'
   /** Why it cannot name threads now (`unavailable`). */
   reason?: string
-  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`, `legacy:<driver>`). */
+  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`). */
   route?: string
   /** What a best-effort route does not hold, in words for its tooltip. */
   facts?: string[]
+  /** The model it sends in place of this one, when the route resolves one (Grok's "Agent default" on an API key). */
+  runsAs?: string
 }
 
 export interface TitleListingEntry {

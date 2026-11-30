@@ -240,6 +240,16 @@ export function replyLine(quoted: QuotedMessage): string {
   return quoted.author === 'bot' ? `(Replying to your message: "${cut}")` : `(About their earlier message: "${cut}")`
 }
 
+interface BotChatSendInput {
+  botId: string
+  text: string
+  attachments?: BotChatAttachment[]
+  clientRequestId: string
+  replyTo?: string
+  spoken?: true
+  from?: { limit: PermissionMode; node?: string }
+}
+
 export class BotChatService {
   constructor(private readonly engine: BotEngine, private readonly options: {
     store: BotStore
@@ -250,8 +260,6 @@ export class BotChatService {
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     unavailableModelReason?(instanceId: string): string | undefined
-    /** Runs on's line for a bot's row on an entry (`HarnessGateway.botRunsOnNote`): a Codex not checked for bots. */
-    runsOnNote?(instanceId: string): { text: string; title: string } | undefined
     /** Runs on's Images row (#1088). Absent: no Images row. */
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
@@ -489,9 +497,36 @@ export class BotChatService {
    * transaction) starts behind the lane. A message sent while the bot answers the owner's last one
    * (or before that turn starts) joins that turn instead (`chatTurnToJoinInTx`): one conversation,
    * answered together. Sending the same request again answers a wall the first one never reached.
+   * Answers once the turn has started or the message joined one; `chatAccept` answers as soon as it is saved.
    */
-  async chatSend(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage }> {
-    return this.send(input)
+  async chatSend(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
+    const { message, started } = await this.send(input)
+    await started
+    return { message }
+  }
+
+  /**
+   * `bots.chat.send` from a window or another device: `chatSend`, answered as soon as the message and the turn it
+   * queues are saved, so the window stops showing "Sending…" at once. Starting the turn (the internet check, the
+   * provider) goes on behind the answer; a failure there says why in the chat, as a refused start does. The saved row
+   * is the message: a retry with the same `clientRequestId` finds it and sends nothing twice.
+   */
+  /**
+   * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
+   * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
+   */
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  }
+
+  async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
+    const { message, started } = await this.send(input)
+    void started.catch((error: unknown) => {
+      const said = error instanceof Error ? error.message : String(error)
+      console.warn('a bot chat turn could not start', { botId: input.botId, error: said })
+      this.engine.chatError(input.botId, said, message.activationId)
+    })
+    return { message }
   }
 
   /**
@@ -537,7 +572,9 @@ export class BotChatService {
     const existing = this.store.messageByRequest(input.clientRequestId)
     if (existing) {
       if (existing.botId !== input.botId) throw new BotEngineError('client_request_id_conflict', 'This request belongs to another bot.')
-      return { message: (await this.send({ botId: input.botId, text: existing.text, clientRequestId: input.clientRequestId })).message, ...this.bubbleOf(input.questionId) }
+      const again = await this.send({ botId: input.botId, text: existing.text, clientRequestId: input.clientRequestId })
+      await again.started
+      return { message: again.message, ...this.bubbleOf(input.questionId) }
     }
     const question = this.questionToAnswer(input.botId, input.questionId)
     const choice = question.spec.choices.find((entry) => entry.label === input.choice)
@@ -552,7 +589,8 @@ export class BotChatService {
         throw new BotEngineError(withdrawn ? 'question_closed' : 'question_answered', withdrawn ? 'This question is no longer open.' : 'This was already answered.')
       }
     }
-    const { message } = await this.send({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, choice: choice.label })
+    const { message, started } = await this.send({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, choice: choice.label })
+    await started
     return { message, ...this.bubbleOf(question.id) }
   }
 
@@ -659,8 +697,11 @@ export class BotChatService {
    * The owner's message, written or tapped (`tap`): its row and journal row first, in one transaction with what it does
    * to the bot's questions (it answers the one its reply names, or the one tapped, and moves past any other open one)
    * and with the chat turn it queues; then a chat waiting at a wall continues with it, or the queued turn starts.
+   * `message` is the saved row; `started` settles once the turn has started (or the message joined one). What `started`
+   * does synchronously (the wall's answer, the queued turn taking the lane) runs before this returns, so messages keep
+   * their order however the caller waits.
    */
-  private async send(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage }> {
+  private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
     // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
     if (this.engine.transfer.isTransferring(input.botId)) {
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
@@ -674,8 +715,8 @@ export class BotChatService {
     const existing = this.store.messageByRequest(input.clientRequestId)
     if (existing) {
       if (existing.botId !== input.botId) throw new BotEngineError('client_request_id_conflict', 'This request belongs to another bot.')
-      await this.engine.admitWallMessage(existing)
-      return { message: this.engine.chat.toMessage(this.store.message(existing.id) ?? existing) }
+      const started = this.engine.admitWallMessage(existing)
+      return { message: this.engine.chat.toMessage(this.store.message(existing.id) ?? existing), started }
     }
     // A reply on the bubble of a question the bot's work waits on (or on a nudge of it) is the owner's answer to that work,
     // in their words; after the work went on with its default, their late answer to it while it still runs. Once that
@@ -685,7 +726,7 @@ export class BotChatService {
     const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
     if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
       const answered = this.answerWork({ botId: input.botId, text, ...(input.attachments ? { attachments: input.attachments } : {}), clientRequestId: input.clientRequestId }, workQuestion)
-      if (answered && answered !== 'chat') return { message: answered }
+      if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
     }
     // The activation this message belongs to: its row and journal row say so (the chat pack then
     // leaves it out, as it is the request). A tap starts a turn of its own: it never answers a permission ask a chat
@@ -749,7 +790,7 @@ export class BotChatService {
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
-        else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner)
+        else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the
         // device's limit, written with the message: a restart before the turn continues (`admitWallMessage`) keeps it.
         else if (owner.limit) this.store.narrowOwnerLimit(target.activationId, owner.limit)
@@ -770,23 +811,28 @@ export class BotChatService {
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
     // A turn that runs now takes it as it answers: nothing else starts.
     if (joined) turnTimingForget(input.botId)
-    if (joined && this.store.activation(joined)?.status !== 'queued') return { message }
+    if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
+    return { message, started: this.startAfterSend(input.botId, definition.id, { prompt, owner, key, tap: Boolean(tap), continues: target.continues, refused, activationId: joined ?? target.activationId }) }
+  }
+
+  /** After `send` saved the message: a chat waiting at a wall continues with it, or the queued turn starts. */
+  private async startAfterSend(botId: string, definitionId: string, turn: { prompt: string; owner: BotOwnerTurn; key: string; tap: boolean; continues: boolean; refused: BotEngineError | undefined; activationId: string }): Promise<void> {
+    const { prompt, owner, key, tap, refused } = turn
     try {
       // A limit answered Not now ends its walled turn first; the queued activation then starts. A tap leaves the wall be.
-      const continued = tap ? false : await this.engine.continueChatWith(input.botId, prompt, owner)
-      if (target.continues) {
-        if (continued) return { message }
+      const continued = tap ? false : await this.engine.continueChatWith(botId, prompt, owner)
+      if (turn.continues) {
+        if (continued) return
         // The wall was answered meanwhile: the message starts a chat of its own.
-        this.engine.approveStarterIfNeeded(definition.id)
-        await this.engine.enqueueChat(input.botId, key, prompt, undefined, owner)
+        this.engine.approveStarterIfNeeded(definitionId, !tap)
+        await this.engine.enqueueChat(botId, key, prompt, undefined, owner)
       } else if (refused) throw refused
-      else await this.engine.startQueuedChat(input.botId, joined ?? target.activationId)
+      else await this.engine.startQueuedChat(botId, turn.activationId)
     } catch (error) {
       // The message is kept; the chat says why nothing answered it.
       if (!(error instanceof BotEngineError)) throw error
-      this.engine.chatError(input.botId, error.code)
+      this.engine.chatError(botId, error.code, turn.activationId)
     }
-    return { message }
   }
 
   /**
@@ -887,6 +933,11 @@ export class BotChatService {
     return this.engine.answerChainHold(botId, holdId, answer)
   }
 
+  /** The checks `answerChainHold` makes before it changes anything: a batch already answered is `hold_settled`. */
+  chainHoldCheck(botId: string, holdId: string): void {
+    this.engine.chainHoldCheck(botId, holdId)
+  }
+
   /** `bots.asks.answer` (§5.4). */
   async answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<{ message: BotChatMessage }> {
     this.engine.definitionOf(botId)
@@ -899,14 +950,14 @@ export class BotChatService {
    * The checks `answer` makes before it changes anything, without answering: for a caller that must refuse plainly
    * (a phone), and the ask's kind (`export_memory` needs a folder picker on this computer).
    */
-  askKind(botId: string, askId: string): 'permission' | 'export_memory' | 'threads' {
+  askKind(botId: string, askId: string): 'permission' | 'export_memory' | 'let_alone' | 'threads' {
     this.engine.definitionOf(botId)
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
     if (escalation.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-    if (isSpecialAsk(escalation.permission)) return 'export_memory'
+    if (isSpecialAsk(escalation.permission)) return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
   }
@@ -1107,16 +1158,6 @@ export class BotChatService {
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
-    // Said once in Runs on for an entry a bot's work won't run on (a Codex not checked for bots), before work is sent.
-    const notes: Record<string, { text: string; title: string }> = {}
-    for (const instanceId of new Set(options.map((option) => option.instanceId))) {
-      try {
-        const note = this.options.runsOnNote?.(instanceId)
-        if (note) notes[instanceId] = note
-      } catch {
-        // Nothing to say about it now; the turn is still refused where it starts.
-      }
-    }
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
     if (this.options.images) {
@@ -1135,7 +1176,6 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(Object.keys(notes).length ? { notes } : {}),
       ...(last ? { last: { talk: offeredNow(last.talk), light: offeredNow(last.light), medium: offeredNow(last.medium), hard: offeredNow(last.hard) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(devices.length ? { devices } : {}),

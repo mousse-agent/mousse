@@ -34,7 +34,7 @@ async function createOnce(queue: TaskQueue, args: Record<string, unknown>, ctx: 
   return answer
 }
 
-/** The thread's task-queue tools, for the main orchestrator in every chat mode (not subagents). */
+/** The thread's task-queue tools, for every thread's agent, subagents included, in every chat mode. */
 export function taskTools(host: AppToolHost): MousseTool[] {
   return new TaskControlTools(new TaskQueue()).getToolDefinitions().map((tool): MousseTool => ({
     name: tool.name,
@@ -48,7 +48,7 @@ export function taskTools(host: AppToolHost): MousseTool[] {
       if (!turn.settingsEnabled(tool.name)) return disabledInSettings(tool.name)
       return host.tasks(turn.threadId || undefined) ? true : `Unknown tool: ${tool.name}`
     },
-    offered: (turn) => !turn.subagent && turn.settingsEnabled(tool.name) && Boolean(host.tasks(turn.threadId || undefined)),
+    offered: (turn) => turn.settingsEnabled(tool.name) && Boolean(host.tasks(turn.threadId || undefined)),
     describe: () => `Task tool ${tool.name}`,
     handler: async (args, ctx) => {
       const queue = host.tasks(ctx.turn.threadId || undefined)

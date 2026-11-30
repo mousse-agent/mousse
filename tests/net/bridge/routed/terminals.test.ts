@@ -1,6 +1,6 @@
 /**
- * Terminals over Bridge, on the computer that runs the thread: where a shell starts, numbered input, the
- * limit, what ends a device's terminals, the audit and the output stream. The terminal switch and the
+ * Terminals over Bridge, on the computer that runs the thread: where a shell starts, numbered input, how many,
+ * what ends a device's terminals, the audit and the output stream. The terminal switch and the
  * owner's switch are checked where they live, over a real session (`terminalsBridge.test.ts`).
  */
 import { execFileSync } from 'node:child_process'
@@ -14,10 +14,7 @@ import {
   TERMINAL_INPUT_BURST_BYTES,
   TERMINAL_INPUT_BURST_CALLS
 } from '../../../../src/mms/bridge/routed/terminals'
-import {
-  ROUTED_TERMINALS_PER_NODE,
-  type RoutedStreamOpened
-} from '../../../../src/shared/bridge/routed'
+import type { RoutedStreamOpened } from '../../../../src/shared/bridge/routed'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
 import { newId } from '../../../../src/shared/net'
 import { cleanup, resources } from '../hub/fixture'
@@ -90,44 +87,56 @@ describe('where a routed terminal starts', () => {
     expect(shell.args.some((arg) => arg.includes('&&'))).toBe(false)
   }, 180_000)
 
-  it('refuses a shell, arguments, a variable or a project path the caller names, before anything starts', async () => {
+  it('takes a command, shell arguments and variables from a device whose terminal switch is on, and never a project path or a source', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
     o.policy.set(o.f.callerNode, { terminal: true })
     const { t } = folderThread(o)
-    for (const extra of [
-      { command: 'rm -rf ~' },
-      { env: { LD_PRELOAD: '/tmp/x' } },
-      { shellArgs: ['-c', 'x'] },
-      { projectPath: '/' },
-      { source: 'bot' },
-      { cwd: '.' }
-    ])
-      await expect(
-        create(o, t.id, extra),
-        JSON.stringify(Object.keys(extra))
-      ).rejects.toMatchObject({ code: 'bad_request' })
+    for (const extra of [{ projectPath: '/' }, { source: 'bot' }])
+      await expect(create(o, t.id, extra), JSON.stringify(Object.keys(extra))).rejects.toMatchObject({ code: 'bad_request' })
     // A project shell only, like the ones the panel opens.
     await expect(o.call('pty.create', { threadId: t.id, agentId: 'agent-7' })).rejects.toMatchObject({
       code: 'bad_request'
     })
     expect(spawned).toHaveLength(0)
+    const reply = await create(o, t.id, { command: 'npm test', env: { MOUSSE_TEST_FLAG: 'on' } })
+    expect(reply.ok).toBe(true)
+    expect(spawned[0].options.env.MOUSSE_TEST_FLAG).toBe('on')
+    expect(spawned[0].args.join(' ')).toContain('npm test')
+    await close(o, t.id, (reply.result as { ptyId: string }).ptyId)
+    expect((await create(o, t.id, { shellArgs: ['-NoLogo'] })).ok).toBe(true)
+    expect(spawned[1].args).toEqual(['-NoLogo'])
   }, 180_000)
 
-  it('takes no folder from the caller at all, inside the thread’s folder or outside it', async () => {
+  it('takes a folder inside the thread’s own, and never starts in one outside it', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
     o.policy.set(o.f.callerNode, { terminal: true })
     const { t, path } = folderThread(o)
-    for (const cwd of ['.', 'sub', '..', '../..', path, 'C:\\Windows', '\\\\host\\share', 'x\0y'])
-      await expect(create(o, t.id, { cwd }), JSON.stringify(cwd)).rejects.toMatchObject({
-        code: 'bad_request'
-      })
-    expect(spawned).toHaveLength(0)
-    // The terminal that does start is in the thread's own folder.
-    const reply = await create(o, t.id)
-    expect(reply.ok).toBe(true)
-    expect(resolve(spawned[0].options.cwd)).toBe(resolve(threadFolder(o, t.id, path)))
+    mkdirSync(join(path, 'sub'))
+    const home = threadFolder(o, t.id, path)
+    // Outside: refused, or started in the thread's own folder instead. A drive or share path is outside only on Windows;
+    // elsewhere `C:\Windows` is a name inside the folder, so there it is a root path.
+    const outside = process.platform === 'win32' ? ['C:\\Windows', '\\\\host\\share'] : ['/', '/etc']
+    for (const cwd of ['..', '../..', ...outside]) {
+      let reply: Awaited<ReturnType<typeof create>> | undefined
+      try {
+        reply = await create(o, t.id, { cwd })
+      } catch {
+        continue
+      }
+      if (!reply.ok) continue
+      expect(resolve(spawned.at(-1)!.options.cwd), cwd).toBe(resolve(home))
+      await close(o, t.id, (reply.result as { ptyId: string }).ptyId)
+    }
+    const inside = await create(o, t.id, { cwd: join(home, 'sub') })
+    expect(inside.ok).toBe(true)
+    expect(resolve(spawned.at(-1)!.options.cwd)).toBe(resolve(home, 'sub'))
+    await close(o, t.id, (inside.result as { ptyId: string }).ptyId)
+    // A folder inside that is not there is refused: a shell started in it would end at once.
+    const count = spawned.length
+    expect(await create(o, t.id, { cwd: join(home, 'gone') })).toMatchObject({ ok: false, error: { code: 'folder_missing' } })
+    expect(spawned).toHaveLength(count)
   }, 180_000)
 
   it('starts a thread with no folder in its own terminal workspace, and takes no folder of the caller for it', async () => {
@@ -149,7 +158,7 @@ describe('where a routed terminal starts', () => {
 })
 
 describe('input and resizes', () => {
-  it('reach the terminal that the device opened, and nobody else’s', async () => {
+  it('reach every terminal of the thread, one a window of the owner opened included, and none of another thread', async () => {
     const o = await routedOwner()
     const { spawned, t, ptyId } = await opened(o)
     expect(await type(o, t.id, ptyId, 1, 'ls\r')).toMatchObject({ ok: true })
@@ -159,7 +168,8 @@ describe('input and resizes', () => {
     expect(spawned[0].pty.written).toEqual(['ls\r'])
     expect(spawned[0].pty.resizes).toEqual([[100, 40]])
 
-    // A terminal the owner's own window opened in a thread the device may reach is readable, but not typed into.
+    // A terminal the owner's own window opened in a thread the device works on: listed, read, typed into and stopped,
+    // as from a window here.
     const second = folderThread(o)
     const own = await dispatchMethod(
       {
@@ -177,31 +187,20 @@ describe('input and resizes', () => {
       { threadId: second.t.id, agentId: `${PROJECT_SHELL_AGENT_ID}:own` }
     )
     const ownId = (own as { ptyId: string }).ptyId
-    // Nor read: the device reads only the terminals it opened.
     for (const [method, params] of [
       ['pty.isAlive', {}],
       ['pty.lookup', {}],
       ['pty.scrollback', {}],
       ['pty.outputSince', { afterSequence: 0 }]
     ] as const)
-      expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({
-        ok: false,
-        error: { code: 'pty_not_found' }
-      })
-    expect(
-      (await o.ok('pty.list', { threadId: second.t.id })).ptys
-    ).toEqual([])
-    expect((await o.ok('pty.scrollback', { threadId: second.t.id })).scrollbacks).toEqual({})
-    expect(await type(o, second.t.id, ownId, 1, 'sneaky')).toMatchObject({
-      ok: false,
-      error: { code: 'pty_not_found' }
-    })
-    expect(await o.call('pty.kill', { threadId: second.t.id, ptyId: ownId })).toMatchObject({
-      ok: false,
-      error: { code: 'pty_not_found' }
-    })
-    expect(spawned.at(-1)!.pty.written).toEqual([])
-    expect(spawned.at(-1)!.pty.killed).toBe(false)
+      expect(await o.call(method, { threadId: second.t.id, ptyId: ownId, ...params }), method).toMatchObject({ ok: true })
+    expect((await o.ok('pty.list', { threadId: second.t.id })).ptys.map((entry: { ptyId: string }) => entry.ptyId)).toEqual([ownId])
+    expect(Object.keys((await o.ok('pty.scrollback', { threadId: second.t.id })).scrollbacks)).toEqual([ownId])
+    // The device numbers its own input into it, from 1.
+    expect(await type(o, second.t.id, ownId, 1, 'pwd\r')).toMatchObject({ ok: true })
+    expect(spawned.at(-1)!.pty.written).toEqual(['pwd\r'])
+    expect(await o.call('pty.kill', { threadId: second.t.id, ptyId: ownId })).toMatchObject({ ok: true })
+    expect(spawned.at(-1)!.pty.killed).toBe(true)
     // A terminal id of another thread is not this thread's.
     const other = o.thread('Another')
     expect(await type(o, other.id, ptyId, 3, 'x')).toMatchObject({
@@ -327,34 +326,13 @@ describe('input and resizes', () => {
 })
 
 describe('how many terminals a device may have', () => {
-  it('is four, and a closed terminal gives its slot back', async () => {
+  it('has no fixed number: a device opens as many as it works in', async () => {
     const o = await routedOwner()
     const spawned = fakeShells(o.f.mms.ptyManager, resources)
     o.policy.set(o.f.callerNode, { terminal: true })
-    const open: Array<{ t: { id: string }; ptyId: string }> = []
-    for (let n = 0; n < ROUTED_TERMINALS_PER_NODE; n += 1) open.push(await another(o))
-    const fifth = folderThread(o)
-    expect(await create(o, fifth.t.id)).toMatchObject({
-      ok: false,
-      error: { code: 'terminal_limit' }
-    })
-    expect(spawned).toHaveLength(ROUTED_TERMINALS_PER_NODE)
-    expect(await close(o, open[0].t.id, open[0].ptyId)).toMatchObject({ ok: true })
-    expect((await create(o, fifth.t.id)).ok).toBe(true)
-  }, 240_000)
-
-  it('cannot be passed by two calls made at once: the slot is taken before the shell starts', async () => {
-    const o = await routedOwner()
-    const spawned = fakeShells(o.f.mms.ptyManager, resources)
-    o.policy.set(o.f.callerNode, { terminal: true })
-    for (let n = 0; n < ROUTED_TERMINALS_PER_NODE - 1; n += 1) await another(o)
-    const [a, b] = [folderThread(o), folderThread(o)]
-    const settled = await Promise.all([create(o, a.t.id), create(o, b.t.id)])
-    expect(settled.filter((reply) => reply.ok)).toHaveLength(1)
-    expect(settled.filter((reply) => !reply.ok)).toEqual([
-      expect.objectContaining({ error: expect.objectContaining({ code: 'terminal_limit' }) })
-    ])
-    expect(spawned).toHaveLength(ROUTED_TERMINALS_PER_NODE)
+    for (let n = 0; n < 6; n += 1) await another(o)
+    expect(spawned).toHaveLength(6)
+    expect(o.routes.terminals.count(o.f.callerNode)).toBe(6)
   }, 240_000)
 })
 

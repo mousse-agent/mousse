@@ -81,8 +81,8 @@ sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdi
   organisation's policy (`requirements.toml` or `managed_config.toml` in `/etc/grok`,
   `%ProgramData%grok` or the held home, or macOS device management) can add hooks Mousse cannot
   turn off: then Grok runs only in Full access, and the card names the file.
-- **Bound to one executable.** The proof holds for the executable the last check read. A turn or
-  a title on another one (a self-update, a replaced file) is refused until Grok is checked again,
+- **Bound to one executable.** The proof holds for the executable the last check read. A turn
+  on another one (a self-update, a replaced file) is refused until Grok is checked again,
   and held processes never update Grok. A check no one asked for (the periodic one) starts the
   held check a minute later, never at app start, and the startup model listing starts none; Stop
   cancels a waiting or running check.
@@ -106,15 +106,26 @@ sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdi
   only chats you drive, in Full access, and the entry's Permissions row and every refusal say why.
   A check that cannot finish keeps the last record and runs again after ten minutes.
 - **Thread titles** and Mousse's other single requests (branch names, pull request drafts, commit
-  messages, a bot's name and digest) run as one headless `grok` request on a home of the request's
-  own: every built-in tool disallowed, a deny rule for every tool, `--max-turns 1`,
-  `models.max_retries = 0`, turn summaries and memory off, Grok's own session title sent to a model
-  at port 0 (Grok still tries it; nothing can receive it there), Mousse's system prompt in place of
-  Grok's, and an empty folder as the person's home, so no Claude Code, Cursor, Codex or user skill,
-  rule or MCP server loads. The held check proves one model request with no tools, Mousse's system
-  text alone, the message as written, no rule or skill from the person's home, and nothing sent
-  anywhere else (every proxy variable points at an observer that must see nothing).
-  Grok comes after Pi in Automatic naming.
+  messages, a bot's name and digest) take one of two routes, by how the entry signs in:
+  - **An xAI API key** (`grok:direct`, held): one request with no tools straight to xAI's API, in
+    Mousse's process, with the key Grok would use. Nothing of Grok's setup is read, and a failed
+    request is not sent again. xAI's API needs a model name, so "Agent default" runs as the default
+    in Grok's own config (`[models] default` in its home's `config.toml`) when the entry lists that
+    model or lists none yet, else as the first model the entry lists. The picker's tooltip names
+    it ("Runs as grok-4.7"). With no model listed and no default configured, it names no thread.
+  - **Leftovers of the older route.** Before this, a Grok single request ran headless in
+    `<profile>/harness/<entry>/one-shot/<request id>/`. The places sweep removes such a folder
+    once it and its contents are 30 minutes old, when it holds only that route's `home/`, `user/`,
+    `cwd/` and `prompt.txt` and its `home/config.toml` is the one that route wrote. It never
+    follows a link or junction. That route recorded no process, so age is what tells it ended.
+  - **The Grok account** (`acp:grok`, best-effort): Grok over ACP on a home of the request's own,
+    whose config denies every tool and sends nothing again (`models.max_retries = 0`), with Grok's
+    own session title sent to port 0, memory, turn summaries and every source from Claude Code,
+    Cursor and Codex off, and the entry's own `auth.json` read in place (never copied). Grok still
+    offers its own tools: a tool it reports, or a question it asks, ends the request.
+  An entry whose sign-in Mousse cannot tell, or one under an organisation policy, names no thread.
+  Automatic tries Grok after the providers whose routes are all held, and before Antigravity and
+  other ACP agents.
 
 - **Status without a process.** Mousse reads the credential Grok would use: an `XAI_API_KEY` (the
   entry's own key wins over an inherited one), else the home's `auth.json`. Any of `GROK_AUTH*`,
@@ -230,19 +241,23 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → Codex → Use my Codex CLI, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. (A managed entry, which downloads its
-  own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
-  added entry may also be put on the user's own home; it then runs as the built-in does, with the
-  terminal sign-in.
+- Add provider → Codex → Configure manually offers one Codex setup with two choices: **Use my
+  existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
+  its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
+  on the computer the page shows, as that computer answers `providers.instances.addPreview`.
+- Use my existing Codex setup always reads the user's own `config.toml`, never a folder of its own.
+  Once an entry on the computer reads that file, the computer says so (`addedAs`) and the choice
+  shows as added, greyed and naming that entry; another account is a separate Codex in Mousse.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
   and no bare `ACCESS_TOKEN`, is inherited from Mousse's environment (no key, token, route, login
-  server or cloud credential of the user's). Variables set on the entry apply on top, except those
-  families: Settings refuses them, a stored one is dropped at launch, and the entry says which ones
-  are not used. The variable names were checked against the text of Codex 0.162's program file,
-  which was not run.
+  server or cloud credential of the user's). Variables set on the entry apply on top, Codex's own
+  included (logging, MCP, sandbox and patch behaviour), except the ones that hold or move the
+  sign-in: the `OPENAI_*`, `CHATGPT_*`, `AZURE_*` and `AWS_*` families, Codex's keys, tokens and login,
+  identity and exec servers, and any `CODEX_*` name holding TOKEN, KEY, SECRET, AUTH, URL or a
+  similar word. Settings refuses those, a stored one is dropped at launch, and the entry says which
+  ones are not used. The variable names were read from Codex 0.162.1's program file, which was not run.
 - Launch arguments are applied as given, except `-c` / `--config` overrides of `openai_base_url`,
   `chatgpt_base_url`, `sqlite_home`, `log_dir`, `cli_auth_credentials_store`, `model_provider` and
   `model_providers`: they win over the home's `config.toml` and would move the sign-in or the state,
@@ -288,8 +303,25 @@ with it, see [Claude's client name](claude-native-proxy.md).
   workspaces of that email: Codex reports the email and plan, not the workspace.
 - Two entries signed in to the same account say so ("Same account as …").
 
+- The app-server of an entry on a terminal sign-in stays open between turns. A turn's setup (its workspace and
+  snapshots) starts it and checks the sign-in alongside, so the turn finds it ready. Mousse replaces it when the
+  sign-in it started with changes: in `auth.json` the sign-in mode, the API key or the account and user its tokens
+  name, in `config.toml` the credential store, forced login, ChatGPT address or model provider. A token refresh and
+  other settings (trusted projects, appearance, skills, MCP servers) are not a change. A turn already running, or
+  admitted and starting, keeps the process until it ends; the next turn gets a new one. A turn that fails because
+  Mousse closed its process names the reason ("Codex app-server was closed (sign-in changed)").
+
 ## Notes
 
+- Where an agent's CLI is found: Mousse's own PATH, `~/.local/bin`, then the PATH a terminal would have (the
+  login shell's; on Windows the PATH stored in the registry). On Windows Mousse also looks where npm and
+  the Node version managers put programs, since their folders are on PATH only in shells that ran
+  their setup: `%APPDATA%
+pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
+  `NVM_SYMLINK`, Volta, pnpm, Yarn, Bun and Scoop's shims. Check again reads the stored PATH and those
+  variables again (at most every 30 seconds), so a CLI installed or moved after Mousse started is found
+  without a restart. Update checks where the CLI is first and refuses when it is gone or another copy
+  replaced it, rather than running the old install tool's command.
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`
   shim counts only once it resolves to the program it runs.
 - In `initialize`, Mousse advertises `auth.terminal` (only where `node-pty` loads) and

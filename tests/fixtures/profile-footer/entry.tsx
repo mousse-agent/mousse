@@ -27,11 +27,9 @@ const binds: string[] = []
 const updates: Array<{ id: string; displayName?: string; color?: string | null }> = []
 const creates: Array<{ displayName: string; color?: string }> = []
 const archives: string[] = []
-const confirms: string[] = []
 const requestLog: string[] = []
 window.addEventListener('error', event => errors.push(event.message))
 window.addEventListener('unhandledrejection', event => errors.push(String(event.reason)))
-window.confirm = (message?: string) => { confirms.push(String(message)); return true }
 const find = (id: string) => roster.find(profile => profile.id === id) ?? alpha
 
 const plus = account === 'in'
@@ -41,8 +39,10 @@ const plus = account === 'in'
   ...(account === 'none' ? {} : { mousseId: { config: async () => ({ origin: 'https://id.example' }), startCallback: async () => undefined, cancelCallback: async () => undefined } }),
   platformRequest: {
     request: async (method: string) => {
-      // The Chats sidebar lists the bots itself; the log holds account requests only.
+      // The Chats sidebar lists the bots itself, this computer's and its other computers'; the log holds account
+      // requests only.
       if (method === 'bots.personal.list') return { bots: [] }
+      if (method === 'bots.remote.list') return { bots: [], computers: [] }
       requestLog.push(method)
       if (method === 'net.status') return { enabled: false, routes: [], peers: [] }
       if (method === 'net.plus.status') return plus
@@ -77,7 +77,7 @@ const plus = account === 'in'
 }
 useAppStore.getState().activateProfile(alpha.id)
 ;(window as any).footerQa = {
-  requests, binds, updates, creates, archives, confirms, errors, requestLog,
+  requests, binds, updates, creates, archives, errors, requestLog,
   release: (id: string, stale = false) => {
     const selected = requests.filter(request => request.profile === id)
     for (const request of selected) {

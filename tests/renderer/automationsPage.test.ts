@@ -170,7 +170,6 @@ const LIBRARY: Record<string, unknown> = {
   },
   'bots.personal.list': { bots: [{ id: 'bot_1', name: 'Pip', look: { colour: 'teal', accessory: 'headphones' } }] },
   'bots.schedules.add': { runs: [] },
-  'automations.asks.answer': { ask: {} },
   'automations.keep': { job: {} },
   'bots.asks.answer': { message: {} },
   'automations.manager.thread': { threadId: 'mgr' },
@@ -202,7 +201,7 @@ function api(index: AutomationIndex, jobs: ScheduledJob[]) {
       resume: vi.fn(async () => null),
       run: vi.fn(async () => null),
       extend: vi.fn(async () => null),
-      settings: { get: vi.fn(async () => ({ agentJobs: false, agentJobMaxActive: 10, agentJobMinIntervalMinutes: 15, agentJobLifetimeDays: 7 })) },
+      settings: { get: vi.fn(async () => ({ agentJobMaxActive: 10, agentJobMinIntervalMinutes: 15, agentJobLifetimeDays: 7 })) },
       webhook: { enable: vi.fn(), rotate: vi.fn(), disable: vi.fn(), deliveries: vi.fn(async () => ({ deliveries: [], url: '' })) }
     },
     personalBots: { onChanged: vi.fn(() => () => undefined) },

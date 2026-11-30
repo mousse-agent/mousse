@@ -2,8 +2,7 @@
  * A bot's work subagents nest at any depth (docs/plans/tool-api.md §2.8, "Nesting"; issue #1454 slice S5): a subagent
  * starts its own through the same bot port, held within what it holds and the grant now, under the work's chain and
  * counts. Each shows under its parent in the tree, each parent names and hears only its own, a Stop at any level ends
- * everything below it, and the owner's correction of the work reaches every depth. Real bots.db and run database,
- * through the engine.
+ * everything below it. Real bots.db and run database, through the engine.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { botInstructions } from '../../src/mms/bots/instructions'
@@ -111,39 +110,6 @@ describe('a bot\'s subagents nest past one level', () => {
     const forum = await startSubagent(f, subagentRuns(f, job.id).at(-1)!)
     await finish(f, reviews.payload, 'completed', { text: 'Mixed.' })
     expect(f.stopped).toContain(forum.payload.threadId)
-  })
-
-  it('the owner\'s correction of the work reaches every depth through the port: a running one at its next step, one started later at its start', async () => {
-    const { job, prices, shops } = await family()
-    shops.prepared.steer!.attached()
-    const sent = f.bots.tools.work.noteSubagents!(botId, job.id, 'Only ones under 300.')
-    expect(sent.map((entry) => entry.subagent).sort()).toEqual(['Prices', 'Shops'])
-    expect(shops.prepared.steer!.peek()).toContain('Only ones under 300.')
-    // Started by Prices after the correction: it starts with it.
-    await prices.prepared.authority.subagents!.start({ title: 'Late', brief: 'One more shop.' })
-    const late = await startSubagent(f, subagentRuns(f, job.id).at(-1)!)
-    expect(late.prepared.prompt).toContain('Only ones under 300.')
-    expect(late.prepared.prompt).not.toMatch(/The person told/)
-  })
-
-  it('a correction given before a subagent started reaches the subagents it starts, and theirs, three levels down', async () => {
-    const activation = await f.bots.activate({ botId, input: 'Compare three vacuum cleaners.', clientRequestId: 'w1' })
-    const job = { id: activation.id, ...(await start(f, activation.id)) }
-    await job.prepared.authority.subagents!.start({ title: 'Prices', brief: 'Find the prices.' })
-    const prices = await startSubagent(f, subagentRuns(f, job.id)[0]!)
-    prices.prepared.steer!.attached()
-    // Time passes between each step, so each run starts after the one before it and after the correction.
-    f.clock.now += 1000
-    f.bots.tools.work.noteSubagents!(botId, job.id, 'Only ones under 300.')
-    f.clock.now += 1000
-    // Shops starts after the correction, so it starts with it; so does Branch, which Shops starts later still.
-    await prices.prepared.authority.subagents!.start({ title: 'Shops', brief: 'List the shops.' })
-    const shops = await startSubagent(f, subagentRuns(f, job.id).at(-1)!)
-    expect(shops.prepared.prompt).toContain('Only ones under 300.')
-    f.clock.now += 1000
-    await shops.prepared.authority.subagents!.start({ title: 'Branch', brief: 'Check one branch.' })
-    const branch = await startSubagent(f, subagentRuns(f, job.id).at(-1)!)
-    expect(branch.prepared.prompt).toContain('Only ones under 300.')
   })
 
   describe('refusals', () => {

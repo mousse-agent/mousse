@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { v4 as uuidv4 } from 'uuid'
 import type {
   AgentOrigin,
+  AgentOriginBot,
   ChatImageAttachment,
   ChatMode,
   QueuedMessage,
@@ -10,11 +11,13 @@ import type {
   QueuedMessageState
 } from '../../shared/types'
 import { normalizeChatMode } from '../../shared/chatMode'
+import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
 
 export interface EnqueueMessageInput {
+  spoken?: true
   /**
    * A fixed id for an item that must exist once however often it is written (the continue message of a
    * paused run). An item with this id already on the queue is returned unchanged.
@@ -46,6 +49,7 @@ export interface EnqueueMessageInput {
   permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
+  localSender?: true
   /** Queued because the thread's lease was held (`QueuedMessage.waitsForLease`). */
   waitsForLease?: boolean
 }
@@ -163,6 +167,17 @@ function normalizeClaim(raw: unknown): QueuedMessageClaim | undefined {
   }
 }
 
+/**
+ * The bot an agent's message names (`AgentOrigin.bot`), kept so the message shows the bot's name and face once it runs:
+ * its id, its name, and its look of known values only (`normalizeBotLook`). Undefined when absent or malformed.
+ */
+function originBot(raw: unknown): AgentOriginBot | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const bot = raw as Partial<AgentOriginBot>
+  if (typeof bot.id !== 'string' || !bot.id || typeof bot.name !== 'string') return undefined
+  return { id: bot.id, name: bot.name, ...(bot.look && typeof bot.look === 'object' ? { look: normalizeBotLook(bot.look) } : {}) }
+}
+
 /** The scheduled-job or agent origin of an item, or undefined when it is absent or malformed (dropped like any unknown field). */
 function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
   if (!raw || typeof raw !== 'object') return undefined
@@ -175,10 +190,11 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     const words = validBody ? { body: { head: body.head, tail: body.tail } } : {}
     // A sender on another computer: its computer, its ids there and its title, kept as they were written.
     const from = agent.from as Partial<NonNullable<AgentOrigin['from']>> | undefined
+    const bot = originBot(agent.bot)
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words }
+      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -189,9 +205,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
       ...(typeof agent.chain === 'string' && agent.chain ? { chain: agent.chain } : {}),
       ...words,
       ...(typeof agent.title === 'string' && agent.title ? { title: agent.title } : {}),
-      ...(agent.bot && typeof agent.bot === 'object' && typeof agent.bot.id === 'string' && agent.bot.id && typeof agent.bot.name === 'string'
-        ? { bot: { id: agent.bot.id, name: agent.bot.name } }
-        : {})
+      ...(bot ? { bot } : {})
     }
   }
   const origin = raw as Partial<Extract<NonNullable<QueuedMessage['origin']>, { kind: 'schedule' }>>
@@ -268,6 +282,8 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
       ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
+      ...(item.localSender === true ? { localSender: true as const } : {}),
+      ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
       // Only a steering item is bound to a run.
       ...(state === 'steering' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
@@ -389,6 +405,8 @@ export function enqueueMessage(
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
+    ...(input.localSender === true ? { localSender: true as const } : {}),
+    ...(input.spoken === true ? { spoken: true as const } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
   }
@@ -468,6 +486,8 @@ export interface QueuedMessagePatch {
   origin?: AgentOrigin | null
   /** A mode the edited item must not exceed; it can only tighten what the item already had. */
   permissionMode?: PermissionMode
+  /** The edited text has no known sender. */
+  clearSender?: true
   /** The computer the edit came from: the text is theirs now. */
   sentFrom?: QueuedMessage['sentFrom']
   /**
@@ -511,16 +531,19 @@ export function editQueuedMessage(
     content = patch.content.trim()
     if (!content && !(current.images && current.images.length > 0)) throw new QueueValidationError('Queued message content is required.')
   }
-  const { runId: _runId, ...withoutRun } = current
-  const { origin: _origin, ...withoutOrigin } = patch.dropRun ? withoutRun : current
+  const { localSender: _localSender, sentFrom: _sentFrom, ...anonymous } = current
+  const original = patch.clearSender ? anonymous : current
+  const { runId: _runId, ...withoutRun } = original
+  const { origin: _origin, ...withoutOrigin } = patch.dropRun ? withoutRun : original
   const item: QueuedMessage = {
-    ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : current),
+    ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : original),
     content,
     ...(patch.mode !== undefined ? { mode: normalizeChatMode(patch.mode) } : {}),
     ...(patch.origin ? { origin: patch.origin } : {}),
     ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
+  if (content !== current.content) delete item.spoken
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }

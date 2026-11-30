@@ -59,11 +59,22 @@ describe('phase1a.private-streams', () => {
     // An answer over a reply's size comes back as an artifact; a message over a request's size is staged.
     await step(undefined, () => first.dispatch('tasks.create', { threadId, description: 'd'.repeat(40 * 1024) }))
     const send = vi.spyOn(owner.mms.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    // Staged whole, through an input artifact, as a caller from before parts (`routed.stage.open`, `routed.stage.part`)
+    // stages it: the owner still takes those, so the second caller's writes into one are refused below.
+    const client = first.mms.bridge.router.client
+    const offered = client.versions.bind(client)
+    const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
+      const versions = await offered(...args)
+      if (!versions) return versions
+      const { 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
+      return rest
+    })
     try {
       await step(undefined, () =>
         first.dispatch('orchestrator.send', { threadId, content: 'y'.repeat(100 * 1024), requestId: 'staged-1' })
       )
     } finally {
+      older.mockRestore()
       send.mockRestore()
     }
     await eventually(() => {

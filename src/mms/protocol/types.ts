@@ -59,6 +59,12 @@ export const MMS_PROTOCOL_REPLAY_RING_SIZE = 512
  */
 export const MMS_PROTOCOL_REPLAY_RING_BYTES = 8 * 1024 * 1024
 export const MMS_PROTOCOL_MAX_PENDING_REQUESTS = 64
+/**
+ * A window opens a thread at its newest messages (`thread.snapshot` with `newest`), and a whole transcript sent as an
+ * event (`thread.messages` that is not `partial`) carries only that many of the newest too, with `earlier` naming the
+ * rest: a long thread's window keeps the page it shows and loads older messages as it scrolls back.
+ */
+export const MMS_TRANSCRIPT_NEWEST_MESSAGES = 200
 /** Per-connection outbound write backlog before disconnecting a slow client. */
 export const MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MMS_PROTOCOL_MAX_ID_LENGTH = 128
@@ -185,6 +191,12 @@ export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 export const THREAD_ROWS_CAPABILITY = 'threads.rows.v1'
 
 /**
+ * Asked for by a client that merges a `thread.messages` list marked `partial` (the rows a turn changed) into what it
+ * holds. A session without it reads every list as the whole transcript, and is sent the thread's newest page instead.
+ */
+export const PARTIAL_MESSAGES_CAPABILITY = 'thread.messages.partial.v1'
+
+/**
  * `threads.row`'s data: the changed thread's row as the list has it now, or `removed` when it left the list (or became
  * a personal bot's), and the version of the list snapshot it was read from (`ThreadListVersion`).
  */
@@ -282,6 +294,9 @@ export type ProtocolEnvelope =
  */
 export const PROTOCOL_METHODS = [
   'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
+  'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
+  'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
   'health',
   'capabilities',
   'projects.list',
@@ -309,6 +324,7 @@ export const PROTOCOL_METHODS = [
   'threads.setHidden',
   'threads.archive',
   'threads.settle',
+  'threads.dismissArchiveKept',
   'threads.focus',
   'bots.focus',
   'bots.remote.list',
@@ -335,13 +351,13 @@ export const PROTOCOL_METHODS = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
   'orchestrator.abort',
   'orchestrator.steer',
   'orchestrator.steerNow',
-  'orchestrator.correctSubagents',
   'orchestrator.retry',
   'orchestrator.retrySetup',
   'orchestrator.isTurnActive',
@@ -474,12 +490,12 @@ export const PROTOCOL_METHODS = [
   'providers.instances.signIn',
   'providers.instances.respondSignIn',
   'providers.instances.signOut',
-  'providers.instances.allowKnownProblem',
   'providers.instances.recheck',
   'providers.instances.vendorSettings',
   'providers.instances.setVendorSetting',
   'providers.instances.modelRoute',
   'providers.instances.setModelRoute',
+  'providers.instances.addPreview',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
@@ -525,6 +541,7 @@ export const PROTOCOL_METHODS = [
   'files.list',
   'files.read',
   'files.write',
+  'files.save',
   'files.stat',
   'files.root',
   'files.drives',
@@ -672,6 +689,7 @@ export type ProtocolEventType =
   | 'scheduled.status'
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
+  | 'meetings.activeChanged'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'

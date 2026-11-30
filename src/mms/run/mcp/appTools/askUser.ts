@@ -7,7 +7,6 @@ import {
   disabledInSettings,
   plainSchema,
   truncateForDisplay,
-  type AppToolTurn,
   type MousseTool,
   type ToolCallContext,
   type ToolImage,
@@ -55,14 +54,6 @@ function openQuestionText(questionId: string): string {
     status: 'open',
     note: 'The question is shown to the user. Keep working on what does not need the answer. The answer arrives as a message naming this questionId. Withdraw it with question_withdraw if you no longer need it.'
   }, null, 2)
-}
-
-/**
- * `question_ask` is offered in Agent mode and in a read-only mode. Subagents and Build/Skill modes go without it so
- * workers implement instead of stopping to ask.
- */
-function offeredInMode(turn: AppToolTurn): boolean {
-  return turn.modeFacts.readOnly || (!turn.subagent && turn.modeFacts.agent)
 }
 
 /** The questions a call names: each with an id, a prompt and at least two options; malformed entries are dropped. */
@@ -159,7 +150,7 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
     readOnlySafe: true,
     asksUser: 'question',
     available: (turn) => (turn.settingsEnabled('question_ask') ? true : disabledInSettings('question_ask')),
-    offered: (turn) => offeredInMode(turn) && turn.settingsEnabled('question_ask'),
+    offered: (turn) => turn.settingsEnabled('question_ask'),
     describe: () => 'Question tool question_ask',
     handler: (args, ctx) => run(args, ctx)
   }, {
@@ -172,7 +163,7 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
     readOnlySafe: true,
     // Offered with `question_ask`, and only where a question can be asked without waiting.
     available: (turn) => (turn.settingsEnabled('question_ask') ? true : disabledInSettings('question_ask')),
-    offered: (turn) => offeredInMode(turn) && turn.settingsEnabled('question_ask') && host.withdrawQuestion !== undefined,
+    offered: (turn) => turn.settingsEnabled('question_ask') && host.withdrawQuestion !== undefined,
     describe: () => 'Question tool question_withdraw',
     handler: async (args, ctx) => withdraw(args, ctx)
   }]

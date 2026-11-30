@@ -87,7 +87,7 @@ function harness() {
     tellings.attach(windows)
     const registry = new RemoteBotRegistry({
       hub: hub as never,
-      client: () => client as never,
+      client: { callBot: (_node: NodeId, method: string) => client.rpc(method) },
       store: new SqliteRemoteBots(join(dir, 'bots', 'other-computers.db')),
       computers: () => ({ computers: [{ node, name: 'Mac mini' }] }),
       online: (each) => online.has(each),

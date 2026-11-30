@@ -11,7 +11,7 @@ import { BOT_SCHEDULE_ACT_TOOLS, botMayBeOffered } from '../../src/shared/bots/p
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { afterEach, expect, it, vi } from 'vitest'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { setDiagSink } from '../../src/mms/log/diag'
@@ -1664,7 +1664,6 @@ it.each([false, true])('C4 bridge delivers a complete card or disables Send when
   expect(message.action).toMatchObject({ actionId: a.id, digest: a.args_digest, status: 'open' })
   if (large) {
     expect(message.action).toMatchObject({ tooLarge: true, hasHiddenValues: true, hiddenPaths: [], args: null })
-    writeFileSync('/tmp/c4-round1-too-large.json', JSON.stringify(message, null, 2))
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(56 * 1024)
   } else {
     expect(message.action.args).toEqual(t.args)
@@ -2821,7 +2820,7 @@ it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a maske
   const epoch = memory.getState<import('../../src/mms/bots/memory/contextBudget').BotChatEpoch>(t.botId, 'chat_epoch')!
   const prompts: string[] = []
   const digest = createBotContextProvider({ store: memory, journal: f.host.journal!, digest: async input => { prompts.push(input.prompt); return 'No valid digest' } })
-  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'due' })
+  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'prepare' })
   await digest.digestRunning(t.botId)
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).toContain(expected)
@@ -4541,7 +4540,7 @@ async function aloneAsk(answer: 'allow' | 'not_now' | 'pending' = 'allow', toolN
   const card = f.bots.chat.card(ask)
   expect(card.title).toContain('Mail')
   expect(card).toMatchObject({ kind: 'permission', details: { items: expect.arrayContaining([expect.stringContaining('one@example.test')]) } })
-  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('export_memory')
+  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('let_alone')
   if (answer !== 'pending') await f.bots.service.answer(t.botId, ask.id, answer)
   return { ...t, request, consent: ask, consentActivation: row.id, asked }
 }

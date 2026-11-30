@@ -221,6 +221,8 @@ describe('validation', () => {
     mkdirSync(dirname(original))
     writeFileSync(original, 'milk, eggs')
     const sent = await call<{ message: BotChatMessage }>('bots.chat.send', { botId, text: '', clientRequestId: 'm1', attachments: [{ name: 'list.txt', path: original }] })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const copy = sent.message.attachments?.[0]?.path ?? ''
     expect(sent.message).toMatchObject({ author: 'owner', kind: 'text', text: '', attachments: [{ name: 'list.txt' }] })
     expect(dirname(dirname(copy))).toBe(join(f.bots.filesFolder(botId), 'attachments'))

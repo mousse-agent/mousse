@@ -8,12 +8,14 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RemoteBotRegistry } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
+import { RemoteBotRegistry, nextFeed, nextGrant, shownGrant, type FeedEvent, type FeedState, type GrantEvent, type GrantState } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
 import { botChatSubject } from '../../../../src/mms/bridge/routed/RemoteBotChats'
 import { REMOTE_BOT_COPY_LIMITS, SqliteRemoteBots, type RemoteBotCopyLimits } from '../../../../src/mms/bridge/routed/remoteBotStore'
 import { PRIVATE_BOTS_SUBJECT } from '../../../../src/mms/bridge/remote/privateStreams'
 import { BotMarksStore } from '../../../../src/mms/bots/marks/BotMarksStore'
 import { RemoteBotFiles } from '../../../../src/mms/bridge/routed/remoteBotFiles'
+import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import type { ComputerStatus } from '../../../../src/shared/netEngine/computerStatus'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 
 const cleanups: Array<() => void> = []
@@ -50,12 +52,46 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
    * fails an attach with before asking it (`local`).
    */
   const refuse = { feed: undefined as NetError | undefined, chat: undefined as NetError | undefined, local: undefined as NetError | undefined }
+  /** What the bot's computer answers `bridge.access.mine` with (`answer`), or fails it with (`error`). */
+  const access = { answer: { v: 1, bots: 'full' } as unknown, error: undefined as NetError | undefined }
   const client = {
     rpc: vi.fn(async (method: string) => {
+      if (method === 'bridge.access.mine') {
+        if (access.error) throw access.error
+        return access.answer
+      }
       const no = method === 'bridge.bots.open' ? refuse.feed : refuse.chat
       if (no) throw new NetError(no.code, no.message, { details: no.details })
       return {}
     })
+  }
+  /**
+   * The computer's one status, the gate of every call to it (`RoutedClient`); none, as for a v1 device, until a test sets
+   * one (`status`). Calls go through the real `RoutedClient`, so what the registry reads is the kind a call fails with.
+   */
+  let status: ComputerStatus | undefined
+  const waiting = new Set<() => void>()
+  const lifetime = new AbortController()
+  cleanups.push(() => lifetime.abort())
+  const routed = new RoutedClient({
+    session: () => ({ rpc: client.rpc, state: () => 'open' }) as never,
+    status: () => status,
+    changed: (_node, signal) =>
+      new Promise<void>((resolve) => {
+        const done = (): void => {
+          waiting.delete(done)
+          resolve()
+        }
+        waiting.add(done)
+        signal.addEventListener('abort', done, { once: true })
+      }),
+    computer: (each) => ({ node: each, name: 'Mac mini' }),
+    signal: lifetime.signal
+  })
+  let revision = 0
+  const setStatus = (kind: ComputerStatus['kind'], more: Partial<ComputerStatus> = {}): void => {
+    status = { kind, since: Date.now(), links: { out: kind === 'online' ? 'ready' : 'down', in: false }, facts: { calls: true, accepted: kind !== 'denied' }, revision: ++revision, ...more } as ComputerStatus
+    for (const done of [...waiting]) done()
   }
   const hub = {
     attach: vi.fn(async (ref: { nodeId: NodeId; entityId: string }, update: Attached['update'], error: Attached['error'], options: { open(): Promise<unknown> }, delta?: Attached['delta']) => {
@@ -71,13 +107,13 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
   /** What this computer marks on bots: a bot lost here takes its marks with it. */
   const marks = new BotMarksStore(join(dir, 'bots'))
   /** The copies of the files their chats show: a bot lost here takes them with it. */
-  const files = new RemoteBotFiles({ folder: join(dir, 'bots', 'remote-files'), read: async () => { throw new Error('not read here') }, online: () => false })
+  const files = new RemoteBotFiles({ folder: join(dir, 'bots', 'remote-files'), read: async () => { throw new Error('not read here') }, enabled: () => false })
   const open = (): RemoteBotRegistry => {
     const store = new SqliteRemoteBots(path, Date, options.limits)
     stores.push(store)
     const registry = new RemoteBotRegistry({
       hub: hub as never,
-      client: () => client as never,
+      client: routed,
       store,
       computers: () => roster.list && { computers: roster.list, ...(roster.unsure ? { unsure: roster.unsure } : {}) },
       online: (each) => online.has(each),
@@ -125,7 +161,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
   }
   /** The Bridge's copies of streams dropped so far, by subject. */
   const droppedCopies = () => h.hub.dropCopy.mock.calls.map(([ref]) => ref.entityId)
-  const h = { node, roster, online, bridge, hub, client, refuse, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
+  const h = { node, roster, online, bridge, hub, client, setStatus, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
   return h
 }
 
@@ -201,7 +237,8 @@ const losses: Array<{ name: string; lost: string[]; lose(h: ReturnType<typeof ha
     lose: async (h: ReturnType<typeof harness>, registry: RemoteBotRegistry) => {
       h.chat(KEEPER).error('cancelled')
       h.refuse.chat = answer as NetError
-      await expect(registry.chats.open(h.node, KEEPER)).rejects.toMatchObject({ code: (answer as NetError).code })
+      // Named as a call to another computer names it: a no there is `computer_forbidden`.
+      await expect(registry.chats.open(h.node, KEEPER)).rejects.toMatchObject({ code: answer === BOTS_OFF ? 'computer_forbidden' : (answer as NetError).code })
     }
   }))
 ]
@@ -259,9 +296,10 @@ describe('the copy of a bot’s chat', () => {
     h.chat(KEEPER).update({ kind: 'event', type: 'bots.message', data: { botId: KEEPER, message: message(2, 'edited') } })
     const before = h.disk()
     h.chat(KEEPER).delta!('bots.activity', { botId: KEEPER, activationId: 'act_1', chip: { kind: 'tool', label: 'Reading' } })
-    h.chat(KEEPER).delta!('bots.reply', { botId: KEEPER, messageId: 'msg_1', role: 'assistant', text: 'The servers', added: false })
+    h.chat(KEEPER).delta!('bots.reply', { botId: KEEPER, messageId: 'msg_1', role: 'assistant', text: 'The servers', added: false, timestamp: '2026-11-07T09:00:00.000Z' })
     // The window hears them; the copy does not change.
     expect(heard.map(([type]) => type)).toEqual(['bots.activity', 'bots.reply'])
+    expect(heard[1]![1]).toMatchObject({ messageId: 'msg_1', timestamp: '2026-11-07T09:00:00.000Z' })
     expect(h.disk()).toEqual(before)
     expect(registry.chats.messages(h.node, KEEPER).map((each) => [each.id, each.text])).toEqual([['bm_1', 'message 1'], ['bm_2', 'edited'], ['bm_3', 'message 3']])
   })
@@ -517,3 +555,256 @@ describe('a computer removed while this one was not running', () => {
     expect(Object.keys(new BotMarksStore(join(h.path, '..')).list()).sort()).toEqual(kept)
   })
 })
+
+describe('this computer’s bot level on the other computer', () => {
+  /**
+   * Every move of the level (`nextGrant`): the state it starts from, what happens, where it ends and what the window
+   * shows then. A failed read is never shown as a level.
+   */
+  const ASKING: GrantState = { kind: 'asking', id: 'a', trigger: 'full', shown: 'full' }
+  const moves: Array<[string, GrantState, GrantEvent, GrantState, ReturnType<typeof shownGrant>]> = [
+    ['a feed that carries it, from nothing', { kind: 'unknown' }, { type: 'fed', level: 'full' }, { kind: 'fed', level: 'full' }, { level: 'full' }],
+    ['a feed that carries it, lowered', { kind: 'fed', level: 'full' }, { type: 'fed', level: 'use' }, { kind: 'fed', level: 'use' }, { level: 'use' }],
+    ['a feed that carries it ends an ask', ASKING, { type: 'fed', level: 'full' }, { kind: 'fed', level: 'full' }, { level: 'full' }],
+    ['an older feed at Full asks', { kind: 'unknown' }, { type: 'older', trigger: 'full', ask: 'b' }, { kind: 'asking', id: 'b', trigger: 'full' }, {}],
+    ['an older feed at Use needs no ask', { kind: 'asked', level: 'full', trigger: 'full' }, { type: 'older', trigger: 'use', ask: 'b' }, { kind: 'asked', level: 'use', trigger: 'use' }, { level: 'use' }],
+    ['an older feed at the level already asked', ASKING, { type: 'older', trigger: 'full', ask: 'b' }, ASKING, { level: 'full' }],
+    ['an older feed asks again after a reopen, showing what it had', { kind: 'asked', level: 'full' }, { type: 'older', trigger: 'full', ask: 'b' }, { kind: 'asking', id: 'b', trigger: 'full', shown: 'full' }, { level: 'full' }],
+    ['a computer that stops carrying it is asked', { kind: 'fed', level: 'full' }, { type: 'older', trigger: 'full', ask: 'b' }, { kind: 'asking', id: 'b', trigger: 'full', shown: 'full' }, { level: 'full' }],
+    ['the ask answered', ASKING, { type: 'answered', id: 'a', level: 'use' }, { kind: 'asked', level: 'use', trigger: 'full' }, { level: 'use' }],
+    ['an answer to an older ask', ASKING, { type: 'answered', id: 'old', level: 'off' }, ASKING, { level: 'full' }],
+    ['the ask failed: unreadable, never Use', { kind: 'asking', id: 'a', trigger: 'full' }, { type: 'unanswered', id: 'a', problem: 'no_answer' }, { kind: 'unreadable', problem: 'no_answer', trigger: 'full' }, { problem: 'no_answer' }],
+    ['the ask after a refusal failed: Use stands', { kind: 'asking', id: 'a', trigger: 'refused:a', shown: 'use', known: 'use' }, { type: 'unanswered', id: 'a', problem: 'busy' }, { kind: 'asked', level: 'use', trigger: 'refused:a' }, { level: 'use' }],
+    ['a failure of an older ask', ASKING, { type: 'unanswered', id: 'old', problem: 'offline' }, ASKING, { level: 'full' }],
+    ['a refusal where the feed carries it: Use, nothing asked', { kind: 'fed', level: 'full' }, { type: 'refusedFull', ask: 'c' }, { kind: 'fed', level: 'use' }, { level: 'use' }],
+    ['a refusal from an older computer: Use, asked again', { kind: 'asked', level: 'full', trigger: 'full' }, { type: 'refusedFull', ask: 'c' }, { kind: 'asking', id: 'c', trigger: 'refused:c', shown: 'use', known: 'use' }, { level: 'use' }],
+    ['a reopen keeps what is shown, to be asked again', { kind: 'unreadable', problem: 'denied', trigger: 'full' }, { type: 'reopened' }, { kind: 'unreadable', problem: 'denied' }, { problem: 'denied' }],
+    ['a reopen leaves a feed that carries it', { kind: 'fed', level: 'full' }, { type: 'reopened' }, { kind: 'fed', level: 'full' }, { level: 'full' }],
+    ['forgotten', { kind: 'fed', level: 'full' }, { type: 'forgotten' }, { kind: 'unknown' }, {}]
+  ]
+  it.each(moves)('%s', (_name, state, event, next, shown) => {
+    expect(nextGrant(state, event)).toEqual(next)
+    expect(shownGrant(next)).toEqual(shown)
+  })
+
+  const levelOf = (registry: RemoteBotRegistry, node: NodeId) => ({ level: registry.levelOn(node), problem: registry.levelProblemOn(node) })
+  const asks = (h: ReturnType<typeof harness>) => h.client.rpc.mock.calls.filter(([method]) => method === 'bridge.access.mine').length
+  const opened = async (h: ReturnType<typeof harness>) => {
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    return registry
+  }
+
+  it('is the grant its feed carries, taken as each snapshot changes it, with nothing asked', async () => {
+    const h = harness()
+    // Asking would fail: only the feed can say Full.
+    h.access.error = new NetError('deadline_exceeded')
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node)).toEqual({ level: 'full', problem: undefined })
+    // Its grant there lost write: Use, though the device's level there is still Full.
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'use' } })
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node).level).toBe('full')
+    expect(asks(h)).toBe(0)
+  })
+
+  // A computer whose feed carries only the device's level is asked; an ask that fails says why, and is never Use.
+  it.each([
+    ['deadline_exceeded', 'no_answer'],
+    ['peer_offline', 'offline'],
+    ['rate_limited', 'busy'],
+    ['forbidden', 'denied'],
+    ['internal', 'unknown']
+  ] as const)('from an older computer, an ask that fails with %s leaves it unknown, saying %s', async (code, problem) => {
+    const h = harness()
+    h.access.error = new NetError(code)
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: undefined, problem }))
+    // Answered when the level its feed carries changes: the problem is over.
+    h.access.error = undefined
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'use' } })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: 'full', problem: undefined }))
+  })
+
+  it('a refusal there for its bot level greys setup at once; a feed that carries the level is not asked, and its next snapshot says the level', async () => {
+    const h = harness()
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    registry.levelRefused(h.node)
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER, WRITER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node).level).toBe('full')
+    expect(asks(h)).toBe(0)
+  })
+
+  it('a refusal there for its bot level, from an older computer, is asked again, and stays Use when that ask fails', async () => {
+    const h = harness()
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node).level).toBe('full'))
+    h.access.error = new NetError('deadline_exceeded')
+    registry.levelRefused(h.node)
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    await vi.waitFor(() => expect(asks(h)).toBe(2))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+  })
+})
+
+/**
+ * Where another computer's bots feed stands here (`FeedState`), one state at a time: every move is `nextFeed`'s, and the
+ * registry moves it on what happens to the computer and its feed. Bots here read it for `bot_list` (`reach`).
+ */
+describe('where a computer’s bots feed stands', () => {
+  const states: FeedState[] = [{ kind: 'away' }, { kind: 'opening' }, { kind: 'live' }, { kind: 'failing', code: 'stream_reset' }, { kind: 'refused', code: 'forbidden' }]
+  const events: FeedEvent[] = [{ type: 'reached' }, { type: 'unreached' }, { type: 'snapshot' }, { type: 'failed', code: 'stream_closed' }, { type: 'refused', code: 'forbidden' }]
+  /** Every state by every event: the one place a feed's state changes. */
+  const expected: Record<FeedState['kind'], Record<FeedEvent['type'], FeedState['kind']>> = {
+    away: { reached: 'opening', unreached: 'away', snapshot: 'live', failed: 'away', refused: 'refused' },
+    opening: { reached: 'opening', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    live: { reached: 'live', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    failing: { reached: 'failing', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    refused: { reached: 'refused', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' }
+  }
+  for (const state of states)
+    for (const event of events)
+      it(`${state.kind} + ${event.type} → ${expected[state.kind][event.type]}`, () => {
+        const next = nextFeed(state, event)
+        expect(next.kind).toBe(expected[state.kind][event.type])
+        // A failure keeps its code, and a reached computer that already moved on keeps where it stands.
+        if (next.kind === 'failing' || next.kind === 'refused') expect(next.code).toBe(event.type === 'failed' || event.type === 'refused' ? event.code : (state as { code: string }).code)
+      })
+
+  const reach = (registry: RemoteBotRegistry) => registry.reach().map((c) => ({ feed: c.feed.kind, bots: c.bots }))
+
+  it('moves as the computer comes and goes, its feed lists bots, ends or is refused', async () => {
+    const h = harness()
+    const registry = h.open()
+    // Known from the roster before its first look: away.
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    expect(reach(registry)).toEqual([{ feed: 'opening', bots: 0 }])
+    h.feed().update({ kind: 'snapshot', value: feedOf() })
+    // Live, listing nothing: no bot there lets this computer reach it.
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 0 }])
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 1 }])
+    // The feed ends while the computer is reached: failing, its bots kept, and opened again.
+    h.refuse.feed = BOTS_OFF
+    h.feed().error('stream_closed')
+    await vi.waitFor(() => expect(reach(registry)).toEqual([{ feed: 'refused', bots: 0 }]))
+    expect(registry.state()[0]!.feed).toEqual({ kind: 'refused', code: 'computer_forbidden' })
+    // It goes away, and comes back to a feed that opens again.
+    h.away(registry)
+    expect(reach(registry)).toEqual([{ feed: 'away', bots: 0 }])
+    h.refuse.feed = undefined
+    h.online.add(h.node)
+    // A session that opens asks the feed again at once, whatever the wait after the no.
+    registry.nodeOnline(h.node)
+    await vi.waitFor(() => expect(reach(registry)).toEqual([{ feed: 'opening', bots: 0 }]))
+    await vi.waitFor(() => expect(h.hub.attach.mock.calls.length).toBeGreaterThanOrEqual(3))
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 1 }])
+  })
+
+  it('a feed this computer can’t read is failing, its bots kept, until it is read again', async () => {
+    const h = harness()
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    h.refuse.local = new NetError('stream_unknown', 'The Bridge lost its copy.')
+    h.feed().error('stream_reset')
+    await vi.waitFor(() => expect(registry.state()[0]!.feed).toEqual({ kind: 'failing', code: 'stream_unknown' }))
+    expect(reach(registry)).toEqual([{ feed: 'failing', bots: 1 }])
+    expect(registry.rows()[0]!.offline).toBeUndefined()
+  })
+})
+
+/**
+ * A feed or a chat of another computer opens through `RoutedClient.callBot`, gated on the computer's one status: what
+ * else says the computer is reached does not decide. Still connecting, the open waits for it; offline, cut off for its
+ * version or no longer letting this one in, it is refused with that kind and nothing is sent.
+ */
+describe('a computer’s status gates its bots feed and chats', () => {
+  const opens = (h: ReturnType<typeof harness>, method: string) => h.client.rpc.mock.calls.filter(([each]) => each === method).length
+
+  it('a feed to a computer still connecting waits for it, then opens', async () => {
+    const h = harness()
+    h.setStatus('connecting')
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.hub.attach).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(opens(h, 'bridge.bots.open')).toBe(0)
+    expect(h.feed()).toBeUndefined()
+    h.setStatus('online')
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    expect(opens(h, 'bridge.bots.open')).toBe(1)
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    expect(reachOf(registry)).toEqual({ feed: 'live', bots: 1 })
+  })
+
+  it('a feed to a computer cut off for its version is refused with its kind, nothing sent: its bots stay, offline', async () => {
+    const h = harness()
+    await h.listed(h.open())
+    h.online.add(h.node)
+    h.setStatus('update', { side: 'there' } as never)
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(registry.state()[0]!.feed).toEqual({ kind: 'away' }))
+    expect(opens(h, 'bridge.bots.open')).toBe(1)
+    expect(registry.rows().map((bot) => [bot.botId, bot.offline])).toEqual([[KEEPER, true], [WRITER, true]])
+    expect(h.hub.dropCopy).not.toHaveBeenCalled()
+  })
+
+  it('a feed to a computer that no longer lets this one in is refused, nothing sent, and its bots go', async () => {
+    const h = harness()
+    await h.listed(h.open())
+    h.online.add(h.node)
+    h.setStatus('denied')
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(registry.state()[0]!.feed).toEqual({ kind: 'refused', code: 'computer_forbidden' }))
+    expect(opens(h, 'bridge.bots.open')).toBe(1)
+    expect(registry.rows()).toEqual([])
+  })
+
+  it('a chat of a computer that went offline is refused with computer_offline, nothing sent, and the bot and its copy stay', async () => {
+    const h = harness()
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    h.setStatus('offline')
+    await expect(registry.chats.open(h.node, KEEPER)).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(opens(h, 'bridge.bot.open')).toBe(0)
+    expect(registry.rows().map((bot) => bot.botId)).toEqual([KEEPER])
+  })
+
+  it('a chat of a computer still connecting waits for it, then opens', async () => {
+    const h = harness()
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    h.setStatus('connecting')
+    const opening = registry.chats.open(h.node, KEEPER)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(opens(h, 'bridge.bot.open')).toBe(0)
+    h.setStatus('online')
+    await opening
+    expect(opens(h, 'bridge.bot.open')).toBe(1)
+    expect(h.chat(KEEPER)).toBeDefined()
+  })
+})
+
+const reachOf = (registry: RemoteBotRegistry) => {
+  const [c] = registry.reach()
+  return { feed: c!.feed.kind, bots: c!.bots }
+}

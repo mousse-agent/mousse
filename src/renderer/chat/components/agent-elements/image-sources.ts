@@ -1,5 +1,8 @@
 import type { UIMessage } from "ai";
 import type { LightboxImage } from "./image-lightbox";
+import { markdownImages } from "../../../../shared/replyImages";
+
+export { markdownImages };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -74,25 +77,18 @@ export function userMessageImages(message: UIMessage): LightboxImage[] {
   return userMessageImageTiles(message).map(({ url, name }, i) => ({ id: userMessageImageId(message, i), url, filename: name ?? `Image ${i + 1}` }));
 }
 
-const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g;
-const IMAGE = /!\[([^\]\n]*)\]\(\s*(?:<([^>\n]*)>|([^\s()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
-
-/** The images a Markdown text shows (`![alt](src)`), in order, leaving out examples in code. */
-export function markdownImages(text: string): Array<{ src: string; alt?: string }> {
-  if (!text.includes("![")) return [];
-  const images: Array<{ src: string; alt?: string }> = [];
-  for (const match of text.replace(CODE, "").matchAll(IMAGE)) {
-    const src = (match[2] ?? match[3] ?? "").trim();
-    if (src) images.push({ src, alt: match[1]?.trim() || undefined });
-  }
-  return images;
-}
-
-/** One image of a Markdown text: its URL is its id, as an image in a reply knows only its URL. */
-export function markdownLightboxImages(text: string, resolve: (src: string) => string | null | undefined): LightboxImage[] {
+/**
+ * One image of a Markdown text: its URL is its id, as an image in a reply knows only its URL. `messageId` is the reply
+ * the text is part of (a picture of another computer is read by its reply).
+ */
+export function markdownLightboxImages(
+  text: string,
+  resolve: (src: string, messageId?: string) => string | null | undefined,
+  messageId?: string,
+): LightboxImage[] {
   const images: LightboxImage[] = [];
   for (const { src, alt } of markdownImages(text)) {
-    const url = resolve(src);
+    const url = resolve(src, messageId);
     if (url) images.push({ id: url, url, filename: alt });
   }
   return images;
@@ -105,7 +101,7 @@ export function markdownLightboxImages(text: string, resolve: (src: string) => s
  */
 export function collectThreadImages(
   messages: readonly UIMessage[],
-  resolve: (src: string) => string | null | undefined = (src) => src,
+  resolve: (src: string, messageId?: string) => string | null | undefined = (src) => src,
 ): LightboxImage[] {
   const images: LightboxImage[] = [];
   for (const message of messages) {
@@ -113,7 +109,7 @@ export function collectThreadImages(
       images.push(...userMessageImages(message));
     } else if (message.role === "assistant") {
       for (const part of message.parts ?? []) {
-        if (part.type === "text" && typeof part.text === "string") images.push(...markdownLightboxImages(part.text, resolve));
+        if (part.type === "text" && typeof part.text === "string") images.push(...markdownLightboxImages(part.text, resolve, message.id));
       }
     }
   }

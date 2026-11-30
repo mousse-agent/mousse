@@ -1,6 +1,6 @@
-import { NetError, newId, type NetErrorCode, type NodeId, type StreamDescriptor } from '../../../shared/net'
+import { NetError, type NetErrorCode, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import type { BridgeHub } from '../hub'
-import type { BridgeClient } from '../peers'
+import type { RoutedClient } from './RoutedClient'
 import { privateRecordSubject } from '../remote/privateStreams'
 import type { BotFeedRow, BotStreamEvents } from '../remote/BotStreamSources'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
@@ -28,7 +28,8 @@ export async function askOwner<T>(call: () => Promise<T>): Promise<T> {
 
 /**
  * What the bot's computer said when asked to open a bots stream: `refused` when it does not let this one reach its
- * bots (`forbidden`, with its reason such as `bots_off`, or a blocked computer), `gone` when the bot is not there or not
+ * bots (`forbidden`, with its reason such as `bots_off`, or a blocked computer, which its status says too: the call is
+ * then refused with `computer_forbidden` before anything is sent), `gone` when the bot is not there or not
  * reachable by this one (`stream_unknown`: the owner answers both the same, word for word). Undefined for anything
  * else, and for every error this computer raised itself (the Bridge's checks of its copy, a dropped session): those
  * never lose a bot.
@@ -70,8 +71,8 @@ export interface RemoteBotChatListener {
 
 export interface RemoteBotChatsOptions {
   hub: Pick<BridgeHub, 'attach' | 'dropCopy'>
-  /** A client for calls to `node`, on the transport it is reached by (`PeerDirectory.client`). */
-  client(node: NodeId): Pick<BridgeClient, 'rpc'>
+  /** Calls to the bots of another computer (`RoutedClient.callBot`), each gated on that computer's one status. */
+  client: Pick<RoutedClient, 'callBot'>
   store: SqliteRemoteBots
   /** Whether a chat of `botId` may be opened now: its computer lists it, is reached, and did not refuse this one. */
   openable(node: NodeId, botId: string): boolean
@@ -179,7 +180,7 @@ export class RemoteBotChats {
     return {
       room: 'bots' as const,
       open: async () => {
-        const opened = await askOwner(() => this.options.client(node).rpc('bridge.bot.open', { botId }, { id: newId('rpc'), deadlineMs: 30_000 }))
+        const opened = await askOwner(() => this.options.client.callBot(node, 'bridge.bot.open', { botId }, { write: false, deadlineMs: 30_000 }))
         const { descriptor, head } = (isRecord(opened) ? opened : {}) as { descriptor?: StreamDescriptor; head?: { epoch: number; seq: number } }
         return { descriptor: descriptor as StreamDescriptor, head: head as { epoch: number; seq: number } }
       }

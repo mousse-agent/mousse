@@ -1,4 +1,5 @@
-import type { BotChatContext, BotChatContextInput } from './memory/contextPack'
+import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
+import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochTools } from './memory/contextPack'
 import type { BotChatEpochEnd } from './memory/contextBudget'
 import type { BotChip } from '../../shared/bots/personal/chat'
 import type { BotChipCall, BotChipContext } from '../../shared/bots/personal/chips'
@@ -123,11 +124,6 @@ export interface BotToolHost {
      * started (a job notice, a wake), whose note is the bot's own update and is never credited to the owner.
      */
     fromOwner?(botId: string, from: string): boolean
-    /**
-     * The owner's own note to running work reaches its subagents still working too (docs/plans/tool-api.md §2.5), as the
-     * work's message to each (`subagent_send`): where it went, or why not. It answers and approves nothing.
-     */
-    noteSubagents?(botId: string, workId: string, note: string): Array<{ subagent: string; sent: boolean; why?: string }>
   }
   /** `mcp_servers`: the owner's MCP servers the bot may ask for, and whether it holds their tools. Absent: none here. */
   mcpServers?(botId: string, lane: BotLane): Promise<BotMcpListing>
@@ -165,8 +161,13 @@ export interface BotToolHost {
    * owner asked for. `send` throws, with why in words for the bot, when the message can't go. Absent: none here.
    */
   bots?: {
-    /** `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a bot. */
-    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true }>
+    /**
+     * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
+     * bot. A bot of another computer (`computer`) is named by its qualified id, and is `offline` while that computer is.
+     */
+    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true }>
+    /** The owner's other computers whose bots can't be messaged now, and why (`bot_list`). Absent: none are known. */
+    elsewhere?(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
     /**
      * `held`: past its chain's limit, it waits for the owner's Continue or Stop (issue #1443). `to` is the bot's name or
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
@@ -204,7 +205,7 @@ export interface BotToolHost {
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. Throws, with why in words for the thread, when
      * it can't be sent. Absent: threads here can't message their bot.
      */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; maxWaiting: number }): Promise<{ bot: string; replayed: boolean }>
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }>
   }
   /**
    * Background commands (`watch_start`, `watch_list`, `watch_stop`): a command that runs beside the bot and wakes it in its
@@ -323,8 +324,13 @@ export interface BotContextProvider {
    * compacted the conversation (its own pack holds only what was new).
    */
   chatPackNow?(input: { botId: string; activationId: string }): string
-  /** Ends the chat's epoch: its next turn starts from a cleared context (`/clear`, a runtime compaction). */
-  endChatEpoch?(botId: string, reason: BotChatEpochEnd): void
+  /**
+   * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
+   * cleared context (`/clear`, a runtime compaction).
+   */
+  endChatEpoch?(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
+  /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
+  epochTools?(botId: string, epochId: string): BotEpochTools | undefined
   /** The run brief. `scheduleId` absent: a manual run. */
   runPreamble(input: { botId: string; activationId: string; scheduleId?: string; input: string }): Promise<string>
   /**

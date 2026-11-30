@@ -25,7 +25,7 @@ export interface PiRuntimePaths {
   root: string
   /** `dist/bundle/rpc-entry.js`: Pi's CLI with `--mode rpc` prepended. */
   entry: string
-  /** Mousse's extension, the only one Pi loads. */
+  /** Mousse's extension, the only one Pi loads (`PI_EXTENSION_FILE` in `scripts/build-pi-runtime.mjs`). */
   extension: string
 }
 
@@ -35,7 +35,7 @@ export function piRuntimePaths(applicationRoot: string): PiRuntimePaths {
   const base = applicationRoot.endsWith('.asar') ? `${applicationRoot}.unpacked` : applicationRoot
   const dir = join(base, 'out', 'pi-runtime')
   const root = join(dir, 'pi-coding-agent')
-  return { root, entry: join(root, 'dist', 'bundle', 'rpc-entry.js'), extension: join(dir, 'mousse-extension.mjs') }
+  return { root, entry: join(root, 'dist', 'bundle', 'rpc-entry.js'), extension: join(dir, 'mousse-extension.js') }
 }
 
 export interface PiLaunchInput {

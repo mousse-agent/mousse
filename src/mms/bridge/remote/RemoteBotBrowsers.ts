@@ -1,6 +1,6 @@
 import { NetError, type NodeId } from '../../../shared/net'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
-import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserHold, BotBrowserHoldRequest, BotBrowserSent, BotBrowserView } from '../../../shared/bots/personal/browser'
+import type { BotBrowserAck, BotBrowserFrameEvent, BotBrowserHold, BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest, BotBrowserView } from '../../../shared/bots/personal/browser'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 import type { BotBrowsers } from '../../bots/browser/BotBrowsers'
@@ -53,7 +53,7 @@ export type BotViewMessage =
   | { t: 'end'; reason: string }
 
 /** What another computer's calls and views use of the bots' browsers. */
-export type RemoteBrowsersPort = Pick<BotBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'open' | 'endHoldsOf'>
+export type RemoteBrowsersPort = Pick<BotBrowsers, 'view' | 'watch' | 'unwatch' | 'hold' | 'send' | 'open' | 'tab' | 'endHoldsOf'>
 
 /** What a view counted: pictures, their bytes, and how long it ran. */
 export interface BotViewCount {
@@ -148,6 +148,13 @@ export class RemoteBotBrowsers {
     // Opened, the browser is the device's (an older window's open, with no view, too): its hold ends as any other.
     this.held(node, botId)
     const answer = await this.browsers().open(botId, input.url, { connectionId: RemoteBotBrowsers.connectionOf(node), ...(input.viewId ? { viewId: input.viewId } : {}), ...(input.platform ? { platform: input.platform } : {}) })
+    return { ...answer, browser: withoutFrame(answer.browser) }
+  }
+
+  /** The device's tab operations: a new tab of its own is its view's hold there, which ends as any other. */
+  async tab(node: string, botId: string, viewId: string, request: BotBrowserTabRequest): Promise<{ browser: BotBrowserView; hold?: BotBrowserHold }> {
+    if (request.op === 'new') this.held(node, botId)
+    const answer = await this.browsers().tab(botId, viewId, request, RemoteBotBrowsers.connectionOf(node))
     return { ...answer, browser: withoutFrame(answer.browser) }
   }
 

@@ -14,7 +14,6 @@ import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from '
 import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
-import { inheritRevisions } from './delegation/treeCorrection'
 import { RemoteExpiryRecords } from './delegation/remoteExpiry'
 import { RemoteArchiveRecords } from './delegation/remoteArchive'
 import { RunTimeLimitRecords } from './runTimeLimits'
@@ -100,13 +99,13 @@ export type RunCommand =
       bindDelivery?: { requestIds: string[] }
       /**
        * Another thread's agent sent it (`thread_send`): the `agent.action` event is written with the run,
-       * and a paused thread refuses it (`thread_paused`) instead of ending the pause.
+       * and on a paused thread it waits behind the pause (`heldByPause`) instead of ending it.
        */
       actor?: AgentActor
       /**
        * The run is for a message an agent queued earlier (its audit event was written when it was queued): it is
        * remembered as an agent's, with the count of agent messages in a row, exactly as a send with an `actor`, but
-       * writes no event and does not refuse a paused thread (the queue holds such an item while a pause lasts).
+       * writes no event and waits behind a pause like any agent's message (the queue holds such an item while a pause lasts).
        */
       agentOrigin?: { hops: number; chain?: string }
       /**
@@ -129,10 +128,15 @@ export type RunCommand =
       queueBehindPause?: boolean
       /**
        * A follow-up a parent thread on another computer sends to a subagent here: a paused thread refuses it
-       * (`thread_paused`), as it refuses a follow-up from a parent on the same computer, instead of ending the
-       * pause or waiting behind it.
+       * (`thread_paused`) instead of ending the pause or waiting behind it; that computer keeps the follow-up.
+       * A follow-up from a parent on the same computer waits behind the pause.
        */
       refuseWhilePaused?: boolean
+      /**
+       * The sender was verified as this profile's own user in the owner's signed roster (a linked phone's send through the
+       * remote bridge, source `remote`). Recorded as `outcome.sentByOwner`, so the run holds `person` (`startedByPerson`).
+       */
+      sentByOwner?: true
     }
   | { kind: 'stop'; threadId: string; clientRequestId: string; runId: string; actor?: AgentActor }
   | {
@@ -341,6 +345,8 @@ export interface RemoteDelegationTarget {
   prompt: string
   permissionMode: PermissionMode
   worktree: boolean
+  /** The subagent is held read-only there (`threads.create` `readOnly`), in that computer's project folder. */
+  readOnly?: boolean
   projectId: string | null
   instanceId: string | null
   model: string | null
@@ -596,7 +602,7 @@ un_time_limits). */
     this.remoteArchive = new RemoteArchiveRecords(opts.store)
     this.runTimeLimits = new RunTimeLimitRecords(opts.store)
     this.remoteLaunches = new RemoteLaunchRecords(opts.store)
-    this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox, lineage: (threadId) => this.delegations.getLineage(threadId) })
+    this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
     this.handoffs = new HandoffService(opts.store)
@@ -1739,17 +1745,13 @@ un_time_limits). */
     })
     // A remote subagent's run here only stands in for the run on its computer: no turn starts for it.
     if (input.remote) this.remoteSubagents.create({ delegationId: delegation.delegationId, childThreadId, childRunId: child.runId, ...input.remote })
-    else {
-      const start = this.outbox.enqueue({
+    else
+      this.outbox.enqueue({
         threadId: childThreadId,
         runId: child.runId,
         kind: 'turn.start',
         payload: turnPayload({ childRunId: child.runId, delegationId: delegation.delegationId })
       })
-      // A subagent a run older than a person's correction starts now inherits it (§2.5). A bot's work is corrected through its port.
-      const parentRun = input.bot ? null : this.store.getRun(input.parentRunId)
-      if (parentRun) inheritRevisions(this.store, { parentThreadId: input.parentThreadId, parentRun, childThreadId, startEffectId: start.effectId })
-    }
     const accepted = { delegationId: delegation.delegationId, childThreadId, childRunId: child.runId }
     this.store.putReceipt({
       clientRequestId: input.clientRequestId,
@@ -2290,12 +2292,14 @@ un_time_limits). */
       const resuming = isResumeSource(command.source)
       // Not stored, like every refusal below: the sender decides what to do next.
       const refuse = (reason: string): CommandResult => ({ status: 'rejected', reason, sequence: store.maxSeq(command.threadId) })
-      // Work started on the thread's behalf never runs beside a pause; only the resume itself does, and
+      // A message an agent sent (a thread's agent, a bot, a parent's follow-up to its subagent) never ends a pause a
+      // usage limit put there: it waits in the queue behind it, whichever path sent it. Only a person's message ends one.
+      const agentSent = Boolean(command.actor || command.agentOrigin || command.delegation) && !command.continuationOfRunId
+      // Other work started on the thread's behalf never runs beside a pause; only the resume itself does, and
       // only for the pause it was queued for (it may have ended meanwhile).
-      if (paused && (isFencedSource(command.source) || isPauseHeldSource(command.source)) && !resuming) return refuse('thread_paused')
-      // A message an agent sent never ends a pause the user's usage limit put there: it can stop the
-      // paused run first (`thread_stop`), and send once that is done.
-      if (paused && (command.actor || command.refuseWhilePaused) && !resuming) return refuse('thread_paused')
+      if (paused && !agentSent && (isFencedSource(command.source) || isPauseHeldSource(command.source)) && !resuming) return refuse('thread_paused')
+      // A parent's follow-up from another computer is refused while paused (`refuseWhilePaused`): that computer keeps it.
+      if (paused && command.refuseWhilePaused && !resuming) return refuse('thread_paused')
       if (resuming && (!paused || command.continuationOfRunId !== paused.runId)) return refuse('pause_ended')
       const refusal = this.continuationRefusal(command)
       // Not stored: the same `continue:<runId>` request succeeds once the user acknowledges.
@@ -2336,7 +2340,8 @@ un_time_limits). */
         // Remembered with the run, so a message an agent sent is still known as one when it starts later.
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
-        ...(chain ? { agentChain: chain } : {})
+        ...(chain ? { agentChain: chain } : {}),
+        ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({
         threadId: command.threadId,
@@ -2368,8 +2373,9 @@ un_time_limits). */
       if (command.bindDelivery?.requestIds.length) this.approvals.bindDelivery(command.bindDelivery.requestIds, run.runId)
       // The replacement exists before the pause ends, so a subagent's task stays `running` across the hand-over.
       let endedPause: { runId: string; resumeItemId?: string } | undefined
-      // A person's message that waits behind the pause leaves it in place; the run stays queued until the queue lets it go.
-      const heldByPause = paused && command.queueBehindPause && !resuming ? { runId: paused.runId } : undefined
+      // A message that waits behind the pause (an agent's always, a person's when asked) leaves it in place; the run stays
+      // queued until the queue lets it go.
+      const heldByPause = paused && (command.queueBehindPause || agentSent) && !resuming ? { runId: paused.runId } : undefined
       if (paused && !heldByPause) {
         endedPause = { runId: paused.runId, ...(paused.outcome?.pause?.resumeItemId ? { resumeItemId: paused.outcome.pause.resumeItemId } : {}) }
         this.endPause(paused.runId, !resuming ? 'user_message' : command.source === 'resume' ? 'resume' : 'resume_now')

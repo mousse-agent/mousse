@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../src/renderer/components/BrowserPanel'
 import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import type { BrowserAccessState } from '../../src/shared/browser/access'
+import type { BrowserTabRequests } from '../../src/shared/browser/tabRequests'
 import type { InAppBrowserState } from '../../src/shared/browser/inApp'
 
 vi.mock('../../src/renderer/components/FilesPanel', () => ({ FilesPanel: () => null }))
@@ -17,12 +17,11 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 const profileId = 'profile_a'
 let root: Root
 let host: HTMLElement
-let access: BrowserAccessState
+let access: BrowserTabRequests
 let emit: (state: InAppBrowserState) => void
 
 beforeEach(() => {
-  // Group-chat consent is off: a thread agent's tab never waits on it.
-  access = { allowed: false, pending: [] }
+  access = { tabRequests: [] }
   emit = () => {}
   ;(window as unknown as { mousse: unknown }).mousse = {
     platformRequest: { request: vi.fn(async () => access) },

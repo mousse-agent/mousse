@@ -26,7 +26,7 @@ import { ProvidersComputerContext, providersApi, useProvidersComputer } from '..
 import { useComputers } from '../../lib/computers'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
 import { isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
-import { takePendingAddProvider, takePendingProvider } from '../../lib/settingsNavigation'
+import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
 import { Select } from '../ui/Select'
 import { AddProviderDialog, type AddProviderHandlers } from './AddProviderDialog'
 import { ApiSetupRow } from './ApiSections'
@@ -98,21 +98,31 @@ function apiRemoveHint(name: string, method: AddOptionMethod | undefined, retire
 export function ProvidersSettings(props: ProvidersSettingsProps) {
   const { devices } = useComputers()
   const computers = providerComputers(devices)
-  // The page opens on this computer each time; the choice lasts while it is open.
-  const [chosen, setChosen] = useState('')
+  // The page opens on this computer each time, unless a chat that runs on another one asked for that one's; the choice
+  // lasts while it is open.
+  const [chosen, setChosen] = useState(() => takePendingProvidersComputer() ?? '')
   // A computer that left the list (removed, revoked, no longer working on threads) falls back to this one.
   const computer = chosen ? computers.find((entry) => entry.node === chosen) : undefined
   const node = computer?.node
-  // Every link into this page is about this computer's providers (a bot's Sign in, Usage's Reconnect, first-run setup's
-  // Add key, Agents' provider links): it shows this computer again, whose page then takes what was asked for.
+  // Every other link into this page is about this computer's providers (a bot's Sign in, Usage's Reconnect, first-run
+  // setup's Add key, Agents' provider links): it shows this computer again, whose page then takes what was asked for.
   useEffect(() => {
     const toThisComputer = (event: Event) => {
       if (event.type !== 'mousse:settings-section' || (event as CustomEvent<unknown>).detail === 'providers') setChosen('')
     }
     const types = ['mousse:settings-provider', 'mousse:settings-add-provider', 'mousse:settings-section']
     for (const type of types) window.addEventListener(type, toThisComputer)
+    // The model picker's Add provider in a chat that runs on another computer: that computer's page (it is sent after
+    // the section, so it wins).
+    const toComputer = (event: Event) => {
+      takePendingProvidersComputer()
+      const node = (event as CustomEvent<unknown>).detail
+      if (typeof node === 'string' && node) setChosen(node)
+    }
+    window.addEventListener('mousse:settings-providers-computer', toComputer)
     return () => {
       for (const type of types) window.removeEventListener(type, toThisComputer)
+      window.removeEventListener('mousse:settings-providers-computer', toComputer)
     }
   }, [])
   const menu =
@@ -355,12 +365,14 @@ function ProvidersPage({
       update: async () => {
         await instances.update(id)
       },
+      rollback: async (version) => {
+        await instances.update(id, version)
+      },
       signIn: () => startAgentSignIn(id, snapshot.displayName),
       // The sign-in command was copied to run in a terminal: Mousse learns of it only by checking.
       signInElsewhere: () => void watchPendingSignIn(id, node),
       signOut: async () => apply(await instances.signOut(id)),
       recheck: async () => apply(await instances.recheck(id)),
-      allowKnownProblem: async (version) => apply(await instances.allowKnownProblem(id, version)),
       configure: async (patch) => apply(await instances.configure(id, patch)),
       removeInstall: (force) => instances.removeInstall(id, force)
     }

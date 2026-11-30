@@ -53,16 +53,19 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.applets.state.save': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
     'bots.memory.list': { botId },
     'bots.chat.send': { botId, text: 'Hi', clientRequestId: `send-${botId}` },
+    'bots.botMessage.send': { botId, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
     'bots.chat.stop': { botId },
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.personal.pause': { botId },
     'bots.personal.resume': { botId },
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
+    'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
     'bots.reminders.cancel': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
@@ -70,6 +73,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.permissions.revoke': { botId, permissionId: 'p1' },
     'bots.memory.forget': { botId, id: 'm1' },
     'bots.memory.edit': { botId, id: 'm1', text: 'Call me Sam.' },
+    'bots.memory.export': { botId, dir: tmpdir() },
     'bots.delete': { botId },
     'bots.model.get': { botId },
     'bots.model.setSlots': { botId, oneWork: true },
@@ -86,7 +90,8 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
     'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
-    'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' }
+    'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices' && name !== 'bots.transfer.import') as Named[]

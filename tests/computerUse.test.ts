@@ -83,8 +83,8 @@ describe('the computer tools a thread is listed and may call', () => {
     expect(tools(opts as Parameters<typeof tools>[0]).listedFor('t1')).toEqual(expected)
   })
 
-  it('never lists the setup request for a subagent, nor for a bot turn that does not hold it', () => {
-    expect(tools({}).listedFor('t1', { subagent: true })).toEqual(['computer_tools', 'computer_use'])
+  it('lists the setup request for a subagent too, and never for a bot turn that does not hold it', () => {
+    expect(tools({}).listedFor('t1', { subagent: true })).toEqual(['computer_use_request', 'computer_tools', 'computer_use'])
     expect(tools({}).listedFor('t1', { botRole: 'consult', botTurnTools: new Set(['computer_use_request']) })).not.toContain('computer_use_request')
     expect(tools({}).listedFor('t1', { botRole: 'activation', botTurnTools: new Set() })).not.toContain('computer_use_request')
     expect(tools({}).listedFor('t1', { botRole: 'activation', botTurnTools: new Set(['computer_use_request']) })).toContain('computer_use_request')
@@ -105,16 +105,13 @@ describe('the computer tools a thread is listed and may call', () => {
     expect(listing.text).toContain('- click: Clicks an element.')
   })
 
-  it('the setup request needs a person, is refused to a subagent and to a thread a bot without the computer started, and passes on the thread and why', async () => {
+  it('the setup request is refused to a thread a bot without the computer started, and passes on the thread and why', async () => {
     const ok = tools({ enabled: false })
     const request = ok.named('computer_use_request')
-    expect(request.needsPerson).toBe(true)
-    expect(request.available?.({ threadId: 't1', subagent: true } as never)).toMatch(/not a subagent/)
     expect(tools({ allowed: () => false }).named('computer_use_request').available?.({ threadId: 'bot-thread' } as never)).toMatch(/started by a bot/)
     expect(request.available?.({ threadId: 't1' } as never)).toBe(true)
+    expect(request.available?.({ threadId: 't1', subagent: true } as never)).toBe(true)
     const signal = new AbortController().signal
-    // Held again in the call, whichever way it came.
-    expect(await request.handler({ reason: 'Open Figma' }, { turn: { threadId: 't1', subagent: true }, signal } as never)).toMatchObject({ isError: true })
     expect(await request.handler({ reason: '  ' }, { turn: { threadId: 't1' }, signal } as never)).toMatchObject({ isError: true })
     expect(ok.cu.requestSetup).not.toHaveBeenCalled()
     expect(await request.handler({ reason: 'Open Figma' }, { turn: { threadId: 't1' }, signal } as never)).toMatchObject({ text: expect.stringContaining('[computer-use:setup_needed]') })

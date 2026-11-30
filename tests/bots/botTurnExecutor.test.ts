@@ -274,6 +274,24 @@ describe('bot turn setup', () => {
     const without = await internals.completeAppTurn(plain.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botInstructions: 'You are ZEBRA-REVIEWER.' })
     expect(without.instructions(true).turnPreamble).not.toContain('PACK-4411')
   })
+
+  it('a bot turn whose conversation already holds the list of Mousse tools usable now is not sent it again', async () => {
+    const internals = orch as unknown as {
+      getOrCreateSession(threadId: string): unknown
+      registerAppTurn(session: unknown, runId: string, mode: string, continuation: boolean, bot?: unknown): { turn: unknown }
+      completeAppTurn(turn: unknown, input: Record<string, unknown>): Promise<{ instructions(mcp: boolean): { turnPreamble: string } }>
+    }
+    const authority = { skills: new Set<string>(), appTools: new Set(['memory_save']), time: { signal: new AbortController().signal } }
+    const asked: string[][] = []
+    const preambleWith = async (runId: string, held: boolean) => {
+      const registered = internals.registerAppTurn(internals.getOrCreateSession('bot-thread'), runId, 'agent', false, { authority, skills: [] })
+      const app = await internals.completeAppTurn(registered.turn, { userContent: 'go', instanceId: 'pi:x', model: 'm', approvals: 'never', botPreamble: '<bot_memory>PACK</bot_memory>', botToolsHeld: (names: readonly string[]) => { asked.push([...names]); return held } })
+      return app.instructions(true).turnPreamble
+    }
+    expect(await preambleWith('run-tools-new', false)).toContain('## Mousse tools this turn')
+    expect(asked).toHaveLength(1)
+    expect(await preambleWith('run-tools-held', true)).not.toContain('## Mousse tools this turn')
+  })
 })
 
 describe('ordinary sends to bot threads', () => {

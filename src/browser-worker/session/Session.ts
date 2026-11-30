@@ -1048,13 +1048,33 @@ export class ManagedSession {
   }
 
   /**
+   * The session's tabs as a person watching sees them (`tabs.list` with `viewer`): each one's title as its page set it
+   * now, read from Chromium (kept apart from what agents are told, as a watched tab's title is), in the order they
+   * opened. Not an observation: nothing a model reads.
+   */
+  private async viewerTabList(): Promise<{ tabs: BrowserTab[] }> {
+    const titles = new Map<string, string>()
+    const infos = await this.requireChrome().cdp.send<{ targetInfos?: Array<{ targetId?: string; title?: string }> }>('Target.getTargets', {}, { timeoutMs: 5_000 }).catch(() => undefined)
+    for (const info of infos?.targetInfos ?? []) if (info.targetId && typeof info.title === 'string') titles.set(info.targetId, boundText(info.title, 512))
+    return {
+      tabs: [...this.tabs.values()].map((tab) => ({
+        id: tab.publicId,
+        title: titles.get(tab.targetId) ?? this.viewerTitles.get(tab.targetId) ?? boundText(tab.title, 512),
+        url: tab.url
+      }))
+    }
+  }
+
+  /**
    * A tab the agent opens. Nothing the agent opens runs while a person holds the browser: a new tab
    * is refused then, and one still opening when a person takes over is closed (`takeControl`), reading
-   * as automated until it is gone.
+   * as automated until it is gone. The person's own new tab (`person`, while they hold the browser) opens
+   * blank, unmarked as theirs, in front, with its file picker answered in their view.
    */
-  async newTab(url?: string, signal?: AbortSignal): Promise<BrowserTab & { navigation?: BrowserNavigation }> {
+  async newTab(url?: string, signal?: AbortSignal, options: { person?: boolean } = {}): Promise<BrowserTab & { navigation?: BrowserNavigation }> {
     const chrome = this.requireChrome()
     this.throwIfUnavailable(signal)
+    if (options.person) return this.personTab(signal)
     this.refuseWhileHeld()
     const opening: { abort: AbortController; pageSessionId?: string } = { abort: new AbortController() }
     this.openingTabs.add(opening)
@@ -1098,6 +1118,42 @@ export class ManagedSession {
     } finally {
       this.openingTabs.delete(opening)
     }
+  }
+
+  /**
+   * The person's own new tab while they hold the browser (`newTab` with `person`). It is never one the agent opens: it
+   * reads as theirs from its first script (`automated`: a person holds the browser and it is not an agent's page), and
+   * takes the automation mark with every other page when the browser goes back to the agent. It comes to the front, so
+   * Chromium paints what they do there; the agent's own tab stays where it was.
+   */
+  private async personTab(signal?: AbortSignal): Promise<BrowserTab> {
+    const opSignal = signal ?? this.sessionAbort.signal
+    const created = await this.openPage(opSignal)
+    const tabId = 'tab_' + randomUUID()
+    const tab: TabState = {
+      publicId: tabId,
+      targetId: created.targetId,
+      cdpSessionId: created.sessionId,
+      url: 'about:blank',
+      title: '',
+      page: 'doc_' + randomUUID(),
+      documentId: 'doc_' + randomUUID(),
+      loaderId: '',
+      frameId: ''
+    }
+    try {
+      await this.enableTab(tab, opSignal)
+      this.throwIfUnavailable(opSignal)
+    } catch (error) {
+      await this.requireChrome().cdp.send('Target.closeTarget', { targetId: created.targetId }, { timeoutMs: 5_000 }).catch(() => undefined)
+      throw error
+    }
+    this.tabs.set(tabId, tab)
+    // Its file picker is answered in the person's view, as the tab they took over is.
+    if (this.controlOwner === 'human') await this.interceptChooser(tab, true)
+    this.viewers?.frontChanged()
+    this.touch()
+    return { id: tabId, title: '', url: tab.url }
   }
 
   private refuseWhileHeld(): void {
@@ -2189,8 +2245,15 @@ export class ManagedSession {
       case 'window.close': return this.trackOp(signal, (opSignal) => this.closeWindow(opSignal))
       case 'window.wait': return this.trackOp(signal, (opSignal) => this.waitWindow(params, opSignal))
       case 'session.close': return this.close()
-      case 'tabs.list': return { tabs: this.listTabs(), activeTabId: this.activeTabId }
-      case 'tabs.new': return this.trackOp(signal, (opSignal) => this.newTab(optionalString(params.url, 8192), opSignal))
+      case 'tabs.list': return params.viewer === true ? this.trackOp(signal, () => this.viewerTabList()) : { tabs: this.listTabs(), activeTabId: this.activeTabId }
+      case 'tabs.new':
+        // The person's own new tab, while they hold the browser (their lease): theirs from its first script.
+        if (params.person === true) {
+          if (this.lifecycle !== 'human-controlled') fail('human_controlled', 'A human control lease is not active')
+          if (params.controlLeaseId !== this.controlLeaseId) fail('human_controlled', 'Control lease was replaced')
+          return this.trackOp(signal, (opSignal) => this.newTab(undefined, opSignal, { person: true }))
+        }
+        return this.trackOp(signal, (opSignal) => this.newTab(optionalString(params.url, 8192), opSignal))
       case 'tabs.close': return this.trackOp(signal, (opSignal) => this.closeTab(requiredId(params.tabId), opSignal))
       case 'tabs.switch': return this.switchTab(requiredId(params.tabId))
       case 'observe': return this.trackOp(signal, () => this.observe(params))

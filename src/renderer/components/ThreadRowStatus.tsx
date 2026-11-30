@@ -6,6 +6,8 @@ import { isThreadActivityActive, type Thread, type ThreadActivitySnapshot, type 
 import { threadStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
 import { isSubagentThread, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { pausedStatusLabel } from '../lib/pausedRun'
+import { archiveBusyMessage, archiveKeptLine, type ThreadArchiveKept } from '../../shared/archiveBlockers'
+import { archiveTime } from '../lib/archiveBlockers'
 import { useAppStore } from '../stores/appStore'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 
@@ -38,22 +40,35 @@ interface RowStatusProps {
   awaitsApproval: boolean
   /** Why its last message did not start (`Thread.setupFailure`); shown while nothing else is going on. */
   setupFailed?: string
+  /**
+   * Its agent asked to archive it, and it stayed open because it still runs something (`Thread.archiveKept`): shown
+   * over Working and Waiting (what still runs is what keeps it), under an answer or approval it waits for.
+   */
+  archiveKept?: ThreadArchiveKept
 }
 
 /** What a row says of a thread whose message did not start, as its tooltip. */
 const setupFailedTitle = (reason: string): string => `Didn't start. ${reason}`
 
+/** Whether a row shows its kept archive: an answer or approval it waits for comes first. */
+const showsArchiveKept = (kept: ThreadArchiveKept | undefined, status: ThreadLinkStatus): kept is ThreadArchiveKept =>
+  Boolean(kept?.blockers.length) && status !== 'approval' && status !== 'question'
+
 /**
  * The mark in the gap before a Projects tree row's title: what the thread is doing, else its unsent draft (which
  * outranks Done: the draft is what the person left to come back to). Nothing for a quiet thread with no draft.
  */
-export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, draft = false }: RowStatusProps & { draft?: boolean }) {
+export const ThreadRowStatusIcon = memo(function ThreadRowStatusIcon({ threadId, activity, live, awaitsApproval, setupFailed, archiveKept, draft = false }: RowStatusProps & { draft?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   const status = threadStatus(useRowActivity(threadId, activity, live), awaitsApproval)
   const animateWorking = useAppStore((s) => status === 'working' && s.sidebarAnimations)
   const pause = useOwnPause(threadId)
   // When the limit resets moves with the clock; the other icons show no time.
   useAgeClock(status === 'paused')
+  if (showsArchiveKept(archiveKept, status)) {
+    const title = archiveBusyMessage(archiveKept.blockers, archiveTime)
+    return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--kept" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
+  }
   if (setupFailed && (status === 'quiet' || status === 'done')) {
     const title = setupFailedTitle(setupFailed)
     return <span className="threads-sidebar-status-icon threads-sidebar-status-icon--failed" title={title}><CircleAlert size={14} strokeWidth={2} aria-label={title} /></span>
@@ -162,7 +177,7 @@ function pausedTerseLabel(pause: Pick<TurnPause, 'until' | 'estimated'> | undefi
  * states that need the person or went wrong keep their word. `icon: false` leaves the icon out: a Projects tree row
  * shows it in the gap before its title.
  */
-export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, linkStatus, terse = false, icon = true }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
+export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activity, live, awaitsApproval, updatedAt, withAge = false, setupFailed, archiveKept, linkStatus, terse = false, icon = true }: RowStatusProps & { updatedAt?: string; withAge?: boolean; linkStatus?: ThreadLinkStatus; terse?: boolean; icon?: boolean }) {
   countRender(`SidebarStatus:${threadId}`)
   useAgeClock(true)
   const shown = useRowActivity(threadId, activity, live)
@@ -174,6 +189,14 @@ export const ThreadCardStatus = memo(function ThreadCardStatus({ threadId, activ
   const animateWorking = useAppStore((s) => status === 'working' && (linkStatus !== undefined || s.sidebarAnimations))
   const settledAge = withAge && age && age !== 'now' ? ` ${age}` : ''
   const runningAge = age && age !== 'now' ? age : ''
+  if (showsArchiveKept(archiveKept, status)) {
+    return (
+      <span className="threads-sidebar-card-status threads-sidebar-card-status-kept" title={archiveBusyMessage(archiveKept.blockers, archiveTime)}>
+        {icon && <CircleAlert size={12} strokeWidth={2} aria-hidden="true" />}
+        <span className="threads-sidebar-card-status-text">{archiveKeptLine(archiveKept.blockers, archiveTime)}</span>
+      </span>
+    )
+  }
   if (status === 'working') {
     return (
       <span className="threads-sidebar-card-status threads-sidebar-card-status-working" title={terse ? 'Working' : undefined}>

@@ -1,7 +1,15 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isSubagentThread } from '../../../shared/threadLineage'
+import {
+  projectListOf,
+  sameProjectList,
+  type ComputerProjectList,
+  type ProjectListFacts,
+  type ProjectListState
+} from '../../../shared/bridge/computerProjects'
 import type {
   Project,
   Thread,
@@ -113,7 +121,6 @@ interface Computer {
    * failed, or a repository here could not be read), once the answers held are stale after one that did.
    */
   matchAgainAt: number
-  online: boolean
   /** A snapshot of the current stream has arrived: what follows are changes, not a first look. */
   live: boolean
   /** `stream`: its private lists stream; `read`: an older computer, asked now and then; `none`: not reachable for lists. */
@@ -137,6 +144,14 @@ interface Computer {
   matchAgain?: boolean
   cacheTimer?: ReturnType<typeof setTimeout>
   lastRead?: number
+  /** A list of it is held: read in this run, or kept on disk from an earlier one. */
+  listed: boolean
+  /** Its projects were matched with this computer's once since they were listed (or the matches kept with them came back). */
+  matched: boolean
+  /** Where this computer is with its project list (`projectListOf`), as the windows were last told. */
+  list?: ProjectListState
+  /** The revision of `list`: moved on by each change of it or of the computer's project rows. */
+  listRevision: number
 }
 
 export interface MergedListsOptions {
@@ -208,7 +223,7 @@ interface Transition {
 /** Why a computer was not asked or did not answer, as a search names it. */
 function skipReason(error: unknown): ThreadSearchSkipped['reason'] {
   if (error instanceof DomainRpcError) {
-    if (error.code === 'computer_offline') return 'offline'
+    if (isUnreachedCode(error.code)) return 'offline'
     if (error.code === 'deadline_exceeded') return 'slow'
     if (error.code === 'computer_forbidden') return 'refused'
     return 'unavailable'
@@ -246,8 +261,14 @@ export class MergedLists implements RemoteListsPort {
   private closed = false
   private offProjects?: () => void
   private localProjectsTimer?: ReturnType<typeof setTimeout>
+  /**
+   * The last revision given to a computer's project list. It starts at the clock, so a restarted service never gives a
+   * revision lower than one a window already holds.
+   */
+  private revision: number
 
   constructor(private readonly options: MergedListsOptions) {
+    this.revision = this.now()
     try {
       for (const [key, at] of options.store.opened()) this.opened.set(key, at)
     } catch {
@@ -292,7 +313,8 @@ export class MergedLists implements RemoteListsPort {
   }> {
     return [...this.computersByNode.values()].map((c) => ({
       node: c.node,
-      online: c.online,
+      // Whether it can be reached is its status (`options.online`), never a copy kept here.
+      online: this.options.online(c.node),
       live: c.live,
       mode: c.mode,
       threads: c.threads.size,
@@ -303,6 +325,71 @@ export class MergedLists implements RemoteListsPort {
   /** The name a listed computer goes by. */
   computerName(node: string): string | undefined {
     return this.computersByNode.get(node as NodeId)?.name
+  }
+
+  /**
+   * Where this computer is with each listed computer's project list (`projectListOf`); none while routing is off. The
+   * windows get the same with every `projects.updated` (`projectEventFor`).
+   */
+  projectLists(): ComputerProjectList[] {
+    if (this.closed || !this.options.enabled()) return []
+    return [...this.computersByNode.values()].map((c) => this.listOf(c))
+  }
+
+  /**
+   * Reads the lists of `node` again now (a person pressed Retry): its wait between tries is dropped and, while it is
+   * online, the stream is opened (or an older computer read). Returns its state after that; a snapshot that follows
+   * comes as a push.
+   */
+  async retry(node: NodeId): Promise<ComputerProjectList | undefined> {
+    const c = this.computersByNode.get(node)
+    if (!c || this.closed || !this.options.enabled()) return undefined
+    c.retryAt = 0
+    c.failures = 0
+    if (this.options.online(node)) {
+      if (c.mode === 'read') await this.readOlder(c)
+      else if (!c.attached) await this.attach(c)
+      if (c.listed && !c.matched) this.matchProjects(c)
+    }
+    this.noteLists()
+    return this.listOf(c)
+  }
+
+  /** The state of `c` as the windows get it. */
+  private listOf(c: Computer): ComputerProjectList {
+    const list = c.list ?? projectListOf(this.factsOf(c))
+    return { node: c.node, revision: c.listRevision, ...list }
+  }
+
+  private factsOf(c: Computer): ProjectListFacts {
+    return {
+      hidden: this.hidden(c),
+      refused: c.refused,
+      listed: c.listed,
+      matched: c.matched,
+      live: c.live,
+      reading: Boolean(c.attached),
+      ...(c.error ? { error: c.error } : {})
+    }
+  }
+
+  /** Takes each computer's state from its facts now; true when one changed (its revision moves on). */
+  private syncLists(): boolean {
+    if (this.closed) return false
+    let changed = false
+    for (const c of this.computersByNode.values()) {
+      const next = projectListOf(this.factsOf(c))
+      if (sameProjectList(c.list, next)) continue
+      c.list = next
+      c.listRevision = ++this.revision
+      changed = true
+    }
+    return changed
+  }
+
+  /** Tells the windows when a computer's project list state changed while its rows did not. */
+  private noteLists(): void {
+    if (this.syncLists()) this.pushLists(false, true, false)
   }
 
   /** Why the lists of `node` cannot be read now (an error code), while they cannot. */
@@ -322,7 +409,6 @@ export class MergedLists implements RemoteListsPort {
         positions: new Map(),
         positionsLoaded: false,
         ownerOrders: new Map(),
-        online: false,
         live: false,
         mode: 'none',
         retryAt: 0,
@@ -332,7 +418,10 @@ export class MergedLists implements RemoteListsPort {
         matches: new Map(),
         refused: false,
         seeded: new Set(),
-        matchAgainAt: 0
+        matchAgainAt: 0,
+        listed: false,
+        matched: false,
+        listRevision: 0
       }
       this.computersByNode.set(ref.node, c)
       this.loadCache(c)
@@ -350,6 +439,8 @@ export class MergedLists implements RemoteListsPort {
         // Which projects were the same repository as this computer's, so a group does not come apart while the
         // other computer is out of reach. They are asked again when it is back.
         this.restoreMatches(c, isRecord(parsed) ? parsed.matches : undefined)
+        // The matches kept with it come back with it: once it is listed, it is ready.
+        c.matched = true
         this.ingest(c, parsed, false)
       }
     } catch {
@@ -400,15 +491,17 @@ export class MergedLists implements RemoteListsPort {
     for (const ref of present.values()) {
       const c = this.computerOf(ref)
       this.syncHidden(c)
-      const online = this.options.online(c.node)
-      if (!online && c.online) this.markOffline(c)
-      c.online = online
-      if (!online) continue
+      if (!this.options.online(c.node)) {
+        // Its rows are marked once; marking rows already marked changes and tells nothing.
+        this.markOffline(c)
+        continue
+      }
       if (c.mode === 'read') {
         if (this.now() - (c.lastRead ?? 0) >= (this.options.readPollMs ?? READ_POLL_MS))
           await this.readOlder(c)
       } else if (!c.attached && !c.attaching && this.now() >= c.retryAt) await this.attach(c)
     }
+    this.noteLists()
   }
 
   /** Routing went off: nothing is merged, and nothing stays attached. */
@@ -431,6 +524,8 @@ export class MergedLists implements RemoteListsPort {
       c.activity = new Map()
       c.live = false
       c.mode = 'none'
+      c.listed = false
+      c.matched = false
     }
     if (any) this.pushLists(true, true, true)
     this.noteBotRows(launchers)
@@ -498,7 +593,6 @@ export class MergedLists implements RemoteListsPort {
     const c = this.computersByNode.get(node)
     if (c) this.syncHidden(c)
     if (!c || this.options.online(node)) return
-    c.online = false
     this.markOffline(c)
   }
 
@@ -526,6 +620,7 @@ export class MergedLists implements RemoteListsPort {
     c.activity = new Map()
     if (!c.threads.size && !c.projects.size) {
       if (hadActivity) this.pushLists(false, false, true)
+      else this.noteLists()
       return
     }
     let threads = false
@@ -548,6 +643,7 @@ export class MergedLists implements RemoteListsPort {
         c.projects.set(id, marked(row))
         projects = true
       }
+    if (projects) c.listRevision = ++this.revision
     this.pushLists(threads, projects, hadActivity)
   }
 
@@ -629,8 +725,8 @@ export class MergedLists implements RemoteListsPort {
           this.refuse(c)
           return
         }
-        if (error instanceof DomainRpcError && error.code === 'computer_offline') c.online = false
-        else if (this.options.online(c.node)) {
+        // Its status says whether it is offline, not the words of one failed call.
+        if (this.options.online(c.node)) {
           // The session is up, so the computer is not offline: its rows stay as they are (their statuses go), and
           // the stream is opened again, once a copy that cannot be read is dropped.
           this.clearActivity(c)
@@ -683,8 +779,9 @@ export class MergedLists implements RemoteListsPort {
       c.copyDropped = false
     }
     c.caughtUpAt = undefined
-    if (c.error === code) return
+    if (c.error === code) return this.noteLists()
     c.error = code
+    this.noteLists()
     console.warn('[lists] cannot read the lists of a computer', {
       node: c.node,
       code,
@@ -693,9 +790,10 @@ export class MergedLists implements RemoteListsPort {
   }
 
   private worked(c: Computer): void {
-    if (!c.error) return
+    if (!c.error) return this.noteLists()
     console.info('[lists] reading the lists of a computer again', { node: c.node, after: c.error })
     c.error = undefined
+    this.noteLists()
   }
 
   /**
@@ -806,10 +904,7 @@ export class MergedLists implements RemoteListsPort {
     if (live && !this.options.enabled()) return
     const snapshot = listsSnapshot(raw)
     if (!snapshot) return
-    if (live) {
-      c.online = true
-      c.refused = false
-    }
+    if (live) c.refused = false
     const context = { node: c.node, offline: !live, notShared: !live && c.refused, self: this.options.self() }
     const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
       node: c.node,
@@ -838,6 +933,8 @@ export class MergedLists implements RemoteListsPort {
     })
     const projectsChanged = !sameMap(c.projects, projects)
     c.projects = projects
+    c.listed = true
+    if (projectsChanged) c.listRevision = ++this.revision
 
     // Where each row sits.
     const owner = snapshot.threads as unknown as Json[]
@@ -1078,6 +1175,8 @@ export class MergedLists implements RemoteListsPort {
     transitions: readonly Transition[] = []
   ): void {
     if (this.closed) return
+    // A changed project list state goes with the project rows (`projects.updated`), so a window takes both at once.
+    if (this.syncLists()) projects = true
     const { services } = this.options
     if (threads) this.push('threads.updated', { threads: services.threads.listAllThreads() })
     if (projects) this.push('projects.updated', { projects: services.projects.listProjects() })
@@ -1389,7 +1488,13 @@ export class MergedLists implements RemoteListsPort {
 
   /** Finds, for each project of this computer that is a Git repository, which project of `c` is the same one. */
   private matchProjects(c: Computer): void {
-    if (this.closed || !c.online || !c.projects.size) return
+    if (this.closed) return
+    // Nothing to match: what it lists is all there is to know.
+    if (c.listed && !c.projects.size && !c.matched) {
+      c.matched = true
+      this.noteLists()
+    }
+    if (!this.options.online(c.node) || !c.projects.size) return
     if (c.matching) {
       c.matchAgain = true
       return
@@ -1398,6 +1503,12 @@ export class MergedLists implements RemoteListsPort {
       .catch(() => undefined)
       .finally(() => {
         c.matching = undefined
+        // A match that did not finish for every repository still placed what it could: the list is shown, and the
+        // rest is matched on the next try.
+        if (!c.matched && !this.closed) {
+          c.matched = true
+          this.noteLists()
+        }
         if (c.matchAgain) {
           c.matchAgain = false
           this.matchProjects(c)

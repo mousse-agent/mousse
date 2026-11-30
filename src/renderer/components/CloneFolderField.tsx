@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ChevronRight, Folder, FolderOpen, FolderPlus, HardDrive, House, Monitor, Pencil } from '../lib/icons'
+import { ChevronRight, Folder, FolderOpen, FolderPlus, HardDrive, House, Monitor, Pencil, RefreshCw } from '../lib/icons'
 import {
   checkDestination,
   goesThroughHidden,
@@ -19,6 +19,14 @@ import { Spinner } from './ui/Spinner'
 
 /** How long typing pauses before that computer is asked about the path typed. */
 const TYPING_PAUSE_MS = 300
+
+/** That computer's places (its home folder and disks): being read, read, or not read with why. */
+type Places = { kind: 'loading' } | { kind: 'ready'; view: BrowsedFolders } | { kind: 'failed'; error: string }
+
+/** What the list under the bar shows: that computer's places, or the folders of the one the clone goes in. */
+type Listing =
+  | { kind: 'places'; places: Places }
+  | { kind: 'folder'; check: FolderCheck | null; loading: boolean; error?: string; canCreate: boolean }
 
 /**
  * Where a clone goes on another computer. A path bar shows the folders down to the clone's own folder: click one to go
@@ -41,16 +49,18 @@ export function CloneFolderField({ computer, destination, cloneName, disabled = 
   const [editing, setEditing] = useState<{ text: string; select?: [number, number] } | null>(null)
   const [open, setOpen] = useState(!destination)
   const [showPlaces, setShowPlaces] = useState(!destination)
-  const [places, setPlaces] = useState<BrowsedFolders | null>(null)
+  const [places, setPlaces] = useState<Places>({ kind: 'loading' })
   const [naming, setNaming] = useState<string | null>(null)
   const [check, setCheck] = useState<{ path: string; result?: FolderCheck; error?: string } | null>(null)
+  // Moved on by Retry: what failed is read again.
+  const [reread, setReread] = useState(0)
   const cache = useRef(new Map<string, BrowsedFolders>())
   const input = useRef<HTMLInputElement>(null)
   // Set by Escape: the field leaving the page then is not a blur that takes the typed path.
   const dropped = useRef(false)
 
   const leaf = leafName(destination) || cloneName
-  const home = places?.folders.find((place) => place.name === 'Home')?.path
+  const home = places.kind === 'ready' ? places.view.folders.find((place) => place.name === 'Home')?.path : undefined
   const typing = editing !== null
   const target = editing ? typedDestination(editing.text, cloneName, home) : destination
   const windows = isWindowsPath(target || home || '')
@@ -58,9 +68,13 @@ export function CloneFolderField({ computer, destination, cloneName, disabled = 
   // Its places (the home folder and the disks), for the computer crumb and to show the home folder as a house.
   useEffect(() => {
     let live = true
-    browse().then((view) => { if (live) setPlaces(view) }, () => undefined)
+    setPlaces((current) => (current.kind === 'ready' ? current : { kind: 'loading' }))
+    browse().then(
+      (view) => { if (live) setPlaces({ kind: 'ready', view }) },
+      (failure) => { if (live) setPlaces((current) => (current.kind === 'ready' ? current : { kind: 'failed', error: remoteReason(failure, computer) })) }
+    )
     return () => { live = false }
-  }, [browse])
+  }, [browse, computer, reread])
 
   // What that computer says of the path: the folder it goes in, or which of its folders the clone makes.
   useEffect(() => {
@@ -77,9 +91,26 @@ export function CloneFolderField({ computer, destination, cloneName, disabled = 
       )
     }, typing ? TYPING_PAUSE_MS : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [target, typing, browse, computer])
+  }, [target, typing, browse, computer, reread])
 
   const current = check?.path === target ? check : null
+  const retry = () => {
+    // A folder that failed is asked about again, not answered from what was kept.
+    cache.current.clear()
+    setCheck(null)
+    setReread((count) => count + 1)
+  }
+  // A new folder goes in the folder the clone goes in, once that computer has said what is there.
+  const folder = parentOf(target || destination)
+  const listing: Listing = showPlaces
+    ? { kind: 'places', places }
+    : {
+        kind: 'folder',
+        check: current?.result ?? check?.result ?? null,
+        loading: !current && Boolean(target) && isFullPath(target),
+        ...(current?.error ? { error: current.error } : {}),
+        canCreate: Boolean(folder && current?.result)
+      }
   // A typed path that is not a full path stays in the field (leaving it does not drop it), and holds Clone back.
   const problem = editing && editing.text.trim() && !isFullPath(target) ? 'Type a full path'
     : !destination || !isFullPath(destination) ? 'Pick a folder there'
@@ -222,19 +253,16 @@ export function CloneFolderField({ computer, destination, cloneName, disabled = 
       {open && !disabled && (
         <FolderList
           computer={computer}
-          places={showPlaces ? places : null}
-          check={current?.result ?? check?.result ?? null}
-          loading={!current && Boolean(target) && isFullPath(target)}
-          failed={Boolean(current?.error)}
+          listing={listing}
           naming={naming}
           windows={windows}
           onNaming={setNaming}
           onCreate={(name) => {
             setNaming(null)
-            const folder = parentOf(target || destination)
             if (folder) onChange(joinFolder(joinFolder(folder, name), leaf))
           }}
           onOpen={go}
+          onRetry={retry}
         />
       )}
 
@@ -278,18 +306,19 @@ function Crumb({ children }: { children: ReactNode }) {
   )
 }
 
-/** The folders of the one the clone goes in (or that computer's places), New folder first. */
-function FolderList({ computer, places, check, loading, failed, naming, windows, onNaming, onCreate, onOpen }: {
+/**
+ * The folders of the one the clone goes in, New folder first once that folder was read; or that computer's places.
+ * While either is read it shows a spinner, and when reading fails it says so, with Retry.
+ */
+function FolderList({ computer, listing, naming, windows, onNaming, onCreate, onOpen, onRetry }: {
   computer: string
-  places: BrowsedFolders | null
-  check: FolderCheck | null
-  loading: boolean
-  failed: boolean
+  listing: Listing
   naming: string | null
   windows: boolean
   onNaming: (name: string | null) => void
   onCreate: (name: string) => void
   onOpen: (path: string) => void
+  onRetry: () => void
 }) {
   const problem = naming === null ? undefined : newFolderProblem(naming, windows)
   // Set once Enter or Escape answered: the name field leaving the page then is not a blur that answers again.
@@ -300,11 +329,18 @@ function FolderList({ computer, places, check, loading, failed, naming, windows,
     if (naming.trim()) onCreate(naming.trim())
     else onNaming(null)
   }
-  const folders = places ? places.folders : check && check.missing.length === 0 ? check.view.folders : []
+  const places = listing.kind === 'places'
+  const check = listing.kind === 'folder' ? listing.check : null
+  const folders = listing.kind === 'places'
+    ? listing.places.kind === 'ready' ? listing.places.view.folders : []
+    : check && check.missing.length === 0 ? check.view.folders : []
+  const loading = listing.kind === 'places' ? listing.places.kind === 'loading' : listing.loading
+  const error = listing.kind === 'places' ? (listing.places.kind === 'failed' ? listing.places.error : undefined) : listing.error
+  const canCreate = listing.kind === 'folder' && listing.canCreate
   return (
     <div className="clone-folder-list scrollbar-ultra-thin" role="list" aria-label={places ? `${computer}’s places` : `Folders on ${computer}`} aria-busy={loading}>
-      {!places && (naming === null ? (
-        <button type="button" role="listitem" className="clone-folder-row create" disabled={failed} onClick={() => { answered.current = false; onNaming('') }}>
+      {canCreate && (naming === null ? (
+        <button type="button" role="listitem" className="clone-folder-row create" onClick={() => { answered.current = false; onNaming('') }}>
           <FolderPlus size={14} aria-hidden="true" />
           New folder
         </button>
@@ -338,9 +374,17 @@ function FolderList({ computer, places, check, loading, failed, naming, windows,
           <ChevronRight size={12} className="clone-folder-row-go" aria-hidden="true" />
         </button>
       ))}
-      {loading && folders.length === 0 && <div className="clone-folder-note"><Spinner size={13} /></div>}
-      {!loading && !places && check && check.missing.length > 0 && <div className="clone-folder-note">A new folder: nothing in it yet</div>}
-      {!loading && !places && check && check.missing.length === 0 && folders.length === 0 && <div className="clone-folder-note">No folders here</div>}
+      {loading && folders.length === 0 && <div className="clone-folder-note" role="status" aria-label={`Reading ${computer}’s folders`}><Spinner size={13} /></div>}
+      {!loading && error && (
+        <div className="clone-folder-note warn" role="listitem">
+          <span title={error}>{places ? `Couldn’t read ${computer}’s folders` : 'Couldn’t read this folder'}</span>
+          <button type="button" className="settings-icon-btn" title="Read again" aria-label="Retry" onClick={onRetry}>
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {!loading && !error && !places && check && check.missing.length > 0 && <div className="clone-folder-note">A new folder: nothing in it yet</div>}
+      {!loading && !error && !places && check && check.missing.length === 0 && folders.length === 0 && <div className="clone-folder-note">No folders here</div>}
       {check?.view.truncated && !places && <div className="clone-folder-note">Only the first {check.view.folders.length} are listed</div>}
     </div>
   )

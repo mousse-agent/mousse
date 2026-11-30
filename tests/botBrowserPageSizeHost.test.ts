@@ -33,7 +33,6 @@ function host() {
         sizes.push(input.page)
         return input.page
       },
-      retireViewerBudget: () => undefined,
       close: async () => { record.lifecycle = 'closed' }
     },
     tools: { invoke: async () => ({ ok: true, value: { session: { id: 'sess_1' }, observation: { tabId: 'tab_1' } } }) },

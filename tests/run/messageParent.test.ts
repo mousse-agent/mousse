@@ -7,7 +7,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from '../../src/shared/types'
 import type { BotAppToolDeps } from '../../src/mms/run/mcp/appTools'
-import { AGENT_QUEUE_MAX_PER_SENDER } from '../../src/mms/run/mcp/appTools/thread'
 import type { AgentNotePayload } from '../../src/mms/run/types'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -72,7 +71,7 @@ describe('message_parent', () => {
     expect(registry.listForThread('job').map((tool) => tool.name)).toContain('message_parent')
     const sent = JSON.parse((await call('job', { content: 'Found the cause: the token expires early.', clientRequestId: 'q1' })).text)
     expect(sent).toMatchObject({ to: 'bot', bot: 'Alpha', replayed: false })
-    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1', maxWaiting: AGENT_QUEUE_MAX_PER_SENDER })
+    expect(message).toHaveBeenCalledWith('b1', 'job', { message: 'Found the cause: the token expires early.', title: 'Fix login', requestKey: 'message_parent:job:q1' })
 
     message.mockRejectedValueOnce(Object.assign(new Error('Alpha is paused.'), { code: 'bot_paused' }))
     expect(await denied(call('job', { content: 'Another thing.' }))).toMatchObject({ code: 'mousse_conflict', message: 'Alpha is paused.', details: expect.objectContaining({ conflict: 'bot_paused' }) })

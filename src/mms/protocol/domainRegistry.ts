@@ -34,6 +34,12 @@ export interface BridgeCaller {
   readonly user: string
   readonly maxPermissionMode: PermissionMode
   /**
+   * This computer gives that device Full control (`accessPresetOf(policy) === 'full'`), read when the call started: it
+   * has shell access as the owner here, so the folder rules for other computers (hidden, credential, home and Mousse
+   * data folders) don't hold its folder picks back.
+   */
+  readonly fullControl?: boolean
+  /**
    * Called by `pty.create` the moment the shell exists, before anything else is done with it, so the terminal is
    * the device's (and ends with its permission) even if the rest of the call fails.
    */

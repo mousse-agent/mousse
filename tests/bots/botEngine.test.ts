@@ -27,12 +27,14 @@ import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { BotFacePictures } from '../../src/mms/bots/facePicture'
 import { faceLookKey } from '../../src/shared/bots/personal/look'
+import { canCreateSymlinks } from '../support/symlinks'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
 import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SUBAGENT_TOOLS, BOT_TASK_TOOLS, BOT_THEME_TOOLS } from '../../src/shared/bots/personal/manifest'
 
 /** What every bot's work has with no grant: the automation tools, its owner's skills, the profiler, Mousse's look, scheduled jobs, secrets and quick actions. */
 const EVERY_BOT_WORK = [...BOT_AUTOMATION_APP_TOOLS, 'skill_list', 'skill_load', ...BOT_PROFILER_TOOLS, ...BOT_THEME_TOOLS, ...BOT_SCHEDULE_READ_TOOLS, ...BOT_SCHEDULE_ACT_TOOLS, 'secret_fetch', 'secret_request', ...BOT_QUICK_ACTION_TOOLS]
+const SYMLINKS = canCreateSymlinks()
 
 let base: string
 let profile: string
@@ -265,7 +267,7 @@ describe('activation and dispatch', () => {
     // A run's request ends with what its last message is for (bot-context.md §5.2).
     expect(prepared.prompt).toBe(` /deploy now\n\n${BOT_RUN_REPORT_LINE}`)
     expect(prepared.instructions).toBe('You keep the site tidy.\n\nAnswer briefly.')
-    expect(prepared.policy).toMatchObject({ approvals: 'grants', approve: 'host', tools: { allow: ['permission_ask', 'find', 'grep', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_TASK_TOOLS, 'mcp_servers', 'get_profile', 'publish_applet', 'read', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 30, maxWallMs: BOT_TURN_WINDOW_MS }, authority: { kind: 'bot' } })
+    expect(prepared.policy).toMatchObject({ approvals: 'grants', approve: 'host', tools: { allow: ['permission_ask', 'find', 'grep', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_TASK_TOOLS, 'mcp_servers', 'get_profile', 'publish_applet', 'read', 'read_applet', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 30, maxWallMs: BOT_TURN_WINDOW_MS }, authority: { kind: 'bot' } })
     expect(prepared.authority.spend).toBeNull()
     expect(existsSync(join(prepared.scratch, 'tmp'))).toBe(true)
     expect(store.counters(activation.id).activeMs).toBe(BOT_TURN_WINDOW_MS)
@@ -361,7 +363,7 @@ describe('activation and dispatch', () => {
     if ('refused' in prepared) throw new Error(prepared.refused)
     // The memory tools and the listing of the owner's MCP servers are every bot's, beside its grant (Bot Phase 1 §5.10);
     // a run also splits its job among subagents, on models from model_list, and reads the rest of its tools from its catalogue.
-    expect(prepared.policy).toMatchObject({ tools: { allow: ['permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_TASK_TOOLS, 'mcp_servers', 'get_profile', 'publish_applet', 'read', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 5, maxWallMs: BOT_TURN_WINDOW_MS } })
+    expect(prepared.policy).toMatchObject({ tools: { allow: ['permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS, ...BOT_TASK_TOOLS, 'mcp_servers', 'get_profile', 'publish_applet', 'read', 'read_applet', 'report_bug', 'running_list', 'show_card', ...BOT_SUBAGENT_TOOLS, 'tool_catalogue', 'model_list', 'remind', 'watch_start', ...EVERY_BOT_WORK].sort() }, budget: { maxTurns: 5, maxWallMs: BOT_TURN_WINDOW_MS } })
     expect(store.counters(activation.id).activeMs).toBe(BOT_TURN_WINDOW_MS)
     // An ungranted tool in a run is refused and asked for once (Bot Phase 1 §5.4); the run goes on.
     expect(prepared.authority.check({ kind: 'builtin', tool: 'search', nativeName: 'grep', args: { path: root } })).toMatchObject({ ok: false, refused: { askId: expect.stringMatching(/^esc_/) } })
@@ -571,9 +573,10 @@ describe('its look and face picture (self-profile)', () => {
 
   /**
    * The bot writes in its files folder, and the service that saves the picture is not sandboxed: a link it plants at
-   * the temporary path or at face.png must never be written (or read) through.
+   * the temporary path or at face.png must never be written (or read) through. A file symlink needs Developer Mode on
+   * Windows, and no other link there can point at a file, so without it the test is skipped and its name says why.
    */
-  it('a link planted at the temporary file or at face.png is never followed', () => {
+  it.skipIf(!SYMLINKS)(`a link planted at the temporary file or at face.png is never followed${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, () => {
     publish()
     const outside = join(base, 'authorized_keys')
     writeFileSync(outside, 'ssh-ed25519 KEEP')

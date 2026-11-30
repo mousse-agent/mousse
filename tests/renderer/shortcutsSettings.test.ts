@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { ShortcutsSettings, rowNotes, sectionScope } from '../../src/renderer/components/settings/ShortcutsSettings'
+import { ShortcutsSettings, rowNotes, sectionScope, showsDesktopPointer } from '../../src/renderer/components/settings/ShortcutsSettings'
 import { shortcutAnchor, shortcutGroups } from '../../src/renderer/commands/shortcutEditing'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
@@ -34,6 +34,12 @@ it('lists every group with the default shortcuts and no reset buttons', () => {
   expect(markup).not.toContain('to its default shortcut')
   // Reset all has nothing to reset yet.
   expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Reset all<\/button>/)
+})
+
+it('keeps desktop overrides out of Shortcuts and Settings search', () => {
+  expect(render({ 'pill.quickChat': 'Ctrl+N' })).toEqual(render({}))
+  const pages: SettingsSearchPage[] = [{ id: 'shortcuts', label: 'Shortcuts', keywords: [] }]
+  expect(searchSettings('show or hide the pill', pages, searchIndex(true))).toEqual([])
 })
 
 it('shows a custom shortcut with a badge and a reset, and a shortcut another command shadows', () => {
@@ -127,4 +133,10 @@ it('finds shortcuts from the settings search and lands on the Shortcuts page wit
     const rows = shortcutGroups(entry.filter!, {}, 'win32').flatMap((group) => group.rows.map((row) => shortcutAnchor(row.command.id)))
     expect(rows, entry.title).toContain(entry.anchor)
   }
+})
+
+it('points to the Pill page for desktop shortcuts when the filter names one, in one word or several', () => {
+  expect(render({})).toContain('Open Pill')
+  for (const query of ['', 'pill', 'show pill', 'quick chat', 'Show or hide the pill', '  voice   chat ']) expect(showsDesktopPointer(query), query).toBe(true)
+  for (const query of ['new thread', 'pill thread', 'search']) expect(showsDesktopPointer(query), query).toBe(false)
 })

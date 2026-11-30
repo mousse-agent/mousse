@@ -69,7 +69,7 @@ type Evidence = {
   small40: { windowed: boolean; mounted: number; spacers: number }; grown: { windowed: boolean; mounted: number; gap: number }
   afterLoad: { added: number; addedWithTurns: number; mounted: number; last: boolean; endGap: number }
   fold: Record<'following' | 'readingWork' | 'older', FoldRun>
-  prepend: Record<'windowedTop' | 'windowedNear' | 'becomesWindowed' | 'short', PrependRun>
+  prepend: Record<'windowedTop' | 'windowedNear' | 'becomesWindowed' | 'short' | 'splitWindowed' | 'splitShort', PrependRun>
   find: {
     opened: boolean; focusFrames: number; farFrames: number; far: FindState; manyFrames: number; many: FindState
     last: FindState; wrapFrames: number; wrapped: FindState; backFrames: number; back: FindState
@@ -305,11 +305,13 @@ it('mounts only the turns near the viewport of a long thread and holds the readi
     // An earlier page of a long thread comes in above the turns shown while the reader reads near the top: the paragraph
     // being read stays within 2 px of where it was on every frame, from the commit on, and the view is no longer at the
     // top (the next page is not asked for by the move). Windowed at the very top and a few turns down, in a list of every
-    // row that the page makes windowed, and in one that stays short.
+    // row that the page makes windowed, and in one that stays short. Also when the part shown starts inside a turn the
+    // reader is reading, and the page brings that turn's start and prompt.
     const prepend = result.prepend
     expect([prepend.windowedTop.start.windowed, prepend.windowedNear.start.windowed]).toEqual([true, true])
     expect([prepend.becomesWindowed.start.windowed, prepend.becomesWindowed.windowed]).toEqual([false, true])
     expect([prepend.short.start.windowed, prepend.short.windowed]).toEqual([false, false])
+    expect([prepend.splitWindowed.start.windowed, prepend.splitShort.start.windowed, prepend.splitShort.windowed]).toEqual([true, false, false])
     for (const [name, run] of Object.entries(prepend)) {
       const label = `${name}: ${JSON.stringify({ ...run, samples: run.samples.slice(0, 12) })}`
       expect(run.start.top, label).not.toBeNull()

@@ -123,6 +123,12 @@ export function validateRemoteParams(
         throw new NetError('bad_request')
       break
     }
+    case 'projects.setPath':
+      keys(['projectId', 'path'])
+      text('projectId')
+      text('path', 4096)
+      if ((p.path as string).includes('\0')) throw new NetError('bad_request')
+      break
     case 'projects.open':
       keys(['path'])
       text('path', 4096)
@@ -179,9 +185,11 @@ export function validateRemoteParams(
       boolean('pinned')
       break
     case 'threads.archive':
-      keys(['threadId', 'archived'])
+      // `force`: Stop and archive; without it a thread that still runs something is refused (`thread_busy`).
+      keys(['threadId', 'archived'], ['force'])
       text('threadId')
       boolean('archived')
+      boolean('force', true)
       break
     // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
     case 'threads.settle':
@@ -192,6 +200,12 @@ export function validateRemoteParams(
     case 'threads.regenerateTitle':
       keys(['threadId'])
       text('threadId')
+      break
+    case 'threads.delete':
+      // `discard`: the person confirmed it, so files that may be the only copy go with the thread.
+      keys(['threadId'], ['discard'])
+      text('threadId')
+      boolean('discard', true)
       break
     case 'threads.setExpiry':
       // An ISO time, or null to keep the thread; the handler checks the time is a minute to a year away.

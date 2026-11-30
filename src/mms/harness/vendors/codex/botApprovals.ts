@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from 'node:path'
 import type { BotAuthority, BotCheck, NormalisedCall } from '../../../../shared/bots/personal/authority'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import type { NativeToolTable } from '../../../../shared/harness/tools'
+import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
 
 /**
  * A bot's turn on Codex (Bot Phase 1): Codex runs in its asking mode (`untrusted` approvals, no
@@ -89,13 +90,12 @@ export function codexBotFileChange(bot: Pick<BotAuthority, 'check'>, request: { 
 export const CODEX_BOT_USER_MCP_UNREADABLE = 'Mousse could not read your Codex MCP servers to switch them off for this bot, so it does not run on Codex now.'
 
 /**
- * The thread config of a bot turn that switches off every MCP server of the user's own Codex setup
- * (`readCodexUserSetup`): their tools would run under Codex's rules, never the bot's. Reserved names
- * are disabled too; an attached-name collision is refused before building this config. Undefined
- * when the setup could not be read or names a server that cannot be addressed in a config key:
- * the turn is then refused.
+ * The thread config that switches off every MCP server of the user's own Codex setup (`readCodexUserSetup`) for one
+ * thread: a bot's turn and a read-only subagent's, whose tools would otherwise run under Codex's rules, never Mousse's.
+ * Reserved names are disabled too; an attached-name collision is refused before building this config. Undefined when
+ * the setup could not be read or names a server that cannot be addressed in a config key: the turn is then refused.
  */
-export function codexBotMcpOverrides(servers: readonly string[] | null): Record<string, boolean> | undefined {
+export function codexUserMcpOff(servers: readonly string[] | null): Record<string, boolean> | undefined {
   if (servers === null) return undefined
   const overrides: Record<string, boolean> = {}
   for (const name of servers) {
@@ -103,4 +103,19 @@ export function codexBotMcpOverrides(servers: readonly string[] | null): Record<
     overrides[`mcp_servers.${name}.enabled`] = false
   }
   return overrides
+}
+
+/**
+ * The user's MCP servers switched off for a read-only Codex subagent's thread, as for a bot's (`codexUserMcpOff`).
+ * Undefined when they can't be: the setup could not be read, a name can't be written as a config key, or one of the
+ * user's servers has the name of Mousse's own server, whose keys would merge into the one Mousse adds to the thread.
+ */
+export function readOnlyCodexMcpOff(servers: readonly string[] | null): Record<string, boolean> | undefined {
+  if (servers?.some((name) => name === MOUSSE_MCP_SERVER_NAME || name === MOUSSE_RELAY_SERVER_NAME)) return undefined
+  return codexUserMcpOff(servers)
+}
+
+/** What a read-only Codex subagent's caller is told when the user's MCP servers are off for it (`readOnlyCodexMcpOff`). */
+export function readOnlyCodexMcpNotice(servers: readonly string[]): string {
+  return `Your Codex MCP servers (${servers.join(', ')}) are off for this read-only subagent: Mousse can't stop one of their tools from writing. It has the read-only tools only.`
 }

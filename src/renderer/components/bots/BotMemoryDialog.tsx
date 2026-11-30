@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Search } from '../../lib/icons'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { MessageSquare, Pencil, Trash2 } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../../shared/bots/personal/memory'
 import { useBotsStore } from '../../stores/botsStore'
+import { openExternalUrl } from '../PullRequestMarkdown'
+import { safeWebUrl } from '../pullRequestPanelLogic'
+import { Segmented } from '../settings/SettingsRow'
+import { SettingsSearch } from '../settings/SettingsSearch'
 import { BotDialogFrame } from './BotDialogs'
 import { botSetupBlock } from './botSetup'
 
 const NO_ENTRIES: BotMemoryEntry[] = []
+
+type Side = 'wishes' | 'notes'
 
 /** The owner's wishes (`owner`) and the bot's own notes (`note`, and run notes from its unattended runs). */
 export function memorySplit(entries: readonly BotMemoryEntry[]): { wishes: BotMemoryEntry[]; notes: BotMemoryEntry[] } {
@@ -34,6 +40,40 @@ function shortDate(at: string, now = new Date()): string {
 function matches(entry: BotMemoryEntry, focus: string): boolean {
   const head = focus.replace(/…$/, '').trim().toLowerCase()
   return Boolean(head) && (entry.text ?? '').replace(/\s+/g, ' ').toLowerCase().startsWith(head)
+}
+
+const WEB_ADDRESS = /https?:\/\/[^\s<>"'`]+/gi
+const CLOSERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
+/** A web address found in text, less the punctuation that ends its sentence or a closing bracket it never opened. */
+function trimAddress(found: string): string {
+  let end = found.length
+  while (end > 0) {
+    const last = found[end - 1]!
+    const opener = CLOSERS[last]
+    const head = found.slice(0, end)
+    if ('.,;:!?'.includes(last) || (opener && head.split(opener).length < head.split(last).length)) end -= 1
+    else break
+  }
+  return found.slice(0, end)
+}
+
+/** An entry's words with each web address as a link, shown without its scheme, that opens in the person's own browser. */
+function withLinks(text: string): ReactNode {
+  const parts: ReactNode[] = []
+  let from = 0
+  for (const match of text.matchAll(WEB_ADDRESS)) {
+    const address = trimAddress(match[0])
+    const url = safeWebUrl(address)
+    if (!url) continue
+    if (match.index > from) parts.push(text.slice(from, match.index))
+    parts.push(<a key={match.index} href={url} title={url} target="_blank" rel="noopener noreferrer"
+      onClick={(event) => { event.preventDefault(); openExternalUrl(url) }}>{address.replace(/^https?:\/\//i, '').replace(/\/$/, '')}</a>)
+    from = match.index + address.length
+  }
+  if (!parts.length) return text
+  if (from < text.length) parts.push(text.slice(from))
+  return parts
 }
 
 function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean; canEdit: boolean }) {
@@ -65,74 +105,91 @@ function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry:
     if (failed) { setBusy(false); setError(failed) }
   }
   const date = shortDate(entry.learnedAt)
-  return <li ref={row} className={`bot-memory-entry${focused ? ' is-focused' : ''}${mode !== 'view' ? ' is-open' : ''}`} data-memory-id={entry.id}>
-    {mode === 'edit'
-      ? <textarea className="bot-new-text bot-memory-edit" aria-label="Memory text" value={words} disabled={busy} autoFocus
-        onChange={(event) => setWords(event.target.value)}
-        onKeyDown={(event) => {
-          // Escape leaves the edit, not the dialog; Enter saves, Shift+Enter is a new line.
-          if (event.key === 'Escape') { event.stopPropagation(); setMode('view'); setError(null) }
-          if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void save() }
-        }} />
-      : <p className="bot-memory-text">{entry.text}</p>}
-    <div className="bot-memory-foot">
-      {date && <time className="bot-memory-date" dateTime={entry.learnedAt} title={new Date(entry.learnedAt).toLocaleString()}>{date}</time>}
-      {mode === 'view' && <span className="bot-memory-actions">
-        {canEdit && <button type="button" disabled={Boolean(blocked)} title={blocked} onClick={() => { setMode('edit'); setError(null) }}>Edit</button>}
-        <button type="button" disabled={Boolean(blocked)} title={blocked} onClick={() => { setMode('forget'); setError(null) }}>Forget</button>
-        <button type="button" title={`Quote it in ${bot.name}'s chat`} onClick={() => store().askAboutMemory(bot.id, entry.text ?? '')}>{`Ask ${bot.name} about this`}</button>
-      </span>}
-      {mode === 'edit' && <span className="bot-memory-actions is-shown">
+  const ask = `Ask ${bot.name} about this`
+  return <li ref={row} className={`bot-memory-row${focused ? ' is-focused' : ''}${mode !== 'view' ? ' is-open' : ''}`} data-memory-id={entry.id}>
+    {date
+      ? <time className="bot-memory-date" dateTime={entry.learnedAt} title={new Date(entry.learnedAt).toLocaleString()}>{date}</time>
+      : <span className="bot-memory-date" />}
+    <div className="bot-memory-body">
+      {mode === 'edit'
+        ? <textarea className="bot-new-text bot-memory-edit" aria-label="Memory text" value={words} disabled={busy} autoFocus
+          onChange={(event) => setWords(event.target.value)}
+          onKeyDown={(event) => {
+            // Escape leaves the edit, not the dialog; Enter saves, Shift+Enter is a new line.
+            if (event.key === 'Escape') { event.stopPropagation(); setMode('view'); setError(null) }
+            if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void save() }
+          }} />
+        : <p className="bot-memory-text">{withLinks(entry.text ?? '')}</p>}
+      {mode === 'edit' && <div className="bot-memory-confirm">
         <button type="button" disabled={busy} onClick={() => { setMode('view'); setError(null) }}>Cancel</button>
         <button type="button" className="is-strong" disabled={busy || !words.trim()} onClick={() => void save()}>Save</button>
-      </span>}
-      {mode === 'forget' && <span className="bot-memory-actions is-shown" role="group" aria-label="Forget this?">
+      </div>}
+      {mode === 'forget' && <div className="bot-memory-confirm" role="group" aria-label="Forget this?">
         <span className="bot-memory-ask">Forget this?</span>
         <button type="button" disabled={busy} onClick={() => setMode('view')}>Cancel</button>
         <button type="button" className="is-danger" disabled={busy} onClick={() => void forget()}>Forget</button>
-      </span>}
+      </div>}
+      {error && <p className="bot-memory-error" role="alert">{error}</p>}
     </div>
-    {error && <p className="bot-memory-error" role="alert">{error}</p>}
+    {mode === 'view' && <div className="bot-memory-actions">
+      {canEdit && <button type="button" className="bot-memory-icon" aria-label="Edit" title={blocked ?? 'Edit'} disabled={Boolean(blocked)}
+        onClick={() => { setMode('edit'); setError(null) }}><Pencil size={14} /></button>}
+      <button type="button" className="bot-memory-icon" aria-label={ask} title={ask} onClick={() => store().askAboutMemory(bot.id, entry.text ?? '')}><MessageSquare size={14} /></button>
+      <button type="button" className="bot-memory-icon is-danger" aria-label="Forget" title={blocked ?? 'Forget'} disabled={Boolean(blocked)}
+        onClick={() => { setMode('forget'); setError(null) }}><Trash2 size={14} /></button>
+    </div>}
   </li>
 }
 
-function MemoryGroup({ bot, title, entries, focus, canEdit }: { bot: BotSummary; title: string; entries: BotMemoryEntry[]; focus?: string; canEdit: boolean }) {
-  if (!entries.length) return null
-  return <section className="bot-memory-group" aria-label={title}>
-    <h3>{title} · {entries.length}</h3>
-    <ul>{entries.map((entry) => <MemoryEntry key={entry.id} bot={bot} entry={entry} canEdit={canEdit} focused={Boolean(focus) && matches(entry, focus!)} />)}</ul>
-  </section>
-}
-
 /**
- * A bot's memory in full: what the owner asked it to keep, then its own notes, newest first, each with its date.
- * Search narrows both. Each entry offers Edit, Forget (after a confirm) and Ask, which quotes it in the composer. On a
- * bot of another computer at Use, Edit and Forget are greyed with the reason (`botSetupBlock`); reading and Ask work.
+ * A bot's memory in full, one side at a time: what the owner asked it to keep, or its own notes, newest first, each
+ * with its date. Search narrows both sides and each tab counts its matches. Each entry offers Edit, Ask, which quotes
+ * it in the composer, and Forget (after a confirm). On a bot of another computer at Use, Edit and Forget are greyed
+ * with the reason (`botSetupBlock`); reading and Ask work.
  */
 export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: string }) {
   const entries = useBotsStore((s) => s.memory[bot.id])
   const error = useBotsStore((s) => s.memoryError[bot.id])
   const canEdit = useBotsStore((s) => !s.memoryEditMissing)
   const [query, setQuery] = useState('')
+  const all = useMemo(() => memorySplit([...(entries ?? NO_ENTRIES)].reverse()), [entries])
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase()
-    const all = [...(entries ?? NO_ENTRIES)].reverse()
-    return memorySplit(words ? all.filter((entry) => (entry.text ?? '').toLowerCase().includes(words)) : all)
-  }, [entries, query])
-  // The entry a reply saved is shown first only until the owner searches.
+    if (!words) return all
+    const hit = (entry: BotMemoryEntry) => (entry.text ?? '').toLowerCase().includes(words)
+    return { wishes: all.wishes.filter(hit), notes: all.notes.filter(hit) }
+  }, [all, query])
+  // It opens on the side holding the entry a reply saved, else on the owner's wishes unless only notes exist. Once
+  // the memory has loaded that side stays until the owner picks the other, so forgetting the last wish does not jump.
+  const opening = useMemo<Side>(() => {
+    const saved = focus ? [...all.wishes, ...all.notes].find((entry) => matches(entry, focus)) : undefined
+    if (saved) return saved.kind === 'owner' ? 'wishes' : 'notes'
+    return !all.wishes.length && all.notes.length ? 'notes' : 'wishes'
+  }, [all, focus])
+  const [picked, setPicked] = useState<Side | null>(null)
+  useEffect(() => { if (entries && !picked) setPicked(opening) }, [entries, picked, opening])
+  const side = picked ?? opening
+  const list = side === 'wishes' ? shown.wishes : shown.notes
+  const notesName = `${bot.name}'s notes`
+  // The entry a reply saved is highlighted only until the owner searches.
   const target = query ? undefined : focus
-  const none = !shown.wishes.length && !shown.notes.length
+  const count = (n: number): ReactNode => entries ? <> <span className="bot-memory-count">{n}</span></> : null
   return <BotDialogFrame title="Memory" onClose={() => useBotsStore.getState().closeMemory()} width={520}>
-    <label className="bot-memory-search">
-      <Search size={14} aria-hidden />
-      <input type="search" aria-label="Search memory" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} />
-    </label>
+    <div className="bot-memory-tools">
+      <Segmented value={side} onChange={setPicked} ariaLabel="Show" options={[
+        { value: 'wishes', label: <>Your wishes{count(shown.wishes.length)}</> },
+        { value: 'notes', label: <><span className="bot-memory-tab-name">{notesName}</span>{count(shown.notes.length)}</> }
+      ]} />
+      <SettingsSearch className="bot-memory-search" value={query} onChange={setQuery} ariaLabel="Search memory" />
+    </div>
     <div className="bot-memory-list">
-      <MemoryGroup bot={bot} title="Your wishes" entries={shown.wishes} focus={target} canEdit={canEdit} />
-      <MemoryGroup bot={bot} title={`${bot.name}'s notes`} entries={shown.notes} focus={target} canEdit={canEdit} />
-      {none && <p className="bot-about-empty bot-memory-empty">
-        {!entries ? (error ?? 'Loading…') : query.trim() ? 'Nothing matches.' : 'Nothing yet. Tell it what to remember.'}
-      </p>}
+      {list.length
+        ? <ul aria-label={side === 'wishes' ? 'Your wishes' : notesName}>
+          {list.map((entry) => <MemoryEntry key={entry.id} bot={bot} entry={entry} canEdit={canEdit} focused={Boolean(target) && matches(entry, target!)} />)}
+        </ul>
+        : <p className="bot-memory-empty">
+          {!entries ? (error ?? 'Loading…') : query.trim() ? 'Nothing matches.' : side === 'wishes' ? 'Nothing yet. Tell it what to remember.' : 'Nothing yet.'}
+        </p>}
     </div>
   </BotDialogFrame>
 }

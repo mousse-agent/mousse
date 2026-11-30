@@ -1,3 +1,4 @@
+import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 /**
  * What remote subagents (issue #469) need from Bridge: the user's other computers and the routed calls
  * that create, drive and read a thread on one of them (`bridge/routed/remoteComputers.ts`). Composed
@@ -11,8 +12,11 @@ export interface RemoteComputer {
   /** Its Net node id. */
   node: string
   name: string
-  /** Connected to this computer right now. */
-  online: boolean
+  /**
+   * Its one status kind (`docs/plans/online-status.md`): `online`, `connecting` (a call waits for it), `offline`,
+   * `update` or `denied`. A computer of the older networking is online or offline.
+   */
+  status: ComputerStatusKind
 }
 
 export interface RemoteComputersPort {
@@ -21,8 +25,9 @@ export interface RemoteComputersPort {
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined
   /**
-   * The versions of the routed rows `node` takes, asked once per link: the step that reaches the computer, which a call
-   * gives a deadline of its own (`signal`). Throws like `call` when it cannot be asked (offline, Bridge off, not shared).
+   * The versions of the routed rows `node` takes, read once per link through the routed client: gated on the computer's
+   * status as a call is, so a computer connecting is waited for (within the client's own limit). `signal` ends this
+   * caller's wait. Throws like `call` when it cannot be asked (offline, needs an update, not letting this one in).
    */
   versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined>
   /** One routed call to `node`. Throws a `DomainRpcError` a person could read (offline, outdated, refused). */

@@ -148,6 +148,8 @@ const UNDO: Phrase = phrase('Undid a turn', 'undid a turn', 'undid {n} turns')
 const REDO: Phrase = phrase('Redid a turn', 'redid a turn', 'redid {n} turns')
 const REVERT: Phrase = phrase('Reverted code', 'reverted code', 'reverted code {n} times')
 const CONTEXT: Phrase = phrase('Cleared or compacted a thread’s context', 'cleared or compacted a thread’s context', 'cleared or compacted a thread’s context {n} times')
+/** `/goal` and the goal marker's buttons: show, set, continue, stop or clear a thread's goal. */
+const GOAL: Phrase = phrase('Worked on a thread’s goal', 'worked on a thread’s goal', 'worked on thread goals {n} times')
 const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thread’s history', 'changed a thread’s history {n} times')
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
@@ -170,6 +172,9 @@ const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opene
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
+// Its own words: a new folder also trusts that repository's Git settings, so the owner can find it in the log.
+const PROJECT_FOLDER: Phrase = phrase('Changed a project’s folder', 'changed a project’s folder', 'changed projects’ folders {n} times')
+const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
 const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
@@ -244,13 +249,17 @@ const PHRASES: Record<string, Phrase> = {
   'threads.archive': ORGANIZE,
   // Legacy name of `threads.archive`, from an older Mousse.
   'threads.settle': ORGANIZE,
+  // Dismissing the notice of an archive the thread's agent asked for that was kept.
+  'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,
   'threads.regenerateTitle': RENAME,
   'threads.clearContext': CONTEXT,
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
+  'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
+  'threads.setHidden': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
@@ -266,6 +275,7 @@ const PHRASES: Record<string, Phrase> = {
   'operations.abort': OPERATION,
   'operations.recover': OPERATION,
   'files.write': SAVE,
+  'files.save': SAVE,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,
@@ -301,6 +311,9 @@ const PHRASES: Record<string, Phrase> = {
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
+  'projects.setIcon': PROJECT,
+  'projects.setPath': PROJECT_FOLDER,
+  'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,
   'sourceControl.connect': SOURCE_CONTROL,
@@ -319,10 +332,10 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.removeInstall': PROVIDER,
   'providers.instances.cancelInstall': PROVIDER,
   'providers.instances.update': PROVIDER,
-  'providers.instances.allowKnownProblem': PROVIDER,
   'providers.instances.refreshModels': PROVIDER,
   'providers.instances.refreshAllModels': PROVIDER,
   'providers.instances.setModelPrefs': PROVIDER,
+  'providers.instances.setModelRoute': PROVIDER,
   'providers.instances.setSecret': PROVIDER_KEY,
   'providers.local.connect': PROVIDER,
   'providers.local.setModel': PROVIDER,

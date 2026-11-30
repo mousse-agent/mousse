@@ -1,6 +1,7 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeDelegation, NodeId, Roster, StoredRecord, StreamId } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
+import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { NetService } from '../net/NetService'
 import { engineControl } from '../netEngine/limits'
@@ -38,6 +39,8 @@ export interface PeerRow {
   newerThanThis?: boolean
   /** It follows another update channel (nightly or stable), so neither is simply behind. */
   otherChannel?: boolean
+  /** An engine pairing's one status (`docs/plans/online-status.md`); `state` and `lastSeenAt` follow from it. */
+  computerStatus?: ComputerStatus
 }
 
 /** The engine half of the directory (`NetEngineService`). */
@@ -61,6 +64,10 @@ export interface EngineDirectoryPort {
   cutOff?(node: NodeId): 'there' | 'here' | undefined
   name(node: NodeId): string | undefined
   client(node: NodeId): BridgeClient
+  /** Its one status (`docs/plans/online-status.md`); undefined for no serving pairing. */
+  computerStatus?(node: NodeId): ComputerStatus | undefined
+  /** Hears each computer whose status changed, or went with its pairing. */
+  onComputerStatus?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
@@ -247,12 +254,50 @@ export class PeerDirectory {
     return this.options.net.session(node)
   }
 
+  /** Whether calls to `node` can go now: an engine pairing's status says online; v1's client is open. */
   online(node: NodeId): boolean {
+    const engine = this.options.engine()
+    if (engine?.isEngine(node)) return engine.on() && engine.online(node)
     try {
       return this.client(node).state() === 'open'
     } catch {
       return false
     }
+  }
+
+  /** An engine pairing's one status; undefined for a v1 device, and while networking is off. */
+  status(node: NodeId): ComputerStatus | undefined {
+    const engine = this.options.engine()
+    return engine?.isEngine(node) && engine.on() ? engine.computerStatus?.(node) : undefined
+  }
+
+  /**
+   * Settles at the next change of whether `node` can be reached: its status (an engine pairing), v1's connection
+   * table, or the list of computers. Settles at once when `signal` aborts. A wait for a computer listens here instead
+   * of asking again on a timer.
+   */
+  nextChange(node: NodeId, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve()
+      const offs: Array<() => void> = []
+      const done = (): void => {
+        for (const off of offs.splice(0)) off()
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      signal.addEventListener('abort', done, { once: true })
+      const engine = this.options.engine()
+      const offStatus = engine?.onComputerStatus?.((changed) => {
+        if (changed === node) done()
+      })
+      if (offStatus) offs.push(offStatus)
+      try {
+        offs.push(this.options.net.runtime().connections.onChange(() => done()))
+      } catch {
+        // v1 is not running: only the engine's changes tell.
+      }
+      offs.push(this.onChange(done))
+    })
   }
 
   /** An engine pairing that is serving (not removing or removed). */

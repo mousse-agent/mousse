@@ -27,7 +27,7 @@ import type { RunEngine } from '../../RunEngine'
 import { agentThreadView, botMayNameThread, isBotThread, threadVisibleToAgent } from './thread'
 import { json, type JsonSchema, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
-/** What the profiler tools read, at every call: the profile's switches (Settings → Labs) and the service's profiler. */
+/** What the profiler tools read, at every call: the profile's Profiler switch (Settings → Labs) and the service's profiler. */
 export interface ProfilerToolHost {
   settings: ProfilerSettings
   /** Null in a service without a profiler. */
@@ -153,8 +153,8 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /**
  * The profiler's tools (Settings → Labs → Profiler): an agent reads what loads Mousse while the person keeps working.
- * Each is listed and offered only while the profiler, "Agents can read the profiler" and the tool's own switch are on, and checked
- * again at the call. They return numbers and fixed names only; a thread is named by its id alone, and only when it
+ * Every agent has each of them while the profiler is on: they are listed and offered only then, and checked again at
+ * the call. They return numbers and fixed names only; a thread is named by its id alone, and only when it
  * belongs to the caller's profile. Other profiles belong to other people and count only in totals.
  */
 export function profilerTools(host: AppToolHost, engine?: RunEngine): MousseTool[] {
