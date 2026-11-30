@@ -319,7 +319,7 @@ function ProjectSection({ project }: { project: Project | undefined }) {
   return (
     <section className="onb-section" aria-label="Pick a project">
       <SectionHead title="Pick a project">
-        The folder your agents work in. In a Git repository each thread gets its own branch, so your checkout stays as it is.
+        Choose the folder you want your AI to work in. You can add more later.
       </SectionHead>
       <SettingsGroup className="onb-group">
         {project ? (
@@ -339,8 +339,8 @@ function ProjectSection({ project }: { project: Project | undefined }) {
             />
             <SettingsRow
               leading={<span className="onb-lead-icon"><GitFork size={16} /></span>}
-              title="Clone from GitHub"
-              description="A repository URL or owner/name"
+              title="Get one from GitHub"
+              description="Copy a GitHub project here from its link"
               control={<button type="button" className="settings-btn onb-btn" onClick={() => useAppStore.getState().setNewProjectOpen(true)}>Clone</button>}
             />
           </>
