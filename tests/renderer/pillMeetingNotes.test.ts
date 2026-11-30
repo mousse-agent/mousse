@@ -408,6 +408,26 @@ describe('recording', () => {
     expect(notice()).toBeNull()
   })
 
+  it('keeps the recording sign after Stop until the microphone is closed (rule 8)', async () => {
+    const { promise: closed, resolve: close } = Promise.withResolvers<void>()
+    mocks.capturePcm.mockImplementation(async (stream: unknown, _rate: number, onSamples: (samples: Float32Array) => void) => {
+      if (stream === mic.stream) receive = onSamples
+      // The microphone's last samples are still on their way when Stop is pressed.
+      return { flush: () => (stream === mic.stream ? closed : Promise.resolve()), close: () => undefined }
+    })
+    await mount()
+    await startRecording()
+    await click(button('Stop'))
+    await vi.waitFor(() => expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: transcribing'))
+    expect(bar()!.querySelector('[role="img"]')?.getAttribute('aria-label')).toContain('recording')
+    expect(usePillStore.getState().signs.recording).toBe(true)
+
+    await act(async () => close())
+    await vi.waitFor(() => expect(notice()?.textContent).toContain('Notes ready'))
+    expect(usePillStore.getState().signs.recording).toBe(false)
+    expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
+  })
+
   it('leaves a recording alone when Meeting notes is chosen again', async () => {
     await mount()
     await startRecording()
