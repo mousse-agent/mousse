@@ -532,6 +532,31 @@ describe('ending', () => {
     expect(bridge.orchestrator.answerQuestionsDetailed).toHaveBeenCalledWith('r1', { q1: 'yes' }, 't1')
   })
 
+  it('reopened while an approval waits, brings that Quick chat back instead of dropping the approval', async () => {
+    await mount()
+    await openQuickChat()
+    await send('Run the tests')
+    await bridge.turn('t1', 'awaiting_input')
+    await bridge.ask({ requestId: 'r1', threadId: 't1', questions: [{ id: 'q1', prompt: 'Run npm test?', options: [{ id: 'yes', label: 'Allow once', decision: 'allow' }] }], approval: { answerPath: 'live' } })
+    await press('Escape')
+    await openQuickChat()
+    expect(field()).not.toBeNull()
+    expect(toast()!.textContent).toContain('Run npm test?')
+    expect(bead().getAttribute('aria-label')).toBe('Mousse, waiting for you')
+    // The pill keeps following the thread, so its answer and reply still reach it.
+    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalledWith(null)
+    await click(button('Allow once'))
+    expect(bridge.orchestrator.answerQuestionsDetailed).toHaveBeenCalledWith('r1', { q1: 'yes' }, 't1')
+    await answerWith('t1', 'The tests passed.')
+    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('The tests passed.')
+
+    // Settled, the next Quick chat is a new thread.
+    await press('Escape')
+    await openQuickChat()
+    await send('Next')
+    expect(bridge.threads.create).toHaveBeenCalledTimes(2)
+  })
+
   it("ends an open Quick chat when the pill's bot changes; the next one is answered as the new bot", async () => {
     await mount()
     await openQuickChat()
