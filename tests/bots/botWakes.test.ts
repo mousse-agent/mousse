@@ -443,7 +443,8 @@ describe('a wake-up with nothing to say', () => {
     // The wake says it may end with no reply; the bot's standing text says how.
     expect(prepared.prompt).toContain('<mousse_notice kind="bot_wake" reply="if-needed"')
     expect(prepared.instructions).toContain('reply="if-needed": your owner never sees what started this turn.')
-    expect(prepared.instructions).toContain('or exactly [SILENT].')
+    expect(prepared.instructions).toContain('then end with exactly [SILENT]: that is the default.')
+    expect(prepared.instructions).toContain('A wake-up, timer, "still running" or "I checked" alone always ends with [SILENT]')
     await finish(f, payload, 'completed', { text })
     expect(postedBy(row.id).map((message) => message.text)).toEqual(posted)
     expect(f.store.activation(row.id)?.status).toBe('done')

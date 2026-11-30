@@ -639,7 +639,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
   if (options?.fromOwner === false) {
-    const quiet = `Reply to the owner only if they need to know something now; otherwise end your turn with ${SILENT_REPLY}.`
+    const quiet = `Passing this on is no reason to write to the owner: end your turn with ${SILENT_REPLY} unless the reply="if-needed" rule gives you one.`
     const Job = `${job.charAt(0).toUpperCase()}${job.slice(1)}`
     const notAdded = `The owner did not ask for it, so don't tell them they did, and don't offer to do the job again on its account. ${quiet}`
     switch (outcome) {
