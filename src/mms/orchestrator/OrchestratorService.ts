@@ -8691,7 +8691,7 @@ export class OrchestratorService extends EventEmitter {
           purpose: 'turn',
           scope: this.threadScope(session.threadId)
         }).instanceId
-      this.harness.warm(instanceId)
+      this.harness.warm(instanceId, session.threadId)
     } catch {
       // Nothing to warm: the turn resolves its selection again and says what is wrong.
     }
