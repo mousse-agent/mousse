@@ -80,7 +80,7 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
     else useBotTerminals.getState().move(terminal.id, node)
   }
 
-  return <div className="bot-terminal">
+  return <div className="bot-terminal" data-state={terminal.state}>
     <div className="bot-terminal-bar">
       {/* With no other computer there is nothing to pick: the bar names the folder alone. */}
       {computers.length > 0 && <Select variant="menu" size="small" className="bot-terminal-select" ariaLabel="Computer"
@@ -126,7 +126,8 @@ function BotTerminalNotice({ terminal, name }: { terminal: BotTerminal; name: st
     case 'denied':
       // That computer decides who may open a terminal there.
       line = <p title={`Allow it in Settings → Devices on ${name}`}>{name} doesn’t allow terminals from this computer</p>
-      button = action('Use this computer', () => store.move(terminal.id, null))
+      // Once it is allowed there, the same tab tries again; the picker moves it to another computer.
+      button = action('Retry', () => store.restart(terminal.id))
       break
     case 'update':
       line = <p>Update Mousse on {name} to open a terminal there</p>

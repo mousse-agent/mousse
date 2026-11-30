@@ -22,3 +22,5 @@
 .bot-terminal-notice > p { margin: 0; max-width: calc(100% - 48px); text-align: center; }
 .bot-terminal .terminal-exited-overlay { background: color-mix(in srgb, var(--pane-backdrop, #111113) 82%, transparent); }
 .bot-terminal .bot-terminal-action { height: 28px; padding: 0 var(--space-12, 12px); border-radius: var(--ui-control-radius); font-size: 12.5px; }
+/* With no shell yet (starting, refused, away) there is nothing to type into: only the line over it shows. */
+.bot-terminal:not([data-state='live']):not([data-state='ended']) .xterm-wrapper { visibility: hidden; }

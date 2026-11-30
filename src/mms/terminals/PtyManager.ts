@@ -434,7 +434,7 @@ export class PtyManager extends EventEmitter {
   /** Keeps an ended terminal readable for a while (`MAX_EXITED_*`, `EXITED_KEEP_MS`). */
   private keepExited(session: PtySession, exitCode: number, signal: string | null): void {
     const forget = this.forgetOnExit.delete(session.id)
-    // Kept for a thread's agents (	erminal_read): a terminal of no thread, or a bot's, has none to read it.
+    // Kept for a thread's agents (`terminal_read`): a terminal of no thread, or a bot's, has none to read it.
     if (forget || session.threadId === '__unbound__' || terminalOwnerBot(session.threadId) !== undefined) return
     const scrollback = this.scrollbacks.get(session.id) ?? ''
     const kept = scrollback.length > EXITED_SCROLLBACK_CHARS ? scrollback.slice(-EXITED_SCROLLBACK_CHARS) : scrollback

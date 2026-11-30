@@ -46,7 +46,7 @@ export type RoutedOwnedId =
   | 'run'
   /** A workflow run of the thread. */
   | 'workflowRun'
-  /** A terminal of the thread, or on a ot row one of the bot's (otTerminalOwner). */
+  /** A terminal of the thread, or on a `bot` row one of the bot's (`botTerminalOwner`). */
   | 'pty'
   /** Another thread of this profile. */
   | 'thread'
