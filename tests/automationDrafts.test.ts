@@ -466,13 +466,13 @@ describe('the automation tools', () => {
 })
 
 describe('the tool list', () => {
-  it('offers the schedule tools once the profile hands its jobs over after the list was built, and the automation tools to the manager only', async () => {
+  it('offers the schedule tools once the profile hands its jobs over after the list was built, and the automation tools to the manager and a person\'s chat', async () => {
     const { createAppToolRegistry } = await import('../src/mms/run/mcp/appTools')
     const { fakeAppToolHost } = await import('./run/appToolsFixture')
     const { drafts } = setup()
     const host = fakeAppToolHost().host
     host.agentAccess = () => ({ level: 'manage', projectIds: [] })
-    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined }
+    const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: () => undefined, ordinaryThread: (id) => id === 'chat' }
     host.automations = () => tools
     const { registry } = createAppToolRegistry({ host, engine: { delegations: { getLineage: () => undefined } } as never })
     const names = (threadId: string) => registry.listForThread(threadId, 'manage').map((tool) => tool.name)
@@ -481,6 +481,9 @@ describe('the tool list', () => {
     expect(names('t1')).toEqual(expect.arrayContaining(['schedule_list', 'schedule_create', 'schedule_update', 'schedule_pause', 'schedule_run']))
     expect(names('t1')).not.toContain('automation_draft_save')
     expect(names('manager')).toEqual(expect.arrayContaining(['automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause']))
+    // A person's chat gets them too (#2385); automation_ask stays the manager's and bots'.
+    expect(names('chat')).toEqual(expect.arrayContaining(['automation_draft_save', 'automation_list', 'automation_update', 'automation_pause']))
+    expect(names('chat')).not.toContain('automation_ask')
   })
 })
 
