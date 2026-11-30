@@ -21,6 +21,9 @@ import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
+import { OwnerAsks, type OwnerAskLaunch } from '../ownerAsks'
+import { parseJournalRef } from '../../../shared/bots/personal/items'
+import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
 import { requestJournalRows } from '../memory/requestFrames'
 import { mirrorUsage, startTurnMeter, type ReportedUsage, type UsageMirror } from './turnUsage'
@@ -242,7 +245,7 @@ const EPOCH = new Date(0).toISOString()
 
 /** A held wake: what `addWake` would have set. */
 /** `device`: the other device the turn that set it was held to; the wake, once continued, keeps it. */
-interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn }
+interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn; ownerAsks?: string[] }
 
 export class BotEngineError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
@@ -351,6 +354,7 @@ export interface BotEngineHost {
   schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'removeAll' | 'labelOf'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
   /** Per-schedule progress in bot memory; pending reports are published only on successful completion. */
   progress?: Pick<BotMemoryStore, 'stageProgress' | 'finishProgress' | 'progress'>
+  ownerAskMemory?: BotMemoryStore
   /** The level a scheduled run's activation reported with `run_report` (`AutomationRuns`). */
   runLevel?(activationId: string): RunLevel | undefined
   /** Wall-clock milliseconds, for the times `bots.db` records (default: `Date.now`). */
@@ -1079,8 +1083,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly reportChips = new Map<string, BotChip>()
   /** Source export and target import engine for moving personal bots between computers. */
   readonly transfer: BotTransferService
+  private readonly ownerAsks: OwnerAsks
 
   constructor(private readonly host: BotEngineHost) {
+    this.ownerAsks = new OwnerAsks(host.store)
     this.alone = this.createAlone()
     this.actions = this.createActions()
     // A change to what a bot's turns start with (grant, revision, pause, deletion) closes the process its chat keeps warm.
@@ -9749,22 +9755,192 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A job the turn `from` handed to `threadId` (`BotToolHost.jobs`): who asked and what, from the turn (`jobAskerOf`).
    * A thread still working on an earlier job of the bot keeps that one.
    */
-  openJob(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string }): { jobId: string } {
+  openJob(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string; ownerAsk?: string }): { jobId: string } {
     const row = this.store.activation(from)
     if (!row || row.botId !== botId) throw new BotEngineError('bot_not_found', 'Only a bot\'s own turn hands work to a thread.')
     const replyTo = row.trigger.kind === 'work' ? row.trigger.replyTo : undefined
     const ownerText = replyTo ? this.store.message(replyTo)?.text : row.lane === 'chat' ? this.ownerWords(botId, from) : undefined
+    const ownerAsk = input.ownerAsk ?? this.ownerAsks.forThread(botId, input.threadId)
     const { askedBy, request } = jobAskerOf(row, ownerText, input.sent)
     // A turn that joins a job still open on the thread narrows the device its notices are held to (`narrowerDevice`).
     const joined = this.store.openJobOn(botId, input.threadId)
     const device = narrowerDevice(joined ? this.jobDevice(joined) : undefined, this.deviceOfId(botId, from))
-    const job = this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: from, threadId: input.threadId, title: jobLine(input.title || 'Untitled thread', 200), request, askedBy, ...(input.project ? { project: input.project } : {}), ...(device ? { device } : {}) })
+    const job = this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: from, threadId: input.threadId, title: jobLine(input.title || 'Untitled thread', 200), request, askedBy: ownerAsk ? 'owner' : askedBy, ...(ownerAsk ? { ownerAsk } : {}), ...(input.project ? { project: input.project } : {}), ...(device ? { device } : {}) })
     this.changed({ botId })
     return { jobId: job.id }
   }
 
+  /** The targets of the actual triggers received by this dispatch, never targets taken from chat history. */
+  private assignedOwnerWork(botId: string, from: string): { asks: Set<string>; threads: Set<string>; limited: boolean } {
+    const asks = new Set<string>()
+    const threads = new Set<string>()
+    const row = this.store.activation(from)
+    if (!row || row.botId !== botId) return { asks, threads, limited: true }
+    const ask = this.ownerAsks.forWork(botId, from)
+      ?? (row.idempotencyKey.startsWith('work:') ? this.ownerAsks.byKey(botId, row.idempotencyKey.slice(5)) : undefined)
+    if (ask) asks.add(ask)
+    if (row.provenance === 'owner_tap') {
+      const answer = this.ownerMessageOf(from)
+      const questionId = answer ? this.store.message(answer)?.questionId : undefined
+      const question = questionId ? this.store.question(questionId) : undefined
+      if (question?.botId === botId && question.spec.ownerAsk) asks.add(question.spec.ownerAsk)
+    }
+    if (!ask && row.trigger.kind === 'work') {
+      const parent = this.store.activation(row.trigger.from)
+      if (parent && parent.botId === botId && unattendedChatTurn(parent))
+        return this.assignedOwnerWork(botId, parent.id)
+    }
+    const limited = unattendedChatTurn(row) || ask !== undefined || (row.lane === 'chat' && !ownerChatTurn(row) && row.provenance !== 'first_message')
+    if (!unattendedChatTurn(row)) return { asks, threads, limited }
+    const main = this.store.dispatch(row.id, 1)?.prompt
+    const keys = [row.idempotencyKey, ...(main?.merged ?? []).map((id) => this.store.activation(id)?.idempotencyKey ?? '')]
+    for (const key of keys) {
+      if (key.startsWith('job:')) {
+        const job = this.store.job(key.slice(4).split(':')[0]!)
+        if (job?.botId !== botId || this.store.latestJobOn(botId, job.threadId)?.id !== job.id) continue
+        if (job.ownerAsk) {
+          if (!this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId) ||
+              this.ownerAsks.forThread(botId, job.threadId) !== job.ownerAsk) continue
+          asks.add(job.ownerAsk)
+        }
+        threads.add(job.threadId)
+      } else if (key.startsWith(THREAD_MESSAGE_KEY_PREFIX)) {
+        const threadId = key.slice(THREAD_MESSAGE_KEY_PREFIX.length).split(':')[0]!
+        if (this.store.openJobOn(botId, threadId) || this.ownerAsks.forThread(botId, threadId)) threads.add(threadId)
+      } else if (key.startsWith('wake:')) {
+        const wake = this.store.reminder(key.slice(5))
+        if (wake?.botId !== botId) continue
+        if (wake.event?.kind === 'thread') threads.add(wake.event.threadId)
+        for (const ask of wake.ownerAsks ?? []) asks.add(ask)
+      }
+    }
+    for (const threadId of threads) {
+      const ask = this.ownerAsks.forThread(botId, threadId)
+      if (ask) asks.add(ask)
+    }
+    return { asks, threads, limited }
+  }
+
+  private mayUseOwnerAsk(botId: string, from: string, ask: string): boolean {
+    const row = this.store.activation(from)
+    return Boolean(row?.botId === botId && ownerChatTurn(row)) || this.assignedOwnerWork(botId, from).asks.has(ask)
+  }
+
+  /** The receipt can be used only by a current turn assigned to the saved request. */
+  ownerAskLaunchAllowed(botId: string, from: string, key: string): boolean {
+    const launch = this.ownerAsks.currentLaunch(key)
+    return launch?.botId === botId && this.mayUseOwnerAsk(botId, from, launch.ask)
+  }
+
+  ownerAskLaunchLimit(botId: string, key: string): PermissionMode | undefined {
+    return this.ownerAsks.limit(botId, key)
+  }
+
+  /** A resumed remote effect is held to the original device and to the grant the owner currently allows. */
+  ownerAskRemoteAllowed(key: string, mode: PermissionMode): boolean {
+    const launch = this.ownerAsks.currentLaunch(key)
+    if (!launch) return false
+    const { botId, activationId } = launch
+    const row = this.store.activation(activationId)
+    if (!row || row.botId !== botId || this.store.registry(botId)?.deletedAt ||
+        this.permissionOff(botId, { tool: BOT_THREADS_PERMISSION }) ||
+        !this.store.activeGrant(botId)?.manifest.appTools.includes(BOT_THREADS_PERMISSION)) return false
+    const limit = this.deviceLimitNow(row)
+    return limit !== null && (!limit || !isStricter(limit, mode))
+  }
+
+  private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
+    attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
+    save: (botId, from, texts, memory) => {
+      const row = this.store.activation(from)
+      const messageId = row?.botId === botId && ownerChatTurn(row) ? this.answeredOwnerMessageOf(from) : undefined
+      if (!messageId) throw new Error("Only a turn your owner's message started can save its asks.")
+      return this.ownerAsks.save(botId, messageId, from, texts, memory, this.deviceOfId(botId, from)?.limit)
+    },
+    reserve: (botId, from, caller, input) => {
+      const row = this.store.activation(from)
+      if (!row || row.botId !== botId) throw new Error('This turn cannot start work for that bot.')
+      const owner = ownerChatTurn(row)
+      const scope = this.assignedOwnerWork(botId, from)
+      if (!input.ask) {
+        if (input.kind === 'send') {
+          const job = this.store.openJobOn(botId, input.destination)
+          const tracked = this.ownerAsks.forThread(botId, input.destination)
+          if (!tracked && (scope.threads.has(input.destination) || (owner && job))) return undefined
+          if (tracked) throw new Error('Send a note to the active run, or use the saved ask for an owner-requested retry.')
+        }
+        if (owner) throw new Error('Save this message’s asks with asks_save first, then use the returned ask.')
+        if (scope.limited) throw new Error('This turn can continue only its assigned work.')
+        return undefined
+      }
+      if (!owner && !scope.asks.has(input.ask)) throw new Error('This ask is not assigned to this turn.')
+      const mayStart = owner || (row.provenance === 'owner_tap' && input.retryFrom === undefined && scope.asks.has(input.ask))
+      if (input.kind === 'send') {
+        const current = this.ownerAsks.forThread(botId, input.destination)
+        if (current !== input.ask && this.store.openJobOn(botId, input.destination))
+          throw new Error('That thread is already working on a different ask.')
+      }
+      return this.ownerAsks.reserve({
+        ...input, ask: input.ask, mayStart, botId, from, caller, limit: this.deviceOfId(botId, from)?.limit,
+        workEnded: (id) => {
+          const work = this.store.activation(id)
+          return work?.botId === botId && ENDED_ACTIVATION_STATUSES.has(work.status)
+        }
+      })
+    },
+    settle: (botId, from, launch, result) => {
+      const job = this.store.db.transaction(() => {
+        if (!this.ownerAsks.settle(botId, launch.key, result)) return undefined
+        if (result.uncertain || result.failure) return undefined
+        const memory = this.host.ownerAskMemory
+        if (memory) this.ownerAsks.linkItem(memory, botId, launch.ask, result.threadId)
+        if (!result.threadId || !result.sent || launch.threadId) return undefined
+        return this.openJob(botId, from, {
+          threadId: result.threadId, title: result.title ?? '', sent: result.sent, project: result.project, ownerAsk: launch.ask
+        })
+      })
+      this.changed({ botId })
+      return job
+    },
+    checkThread: (botId, from, threadId) => {
+      const scope = this.assignedOwnerWork(botId, from)
+      const ask = this.ownerAsks.forThread(botId, threadId)
+      if (ask && !this.ownerAsks.isCurrentThread(botId, ask, threadId))
+        throw new Error('This thread belongs to an earlier attempt.')
+      if (scope.limited && !(ask ? scope.asks.has(ask) : scope.threads.has(threadId)) && ![...scope.asks].some((ask) => this.ownerAsks.workThread(botId, ask) === threadId))
+        throw new Error('This thread is not assigned to this turn.')
+    },
+    trackedThread: (botId, threadId) => this.ownerAsks.forThread(botId, threadId),
+    remoteEnded: (botId, threadId, runId, status) => {
+      const job = this.store.openJobOn(botId, threadId)
+      if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
+        this.stepJob(job, { status, title: job.title })
+    },
+    item: (botId, from, input) => {
+      const scope = this.assignedOwnerWork(botId, from)
+      const ask = input.ask ?? (input.id ? this.ownerAsks.askForItem(botId, input.id) : undefined)
+      if (ask) {
+        const id = this.ownerAsks.item(botId, ask)
+        if (!id || (input.id && input.id !== id) || (scope.limited && !scope.asks.has(ask)))
+          throw new Error('This item is not assigned to this turn.')
+        if (input.source) throw new Error('The source of a saved ask cannot change.')
+        return id
+      }
+      if (scope.limited) throw new Error('This turn can update only its assigned items.')
+      const source = input.source ? parseJournalRef(input.source) : undefined
+      if (source !== undefined && this.store.get("SELECT 1 FROM bot_journal WHERE bot_id = ? AND seq = ? AND kind = 'owner_msg'", botId, source))
+        throw new Error('Use the saved ask for an item from an owner message.')
+      const activation = this.store.activation(from)
+      if (!input.id && !input.source && activation && ownerChatTurn(activation))
+        throw new Error('Use asks_save for an owner request. A promise in your reply is tracked after you send it.')
+      return input.id
+    }
+  }
+
   /** The jobs not ended on `threadId` look at their thread now. Never throws. */
   checkJobs(threadId: string): void {
+    // The local thread store has no view of a remote worker. Its absence here doesn't prove the worker stopped.
+    if (isQualifiedId(threadId)) return
     let jobs: BotJob[]
     try {
       jobs = this.store.openJobsOn(threadId)
@@ -9978,7 +10154,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (trigger.kind === 'manual' || trigger.kind === 'schedule') return held(savedDevice(trigger.owner))
     if (trigger.kind !== 'work' || depth > 2) return undefined
     const from = this.store.activation(trigger.from)
-    if (from) return from.botId === row.botId ? this.deviceOf(from, depth + 1) : undefined
+    if (from) {
+      if (from.botId !== row.botId) return undefined
+      const key = row.idempotencyKey.startsWith('work:') ? row.idempotencyKey.slice(5) : undefined
+      const current = this.deviceOf(from, depth + 1)
+      if (!key || current === null) return current
+      const launch = this.ownerAsks.launchActivation(row.botId, key)
+      const savedLimit = this.ownerAsks.limit(row.botId, key)
+      const inherited = launch && launch !== from.id ? narrowerDevice(current, this.deviceOfId(row.botId, launch)) : current
+      return held(narrowerDevice(inherited, savedLimit ? { limit: savedLimit } : undefined))
+    }
     const reminder = this.store.reminder(trigger.from)
     return reminder?.botId === row.botId ? held(reminder.device) : undefined
   }
@@ -10373,6 +10558,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** What the bot app tools (WP3, WP6) reach the engine through. Lane and bot come from the thread, never from arguments. */
   readonly tools: BotToolHost & { activationOf(threadId: string): ({ botId: string; activationId: string; lane: BotLane; memoryLane: BotLane; role: 'home' | BotThreadRole; dispatchId?: string }) | undefined } = {
+    ownerAsks: this.ownerAskTools,
     activationOf: (threadId) => this.activationOf(threadId),
     schedules: {
       // An automation the bot creates is on at once, with no step for the owner; the turn's message shows it as a card
@@ -10679,10 +10865,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!given.length || given.length > MAX_QUESTIONS_PER_CALL) return { asked: false, text: `Ask 1 to ${MAX_QUESTIONS_PER_CALL} questions at once.` }
     // Each card, a gallery's pictures checked as `show_card` checks them.
     const asks: BotQuestionAsk[] = []
+    const registered = row.lane === 'chat' && ownerChatTurn(row) ? this.ownerAsks.forActivation(botId, activationId) : []
     for (const ask of given) {
       const card = ask.spec.card ? checkedCard(this.filesFolder(botId), ask.spec.card) : undefined
       if (card && 'problem' in card) return { asked: false, text: `card: ${card.problem}` }
-      asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}) }, follow: ask.follow })
+      const ownerAsk = ask.spec.ownerAsk ?? (given.length === 1 && registered.length === 1 ? registered[0] : undefined)
+      if (ownerAsk && (row.lane !== 'chat' || !this.ownerAsks.item(botId, ownerAsk) || !this.mayUseOwnerAsk(botId, activationId, ownerAsk)))
+        return { asked: false, text: 'This ask is not assigned to this turn.' }
+      asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}) }, follow: ask.follow })
     }
     // A run whose schedule the owner removed while it ran would park on a question nobody's answer could carry on.
     if (this.scheduleGone(row)) return { asked: false, text: SCHEDULE_GONE_TEXT }
@@ -10726,6 +10916,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const same = earlier.filter((question) => questionIdentity(question.spec) === questionIdentity(ask.spec))
       const open = same.find((question) => question.status === 'open')
       if (open) {
+        if (open.spec.ownerAsk !== ask.spec.ownerAsk) return undefined
         kept.push(open.id)
         continue
       }
@@ -10981,7 +11172,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let key = baseKey
     let attempt = 1
     let previous = this.store.activationByKey(key)
-    while (previous?.botId === botId && (previous.status === 'failed' || previous.status === 'cancelled')) {
+    while (!this.ownerAsks.byKey(botId, input.key) && previous?.botId === botId && (previous.status === 'failed' || previous.status === 'cancelled')) {
       key = `${baseKey}:attempt:${++attempt}`
       previous = this.store.activationByKey(key)
     }
@@ -11179,6 +11370,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (setting && !rights?.remind) throw new BotEngineError('invalid_params', "You can't set a reminder from here. Say in your reply what you would be reminded of.")
     // A reminder's work is work handed out: only where the turn may start work (never a run: it does the job itself).
     if (work && rights && !rights.workStart) throw new BotEngineError('invalid_params', 'A run hands out no work, so its reminder carries no work: set it without work, and say in your report what should happen then.')
+    if (work && setting && unattendedChatTurn(setting))
+      throw new BotEngineError('invalid_params', 'This turn can continue only its assigned work. Set a wake for that work.')
     const replyTo = this.ownerMessageOf(from) ?? null
     const reminderId = `rem_${randomUUID()}`
     const dueAt = new Date(Math.max(due, this.now())).toISOString()
@@ -11196,12 +11389,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * again with no progress is refused (`refuseWakeLoop`). A wake on an event gives up after `hours` (default a day,
    * at most a week) and then wakes once anyway, saying why. Its turn starts when it is due, at any hour.
    */
-  async addWake(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }, workWait = false): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld> {
+  async addWake(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }, workWait = false): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld> {
     this.entry(botId)
     const brief = input.brief.trim()
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new BotEngineError('invalid_params', `Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
     if (!brief) throw new BotEngineError('invalid_params', 'A wake-up needs a brief: what you will do then.')
     const setting = this.store.activation(from)
+    const scope = this.assignedOwnerWork(botId, from)
+    if (setting && !workWait && input.event?.kind === 'thread')
+      this.ownerAskTools.checkThread(botId, from, input.event.threadId)
+    if (input.ask && (!this.ownerAsks.item(botId, input.ask) || !this.mayUseOwnerAsk(botId, from, input.ask)))
+      throw new BotEngineError('invalid_params', 'This ask is not assigned to this turn.')
+    const ownerAsks = input.ask ? [input.ask] : [...scope.asks]
     if (workWait) {
       if (setting?.lane === 'chat') throw new BotEngineError('invalid_params', 'Use wake here; work_wait is only for work.')
       if (setting?.trigger.kind === 'manual') throw new BotEngineError('invalid_params', 'A run started by hand ends with its report. Start work from chat to wait for a time or event.')
@@ -11235,7 +11434,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!workWait && this.sameWakes(botId, brief, event) >= MAX_SAME_WAKES) {
       const hours = input.hours === undefined ? DEFAULT_EVENT_WAKE_HOURS : input.hours
       const device = this.deviceOfId(botId, from)
-      const hold = this.store.holdChainStep(botId, 'wake', { brief, dueAt, event, hours, chain, replyTo: this.ownerMessageOf(from) ?? null, ...(device ? { device } : {}) } satisfies HeldWake)
+      const hold = this.store.holdChainStep(botId, 'wake', { brief, dueAt, event, hours, chain, replyTo: this.ownerMessageOf(from) ?? null, ownerAsks, ...(device ? { device } : {}) } satisfies HeldWake)
       this.changed({ botId })
       return { held: { holdId: hold.holdId } }
     }
@@ -11245,6 +11444,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (workWait && (this.store.activation(from)?.status !== 'running' || this.store.workWait(from)?.status === 'waiting')) throw new BotEngineError('invalid_params', 'This work already waits or has ended. End your turn.')
       this.wakeAllowance(botId, from, workWait)
       this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt: this.store.now(), wake: true, event, chain, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
+      if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
     this.armDue()
@@ -11791,7 +11991,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const dueAt = new Date(wake.event ? this.now() + wake.hours * HOUR_MS : Math.max(Date.parse(wake.dueAt), this.now())).toISOString()
       const set = this.store.db.transaction(() => {
         if (!this.store.settleChainHold(hold.holdId, 'continued')) return false
-        this.store.insertReminder({ id: `rem_${randomUUID()}`, botId: hold.botId, dueAt, text: wake.brief, work: null, replyTo: wake.replyTo, createdAt: this.store.now(), wake: true, event: wake.event, chain: wake.chain, ownerSet: false, ...('device' in wake ? { device: savedDevice(wake.device) ?? { ...UNREADABLE_DEVICE } } : {}) })
+        const id = `rem_${randomUUID()}`
+        this.store.insertReminder({ id, botId: hold.botId, dueAt, text: wake.brief, work: null, replyTo: wake.replyTo, createdAt: this.store.now(), wake: true, event: wake.event, chain: wake.chain, ownerSet: false, ...('device' in wake ? { device: savedDevice(wake.device) ?? { ...UNREADABLE_DEVICE } } : {}) })
+        if (wake.ownerAsks?.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(wake.ownerAsks), id)
         return true
       })
       if (set) this.armDue()

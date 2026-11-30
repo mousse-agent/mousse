@@ -45,6 +45,8 @@ export interface BotJob {
   createdAt: string
   updatedAt: string
   endedAt?: string
+  /** The owner's ask it does (`a12`, issue #2459); absent for a job no saved ask asked for. */
+  ownerAsk?: string
 }
 
 /** The report: the one contract for anything that works for a bot. */
@@ -172,6 +174,7 @@ export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: read
   for (const ask of asks) parts.push(quoted(`${ask.approval ? 'approval' : 'question'} ${ask.requestId}`, askText(ask)))
   parts.push(quoted('thread title', jobLine(job.title, 120)))
   parts.push(`Link: ${report.link}\nWho asked: ${jobAskerWords(job.askedBy)}.`)
+  if (job.ownerAsk) parts.push(`Saved ask assigned to this job: ${job.ownerAsk}`)
   parts.push(quoted('the request', jobLine(job.request)))
   if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
   else if (job.state !== 'needs_input' && job.state !== 'gone') parts.push('It ended without a final answer: thread_read shows what happened (view "events" for why a run failed).')

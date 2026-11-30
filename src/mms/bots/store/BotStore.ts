@@ -560,6 +560,55 @@ CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
 `
+  },
+  {
+    // The owner's asks (issue #2459, `ownerAsks.ts`): the separate asks of one owner's message, saved together once by the
+    // chat turn that message started, each with its one item and its launches. `bot_owner_ask_launches`: an ask's
+    // attempts, each reserved with its request key, destination and frozen request before anything is made, so a retry
+    // or a restart finds the same thread. `bot_jobs.owner_ask_id`: the ask a job belongs to; a job not ended holds a
+    // thread for one ask only. `bot_reminders.owner_asks_json`: the asks a wake carries on. An older build refuses this
+    // bots.db (downgrade_unsupported).
+    version: 18,
+    sql: `
+CREATE TABLE bot_owner_asks(
+  ask_id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  activation_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  permission_limit TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE(bot_id, message_id, ordinal),
+  UNIQUE(bot_id, item_id)
+) STRICT;
+CREATE INDEX bot_owner_asks_by_activation ON bot_owner_asks(activation_id);
+CREATE TABLE bot_owner_ask_launches(
+  ask_id TEXT NOT NULL,
+  attempt INTEGER NOT NULL,
+  bot_id TEXT NOT NULL,
+  activation_id TEXT NOT NULL,
+  caller_thread_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('thread','remote','work','send')),
+  request_key TEXT NOT NULL UNIQUE,
+  destination TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  device_json TEXT,
+  state TEXT NOT NULL CHECK(state IN ('reserved','launched','uncertain','refused','failed','transferred')),
+  thread_id TEXT,
+  run_id TEXT,
+  work_id TEXT,
+  work_ended INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY(ask_id, attempt)
+) STRICT;
+CREATE INDEX bot_owner_ask_launches_by_thread ON bot_owner_ask_launches(bot_id, thread_id);
+CREATE INDEX bot_owner_ask_launches_by_work ON bot_owner_ask_launches(bot_id, work_id);
+ALTER TABLE bot_jobs ADD COLUMN owner_ask_id TEXT;
+CREATE UNIQUE INDEX bot_jobs_open_by_owner_ask ON bot_jobs(owner_ask_id) WHERE owner_ask_id IS NOT NULL AND ended_at IS NULL;
+ALTER TABLE bot_reminders ADD COLUMN owner_asks_json TEXT;
+`
   }
 ]
 
@@ -773,6 +822,7 @@ function questionOf(row: Row): BotQuestionRow {
 
 /** One one-off reminder (`bot_reminders`): a message at a time, or work started then. */
 export interface BotReminderRow {
+  ownerAsks?: readonly string[]
   id: string
   botId: string
   dueAt: string
@@ -839,6 +889,7 @@ function reminderOf(row: Row): BotReminderRow {
   const title = str(row.work_title)
   const brief = str(row.work_brief)
   return {
+    ownerAsks: jsonOf<string[]>(row.owner_asks_json) ?? [],
     id: row.id as string,
     botId: row.bot_id as string,
     dueAt: row.due_at as string,
@@ -1250,7 +1301,8 @@ function jobOf(row: Row): BotJob {
     ...(typeof row.line === 'string' ? { line: row.line } : {}),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
-    ...(typeof row.ended_at === 'string' ? { endedAt: row.ended_at } : {})
+    ...(typeof row.ended_at === 'string' ? { endedAt: row.ended_at } : {}),
+    ...(typeof row.owner_ask_id === 'string' ? { ownerAsk: row.owner_ask_id } : {})
   }
 }
 type Param = string | number | null
@@ -2101,26 +2153,33 @@ export class BotStore {
    * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
    * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string; device?: SavedDevice }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; device?: SavedDevice }): BotJob {
     return this.db.transaction(() => {
       const open = this.openJobOn(row.botId, row.threadId)
       const now = this.now()
       const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
+      // A job keeps the owner's ask it was opened for: a thread works on one ask at a time (`bot_jobs_open_by_owner_ask`).
+      const ask = open?.ownerAsk ?? row.ownerAsk ?? null
       if (open && open.activationId === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, open.id)
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, ask, open.id)
         return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ? WHERE id = ?', now, row.title, device, open.id)
-        return { ...open, updatedAt: now, title: row.title }
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, device, ask, open.id)
+        return this.job(open.id)!
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json, owner_ask_id)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device, ask
       )
       return this.job(row.id)!
     })
+  }
+
+  /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */
+  jobsOfOwnerAsk(botId: string, ownerAsk: string): BotJob[] {
+    return this.all('SELECT * FROM bot_jobs WHERE bot_id = ? AND owner_ask_id = ? ORDER BY created_at DESC, rowid DESC', botId, ownerAsk).map(jobOf)
   }
 
   /** The bot's newest job on `threadId` not ended: the one `openJob` joins. */
@@ -2594,6 +2653,8 @@ export class BotStore {
     this.run('DELETE FROM bot_questions WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_actions WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_jobs WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_owner_ask_launches WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_owner_asks WHERE bot_id = ?', botId)
     this.dropChainHolds(botId)
     this.run('UPDATE bot_registry SET model_json = NULL, error_json = NULL WHERE bot_id = ?', botId)
   }

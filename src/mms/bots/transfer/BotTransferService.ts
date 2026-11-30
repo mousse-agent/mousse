@@ -31,6 +31,7 @@ import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
 import {
   BOT_TRANSFER_CHUNK_BYTES,
   BOT_TRANSFER_FORMAT,
+  BOT_TRANSFER_FORMAT_WITH_ASKS,
   BOT_TRANSFER_MAX_BUNDLE_BYTES,
   BOT_TRANSFER_MAX_FILES,
   BOT_TRANSFER_MAX_FILE_BYTES,
@@ -384,9 +385,11 @@ function assertValidBundle(raw: unknown, expectedTransferId: string): BotTransfe
     throw new BotTransferError('transfer_invalid', 'The transferred bot data is invalid.')
   }
   const b = raw as Partial<BotTransferBundle>
-  if (b.format !== BOT_TRANSFER_FORMAT) {
+  if (b.format !== BOT_TRANSFER_FORMAT && b.format !== BOT_TRANSFER_FORMAT_WITH_ASKS) {
     throw new BotTransferError('transfer_unsupported', 'This bot transfer format is not supported by this version of Mousse.')
   }
+  if (b.format === BOT_TRANSFER_FORMAT_WITH_ASKS && (!Array.isArray(b.ownerAsks) || !Array.isArray(b.ownerLaunches)))
+    throw new BotTransferError('transfer_invalid', 'The saved asks are missing from this bot transfer.')
   if (b.transferId !== expectedTransferId) {
     throw new BotTransferError('transfer_invalid', 'Transfer id does not match the staged bundle.')
   }
@@ -752,7 +755,8 @@ export class BotTransferService {
         chain: Number(row.chain ?? 0),
         snoozedFrom: typeof row.snoozed_from === 'string' ? row.snoozed_from : null,
         ownerSet: row.owner_set === 0 || row.owner_set === 1 ? (row.owner_set as 0 | 1) : null,
-        workId: typeof row.work_id === 'string' ? row.work_id : null
+        workId: typeof row.work_id === 'string' ? row.work_id : null,
+        ...(typeof row.owner_asks_json === 'string' ? { ownerAsks: JSON.parse(row.owner_asks_json) as string[] } : {})
       }))
 
     const questions = store
@@ -849,8 +853,27 @@ export class BotTransferService {
         notices: Number(row.notices ?? 0),
         createdAt: String(row.created_at),
         updatedAt: String(row.updated_at),
-        endedAt: typeof row.ended_at === 'string' ? row.ended_at : null
+        endedAt: typeof row.ended_at === 'string' ? row.ended_at : null,
+        ...(typeof row.owner_ask_id === 'string' ? { ownerAsk: row.owner_ask_id } : {})
       }))
+
+    const ownerAsks = store.all('SELECT * FROM bot_owner_asks WHERE bot_id = ?', botId).map((row) => ({
+      ask: String(row.ask_id), messageId: String(row.message_id), ordinal: Number(row.ordinal),
+      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at),
+      limit: typeof row.permission_limit === 'string' ? row.permission_limit : null
+    }))
+    const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all(
+      "SELECT l.*, a.status AS work_status FROM bot_owner_ask_launches l LEFT JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ?", botId
+    ).map((row) => ({
+      ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
+      callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
+      key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
+      state: row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+      threadId: typeof row.thread_id === 'string' ? row.thread_id : null, runId: typeof row.run_id === 'string' ? row.run_id : null,
+      workId: typeof row.work_id === 'string' ? row.work_id : null,
+      workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
+      createdAt: String(row.created_at), updatedAt: String(row.updated_at)
+    }))
 
     const usageSince = this.host.now() - BOT_USAGE_WINDOW_MS
     const turnUsage = store
@@ -892,7 +915,7 @@ export class BotTransferService {
       }))
 
     const bundle: BotTransferBundle = {
-      format: BOT_TRANSFER_FORMAT,
+      format: ownerAsks.length ? BOT_TRANSFER_FORMAT_WITH_ASKS : BOT_TRANSFER_FORMAT,
       transferId,
       botId,
       exportedAt: new Date(this.host.now()).toISOString(),
@@ -914,6 +937,7 @@ export class BotTransferService {
       escalations,
       actions,
       jobs,
+      ...(ownerAsks.length ? { ownerAsks, ownerLaunches } : {}),
       turnUsage,
       files
     }
@@ -1344,8 +1368,8 @@ export class BotTransferService {
         // Waiting & recent reminders / wakes.
         for (const row of bundle.reminders) {
           store.run(
-            `INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, delivered_at, message_id, activation_id, wake, event_json, fired_json, chain, snoozed_from, owner_set, work_id)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, delivered_at, message_id, activation_id, wake, event_json, fired_json, chain, snoozed_from, owner_set, work_id, owner_asks_json)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             botId,
             row.dueAt,
@@ -1364,15 +1388,16 @@ export class BotTransferService {
             row.chain,
             row.snoozedFrom,
             row.ownerSet,
-            row.workId
+            row.workId,
+            row.ownerAsks ? JSON.stringify(row.ownerAsks) : null
           )
         }
 
         // Jobs ledger.
         for (const row of bundle.jobs) {
           store.run(
-            `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, line, notices, created_at, updated_at, ended_at)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, line, notices, created_at, updated_at, ended_at, owner_ask_id)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             botId,
             row.activationId,
@@ -1386,7 +1411,23 @@ export class BotTransferService {
             row.notices,
             row.createdAt,
             row.updatedAt,
-            row.endedAt
+            row.endedAt,
+            row.ownerAsk ?? null
+          )
+        }
+
+        for (const row of bundle.ownerAsks ?? []) {
+          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
+        }
+        for (const row of bundle.ownerLaunches ?? []) {
+          // The original computer owns the create/send receipts. No request payload moves with the bot.
+          store.run(
+            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination, row.limit,
+            row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+            row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )
         }
 
