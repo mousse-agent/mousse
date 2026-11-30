@@ -6,7 +6,7 @@
   bottom: calc(100% + 10px);
   z-index: 3;
   background: var(--bg-secondary);
-  box-shadow: var(--ui-specular), var(--ui-raised-shadow);
+  box-shadow: var(--ui-raised-shadow);
 }
 
 .bot-browser-preview {
