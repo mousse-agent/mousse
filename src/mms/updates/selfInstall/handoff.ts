@@ -1,7 +1,7 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve, win32 } from 'node:path'
 import { resolveRuntimeStatus } from '../../../cli/mmsRuntime'
 import { stopRunningDaemon } from '../../../cli/daemonShutdown'
 import { installFolderLockPath, takeOverInstallFolderLock } from '../../../main/updates/installFolderLock'
@@ -191,11 +191,11 @@ function taskWords(text: string): string[] {
 export function taskStartsThis(task: Pick<WindowsTask, 'execute' | 'arguments' | 'userHome'>, target: InstallTarget, home: string, userHome = homedir()): boolean {
   if (target.platform !== 'win32') return false
   const program = task.execute.replace(/^"(.*)"$/u, '$1')
-  const name = basename(program).toLowerCase()
+  const name = win32.basename(program).toLowerCase()
   const ours =
     target.shape === 'portable'
-      ? samePath(program, target.exe)
-      : samePath(dirname(program), target.installDir) && ['mousse-cli.cmd', 'mousse-cli.exe', 'mousse.exe'].includes(name)
+      ? sameWindowsPath(program, target.exe)
+      : sameWindowsPath(win32.dirname(program), target.installDir) && ['mousse-cli.cmd', 'mousse-cli.exe', 'mousse.exe'].includes(name)
   if (!ours) return false
   let words = taskWords(task.arguments)
   if (target.shape === 'installed' && name === 'mousse.exe') {
@@ -205,11 +205,15 @@ export function taskStartsThis(task: Pick<WindowsTask, 'execute' | 'arguments' |
   if (words[0] !== 'service' || words[1] !== 'run') return false
   const rest = words.slice(2)
   let taskHome: string
-  if (rest.length === 0) taskHome = task.userHome ?? join(userHome, '.mousse')
+  if (rest.length === 0) taskHome = task.userHome ?? win32.join(userHome, '.mousse')
   else if (rest.length === 2 && rest[0] === '--home') taskHome = rest[1]!
   else if (rest.length === 1 && rest[0]!.startsWith('--home=')) taskHome = rest[0]!.slice('--home='.length)
   else return false
-  return !!taskHome && samePath(taskHome, home)
+  return !!taskHome && sameWindowsPath(taskHome, home)
+}
+
+function sameWindowsPath(a: string, b: string): boolean {
+  return win32.resolve(a).toLowerCase() === win32.resolve(b).toLowerCase()
 }
 
 /** Whether the task supervises the service of `home`: it runs exactly that service (`taskStartsThis`) and is running it now. */
