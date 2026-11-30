@@ -17,22 +17,6 @@
       "expiresAt": "2026-11-30T01:30:12.967Z"
     },
     {
-      "task": "agent-tools-open-caps",
-      "session": "Animatrix-2b71da",
-      "machine": "Animatrix",
-      "branch": "agent-tools-open-caps",
-      "paths": [
-        "src/mms/monitors",
-        "src/mms/run/mcp/appTools/quickActions.ts",
-        "src/shared/diagnostics/profiler.ts",
-        "src/renderer/components/settings/LabsSettings.tsx",
-        "src/mms/bots/activation/turnKinds.ts",
-        "src/mms/platform/MmsWorkflowAgents.ts"
-      ],
-      "claimedAt": "2026-11-29T21:38:17.359Z",
-      "expiresAt": "2026-11-29T23:38:17.359Z"
-    },
-    {
       "task": "agents-across-computers",
       "session": "Animatrix-3745f7",
       "machine": "Animatrix",
