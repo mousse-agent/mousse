@@ -76,7 +76,7 @@ const browser = (keys: readonly string[], capability: string = BOTS_PERSONAL_V2_
 const THIS_COMPUTER: BotMethodCallers = { callers: 'this_computer', refusal: 'Change which devices reach a bot on its own computer.' }
 const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, only: THIS_COMPUTER })
 const reads = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}) })
-const chats = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}) })
+const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
 const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
 /**
@@ -122,8 +122,9 @@ export const BOT_METHODS = {
   'bots.chat.send': {
     level: 'use',
     local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
-    // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone.
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged'])
+    // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
+    // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent'], 2)
   },
   'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']) },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']) },
@@ -193,6 +194,9 @@ export const BOT_METHODS = {
   'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset']) },
   // A file for a message to the bot, sent ahead in parts: the first names it (`name`, `size`), the rest its `stage`.
   'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage']) },
+  // The files of a message to the bot, sent with it: a send's id and each file's size and digest, in order, answered with
+  // where each stands there. Their bytes go on the bulk lane, and the message names them (`bots.chat.send`'s `sent`).
+  'bots.send.open': { level: 'use', remote: chats(['botId', 'send', 'items']) },
   // An applet a message of the bot shows (`messageId`), named by its id and revision: its source and its saved state, in
   // pages, and its state saved back here, which owns it. This computer's app runs its bots' applets from their threads.
   'bots.applets.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
