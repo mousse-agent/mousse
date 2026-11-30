@@ -78,7 +78,10 @@ let sequence: number
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
-const focusForTyping = vi.fn((typing: boolean) => { pill.focused = typing })
+const focusForTyping = vi.fn((typing: boolean) => {
+  pill.focused = typing
+  return true
+})
 
 beforeAll(async () => {
   await import('../src/preload/index')
@@ -190,6 +193,19 @@ it('returns focus before sending Paste if the pill was typing', async () => {
   })
   await expect(pillApi.deliverText(dictated)).resolves.toEqual(sent)
   expect(focusForTyping).toHaveBeenCalledExactlyOnceWith(false)
+})
+
+it('leaves the pill unfocused if typing is requested during delivery', async () => {
+  let finishPaste!: (result: PasteResult) => void
+  vi.mocked(pasteText).mockReturnValueOnce(new Promise(resolve => { finishPaste = resolve }))
+  const delivery = pillApi.deliverText(dictated)
+  await expect(pillApi.focusForTyping(true)).resolves.toBe(false)
+  expect(pill.isFocused()).toBe(false)
+
+  finishPaste(sent)
+  await expect(delivery).resolves.toEqual(sent)
+  await expect(pillApi.focusForTyping(true)).resolves.toBe(true)
+  expect(pill.isFocused()).toBe(true)
 })
 
 it.each([

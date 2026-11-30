@@ -724,13 +724,27 @@ export function registerGuiIpc(
     }
     return pill.resize(size)
   })
-  registerHandler('pill:focusForTyping', (event, typing: boolean) => requirePill(event.sender.id).focusForTyping(typing === true))
+  let pillDeliveriesInFlight = 0
+  const deliverWithoutFocusing = async <T>(pill: PillWindow, deliver: () => Promise<T>): Promise<T> => {
+    pillDeliveriesInFlight += 1
+    try {
+      if (pill.window.isFocused()) pill.focusForTyping(false)
+      return await deliver()
+    } finally {
+      pillDeliveriesInFlight -= 1
+    }
+  }
+  registerHandler('pill:focusForTyping', (event, typing: boolean) => {
+    const pill = requirePill(event.sender.id)
+    if (typing === true && pillDeliveriesInFlight > 0) return false
+    return pill.focusForTyping(typing === true)
+  })
   const pillUndo = new WeakMap<BrowserWindow, UndoHandle>()
   registerHandler('pill:deliverText', async (event, text: unknown): Promise<PasteResult> => {
     const pill = requirePill(event.sender.id)
     if (typeof text !== 'string') throw new Error('Dictation text must be a string.')
-    if (text && pill.window.isFocused()) pill.focusForTyping(false)
-    const result = await pasteText(text)
+    if (!text) return pasteText(text)
+    const result = await deliverWithoutFocusing(pill, () => pasteText(text))
     if (result.status === 'sent') pillUndo.set(pill.window, result.undo)
     else if (result.status !== 'empty') pillUndo.delete(pill.window)
     return result
@@ -739,8 +753,7 @@ export function registerGuiIpc(
     const pill = requirePill(event.sender.id)
     const undo = pillUndo.get(pill.window)
     if (!undo) return { status: 'refused', reason: 'expired-undo' }
-    if (pill.window.isFocused()) pill.focusForTyping(false)
-    return undoPaste(undo)
+    return deliverWithoutFocusing(pill, () => undoPaste(undo))
   })
   registerHandler('pill:openInputPermissionSettings', async (event): Promise<boolean> => {
     requirePill(event.sender.id)
