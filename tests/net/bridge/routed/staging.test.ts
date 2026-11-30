@@ -488,6 +488,36 @@ describe('a value sent a part at a time by the caller', () => {
   }
   const stalled = () => new Error('stalled')
 
+  it('sends a part again while the link or the owner is busy, and says it was busy if it never goes', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const value = 'x'.repeat(12 * P)
+    const { call } = link(staging!, f.callerNode)
+    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it.
+    const refusals = new Map<number, number>()
+    const busy = () => new DomainRpcError('rate_limited', 'Studio is busy. Try again in a moment.')
+    const crowded: StageCall = async (method, params, options) => {
+      const offset = (params as { offset?: number }).offset ?? -1
+      const seen = refusals.get(offset) ?? 0
+      if (method === 'stage.part' && seen < 2) {
+        refusals.set(offset, seen + 1)
+        throw busy()
+      }
+      return call(method, params, options)
+    }
+    const stage = await uploadInParts(crowded, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
+    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+    expect([...refusals.values()].every((count) => count === 2)).toBe(true)
+
+    // Busy until the upload stops moving: it ends as busy, not as a generic stall.
+    const always: StageCall = async (method, params, options) => {
+      if (method === 'stage.part') throw busy()
+      return call(method, params, options)
+    }
+    await expect(
+      uploadInParts(always, 'y'.repeat(4 * P), { signal: new AbortController().signal, stallMs: 300, stalled })
+    ).rejects.toMatchObject({ code: 'rate_limited' })
+  }, 120_000)
+
   it('keeps several parts in flight, and a slow link that keeps moving gets there however long it takes in all', async () => {
     const { f, staging } = await routedOwner({ staging: {} })
     const value = 'x'.repeat(40 * P)
