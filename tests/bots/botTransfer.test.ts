@@ -152,6 +152,18 @@ describe('personal bot transfer engine', () => {
     expect(next?.key).not.toBe(launch.key)
   })
 
+  it("carries the owner's command sandbox setting; it starts again at revision 1 on the destination", async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Sandboxed', reply: 'Hello.' })
+    // A new bot starts sandboxed with the network; the owner turns the sandbox off and blocks the network.
+    expect(src.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 1 })
+    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'off', network: { kind: 'blocked' } })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'blocked' }, revision: 1 })
+    expect((await dst.fixture.bots.service.sandboxGet(botId)).policy).toEqual({ kind: 'open', revision: 1 })
+  })
+
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
     const sharedModel: BotModelOption = {
       instanceId: 'claude',

@@ -735,6 +735,8 @@ function refusal(error: unknown): never {
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // A sandbox change made from a view that is no longer current: the window reads the setting again.
+  if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
@@ -1407,7 +1409,14 @@ export function remoteBotMethods(options: {
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
     method('bots.sandbox.get', async (p, port) => port.sandboxGet(botId(p), p.recheck === true)),
-    method('bots.sandbox.set', async (p, port) => port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })),
+    // A change from a view that is no longer current is refused as `stale`, before anything changes.
+    method('bots.sandbox.set', async (p, port) => {
+      try {
+        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p))),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
