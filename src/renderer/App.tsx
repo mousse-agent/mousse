@@ -679,7 +679,7 @@ export default function App() {
           ? <Suspense fallback={<div className="automations-page" hidden={!automationsOpen} />}><AutomationsPage /></Suspense>
           : <div className="automations-page" hidden={!automationsOpen} />)}
         {profileReady && usageOpen && <div className="usage-rail-page">
-          <ChatWallpaper />
+          <ChatWallpaper on="page" />
           <Suspense fallback={null}><SubscriptionUsagePage key={profileId} onClose={() => setUsageOpen(false)} /></Suspense>
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>

@@ -16,6 +16,7 @@ import {
   WALLPAPER_DEFAULT_DIM,
   WALLPAPER_FITS,
   WALLPAPER_MAX_DIM,
+  WALLPAPER_PLACEMENTS,
   WALLPAPER_POSITIONS,
   type ThemeWallpaper,
   type UserTheme
@@ -191,6 +192,7 @@ function wallpaperFieldsError(wallpaper: Record<string, unknown>): string | null
   if (wallpaper.fit !== undefined && !(WALLPAPER_FITS as readonly unknown[]).includes(wallpaper.fit)) return `wallpaper.fit must be ${WALLPAPER_FITS.join(' or ')}.`
   if (wallpaper.position !== undefined && !(WALLPAPER_POSITIONS as readonly unknown[]).includes(wallpaper.position)) return `wallpaper.position must be one of ${WALLPAPER_POSITIONS.join(', ')}.`
   if (wallpaper.dim !== undefined && !(typeof wallpaper.dim === 'number' && wallpaper.dim >= 0 && wallpaper.dim <= WALLPAPER_MAX_DIM)) return `wallpaper.dim must be a number from 0 to ${WALLPAPER_MAX_DIM}.`
+  if (wallpaper.placement !== undefined && !(WALLPAPER_PLACEMENTS as readonly unknown[]).includes(wallpaper.placement)) return `wallpaper.placement must be ${WALLPAPER_PLACEMENTS.join(' or ')}.`
   if (wallpaper.path !== undefined && (typeof wallpaper.path !== 'string' || !wallpaper.path.trim())) return 'wallpaper.path must be an absolute path.'
   return null
 }
@@ -214,7 +216,8 @@ function nextWallpaper(
     ...(image ? { id: image.id, type: image.type, width: image.width, height: image.height } : {}),
     ...(input.fit !== undefined ? { fit: input.fit } : {}),
     ...(input.position !== undefined ? { position: input.position } : {}),
-    ...(input.dim !== undefined ? { dim: input.dim } : {})
+    ...(input.dim !== undefined ? { dim: input.dim } : {}),
+    ...(input.placement !== undefined ? { placement: input.placement } : {})
   })
 }
 
@@ -284,12 +287,13 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
               css: { type: 'string', description: `Extra CSS, using the stable selectors from theme_read; at most ${USER_THEME_LIMITS.css} characters. The only url() allowed is a quoted data: address.` },
               wallpaper: {
                 type: ['object', 'null'],
-                description: 'An image behind the chat; null removes it. Give path to use a new image (Mousse checks it and keeps its own copy); leave path out to change only how the current one shows.',
+                description: 'An image behind threads and chats; null removes it. Give path to use a new image (Mousse checks it and keeps its own copy); leave path out to change only how the current one shows.',
                 properties: {
                   path: { type: 'string', description: 'Absolute path of a PNG, JPEG or WebP on the computer Mousse runs on (not a network share); at most 32 MB, 16,384 px a side and 40 megapixels.' },
                   fit: { type: 'string', enum: [...WALLPAPER_FITS], description: 'cover crops the image to fill the chat (default); contain shows all of it.' },
                   position: { type: 'string', enum: [...WALLPAPER_POSITIONS], description: 'The part that stays in view when cropped. Default center.' },
-                  dim: { type: 'number', minimum: 0, maximum: WALLPAPER_MAX_DIM, description: `How much the theme's background covers the image, in percent (default ${WALLPAPER_DEFAULT_DIM}). Mousse dims more when needed to keep text readable.` }
+                  dim: { type: 'number', minimum: 0, maximum: WALLPAPER_MAX_DIM, description: `How much the theme's background covers the image, in percent (default ${WALLPAPER_DEFAULT_DIM}). Mousse dims more when needed to keep text readable.` },
+                  placement: { type: 'string', enum: [...WALLPAPER_PLACEMENTS], description: 'chat: behind threads and chats only, so Settings, Usage and Automations stay plain (default). chat-and-pages: behind those pages too.' }
                 }
               }
             },

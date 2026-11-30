@@ -1342,14 +1342,15 @@ button.theme-card:disabled {
     var(--ui-line-strong) var(--fill, 50%));
 }
 
-/* While the dim is adjusted (WallpaperRows), Settings steps aside so the chat and
-   its wallpaper show; only the dim row stays, on a solid card. The shadow spread
-   draws the card without moving the knob under the pointer. */
+/* While the dim is adjusted (WallpaperRows), Settings steps aside for the
+   wallpaper preview (ChatWallpaper on="preview"), drawn on a solid base so the dim
+   never shows the window behind; only the dim row stays, on a solid card. The
+   shadow spread draws the card without moving the knob under the pointer. */
 html[data-settings-peek] .settings-page {
   visibility: hidden;
 }
 
-html[data-settings-peek] .app[data-overlay-active='true'],
+html[data-settings-peek] .settings-page .wallpaper-preview,
 html[data-settings-peek] .settings-page .wallpaper-dim-row {
   visibility: visible;
 }

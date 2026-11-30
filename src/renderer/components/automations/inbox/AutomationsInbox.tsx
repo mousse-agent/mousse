@@ -242,7 +242,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
 
       {!showsThread ? (
         <section className="inbox-pane" aria-label={pane === 'manage' ? 'Manage automations' : pane === 'drafts' ? 'Drafts' : pane === 'edit' ? 'Edit details' : 'Run'}>
-          {active && <ChatWallpaper />}
+          {active && <ChatWallpaper on="page" />}
           {pane === 'manage' ? (
             <ManageTable automations={jobs} inbox={inbox} expanded={manageExpanded} now={now} toggling={toggling} viewerZone={viewerZone} onToggle={toggleAutomation} onRunNow={(item) => void runAutomationNow(item.id)} onEdit={(item) => openEdit(item.id)} onDelete={setDeleting} />
           ) : pane === 'drafts' ? (
