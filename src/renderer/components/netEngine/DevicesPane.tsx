@@ -44,10 +44,18 @@ export interface PaneNeed {
 
 const DIRECTION_ICON = { both: ArrowLeftRight, out: ArrowRight, in: ArrowLeft } as const
 
+/** The direction's words on another computer's page (`place`, its name): "Uses Mac mini", "Mac mini uses it". */
+function directionWords(direction: EngineDirection, place: string | undefined): { label: string; detail: string } {
+  if (!place) return DIRECTION_WORDS[direction]
+  if (direction === 'both') return { label: 'Both ways', detail: `${place} uses it, and it uses ${place}` }
+  if (direction === 'out') return { label: `${place} uses it`, detail: `${place} uses it; it can’t use ${place}` }
+  return { label: `Uses ${place}`, detail: `It uses ${place}; ${place} doesn’t use it` }
+}
+
 /** "⇄ Both ways", "→ I use it", "← Uses this computer"; what it means is its tooltip. */
-export function DirectionLabel({ direction }: { direction: EngineDirection }) {
+export function DirectionLabel({ direction, place }: { direction: EngineDirection; place?: string }) {
   const Icon = DIRECTION_ICON[direction]
-  const words = DIRECTION_WORDS[direction]
+  const words = directionWords(direction, place)
   return (
     <span className="engine-direction" title={words.detail} data-direction={direction}>
       <Icon size={12} strokeWidth={2} aria-hidden="true" />
@@ -68,12 +76,18 @@ export function DevicesPane({
   entries,
   selected,
   onSelect,
-  busy
+  busy,
+  dots = true,
+  place
 }: {
   entries: PaneEntry[]
   selected: string | undefined
   onSelect: (node: string) => void
   busy: boolean
+  /** Another computer's page says status in words only, with no dots. */
+  dots?: boolean
+  /** Another computer's page: its name, for which way each pairing works there. */
+  place?: string
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   // Until one is picked, the page opens on the first device that needs something, else the first.
@@ -126,7 +140,7 @@ export function DevicesPane({
                     <span className="prov-item-name">{entry.name}</span>
                   </span>
                   <span className="engine-device-line">
-                    <StatusDot status={entry.status} />
+                    {dots && <StatusDot status={entry.status} />}
                     {entry.status.tone !== 'ok' && (
                       <>
                         <span className={entry.status.tone === 'warn' ? 'settings-status-warn' : undefined} title={entry.status.detail}>
@@ -147,7 +161,7 @@ export function DevicesPane({
                         {' · '}
                       </>
                     )}
-                    <DirectionLabel direction={entry.direction} />
+                    <DirectionLabel direction={entry.direction} place={place} />
                   </span>
                 </span>
               </div>
@@ -165,7 +179,7 @@ export function DevicesPane({
                   {chosen.name}
                 </span>
                 <span className="engine-device-line">
-                  <StatusDot status={chosen.status} />
+                  {dots && <StatusDot status={chosen.status} />}
                   <span className={chosen.status.tone === 'warn' ? 'settings-status-warn' : undefined} title={chosen.status.detail}>
                     {chosen.status.line}
                   </span>
@@ -176,7 +190,7 @@ export function DevicesPane({
                     </>
                   )}
                   {' · '}
-                  <DirectionLabel direction={chosen.direction} />
+                  <DirectionLabel direction={chosen.direction} place={place} />
                 </span>
               </span>
               {chosen.menu.length > 0 && <RowMenu label={`Actions for ${chosen.name}`} items={chosen.menu} disabled={busy} />}

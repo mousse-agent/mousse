@@ -27,9 +27,15 @@ export type ComputerProjectList = (
    * Absent for a computer that does not send one (an older Mousse): its models are read when a composer shows them.
    */
   models?: string
+  /**
+   * The revision of that computer's Settings → Devices, as its lists last carried it live: it moves when a device's
+   * access, a pairing or "Let my other devices work here" changes there, so a window showing that page reads it again.
+   * Never the values. Absent for an older Mousse.
+   */
+  devices?: string
 }
 
-export type ProjectListState = DistributiveOmit<ComputerProjectList, 'node' | 'revision' | 'models'>
+export type ProjectListState = DistributiveOmit<ComputerProjectList, 'node' | 'revision' | 'models' | 'devices'>
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 /** What the service knows of one computer's lists, from which its state follows (`projectListOf`). */

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { useDaemonCall } from './useDaemonCall'
 import { useEditorAskStore } from '../../stores/editorAskStore'
@@ -15,34 +16,38 @@ export interface DeviceAccessViewProps {
   onSetEditor(on: boolean): void
   onAllow(): void
   onNotNow(): void
+  /** Another computer's page: its name, where "this computer" is said. */
+  place?: string
+  /** Shown in place of a switch's value while its change waits for an answer. */
+  saving?: { terminal?: ReactNode; editor?: ReactNode }
 }
 
 /** One short phrase; the longer words are the tooltip. */
 const line = (state: string, detail: string) => <span title={detail}>{state}</span>
-const terminalLine = (name: string, on: boolean) =>
-  line(`${on ? 'On' : 'Off'} · shell access`, `${name} can open, type into and stop terminals on this computer. They end at once when you block ${name}, turn this off or turn Mousse Net off.`)
-const editorLine = (name: string, on: boolean, asked: boolean) =>
+const terminalLine = (name: string, on: boolean, place = 'this computer') =>
+  line(`${on ? 'On' : 'Off'} · shell access`, `${name} can open, type into and stop terminals on ${place}. They end at once when you block ${name}, turn this off or turn Mousse Net off.`)
+const editorLine = (name: string, on: boolean, asked: boolean, place = 'this computer') =>
   line(
     asked ? 'Asked · shell access' : `${on ? 'On' : 'Off'} · shell access`,
-    `${name}'s editor signs in to this computer's own SSH server as you, so one needs to be running. It ends at once when you block ${name}, turn this off or turn Mousse Net off.`
+    `${name}'s editor signs in to ${place}'s own SSH server as you, so one needs to be running. It ends at once when you block ${name}, turn this off or turn Mousse Net off.`
   )
 
 /**
  * The two ways another computer gets a shell here, side by side under its row in Devices: terminals and
  * editor connections. A waiting ask for editor connections is answered in the same row.
  */
-export function DeviceAccessView({ name, policy, busy, ask, onSetTerminal, onSetEditor, onAllow, onNotNow }: DeviceAccessViewProps) {
+export function DeviceAccessView({ name, policy, busy, ask, onSetTerminal, onSetEditor, onAllow, onNotNow, place, saving }: DeviceAccessViewProps) {
   return <>
     <SettingsRow
       indent
       title="Terminals from this device"
-      description={terminalLine(name, policy.terminal)}
+      description={saving?.terminal ?? terminalLine(name, policy.terminal, place)}
       control={<Switch checked={policy.terminal} label={`Terminals from ${name}`} disabled={busy} onChange={onSetTerminal} />}
     />
     <SettingsRow
       indent
       title="Editor connections from this device"
-      description={editorLine(name, policy.editor, !!ask)}
+      description={saving?.editor ?? editorLine(name, policy.editor, !!ask, place)}
       control={<>
         {ask && <>
           <button type="button" className="settings-btn" data-action="decline-editor-ask" disabled={busy} onClick={onNotNow}>Not now</button>

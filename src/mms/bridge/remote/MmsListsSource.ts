@@ -145,6 +145,11 @@ export interface ListsSnapshot {
    * providers or their models change, so the reader reads its models again then. Absent from an older computer.
    */
   models?: string
+  /**
+   * Only in a private lists stream: the revision of this computer's Settings → Devices (`DevicesHost.digest`), so a
+   * reader showing that page reads it again when it moves. Never the values. Absent from an older computer.
+   */
+  devices?: string
 }
 
 /** What the lists read and watch of the profile's personal bots (`BotEngine`). */
@@ -282,6 +287,8 @@ export class MmsListsSource {
       reader?: string
       /** The model-list revision a private snapshot carries, and the signal that it may have moved. */
       models?: ModelListRevisionPort
+      /** The revision of this computer's Devices page a private snapshot carries, and the signal that it may have moved. */
+      devices?: ModelListRevisionPort
     } = {}
   ) {}
 
@@ -408,6 +415,7 @@ export class MmsListsSource {
       if (entry) status[thread.id] = entry
     }
     const models = own ? this.options.models?.revision() : undefined
+    const devices = own ? this.options.devices?.revision() : undefined
     return mmsJson(
       {
         kind: 'mousse.lists',
@@ -473,7 +481,8 @@ export class MmsListsSource {
         status,
         chats,
         bots,
-        ...(own && models ? { models } : {})
+        ...(own && models ? { models } : {}),
+        ...(own && devices ? { devices } : {})
       }
     ) as ListsSnapshot
   }
@@ -574,6 +583,9 @@ export class MmsListsSource {
     // A provider or its models changed: the snapshot's model-list revision may have moved.
     const models = this.options.models
     if (models) disposers.push(models.onChange(poke))
+    // A device's access, a pairing or "Let my other devices work here" changed: the Devices revision may have moved.
+    const devices = this.options.devices
+    if (devices) disposers.push(devices.onChange(poke))
     const reconcile = this.timers.setInterval(() => {
       this.botsStale = true
       chatsChanged()

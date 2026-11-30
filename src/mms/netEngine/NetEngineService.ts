@@ -2340,7 +2340,11 @@ export class NetEngineService implements EngineDirectoryPort {
     // A block, a device's editor switch, the work switch: tunnels without the right end at once.
     const release = [
       rt.policy.onChange(() => editor.reconcile()),
-      net.onWorkOnThreadsOff(() => editor.reconcile())
+      net.onWorkOnThreadsOff((released) => {
+        editor.reconcile()
+        // A computer reading a private stream here (its lists, a thread) hears at once that it was refused.
+        for (const stream of released) sessions.fail(stream, 'forbidden')
+      })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
     net.setEngineAuthorizer((method, caller, capability) =>
@@ -2581,15 +2585,27 @@ export class NetEngineService implements EngineDirectoryPort {
    * (`EngineRoles.change`). A role not applied (no helper, one without roles, an edit that failed) is an error here
    * and stays on the row until it is applied.
    */
-  async setPolicy(node: NodeId, change: NodePolicyChange): Promise<{ policy: BridgeNodePolicy }> {
+  async setPolicy(
+    node: NodeId,
+    change: NodePolicyChange,
+    check?: () => void,
+    afterReply = false
+  ): Promise<{ policy: BridgeNodePolicy }> {
     const started = this.require()
     if (!started.peers.serving(node)) throw new NetError('bad_request', 'Unknown device.')
     this.refuseCutOff(node)
     let saved: NodePolicy | undefined
     const next = levelAfter(started.rt.policy.get(node), change)
-    const applied = await started.roles.change(node, next, () => {
-      saved = started.rt.policy.set(node, change)
-    })
+    // `check` (a change from another computer) runs again at the save, after the helper: see `EngineRoles.change`.
+    const applied = await started.roles.change(
+      node,
+      next,
+      () => {
+        saved = started.rt.policy.set(node, change)
+      },
+      check,
+      afterReply
+    )
     if (!applied)
       throw started.roles.reason(node) === ROLES_UNSUPPORTED
         ? new NetError('peer_offline', 'Saved, but networking needs an update to apply it.', {

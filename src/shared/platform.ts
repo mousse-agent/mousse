@@ -25,12 +25,14 @@ import type { ComputerUseMethod } from './computerUse'
 import type { SourceControlMethod } from './sourceControl'
 import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
+import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
 export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceMethod | BotsBrowserMethod | BrowserViewMethod
   | AutomationsMethod
   | RolloutMethod
+  | RemoteDevicesMethod
   | SecretMethod
   | ComputerUseMethod
   | SourceControlMethod

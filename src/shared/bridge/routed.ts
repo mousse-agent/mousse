@@ -965,6 +965,25 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'pullRequests.list': read('project', ['projectId', 'limit', 'force']),
   'pullRequests.resolve': read('project', ['projectId', 'reference'], { required: ['reference'] }),
 
+  // ---------------------------------------------------------------- Settings → Devices of the owner
+  // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations, and the
+  // caller's own level there. Each change is one owner operation with the row revision it saw and, for a change that
+  // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
+  // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'devices.read': read('computer', []),
+  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'change', 'revision']
+  }),
+  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'blocked', 'revision']
+  }),
+  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'revision']
+  }),
+  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['enabled', 'revision']
+  }),
+
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
   // there, never in its own store. The list answers only automations another computer may see: no bot's, and none

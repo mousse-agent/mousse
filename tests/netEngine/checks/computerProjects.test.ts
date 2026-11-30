@@ -38,6 +38,23 @@ describe('a computer\'s project list state reaches the windows of another', () =
     }, 30_000)
   }, 90_000)
 
+  it('turning "Let my other devices work here" off on the owner fails its lists at once as refused, with no Devices revision', async () => {
+    await eventually(async () => {
+      expect(await states()).toContainEqual(expect.objectContaining({ node: pair.ownerOnCaller, kind: 'ready', live: true }))
+    }, 30_000)
+    await pair.ownerLocal('netEngine.workOnThreads', { enabled: false })
+    try {
+      // The open lists stream is ended for the caller, not left waiting for a record that never comes.
+      await eventually(async () => {
+        const state = (await states()).find((entry) => entry.node === pair.ownerOnCaller) as Record<string, unknown> | undefined
+        expect(state).toMatchObject({ kind: 'failed', failure: 'denied' })
+        expect(state?.devices).toBeUndefined()
+      }, 5_000)
+    } finally {
+      await pair.ownerLocal('netEngine.workOnThreads', { enabled: true })
+    }
+  }, 60_000)
+
   it('Retry reads the owner again and answers its state; a call without a computer is refused', async () => {
     const retried = await pair.dispatch('bridge.computerProjects.retry', { node: pair.ownerOnCaller }, true)
     expect(retried.computer).toMatchObject({ node: pair.ownerOnCaller })

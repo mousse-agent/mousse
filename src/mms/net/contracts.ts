@@ -998,6 +998,13 @@ export interface RpcMethod {
    */
   finishesOnCancel?: boolean
   /**
+   * The result is the receipt of a change, made by this very call, that ended the caller's own access to the method
+   * (a confirmed "lose Full control" in Settings → Devices of another computer): the call that made it, authorized when
+   * it started, is answered with it instead of being checked again after its handler. A later lookup of the result by
+   * request id (`rpc.result.get`) is still held to the caller's access then.
+   */
+  answersOwnCut?(result: unknown): boolean
+  /**
    * A durable result larger than this is kept in the ledger as its hash and size only; the waiting
    * caller still gets it whole, and a later retry is told the outcome may have happened. Absent,
    * the whole result is kept, as long as it fits an RPC reply.

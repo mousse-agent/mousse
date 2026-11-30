@@ -154,6 +154,8 @@ interface Computer {
   listRevision: number
   /** Its model-list revision, as its lists last carried it live (`ListsSnapshot.models`); none from an older computer. */
   models?: string
+  /** The revision of its Devices page, as its lists last carried it live (`ListsSnapshot.devices`). */
+  devices?: string
 }
 
 export interface MergedListsOptions {
@@ -360,7 +362,7 @@ export class MergedLists implements RemoteListsPort {
   /** The state of `c` as the windows get it. */
   private listOf(c: Computer): ComputerProjectList {
     const list = c.list ?? projectListOf(this.factsOf(c))
-    return { node: c.node, revision: c.listRevision, ...list, ...(c.models ? { models: c.models } : {}) }
+    return { node: c.node, revision: c.listRevision, ...list, ...(c.models ? { models: c.models } : {}), ...(c.devices ? { devices: c.devices } : {}) }
   }
 
   private factsOf(c: Computer): ProjectListFacts {
@@ -804,6 +806,8 @@ export class MergedLists implements RemoteListsPort {
    */
   private refuse(c: Computer): void {
     c.refused = true
+    // Its Devices page is no longer this computer's to show: a window showing it drops what it held at once.
+    c.devices = undefined
     c.attached = undefined
     if (c.cacheTimer) clearTimeout(c.cacheTimer)
     c.cacheTimer = undefined
@@ -939,8 +943,10 @@ export class MergedLists implements RemoteListsPort {
     // Its model-list revision goes to the windows with its project list state, so they read its models again. Only a
     // live answer says what its models are now; a kept copy says nothing of them.
     const models = live ? (typeof snapshot.models === 'string' && snapshot.models ? snapshot.models : undefined) : c.models
-    const modelsChanged = models !== c.models
+    const devices = live ? (typeof snapshot.devices === 'string' && snapshot.devices ? snapshot.devices : undefined) : c.devices
+    const modelsChanged = models !== c.models || devices !== c.devices
     c.models = models
+    c.devices = devices
     if (projectsChanged || modelsChanged) c.listRevision = ++this.revision
 
     // Where each row sits.
