@@ -1,67 +1,81 @@
-import { useRef } from 'react'
-import { Globe, Maximize } from '../../lib/icons'
+import { useState, type RefObject } from 'react'
+import { Globe, Maximize, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
 import { WatchedBrowserFrame } from '../browser/WatchedBrowserFrame'
-import { WatchedBrowserPane, sinceText, useNow, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
+import { WatchedBrowserPane, sinceText, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
 import { botSetupBlock } from './botSetup'
 import './botBrowser.css'
 
 export { filesAskText } from '../browser/WatchedBrowserPane'
 export { sinceText }
 
-/**
- * A bot's own browser in its chat: a small live preview in the reply of the run that used it, and
- * the split view beside the chat, where the owner watches the bot use it and can take it over (to
- * sign in for it, say). Both show the tab the bot used last, as pictures the daemon pushes while
- * they are on screen, with the agent cursor drawn over them.
- */
-
 /** What the view says of the bot's browser: "Live" only while pictures can arrive. */
 export function browserStatus(view: BotBrowserView, stream: BotBrowserStream | undefined, botName: string, now: number): WatchedBrowserStatus {
   return watchedBrowserStatus(view, stream, botName, now)
 }
 
-function hostOf(url: string | undefined): string {
-  if (!url) return ''
+function pageAddress(url: string | undefined): URL | undefined {
+  if (!url) return undefined
   try {
-    return new URL(url).hostname.replace(/^www\./, '')
+    const page = new URL(url)
+    if (page.protocol === 'https:' || page.protocol === 'http:') return page
   } catch {
-    return ''
+    return undefined
   }
 }
 
-/**
- * The small live preview in a reply; hovering shows Expand, which opens the split view. Watched only
- * while on screen. While the split view is open it shows the same tab larger: the preview is then one
- * line, with no picture, and asks for none.
- */
-export function BotBrowserPreview({ bot, view: given }: { bot: BotSummary; view: BotBrowserView }) {
-  // Its picture and cursor as they are now: the chat that passes `view` keeps it still between pictures.
-  const view = useBotBrowserStore((state) => state.views[bot.id]) ?? given
-  const host = hostOf(view.tab?.url)
-  const figure = useRef<HTMLElement>(null)
+// Keep dismissal when the owner leaves the chat, until the browser closes.
+const dismissedBrowsers = new Set<string>()
+useBotBrowserStore.subscribe(({ views }) => {
+  for (const botId of dismissedBrowsers) {
+    if (!views[botId]?.open) dismissedBrowsers.delete(botId)
+  }
+})
+
+function PageIcon({ origin }: { origin: string }) {
+  const [failed, setFailed] = useState(false)
+  return failed ? <Globe size={12} aria-hidden /> : <img className="bot-browser-favicon" alt=""
+    src={`${origin}/favicon.ico`} crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+}
+
+/** A thumbnail above the composer. Expand opens the same browser in the side panel. */
+export function BotBrowserPreview({ bot, view, anchor }: {
+  bot: BotSummary; view: BotBrowserView; anchor: RefObject<HTMLDivElement | null>
+}) {
+  const page = pageAddress(view.tab?.url)
   const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
-  // A browser open in a window is seen there: nothing is pictured meanwhile.
-  useBotBrowserWatch(bot.id, figure, view.open && !view.windowed && !paneOpen ? BOT_BROWSER_PREVIEW_WATCH : undefined)
+  const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
+  const eligible = Boolean(page && view.open && !view.windowed && !view.setup && !paneOpen)
+  // Watch the composer so pictures can recover without an empty preview on screen.
+  useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)
-  const now = useNow(Boolean(view.open && stream && !stream.live))
-  const status = browserStatus(view, stream, bot.name, now)
-  if (paneOpen) return <p className="bot-browser-beside" role="status" title={view.tab?.title || host || undefined}>
-    <Globe size={12} aria-hidden /><span>Browser open beside the chat</span>
-  </p>
-  return <figure ref={figure} className={`bot-browser-preview${status.live && !status.attention ? ' is-live' : ''}${view.open && status.attention ? ' is-stale' : ''}`} aria-label={`${bot.name}'s browser`}>
-    <WatchedBrowserFrame label={`${bot.name}'s browser`} view={view}>
-      <button type="button" className="bot-browser-expand" aria-label={`Expand ${bot.name}'s browser`} title="Expand"
-        onClick={() => useBotBrowserStore.getState().openPane(bot.id)}><Maximize size={14} /></button>
-    </WatchedBrowserFrame>
+  if (!eligible || !page) return null
+  if (dismissed) return <button type="button" className="bot-browser-chip" aria-label="Show browser preview" onClick={() => {
+    dismissedBrowsers.delete(bot.id)
+    setDismissed(false)
+  }}><Globe size={12} aria-hidden />Browser</button>
+  if (!view.frame?.data || !stream?.live) return null
+
+  const label = `${bot.name}'s browser`
+  const title = view.tab?.title || page.hostname
+  const status = browserStatus(view, stream, bot.name, Date.now())
+  if (!status.live) return null
+  return <figure className="bot-browser-preview" aria-label={label}>
     <figcaption>
-      <span className="bot-browser-dot" aria-hidden />
-      <span className="bot-browser-title">{view.tab?.title || host || 'Browser'}</span>
-      {host && <span className="bot-browser-host">{host}</span>}
-      <span className="bot-browser-status" title={status.detail}>{status.text}</span>
+      {bot.lives ? <Globe size={12} aria-hidden /> : <PageIcon key={page.origin} origin={page.origin} />}
+      <span className="bot-browser-title" title={title}>{title}</span>
+      <span className={`bot-browser-dot${status.attention ? '' : ' is-live'}`} role="img"
+        aria-label={status.text} title={status.detail ?? status.text} />
+      <button type="button" className="browser-toolbar-btn" aria-label={`Expand ${label}`} title="Expand"
+        onClick={() => useBotBrowserStore.getState().openPane(bot.id)}><Maximize size={13} /></button>
+      <button type="button" className="browser-toolbar-btn" aria-label="Dismiss browser preview" title="Dismiss" onClick={() => {
+        dismissedBrowsers.add(bot.id)
+        setDismissed(true)
+      }}><X size={14} /></button>
     </figcaption>
+    <WatchedBrowserFrame label={label} view={view} />
   </figure>
 }
 
