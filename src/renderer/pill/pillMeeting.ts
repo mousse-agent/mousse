@@ -279,7 +279,6 @@ export function stopMeeting(): void {
     // The recorder's own count comes with its "transcribing" state.
     progress: { completed: 0, total: 0 }
   })
-  usePillStore.getState().setSigns({ recording: false })
   running.stop().then((record) => {
     if (mine !== generation) return
     recorder = null
