@@ -207,7 +207,7 @@ export function resetPillDictation(): void {
  * Hiding the pill (its shortcut, or the window hidden), another mode taking the pill's place, the page going away and
  * the pill stopping each cancel it, which lets the microphone go. Returns a stop function.
  */
-export function startPillDictationWiring(): () => void {
+export function connectPillDictation(): () => void {
   const running = () => phase() !== null
   const onVisibility = () => {
     if (document.visibilityState === 'hidden' && running()) cancelPillDictation()
