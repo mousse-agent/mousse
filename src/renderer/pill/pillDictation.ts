@@ -3,6 +3,7 @@ import type { KeyFailure, PasteResult } from '../../shared/pillTextDelivery'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { DictationCapture } from './pillDictationRuntime'
 import { usePillStore } from './pillStore'
+import { onPillHidden, pillShown } from './pillVisibility'
 import { closeQuickChat } from './quickChatStore'
 
 /**
@@ -66,7 +67,7 @@ function endWith(toast: PillDictationToast | null): void {
  */
 export function startPillDictation(): void {
   if (phase() !== null) return
-  if (document.visibilityState !== 'visible') return
+  if (!pillShown()) return
   const mine = ++generation
   set({ phase: 'starting', levels: null, toast: null })
   void (async () => {
@@ -209,11 +210,11 @@ export function resetPillDictation(): void {
  */
 export function connectPillDictation(): () => void {
   const running = () => phase() !== null
-  const onVisibility = () => {
-    if (document.visibilityState === 'hidden' && running()) cancelPillDictation()
-  }
+  // Not for the blink of Quick chat giving focus back as dictation starts from its composer.
+  const stopHidden = onPillHidden(() => {
+    if (running()) cancelPillDictation()
+  })
   const onPageHide = () => cancelPillDictation()
-  document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', onPageHide)
   const stops = [
     window.mousse.pill.onAction((action) => {
@@ -223,7 +224,7 @@ export function connectPillDictation(): () => void {
     usePillStore.subscribe((state, previous) => {
       if (previous.mode === 'dictation' && state.mode !== 'dictation' && running()) cancelPillDictation()
     }),
-    () => document.removeEventListener('visibilitychange', onVisibility),
+    stopHidden,
     () => window.removeEventListener('pagehide', onPageHide),
     () => cancelPillDictation()
   ]
