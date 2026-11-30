@@ -1,15 +1,26 @@
-import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CapturedProcessTree } from './processLifecycle'
+import { machoContentSha256 } from './machoContentHash.mjs'
 
 export interface DarwinProcessIdentity { pid: number; parent: number; startedAt: string }
 export interface DarwinProcessModule {
   read(pid: number): DarwinProcessIdentity | null
   children(pid: number): number[]
   signal(pid: number, startedAt: string, signal: number): boolean
+}
+/** The addon that signals owned processes cannot be used; retrying the same stop cannot help. */
+export class OwnedProcessUnavailableError extends Error {
+  readonly code = 'owned_process_unavailable' as const
+  constructor(message: string) {
+    super(message)
+    this.name = 'OwnedProcessUnavailableError'
+  }
+}
+function contentSha256(artifact: string): string {
+  try { return machoContentSha256(readFileSync(artifact)) } catch { return '' }
 }
 let loaded: DarwinProcessModule | undefined
 /** Fixed host-owned resource only. Runtime never compiles or accepts module paths. */
@@ -25,18 +36,19 @@ export function loadDarwinProcess(): DarwinProcessModule {
     if (parent === ancestor) break
     ancestor = parent
   }
-  if (!directory) throw new Error('Darwin owned-process addon missing; rebuild the host package')
+  if (!directory) throw new OwnedProcessUnavailableError('Darwin owned-process addon missing; rebuild the host package')
   const manifestPath = join(directory, 'owned-process-manifest.json')
   if (statSync(manifestPath).size > 8192) throw new Error('Darwin owned-process manifest too large')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>
   const artifact = join(directory, 'owned-process.node')
   if (statSync(artifact).size > 4 * 1024 * 1024) throw new Error('Darwin owned-process artifact too large')
-  if (manifest.v !== 1 || manifest.platform !== process.platform || manifest.arch !== process.arch || manifest.napi !== 8 ||
+  // The hash leaves out the code signature: packaging signs the addon after the build hashed it.
+  if (manifest.v !== 2 || manifest.platform !== process.platform || manifest.arch !== process.arch || manifest.napi !== 8 ||
       Number(process.versions.napi) < 8 || manifest.artifact !== 'owned-process.node' ||
-      typeof manifest.artifactSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.artifactSha256) ||
-      createHash('sha256').update(readFileSync(artifact)).digest('hex') !== manifest.artifactSha256) throw new Error('Darwin owned-process artifact verification failed')
+      typeof manifest.contentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.contentSha256) ||
+      contentSha256(artifact) !== manifest.contentSha256) throw new OwnedProcessUnavailableError('Darwin owned-process artifact verification failed')
   const native = createRequire(import.meta.url)(artifact) as DarwinProcessModule
-  if (['read', 'children', 'signal'].some(key => typeof (native as unknown as Record<string, unknown>)[key] !== 'function')) throw new Error('Darwin owned-process addon invalid')
+  if (['read', 'children', 'signal'].some(key => typeof (native as unknown as Record<string, unknown>)[key] !== 'function')) throw new OwnedProcessUnavailableError('Darwin owned-process addon invalid')
   loaded = native
   return native
 }

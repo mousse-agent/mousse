@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import type { WorkerHandle, WorkerKind } from './WorkerHandle'
-import { captureDarwinProcessTree, loadDarwinProcess } from './darwinProcess'
+import { captureDarwinProcessTree, loadDarwinProcess, OwnedProcessUnavailableError } from './darwinProcess'
 
 export const DEFAULT_PROCESS_SHUTDOWN_TIMEOUT_MS = 15_000
 export const MAX_OWNED_TREE_WALK = 256
@@ -57,6 +57,8 @@ export interface TrackedOwnedWorker {
   signalLocal?: (force: boolean) => void
   treeSignalPending?: boolean
   treeSignalError?: string
+  /** The tree signal failed because the platform's process addon cannot be used. */
+  treeSignalUnavailable?: boolean
   capturedTree?: CapturedProcessTree
 }
 
@@ -86,6 +88,19 @@ export class ProcessShutdownError extends Error {
       `${runner} shutdown timed out after ${timeoutMs}ms with ${remaining.length} owned worker(s) still live`
     )
     this.name = 'ProcessShutdownError'
+  }
+}
+
+/** A stop that cannot send its signal at all; the worker stays owned and alive. */
+export class ProcessStopUnavailableError extends Error {
+  readonly code = 'stop_unavailable' as const
+
+  constructor(
+    readonly runner: ProcessRunnerKind,
+    readonly reason: string
+  ) {
+    super(`${runner} could not be stopped: ${reason}`)
+    this.name = 'ProcessStopUnavailableError'
   }
 }
 
@@ -355,6 +370,10 @@ export class ProcessLifecycleController {
     const startedAt = Date.now()
     let forced = false
     this.signalWorker(id, false)
+    // Waiting cannot help when the signal could not be sent at all: say why now, not after the timeout.
+    const unsignalable = this.owned.get(id)
+    if (unsignalable?.treeSignalUnavailable && unsignalable.treeSignalError)
+      throw new ProcessStopUnavailableError(this.runner, unsignalable.treeSignalError)
     for (;;) {
       const remaining = this.snapshotRemaining().filter((entry) => entry.id === id)
       if (remaining.length === 0) { this.untrackIfSettled(id); return }
@@ -409,6 +428,7 @@ export class ProcessLifecycleController {
     if (isOwnedPid(worker.pid)) {
       try {
         worker.treeSignalError = undefined
+        worker.treeSignalUnavailable = undefined
         if (!worker.capturedTree && transportAlive && this.signaler.capture) {
           worker.capturedTree = this.signaler.capture(worker.pid)
         }
@@ -430,6 +450,7 @@ export class ProcessLifecycleController {
         }
       } catch (error) {
         worker.treeSignalError = error instanceof Error ? error.message : String(error)
+        worker.treeSignalUnavailable = error instanceof OwnedProcessUnavailableError || undefined
       }
     }
     try {
