@@ -11,8 +11,10 @@ import { captureThreadLifecyclePath, withThreadLifecyclePath } from './ThreadLif
 import {
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   ftruncateSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -22,6 +24,7 @@ import {
 } from 'fs'
 import { join } from 'path'
 import { randomBytes } from 'crypto'
+import { sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import {
   getFileAgeMs,
   isOwnerLive,
@@ -558,76 +561,7 @@ export function withQueueMutationLock<T>(threadDir: string, fn: () => T): T {
 }
 
 function withQueueMutationLockUnlocked<T>(threadDir: string, fn: () => T): T {
-  mkdirSync(threadDir, { recursive: true })
-  const lockPath = getQueueMutationLockPath(threadDir)
-  const depth = queueLockDepth.get(lockPath) ?? 0
-  if (depth > 0) {
-    queueLockDepth.set(lockPath, depth + 1)
-    try {
-      return fn()
-    } finally {
-      queueLockDepth.set(lockPath, depth)
-    }
-  }
-
-  const token = createLeaseToken()
-  const payload = JSON.stringify({
-    pid: process.pid,
-    processInstanceId: PROCESS_INSTANCE_ID,
-    token,
-    acquiredAt: new Date().toISOString()
-  } satisfies QueueLockOwner)
-
-  const tryOpen = (): number | null => {
-    try {
-      const fd = openSync(lockPath, 'wx')
-      try {
-        writeSync(fd, payload)
-      } catch (err) {
-        try {
-          closeSync(fd)
-        } catch {
-          /* ignore */
-        }
-        try {
-          unlinkSync(lockPath)
-        } catch {
-          /* ignore */
-        }
-        throw err
-      }
-      return fd
-    } catch {
-      return null
-    }
-  }
-
-  let fd = tryOpen()
-  if (fd === null) {
-    tryReclaimQueueLock(lockPath)
-    fd = tryOpen()
-  }
-  if (fd === null) {
-    throw new QueueMutationLockBusyError(threadDir)
-  }
-
-  queueLockDepth.set(lockPath, 1)
-  try {
-    return fn()
-  } finally {
-    queueLockDepth.delete(lockPath)
-    try {
-      closeSync(fd)
-    } catch {
-      /* ignore */
-    }
-    try {
-      const still = readQueueLockOwner(lockPath)
-      if (still?.token === token) unlinkSync(lockPath)
-    } catch {
-      /* ignore */
-    }
-  }
+  return withShortLock(threadDir, getQueueMutationLockPath(threadDir), queueLockDepth, fn)
 }
 
 const threadDataLockDepth = new Map<string, number>()
@@ -642,15 +576,22 @@ export function withThreadDataMutationLock<T>(threadDir: string, fn: () => T): T
 }
 
 function withThreadDataMutationLockUnlocked<T>(threadDir: string, fn: () => T): T {
+  return withShortLock(threadDir, getThreadDataMutationLockPath(threadDir), threadDataLockDepth, fn)
+}
+
+/**
+ * The queue and thread-data locks: an exclusive lock file holding its owner, re-entrant in this process, that fails
+ * fast after one stale reclaim. Taken around every save of a thread, so its release costs no read of the file.
+ */
+function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<string, number>, fn: () => T): T {
   mkdirSync(threadDir, { recursive: true })
-  const lockPath = getThreadDataMutationLockPath(threadDir)
-  const depth = threadDataLockDepth.get(lockPath) ?? 0
+  const depth = lockDepth.get(lockPath) ?? 0
   if (depth > 0) {
-    threadDataLockDepth.set(lockPath, depth + 1)
+    lockDepth.set(lockPath, depth + 1)
     try {
       return fn()
     } finally {
-      threadDataLockDepth.set(lockPath, depth)
+      lockDepth.set(lockPath, depth)
     }
   }
 
@@ -662,11 +603,13 @@ function withThreadDataMutationLockUnlocked<T>(threadDir: string, fn: () => T): 
     acquiredAt: new Date().toISOString()
   } satisfies QueueLockOwner)
 
+  let created: FileIdentityStats | undefined
   const tryOpen = (): number | null => {
     try {
       const fd = openSync(lockPath, 'wx')
       try {
         writeSync(fd, payload)
+        created = fstatSync(fd, { bigint: true })
       } catch (err) {
         try {
           closeSync(fd)
@@ -695,21 +638,26 @@ function withThreadDataMutationLockUnlocked<T>(threadDir: string, fn: () => T): 
     throw new QueueMutationLockBusyError(threadDir)
   }
 
-  threadDataLockDepth.set(lockPath, 1)
+  lockDepth.set(lockPath, 1)
   try {
     return fn()
   } finally {
-    threadDataLockDepth.delete(lockPath)
+    lockDepth.delete(lockPath)
     try {
-      closeSync(fd)
+      // The lock is still ours while it is the file this process created. Its descriptor stays open until it is
+      // removed, so a lock another process made after ours was removed cannot be given our file's identity.
+      // Reading the token back is needed only on a file system without file identities.
+      const ours = (created && sameFileIdentity(lstatSync(lockPath, { bigint: true }), created)) ??
+        readQueueLockOwner(lockPath)?.token === token
+      if (ours) unlinkSync(lockPath)
     } catch {
       /* ignore */
-    }
-    try {
-      const still = readQueueLockOwner(lockPath)
-      if (still?.token === token) unlinkSync(lockPath)
-    } catch {
-      /* ignore */
+    } finally {
+      try {
+        closeSync(fd)
+      } catch {
+        /* ignore */
+      }
     }
   }
 }

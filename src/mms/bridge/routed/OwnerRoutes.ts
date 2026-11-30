@@ -8,7 +8,7 @@ import {
   ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
-  ROUTED_FORBIDDEN_KEYS,
+  routedKeyForbidden,
   ROUTED_JOB_METHODS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
@@ -233,7 +233,7 @@ export function validateRoutedParams(
 ): Record<string, unknown> {
   if (!isPlainObject(value)) throw new NetError('bad_request', 'A routed call takes an object.')
   for (const key of Object.keys(value)) {
-    if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key))
+    if (routedKeyForbidden(row, key) || !row.keys.includes(key))
       throw new NetError('bad_request', `${method} does not take ${key}.`)
     if (key === '__proto__' || key === 'constructor' || key === 'prototype')
       throw new NetError('bad_request')
@@ -593,10 +593,7 @@ export class OwnerRoutes {
         // The device's terminal switch decides whether it may see terminal output, here and on every record.
         if (!policy.get(node).terminal)
           throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
-        if (
-          !(await this.belongs('pty', request.ptyId!, request.threadId!)) ||
-          !this.terminals.owns(node, request.ptyId!, request.threadId!)
-        )
+        if (!(await this.belongs('pty', request.ptyId!, request.threadId!)))
           throw notFoundFor('pty', request.ptyId!, request.threadId!)
       }
       const opened = await streams!.open(node, request, stillAllowed)
@@ -727,15 +724,11 @@ export class OwnerRoutes {
       // whenever it uses Git there: as much as a terminal, so the same switch.
       if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
-      // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
+      // Terminals: a device whose terminal switch is on (the row's own check) works in every terminal of the thread, as
+      // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
-      // A device reads, types into, resizes and stops only the terminals it opened.
-      if (row.terminal && typeof params.ptyId === 'string') {
-        const ptyId = params.ptyId
-        if (!this.terminals.owns(node, ptyId, thread!)) throw notFoundFor('pty', ptyId, thread!)
-        if (method === 'pty.kill') this.terminals.markKilled(ptyId)
-      }
+      if (method === 'pty.kill' && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)
@@ -780,7 +773,7 @@ export class OwnerRoutes {
         ok: true,
         result: row.durable
           ? withoutLocalLists(method, result)
-          : this.withTerminalState(method, result)
+          : this.withTerminalState(node, method, result)
       }
       const bytes = byteLength(reply)
       if (stagedIds.length) {
@@ -881,16 +874,16 @@ export class OwnerRoutes {
     }
   }
 
-  /** What a device needs to know about a terminal it reads: where this computer's input numbers are (`lastSeq`). */
-  private withTerminalState(method: string, result: unknown): unknown {
+  /** What a device needs to know about a terminal it reads: where this computer is in its input numbers (`lastSeq`). */
+  private withTerminalState(node: NodeId, method: string, result: unknown): unknown {
     if (!isPlainObject(result)) return result
     if ((method === 'pty.isAlive' || method === 'pty.lookup') && result.alive === true)
-      return { ...result, lastSeq: this.terminals.lastSeq(String(result.ptyId)) }
+      return { ...result, lastSeq: this.terminals.lastSeq(node, String(result.ptyId)) }
     if (method === 'pty.list' && Array.isArray(result.ptys))
       return {
         ...result,
         ptys: result.ptys.map((entry) =>
-          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(String(entry.ptyId)) } : entry
+          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(node, String(entry.ptyId)) } : entry
         )
       }
     return result
@@ -1157,7 +1150,7 @@ export class OwnerRoutes {
           node: context.caller.node
         })
       )
-      if (method !== 'projects.open') return result
+      if (method !== 'projects.open' && method !== 'projects.setPath') return result
       // A folder the backend will not register answers `{ ok: false, error }` inside a successful result so a
       // phone sees the reason; here it is a refusal like any other.
       const opened = result as { ok?: boolean; error?: string; project?: unknown }

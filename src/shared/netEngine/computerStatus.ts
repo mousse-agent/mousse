@@ -22,7 +22,11 @@ export interface ComputerStatusFacts {
   cutOff?: 'there' | 'here'
 }
 
-export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'needs_update' | 'denied'
+/**
+ * Named as the window's error kinds are (#2287 stage 1), so status and errors read as one vocabulary: `update` is the
+ * kind an error with code `computer_needs_update` has. `online` is the status's alone.
+ */
+export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'update' | 'denied'
 
 interface StatusBase {
   /** When the kind last changed (ms). */
@@ -31,6 +35,21 @@ interface StatusBase {
   lastSeenAt?: number
   links: ComputerLinks
   facts: ComputerStatusFacts
+  /**
+   * Grows with each change the service tells (never below the time of the change, so it keeps growing across a
+   * restart of the service): a window keeps the status with the highest one, whichever way it arrived.
+   */
+  revision: number
+}
+
+/** A device row's connection state (`bridge.nodes` `state`) as the status reads. */
+export function deviceStateOf(status: ComputerStatus | undefined): 'open' | 'connecting' | 'closed' {
+  return status?.kind === 'online' ? 'open' : status?.kind === 'connecting' ? 'connecting' : 'closed'
+}
+
+/** The newer of two statuses of one computer (`b` on a tie: the later arrival). */
+export function newerStatus(a: ComputerStatus | undefined, b: ComputerStatus): ComputerStatus {
+  return a && a.revision > b.revision ? a : b
 }
 
 export type ComputerStatus =
@@ -40,7 +59,7 @@ export type ComputerStatus =
   | (StatusBase & { kind: 'connecting' })
   | (StatusBase & { kind: 'offline' })
   /** Nothing of it is used until one side updates. */
-  | (StatusBase & { kind: 'needs_update'; side: 'there' | 'here' })
+  | (StatusBase & { kind: 'update'; side: 'there' | 'here' })
   /** It no longer accepts this computer. */
   | (StatusBase & { kind: 'denied' })
 

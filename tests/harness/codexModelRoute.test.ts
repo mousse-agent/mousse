@@ -196,9 +196,11 @@ describe('the model-route methods', () => {
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: 'mine' })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
-  it('are never routed to another computer, and refuse one', async () => {
+  // Another of the user's computers reaches them through their routed rows (tests/net/bridge/routed/remoteProviders.test.ts):
+  // it reads a summary without the key. A bridge client that is not such a computer is refused.
+  it('reach another computer only through their routed rows, and refuse any other bridge client', async () => {
     for (const method of ['providers.instances.modelRoute', 'providers.instances.setModelRoute'])
-      expect(classifyRoutedMethod(method)?.kind).toBe('local')
+      expect(classifyRoutedMethod(method)?.kind).toBe('routed')
     const { mms, modelRoute, setModelRoute } = services()
     await expect(call(mms, 'providers.instances.modelRoute', { instanceId: 'codex' }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: null }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })

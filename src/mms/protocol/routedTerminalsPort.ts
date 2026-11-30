@@ -5,10 +5,8 @@
 export interface RoutedTerminalsPort {
   /** The computer that opened this terminal, if another computer did. */
   holderOf(ptyId: string): { node: string; name: string; openedAt: number } | undefined
-  /** Whether `node` opened this terminal. */
-  opened(node: string, ptyId: string): boolean
   /** The terminal is being stopped by a person on this computer, not by the device that opened it. */
   stoppedByOwner(ptyId: string): void
-  /** The newest input number the owner applied for a terminal a device opened (0 when none). */
-  lastSeq(ptyId: string): number
+  /** The newest input number the owner applied from `node` for a terminal (0 when none). */
+  lastSeq(node: string, ptyId: string): number
 }

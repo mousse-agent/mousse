@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadsContextMenu, type ThreadsContextMenuTarget } from '../../src/renderer/components/ThreadsContextMenu'
 import { ThreadsSidebar } from '../../src/renderer/components/ThreadsSidebar'
-import { clearAllRequest, DELETE_TIME_LIMIT_MS, DELETE_TOO_LONG, deleteDialogCopy, deleteThreads } from '../../src/renderer/lib/archivedThreads'
+import { DELETE_TIME_LIMIT_MS, DELETE_TOO_LONG, deleteDialogCopy, deleteThreads } from '../../src/renderer/lib/archivedThreads'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { Thread } from '../../src/shared/types'
 
@@ -87,11 +87,11 @@ describe('the thread menu', () => {
     expect(onRemove).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves the delete of an archived thread on another computer to that computer', async () => {
-    await menu({ archived: true, node: LAPTOP, computerName: 'Laptop' })
-    const remove = buttons().find((button) => button.textContent?.trim() === 'Delete…')!
-    expect(remove.disabled).toBe(true)
-    expect(remove.title).toBe('Delete on Laptop')
+  it('offers Delete for an archived thread of another computer too', async () => {
+    const onRemove = vi.fn()
+    await menu({ archived: true, node: LAPTOP, computerName: 'Laptop' }, onRemove)
+    await click(buttons().find((button) => button.textContent?.trim() === 'Delete…'))
+    expect(onRemove).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -150,11 +150,12 @@ describe('the Archived section', () => {
     expect(deleted).toEqual([])
   })
 
-  it('leaves an archived thread of another computer to that computer', async () => {
+  it('deletes an archived thread of another computer after the same confirmation', async () => {
     await open()
-    const remove = row(`${LAPTOP}:far`)!.querySelector<HTMLButtonElement>('[data-action="delete"]')!
-    expect(remove.disabled).toBe(true)
-    expect(remove.title).toBe('Delete on Laptop')
+    await click(row(`${LAPTOP}:far`)!.querySelector<HTMLButtonElement>('[data-action="delete"]'))
+    expect(dialog()?.textContent).toContain('Delete “Far away”?')
+    await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
+    expect(deleted).toEqual([`${LAPTOP}:far`])
   })
 
   const deleteAllFromMenu = async () => {
@@ -163,14 +164,13 @@ describe('the Archived section', () => {
     await click([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent === 'Delete all archived…'))
   }
 
-  it('deletes all archived threads of this computer from an archived row’s menu, after a confirmation that names how many', async () => {
+  it('deletes all archived threads, other computers’ included, from an archived row’s menu, after a confirmation that names how many', async () => {
     expect(host.querySelector('[data-testid="archived-clear-all"]')).toBeNull()
     await deleteAllFromMenu()
-    expect(dialog()?.textContent).toContain('Delete 2 archived threads?')
-    expect(dialog()?.textContent).toContain('Threads on other computers stay.')
+    expect(dialog()?.textContent).toContain('Delete 3 archived threads?')
     expect(deleted).toEqual([])
     await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
-    expect(deleted).toEqual(['old1', 'old2'])
+    expect(deleted.sort()).toEqual(['old1', 'old2', `${LAPTOP}:far`].sort())
     expect(dialog()).toBeNull()
   })
 
@@ -178,7 +178,8 @@ describe('the Archived section', () => {
     refuse.old1 = 'A run is still stopping.'
     await deleteAllFromMenu()
     await click(document.querySelector<HTMLElement>('[data-testid="archived-delete-confirm"]'))
-    expect(deleted).toEqual(['old2'])
+    expect(deleted).not.toContain('old1')
+    expect(deleted).toContain('old2')
     const alert = document.querySelector('[data-testid="archived-delete-error"]')
     expect(alert?.getAttribute('role')).toBe('alert')
     expect(alert?.textContent).toBe('“Old one” was not deleted: A run is still stopping.')
@@ -210,10 +211,10 @@ describe('the words and the loop', () => {
       body: 'Deletes it and its subagent threads for good. Worktrees stay.',
       confirm: 'Delete'
     })
-    const all = deleteDialogCopy(clearAllRequest([{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C', node: LAPTOP }]))
+    const all = deleteDialogCopy({ kind: 'all', threads: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] })
     expect(all.title).toBe('Delete 2 archived threads?')
     expect(all.confirm).toBe('Delete 2')
-    expect(all.body).toBe('Deletes them and their subagent threads for good. Worktrees stay. Threads on other computers stay.')
+    expect(all.body).toBe('Deletes them and their subagent threads for good. Worktrees stay.')
   })
 
   it('goes on after a failure and says which thread stayed', async () => {

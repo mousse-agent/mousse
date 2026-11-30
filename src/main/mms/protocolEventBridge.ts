@@ -134,7 +134,7 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'thread.messages': {
-      const snapshot = event.data as { messages?: unknown; replace?: boolean; earlier?: unknown } | null
+      const snapshot = event.data as { messages?: unknown; replace?: boolean; partial?: boolean; earlier?: unknown } | null
       const messages = snapshot?.messages
       // Background replacements (undo) still reach the renderer so it can retire cached transcripts.
       if (threadId != null && (forwardTranscript || snapshot?.replace === true)) {
@@ -143,6 +143,7 @@ export function bridgeProtocolEvent(
           threadId,
           messages,
           ...(snapshot?.replace === true ? { replace: true } : {}),
+          ...(snapshot?.partial === true ? { partial: true } : {}),
           ...(earlier ? { earlier } : {})
         })
       }

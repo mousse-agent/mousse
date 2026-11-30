@@ -260,6 +260,12 @@ export class WarmStartCache {
         if (!isRecord(data) || !Array.isArray(data.messages)) return
         const entry = this.entries.get(profileId)
         if (!entry || typeof data.threadId !== 'string' || data.threadId !== entry.activeThreadId) return
+        // The rows a turn changed (`partial`) go into the transcript kept; anything else is the transcript's newest part.
+        if (data.partial === true) {
+          if (entry.transcript?.threadId !== data.threadId) return
+          for (const message of data.messages) if (isRecord(message)) this.keepMessage(entry.transcript.messages, message)
+          break
+        }
         entry.transcript = { threadId: data.threadId, messages: (data.messages as Array<{ id?: unknown }>).slice(-this.maxMessages) }
         break
       }
@@ -268,17 +274,7 @@ export class WarmStartCache {
         if (!isRecord(data) || !isRecord(data.message)) return
         const transcript = this.entries.get(profileId)?.transcript
         if (!transcript || transcript.threadId !== data.threadId) return
-        const message = data.message as { id?: unknown }
-        const messages = transcript.messages
-        let index = -1
-        for (let at = messages.length - 1; at >= 0; at -= 1) {
-          if (messages[at]?.id === message.id) { index = at; break }
-        }
-        if (index >= 0) messages[index] = message
-        else {
-          messages.push(message)
-          if (messages.length > this.maxMessages) messages.splice(0, messages.length - this.maxMessages)
-        }
+        this.keepMessage(transcript.messages, data.message as { id?: unknown })
         break
       }
       default:
@@ -305,6 +301,19 @@ export class WarmStartCache {
       return this.write()
     }
     return this.writing ?? Promise.resolve()
+  }
+
+  /** Puts a message in a kept transcript: over its earlier copy, else as the newest (the oldest leave past the limit). */
+  private keepMessage(messages: Array<{ id?: unknown }>, message: { id?: unknown }): void {
+    let index = -1
+    for (let at = messages.length - 1; at >= 0; at -= 1) {
+      if (messages[at]?.id === message.id) { index = at; break }
+    }
+    if (index >= 0) messages[index] = message
+    else {
+      messages.push(message)
+      if (messages.length > this.maxMessages) messages.splice(0, messages.length - this.maxMessages)
+    }
   }
 
   private entry(profileId: string): ProfileEntry {

@@ -78,6 +78,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
+  'threads.delete': 'work',
+  'projects.setPath': 'work',
   'orchestrator.send': 'work',
   'orchestrator.steer': 'work',
   'orchestrator.abort': 'work',
@@ -325,6 +327,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // What Mousse then runs for the repository is as much as a terminal: the owner also checks the terminal switch.
     'projects.trustGitSettings': 'work',
     'projects.open': 'work',
+    // A project's icon is an image file of the computer, as a Files preview is.
+    'projects.icon': 'work',
+    'projects.setIcon': 'work',
+    'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
     'sourceControl.clone': 'work',

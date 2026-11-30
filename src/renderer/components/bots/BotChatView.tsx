@@ -27,6 +27,8 @@ import { replyImages } from './botReplyImages'
 import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
+import { RemoteProjectDialog } from '../RemoteProjectDialog'
+import { sourceControlClient } from '../../lib/sourceControl'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { BotSecretRequests } from './BotSecretRequests'
@@ -388,19 +390,19 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   if (live) wasLive.current = true
   // A question's answers are buttons under it, so its words stop where their plain copy starts; a service whose
   // questions can't be answered here keeps that copy, and the owner answers with Reply.
-  // A bot of another computer: its chat here answers its questions and reminders, nothing it set up there; while its
+  // A bot of another computer: its chat here does what its own does, each call going to that computer; while that
   // computer is away its copy is read only.
   const remote = Boolean(bot.lives)
   const away = Boolean(bot.lives?.offline)
+  // A memory export's folder on the bot's computer, being picked.
+  const [pickingFolder, setPickingFolder] = useState(false)
   const canSnooze = useBotsStore((s) => !s.snoozeMissing) && !away
   const canAnswer = useBotsStore((s) => !s.questionsMissing) && !away
   const question = canAnswer ? row.question : undefined
   // Its cards are drawn under its words, so those stop at their plain copy too; the pictures a gallery shows are its
   // files as well (for other devices), which the gallery shows instead of the picture strip above the words.
-  // An automation or watcher a bot of another computer set up lives there: its row's buttons would act on this
-  // computer's, so only the cards that just show something are drawn.
-  const kept = remote ? row.cards?.filter((card) => card.type !== 'automation' && card.type !== 'watcher') : row.cards
-  const cards = kept?.length ? kept : undefined
+  // An automation or watcher a bot of another computer set up lives there, and its row's buttons act on it there.
+  const cards = row.cards?.length ? row.cards : undefined
   // Its applets, drawn under its words; a bot of another computer's name each one in its words too, after `plainFrom`.
   const applets = useMemo(() => shownApplets(row.applets), [row.applets])
   const message = useMemo(() => {
@@ -444,8 +446,8 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     setReacted(true)
     bubble.current?.focus({ preventScroll: true })
   }
-  // A service without reactions (an older one) shows no bar; nor does a bot of another computer, which takes none from here.
-  const canReact = useBotsStore((s) => !s.reactionsMissing) && !remote
+  // A service without reactions (an older one) shows no bar; nor does a bot whose computer is away.
+  const canReact = useBotsStore((s) => !s.reactionsMissing) && !away
   // While a picture's menu is open, the tools beside the bubble step aside for it.
   const [menuOpen, setMenuOpen] = useState(false)
   // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
@@ -469,7 +471,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
         {steps.length > 0 && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime message={message} />}
       </div>}
-      {message.reaction && !remote && <BotReactionBadge emoji={message.reaction} onRemove={() => react(null)} />}
+      {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
     </div>
     {/* As beside a thread's reply: read it aloud, copy it as written, reply to it. Anchored to the bubble's lower
         right edge and taking no width of its own, so the bubble is as wide with them as without. */}
@@ -488,19 +490,28 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     onMouseEnter={clampTools} onFocus={clampTools} onMouseLeave={reacted ? () => setReacted(false) : undefined}>
     {/* As in a group chat: the sender's face at the foot of its bubble. */}
     {from ? <div className="bot-from-row"><BotFace look={sender?.look ?? DEFAULT_BOT_LOOK} state="idle" size={28} view="head" still className="bot-from-face" />{line}</div> : line}
-    {saved && !remote && <button type="button" className="bot-memory-tag" title="Open it in Memory" onClick={() => store().openMemory(bot.id, saved.title?.startsWith('Put away:\n') ? saved.highlight?.replace(/ · put away \d+$/, '') : saved.highlight)}>
+    {saved && <button type="button" className="bot-memory-tag" title="Open it in Memory" onClick={() => store().openMemory(bot.id, saved.title?.startsWith('Put away:\n') ? saved.highlight?.replace(/ · put away \d+$/, '') : saved.highlight)}>
       <Brain size={12} aria-hidden />Saved to memory
     </button>}
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
-    {/* What a bot may do is granted on its own computer. */}
-    {openAsk && !remote && <BotAskReplies ask={openAsk}
+    {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
+    {openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)
         // The service refused it ("Allow this on the computer."): Allow stays off, with why.
         const after = useBotsStore.getState()
         return after.errorBotId === bot.id && after.error ? after.error : undefined
       }}
-      onExport={() => store().exportMemory(bot.id, openAsk.askId)} />}
+      onExport={() => (bot.lives ? setPickingFolder(true) : store().exportMemory(bot.id, openAsk.askId))} />}
+    {/* A bot of another computer saves its memory there: the folder is picked by browsing that computer's. */}
+    {pickingFolder && openAsk && bot.lives && <RemoteProjectDialog
+      deviceName={bot.lives.name}
+      recents={[]}
+      title={`Save ${bot.name}’s memory on ${bot.lives.name}`}
+      submitLabel="Save here"
+      browse={(path) => sourceControlClient.browse(bot.lives!.node, path)}
+      onSubmit={(dir) => store().exportMemoryTo(bot.id, openAsk.askId, dir)}
+      onClose={() => setPickingFolder(false)} />}
     {canSnooze && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
     {question && <BotQuestionReplies question={question}

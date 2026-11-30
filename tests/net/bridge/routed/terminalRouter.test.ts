@@ -79,12 +79,12 @@ describe('a device whose terminals are off', () => {
 })
 
 describe('with the terminal switch on', () => {
-  it('lists, for a window, only the terminals this computer opened', async () => {
+  it('lists, for a window, every terminal of the thread, one the owner’s own window opened included', async () => {
     await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
     const mine = await open()
-    // A terminal the owner's own window opened in another thread is not this device's.
+    // A terminal the owner's own window opened in another thread: listed there, as for a window of the owner.
     const other = folderThread('Owner terminal')
-    await dispatchMethod(
+    const owners = await dispatchMethod(
       {
         mms: t.owner,
         globalSequence: () => 0,
@@ -99,7 +99,9 @@ describe('with the terminal switch on', () => {
       'pty.create',
       { threadId: other.id, agentId: `${PROJECT_SHELL_AGENT_ID}:own` }
     )
-    expect((await t.dispatch('pty.list', { threadId: t.qualified(other.id) })).ptys).toEqual([])
+    expect(
+      (await t.dispatch('pty.list', { threadId: t.qualified(other.id) })).ptys.map((entry: { ptyId: string }) => entry.ptyId)
+    ).toEqual([(owners as { ptyId: string }).ptyId])
     expect(
       (await t.dispatch('pty.list', { threadId: t.qualified(mine.thread.id) })).ptys.map(
         (entry: { ptyId: string }) => entry.ptyId
@@ -119,17 +121,18 @@ describe('with the terminal switch on', () => {
     // A chat where no work started opens its terminal in the project's own folder; its checkout stays free.
     expect(realpathSync(shell.options.cwd)).toBe(realpathSync(t.owner.projects.getProject(thread.projectId!)!.path))
 
-    // No folder, shell, arguments or variables: the owner decides all of them.
-    for (const extra of [{ cwd: '..' }, { cwd: '.' }, { command: 'x' }, { env: { A: 'b' } }, { shellArgs: ['-c'] }])
+    // A folder, command, arguments or variables go with a window's call (`terminals.test.ts` checks what the owner does
+    // with them); a project path or a source never.
+    for (const extra of [{ projectPath: '/' }, { source: 'bot' }])
       expect(
         await t.refused(
           t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId, ...extra })
         )
       ).toMatchObject({ code: 'invalid_params' })
-    // The CLI and an agent's shell never route a terminal.
+    // A call that came here from another computer never routes on to a third.
     expect(
       await t.refused(
-        t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId }, t.connection('c', 'cli'))
+        t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId }, t.connection('c', 'bridge'))
       )
     ).toMatchObject({ code: 'forbidden' })
     await t.dispatch('pty.kill', { threadId: t.qualified(thread.id), ptyId: created.ptyId })

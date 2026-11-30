@@ -252,8 +252,10 @@ describe('bot method params', () => {
       'bots.browser.send': { capability: 'write', mutating: false },
       'bots.browser.tab': { capability: 'write', mutating: false }
     })
-    // What stays on the bot's own computer: the old single model, memory export, and its own list.
-    for (const name of ['bots.model.set', 'bots.memory.export', 'bots.personal.list'])
+    // A memory export into a folder there, at Full.
+    expect(REMOTE_BOT_METHODS['bots.memory.export']).toMatchObject({ capability: 'write', mutating: true })
+    // What stays on the bot's own computer: the old single model and its own list.
+    for (const name of ['bots.model.set', 'bots.personal.list'])
       expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain(name)
   })
 })
@@ -397,7 +399,7 @@ describe('bot methods on a real bot', () => {
     expect(await call(methods, 'bots.work.stop', { botId, workId: 'act_00000000-0000-0000-0000-000000000000' })).toEqual({ stopped: false })
   })
 
-  it('answers a permission ask, and leaves memory export to the computer', async () => {
+  it('saves a memory export into a folder here another computer could make a project, then answers its ask', async () => {
     await f.bots.service.chatSend({ botId, text: 'Export your memory', clientRequestId: 'm1' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload, prepared } = await start(f, activation.id)
@@ -405,10 +407,46 @@ describe('bot methods on a real bot', () => {
     await finish(f, payload, 'completed', { text: 'Pick a folder.' })
     const card = chatOf(f, botId).at(-1)!.ask!
     expect(card.kind).toBe('export_memory')
-    const error = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: card.askId, answer: 'allow' }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.' })
-    expect(chatOf(f, botId).at(-1)!.ask!.status).toBe('open')
-    // An ask that is not there is a plain refusal too.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-export-')))
+    try {
+      const data = join(root, 'data')
+      const home = join(root, 'home')
+      const place = join(root, 'exports')
+      for (const folder of [data, join(home, '.ssh'), join(root, 'hidden', '.notes'), place]) mkdirSync(folder, { recursive: true })
+      const exporting = remoteBotMethods({ bots: () => f.bots.service, saveFolders: { homes: () => [data], rules: () => ({ platform: process.platform, home, env: {} }) } })
+      // The export as the desktop's writes it: a new folder in the one picked, its files in it.
+      const exported = vi.spyOn(f.bots.service, 'memoryExport').mockImplementation(async (_bot, dir) => {
+        mkdirSync(join(dir, 'bot-memory-penny'))
+        writeFileSync(join(dir, 'bot-memory-penny', 'memory.md'), '')
+        return { files: [join(dir, 'bot-memory-penny', 'memory.md')] }
+      })
+      // The folders another computer may not make a project are refused before anything is written, with their reason.
+      for (const [dir, reason] of [
+        [join(root, 'missing'), 'save_folder_missing'],
+        [join(data, '..', 'data'), 'save_folder_data'],
+        [join(home, '.ssh'), 'save_folder_hidden'],
+        [home, 'save_folder_sensitive'],
+        [join(root, 'hidden', '.notes'), 'save_folder_hidden']
+      ] as const) {
+        const error = await refused(() => call(exporting, 'bots.memory.export', { botId, dir }))
+        expect(error).toMatchObject({ code: 'bad_request', details: { reason } })
+      }
+      // Without the rules this computer saves no export from another device at all.
+      expect((await refused(() => call(methods, 'bots.memory.export', { botId, dir: place }))).code).toBe('conflict')
+      expect((await refused(() => call(exporting, 'bots.memory.export', { botId, dir: 'relative/dir' }))).code).toBe('bad_request')
+      expect(exported).not.toHaveBeenCalled()
+      // A folder it could make a project: the export goes there, and its files are named by their place in it, never by
+      // their full paths here.
+      const { files } = (await call(exporting, 'bots.memory.export', { botId, dir: place })) as { files: string[] }
+      expect(exported).toHaveBeenCalledWith(botId, realpathSync.native(place))
+      expect(files).toEqual([join('bot-memory-penny', 'memory.md')])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // Its Allow is the device's to give too.
+    await call(methods, 'bots.asks.answer', { botId, askId: card.askId, answer: 'allow' })
+    expect(chatOf(f, botId).at(-1)!.ask!.status).not.toBe('open')
+    // An ask that is not there is a plain refusal.
     const missing = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: ASK, answer: 'allow' }))
     expect(missing.code).toBe('stream_unknown')
   })
@@ -444,7 +482,7 @@ describe('bot methods on a real bot', () => {
     f.store.run('UPDATE bot_escalations SET permission_json = ? WHERE id = ?', JSON.stringify({ ask: 'let_alone', scheduleId: 's', serverId: 'mail', tool: 'send' }), ask.id)
     const before = f.store.all('SELECT * FROM bot_memory_state')
     const error = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: ask.id, answer: 'allow' }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.' })
+    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.', details: { reason: 'answer_on_computer' } })
     expect(f.store.escalation(ask.id)?.status).toBe('open')
     expect(f.store.all('SELECT * FROM bot_memory_state')).toEqual(before)
   })
@@ -600,11 +638,13 @@ describe('the bot level of the calling device', () => {
       'bots.create': { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1' },
       'bots.update': { botId: BOT, name: 'Pip' },
       'bots.reminders.snooze': { botId: BOT, messageId: 'm1', choice: '10m' },
+      'bots.chat.react': { botId: BOT, messageId: 'm1', emoji: '👍' },
       'bots.reminders.cancel': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
       'bots.schedules.remove': { botId: BOT, scheduleId: 'daily' },
       'bots.permissions.set': { botId: BOT, permissionId: 'p1', enabled: false },
       'bots.permissions.revoke': { botId: BOT, permissionId: 'p1' },
       'bots.memory.forget': { botId: BOT, id: 'm1' },
+      'bots.memory.export': { botId: BOT, dir: tmpdir() },
       'bots.memory.edit': { botId: BOT, id: 'm1', text: 'Call me Sam.' },
       'bots.delete': { botId: BOT },
       'bots.chat.clear': { botId: BOT },
@@ -626,7 +666,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

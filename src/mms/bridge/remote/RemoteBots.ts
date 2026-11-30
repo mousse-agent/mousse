@@ -16,6 +16,7 @@ import type { RpcContext, RpcMethod } from '../../net/contracts'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
+import { isReaction } from '../../bots/registerMethods'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAccessProblem, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
@@ -24,7 +25,9 @@ import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
-import { isBotSetupRefusal } from '../../bots/setupRefusals'
+import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
+import { remoteSaveFolder } from './remoteFolders'
+import type { FolderRuleEnvironment } from '../../files/sensitiveFolders'
 import { appletJsonBytes, type AppletBundle, type AppletReference } from '../../../shared/applets'
 import {
   REMOTE_APPLET_PAGE_BYTES,
@@ -36,6 +39,7 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
+import { isAbsolute, relative } from 'node:path'
 import { holdRequest, isHoldId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
@@ -151,7 +155,7 @@ const imagePickOf = (value: unknown): boolean =>
  * the wire, and the device says it in its own words ("Allow this on <computer>.").
  */
 const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
-/** An ask only this computer can answer (a folder here). */
+/** An ask only this computer can answer (an automation let alone with a tool). */
 const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
 /** Exact keys and bounded values; anything else is `bad_request`. */
@@ -300,6 +304,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.reminders.snooze':
       ok(text(p.messageId, 200) && ['10m', '1h', 'tomorrow'].includes(p.choice as string))
       break
+    case 'bots.chat.react':
+      // One emoji, or null to take the reaction off.
+      ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
     case 'bots.reminders.cancel':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
       break
@@ -319,6 +327,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.memory.wipe':
       if (p.keep !== undefined) ok(p.keep === 'saved')
+      break
+    // A full path; which folder it may be is the bot computer's check (`remoteSaveFolder`).
+    case 'bots.memory.export':
+      ok(text(p.dir, 4096) && !(p.dir as string).includes('\0') && isAbsolute(p.dir as string))
       break
     // The bot's computer says in plain words what is wrong with a name or a description; this keeps the shape.
     case 'bots.model.setCustom':
@@ -653,6 +665,11 @@ export function remoteBotMethods(options: {
    * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
    */
   browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'>
+  /**
+   * Where a memory export from another device may go (`bots.memory.export`): `homes`, the Mousse data folders here (the
+   * profile's and the installation's), and the folder rules, for `remoteSaveFolder`. Absent: the export refuses.
+   */
+  saveFolders?: { homes(): readonly string[]; rules?(): FolderRuleEnvironment }
 }): RpcMethod[] {
   const limitOf = (context: RpcContext): PermissionMode => {
     try {
@@ -827,6 +844,18 @@ export function remoteBotMethods(options: {
     return options.staging
   }
   const takeStaged = (node: string, bot: string, ids: readonly string[]): Array<{ name: string; path: string }> => stagingOf().take(node, bot, ids)
+  /**
+   * The real path of the folder a memory export from another device names, once it is one that device could make a
+   * project here (`remoteSaveFolder`). A folder refused is a bad request with its reason, which the device says in
+   * the words this computer uses (`BOT_SETUP_REFUSALS`).
+   */
+  const saveFolderOf = (p: Record<string, unknown>): string => {
+    const rules = options.saveFolders
+    if (!rules) throw new NetError('conflict', 'This computer saves no memory export from other devices.')
+    const folder = remoteSaveFolder(p.dir as string, rules.homes(), rules.rules?.())
+    if ('refused' in folder) throw new NetError('bad_request', BOT_SETUP_REFUSALS[folder.refused](), { details: { reason: folder.refused } })
+    return folder.real
+  }
   /** Where each bot's Devices choice is kept, on a computer that keeps one. */
   const devicesOf = (): NonNullable<typeof options.devices> => {
     if (!options.devices) throw new NetError('conflict', 'Which devices reach a bot can only be set on its own computer.')
@@ -1077,8 +1106,8 @@ export function remoteBotMethods(options: {
       },
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
-        // A memory export asks for a folder on this computer.
-        if (kind === 'export_memory') throw onComputerOnly()
+        // Letting an automation call a tool without asking is answered on this computer.
+        if (kind === 'let_alone') throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
         if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
@@ -1125,6 +1154,7 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
     ),
+    method('bots.chat.react', async (p, port) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p))) })),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
@@ -1185,6 +1215,13 @@ export function remoteBotMethods(options: {
     // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
     method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
     method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
+    // The memory export from another device, into a new folder of the one it picked here. It names the files it wrote
+    // by their place in that folder, never by their full paths here.
+    method('bots.memory.export', async (p, port) => {
+      const folder = saveFolderOf(p)
+      const { files } = await port.memoryExport(botId(p), folder)
+      return { files: files.map((file) => relative(folder, file)) }
+    }, first((p) => void saveFolderOf(p))),
     method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
     // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
     // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and

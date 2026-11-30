@@ -2520,6 +2520,12 @@ export function registerGuiIpc(
     broadcast('projects:updated', res.projects)
     return res.project
   })
+  // A project of another computer: the folder there was picked by browsing that computer's folders, not in a picker here.
+  registerHandler('projects:setFolder', async (_e, projectId: string, path: string) => {
+    const res = await guiMms.request<{ project: unknown; projects: unknown[] }>('projects.setPath', { projectId, path })
+    broadcast('projects:updated', res.projects)
+    return res.project
+  })
   registerHandler('projects:pin', async (_e, projectId: string, pinned: boolean) => {
     const res = await guiMms.request<{ project: unknown; projects: unknown[] }>(
       'projects.pin',
@@ -2884,7 +2890,7 @@ export function registerGuiIpc(
 
   // Deletes an archived thread for good; its worktrees, branches and Git refs stay. The window asked first, so scratch
   // files only the thread had go with it. A window showing the thread leaves it when the list without it arrives
-  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is never deleted from here.
+  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is deleted on that computer, the same way.
   registerStorageHandler('threads:delete', async (_e, threadId: string) => {
     const res = await guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'lineage'>[] }>(
       'threads.delete',
@@ -3242,13 +3248,20 @@ export function registerGuiIpc(
       if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
-      // On another computer the terminal starts in the thread's own folder, in that computer's default shell:
-      // this window names no folder of its own, no shell arguments and no environment.
+      // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
+      // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)
       const res = await guiMms.request<{ ptyId: string }>(
         'pty.create',
         remote
-          ? { threadId, agentId: request.agentId }
+          ? {
+              threadId,
+              agentId: request.agentId,
+              ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+              ...(request.command !== undefined ? { command: request.command } : {}),
+              ...(request.env !== undefined ? { env: request.env } : {}),
+              ...(request.shellArgs !== undefined ? { shellArgs: request.shellArgs } : {})
+            }
           : {
               threadId,
               agentId: request.agentId,
