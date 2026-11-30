@@ -59,6 +59,7 @@ function managedCodex(own?: unknown) {
     acquire: () => () => {},
     unsupportedMessage: () => undefined,
     installing: () => false,
+    kept: () => undefined,
     cancel: () => false
   } as unknown as CodexInstallation
   const driver = codexDriver({

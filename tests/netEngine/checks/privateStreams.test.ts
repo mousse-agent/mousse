@@ -66,7 +66,7 @@ describe('phase1a.private-streams', () => {
     const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
       const versions = await offered(...args)
       if (!versions) return versions
-      const { 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
+      const { 'send.open': _send, 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
       return rest
     })
     try {

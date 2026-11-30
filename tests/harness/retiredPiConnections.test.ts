@@ -127,6 +127,7 @@ async function upgraded(options: UpgradeOptions = {}) {
     acquire: () => () => {},
     unsupportedMessage: () => undefined,
     installing: () => false,
+    kept: () => undefined,
     cancel: () => false
   } as unknown as CodexInstallation
   const adopted: string[] = []
