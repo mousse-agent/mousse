@@ -37,6 +37,8 @@ export interface BotsFeedSnapshot {
   kind: 'mousse.bots'
   version: 1
   bots: BotFeedRow[]
+  /** A phone may show this when its feed is empty. It reveals nothing about unshared bots. */
+  emptyReason?: 'no_bots_shared'
   /**
    * The reader's bot level here (Settings, Devices), so its window learns at once when it changes. A reader that finds
    * no `grant` beside it asks `bridge.access.mine` for the level the gate lets through. Absent from an older computer.
@@ -162,7 +164,12 @@ export function botsFeedSource(services: BotStreamsServices, reader: string): So
     } catch {
       // Not checkable now: the reader asks `bridge.access.mine`.
     }
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}) }
+    return {
+      kind: 'mousse.bots', version: 1, bots,
+      ...(level ? { level } : {}),
+      ...(grant ? { grant } : {}),
+      ...(!bots.length && services.botReach?.isPhone?.(reader) ? { emptyReason: 'no_bots_shared' } : {})
+    }
   }
   return {
     snapshot: () => mmsJson(read()),

@@ -209,6 +209,23 @@ const ALSO_LET = () =>
   )
 
 describe('Let a device in while networking starts', () => {
+  it.each([true, false])('offers bot access after the QR pairing identifies a phone and saves %s', async (enabled) => {
+    const d = daemon()
+    const update = await dialog(d, 'in')
+    const approval = { request: 'one', invitation: 'inv1', name: 'Phone', device: '1234' }
+    await update({ approvals: [approval] })
+    await click(button('Allow'))
+    const joined: NetEngineDevice = { node: 'joined', name: 'Phone', shortId: '1234', state: 'connected', direction: 'in', online: false }
+    await update({ approvals: [], devices: [joined] })
+    expect(button('Use my bots on this phone')).toBeUndefined()
+    await update({ devices: [{ ...joined, deviceKind: 'phone', phoneBotsPending: true, phoneInvitation: 'inv1' }] })
+    const toggle = button('Use my bots on this phone')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    if (!enabled) await click(toggle)
+    await click(button('Save'))
+    expect(d.called('netEngine.phoneBots.set')).toEqual([{ node: 'joined', yes: enabled }])
+  })
+
   it('waits with how far it is, no error, and shows the code once the helper runs', async () => {
     const d = daemon({ on: false, helper: { state: 'starting', step: 'launch' } })
     const update = await dialog(d, 'in')

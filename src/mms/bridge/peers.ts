@@ -184,7 +184,7 @@ export class PeerDirectory {
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked)
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return [...(v1 ?? []), ...paired]
   }
@@ -203,7 +203,7 @@ export class PeerDirectory {
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false)
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return { computers: [...(v1 ?? []), ...paired], v1Unknown: !v1 }
   }
