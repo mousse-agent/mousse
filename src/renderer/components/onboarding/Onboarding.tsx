@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { ProviderAddOption } from '../../../shared/harness/types'
 import type { Project } from '../../../shared/types'
+import welcomeArt from '../../assets/onboarding/welcome.jpg'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
 import { Check, ChevronLeft, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
@@ -75,12 +76,18 @@ function finish(project: Project | undefined): void {
   if (project) void runWithToast('start a thread', () => listProjectAndStartThread(project), { retry: true })
 }
 
-type Step = 'connect' | 'project' | 'phone'
+type Step = 'welcome' | 'connect' | 'project' | 'phone'
+
+/** The picture at the top of a page, in the README hero's clay style. */
+const ART: Partial<Record<Step, { src: string; alt: string }>> = {
+  // The README's own hero image; it carries its words, so its alt text says them.
+  welcome: { src: welcomeArt, alt: 'Mousse: every agent, one window.' }
+}
 
 /**
- * One page per step: Connect an AI, Pick a project and, with Mousse ID, Your phone. Back and Next
- * move freely; the last page's Continue closes it once an AI and a project are set; Skip closes it
- * at any time.
+ * One page per step: Welcome, Connect an AI, Pick a project and, with Mousse ID, Your phone. Back
+ * and Next move freely; the last page's Continue closes it once an AI and a project are set; Skip
+ * closes it at any time.
  */
 function Onboarding() {
   const projectId = useOnboarding((state) => state.projectId)
@@ -89,12 +96,13 @@ function Onboarding() {
   const phone = useMousseIdAvailable()
   const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
   const anyReady = (snapshots ?? []).some(ready)
-  const steps: Step[] = phone ? ['connect', 'project', 'phone'] : ['connect', 'project']
+  const steps: Step[] = phone ? ['welcome', 'connect', 'project', 'phone'] : ['welcome', 'connect', 'project']
   const [index, setIndex] = useState(0)
   // Mousse ID can turn off while setup is open: stay on the last page that is left.
   const at = Math.min(index, steps.length - 1)
   const step = steps[at]
   const last = at === steps.length - 1
+  const art = ART[step]
   const done = () => finish(project)
   return (
     <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
@@ -107,7 +115,13 @@ function Onboarding() {
       </header>
       <div className="onb-body">
         <div className="onb-column">
+          {art && (
+            <div className="onb-art">
+              <img src={art.src} alt={art.alt} draggable={false} />
+            </div>
+          )}
           <div className="onb-content">
+            {step === 'welcome' && <WelcomeSection />}
             {step === 'connect' && <ConnectSection snapshots={snapshots} />}
             {step === 'project' && <ProjectSection project={project} />}
             {step === 'phone' && <PhoneSection />}
@@ -136,7 +150,7 @@ function Onboarding() {
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => setIndex(at + 1)}>
-                  Next
+                  {step === 'welcome' ? 'Get started' : 'Next'}
                 </button>
               )}
             </div>
@@ -165,6 +179,14 @@ function SectionHead({ title, children }: { title: string; children: ReactNode }
       <h2 className="onb-title">{title}</h2>
       <p className="onb-lead">{children}</p>
     </div>
+  )
+}
+
+function WelcomeSection() {
+  return (
+    <section className="onb-section" aria-label="Welcome">
+      <SectionHead title="Welcome to Mousse">A few quick steps and you’re ready to start.</SectionHead>
+    </section>
   )
 }
 

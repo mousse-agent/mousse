@@ -49,9 +49,9 @@ const click = async (name: string) => {
 }
 const headings = () => [...document.body.querySelectorAll('.onb-title')].map((item) => item.textContent)
 const title = () => headings()[0]
-/** Next until the page with this title shows. */
+/** Get started, then Next, until the page with this title shows. */
 const toPage = async (name: string) => {
-  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click('Next')
+  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click(button('Get started') ? 'Get started' : 'Next')
   expect(title()).toBe(name)
 }
 const signIn = async () => {
@@ -142,14 +142,18 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
-  it('shows one section per page', async () => {
+  it('opens on Welcome with the README image, and Get started moves on to Connect an AI', async () => {
     await mount()
+    expect(headings()).toEqual(['Welcome to Mousse'])
+    expect(document.body.querySelector('.onb-art img')?.getAttribute('src')).toContain('welcome')
+    await click('Get started')
     expect(headings()).toEqual(['Connect an AI'])
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
   it('waits on Continue until an AI and a project are set', async () => {
     await mount()
+    await toPage('Connect an AI')
     await signIn()
     expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
     await toPage('Pick a project')
@@ -161,6 +165,7 @@ describe('Set up Mousse', () => {
 
   it('opens Add provider from Add key', async () => {
     await mount()
+    await toPage('Connect an AI')
     await click('Add key')
     expect(useAppStore.getState().settingsOpen).toBe(true)
     act(() => useAppStore.getState().setSettingsOpen(false))
