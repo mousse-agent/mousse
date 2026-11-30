@@ -69,7 +69,7 @@ describe('the local meeting record', () => {
     expect(activeChanged.mock.calls).toEqual([[true], [false]])
   })
 
-  it('refuses a window recorder when off and clears active state on Stop or recorder disconnect', async () => {
+  it('keeps the pill on while transcription drains and clears active state on Finish or disconnect', async () => {
     const lifetime = new AbortController()
     const caller = { ...localOwner, connection: { ...gui, lifetime: lifetime.signal } }
     const start = () => call('meetings.start', { sources: ['microphone'], recorder: true }, caller) as Promise<MeetingRecord>
@@ -78,6 +78,11 @@ describe('the local meeting record', () => {
 
     const stopped = await start()
     await call('meetings.transcribe', { id: stopped.id }, caller)
+    await expect(call('meetings.active', {})).resolves.toEqual({ active: true })
+    await expect(call('settings.set', { partial: { pill: { enabled: false } } }))
+      .rejects.toMatchObject({ code: 'meeting_recording' })
+    expect(settings.get().pill?.enabled).toBe(true)
+    expect(store.finish(stopped.id).state).toBe('done')
     await expect(call('meetings.active', {})).resolves.toEqual({ active: false })
 
     const interrupted = await start()
