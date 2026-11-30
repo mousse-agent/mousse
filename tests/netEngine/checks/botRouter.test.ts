@@ -260,7 +260,7 @@ describe('a window’s calls about a bot of another computer', () => {
     await viewer.dispatch('bots.focus', { botId: q, focused: false })
 
     const heardFrom = viewer.events.length
-    await fabric.restartHelper(owner)
+    await fabric.away(owner)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
     // The windows are told to list again, and list the bot as offline.
     expect(viewer.events.slice(heardFrom).some((event) => event.type === 'bots.changed' && event.data.remote === true)).toBe(true)
@@ -274,6 +274,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(copy.messages.map((message: { text: string }) => message.text)).toContain('The servers are up.')
 
     // Back: the refused message was never kept to send.
+    await fabric.back(owner)
     await fabric.connect(viewer, ownerOnViewer)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
     await new Promise((resolve) => setTimeout(resolve, 1_500))

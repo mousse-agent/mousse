@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttachedThreads } from '../../../../src/mms/bridge/routed/attachedThreads'
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
-import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { MmsProtocolServer } from '../../../../src/mms/protocol/server'
 import {
   outgoingMessageText,
@@ -186,6 +186,8 @@ describe('version skew, leases and ids', () => {
       },
       computer: (node) => t.router.computer(node),
       signal: new AbortController().signal,
+      // A wait for the computer listens to the router's own directory, as the router's client does.
+      changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
       stager: undefined
     })
   }

@@ -148,16 +148,6 @@ export class EngineSessions {
   }
 
   /**
-   * No client of `node` is ready yet, but one is coming: a connection of this computer's is open and saying hello, or
-   * the other computer's connection here is open (it is up, and this computer's own is being made).
-   */
-  connecting(node: NodeId): boolean {
-    if (this.online(node)) return false
-    for (const client of this.clients.get(node) ?? []) if (client.state() === 'open') return true
-    return this.serving(node)
-  }
-
-  /**
    * Whether the other computer's app said `feature` in the last `hello` this computer's client heard; undefined
    * before any hello answered in this run.
    */

@@ -77,7 +77,7 @@ describe('bots of another computer on the viewing computer', () => {
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual(before)
 
     // The owner goes out of reach: the bots stay listed from the copy, marked offline, and the chat copy stays.
-    await fabric.restartHelper(owner)
+    await fabric.away(owner)
     await vi.waitFor(() => expect(listed().every(([, offline]) => offline)).toBe(true), { timeout: 30_000 })
     expect(listed()).toHaveLength(2)
     expect(disk().feeds.flat().sort()).toEqual([keeper, writer].sort())
@@ -85,6 +85,7 @@ describe('bots of another computer on the viewing computer', () => {
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual(before)
 
     // Back: listed live again.
+    await fabric.back(owner)
     await fabric.connect(viewer, ownerOnViewer)
     await vi.waitFor(() => expect(listed().every(([, offline]) => !offline)).toBe(true), { timeout: 30_000 })
   }, 180_000)
