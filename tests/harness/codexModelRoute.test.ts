@@ -196,9 +196,9 @@ describe('the model-route methods', () => {
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: 'mine' })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
-  it('are never routed to another computer, and refuse one', async () => {
+  it('can be routed to another computer and refuse a bridge caller without routed context', async () => {
     for (const method of ['providers.instances.modelRoute', 'providers.instances.setModelRoute'])
-      expect(classifyRoutedMethod(method)?.kind).toBe('local')
+      expect(classifyRoutedMethod(method)?.kind).toBe('routed')
     const { mms, modelRoute, setModelRoute } = services()
     await expect(call(mms, 'providers.instances.modelRoute', { instanceId: 'codex' }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
     await expect(call(mms, 'providers.instances.setModelRoute', { instanceId: 'codex', route: null }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
