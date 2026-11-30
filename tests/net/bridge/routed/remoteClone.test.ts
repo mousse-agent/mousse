@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { GitHubService } from '../../../../src/mms/git/GitHubService'
 import { GitHubAccount } from '../../../../src/mms/git/GitHubAccount'
+import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -103,6 +104,36 @@ describe('Clone on another computer', () => {
     }
   }, 60_000)
 
+  it('a device with Full control there browses and clones into hidden folders and the data folder and opens a project there; one that works on threads does not', async () => {
+    const policy = (t.insideOwner.routes as unknown as { options: { policy: SqliteNodePolicy } }).options.policy
+    const before = policy.get(t.callerNode)
+    const hidden = join(folder, '.full-control')
+    mkdirSync(join(hidden, 'inner'), { recursive: true })
+    const ownerHome = homeOf.get(t.owner)!
+    // A folder in the owner's data folder: opened as a project only by a device with Full control.
+    const inData = join(ownerHome, 'full-control-project')
+    mkdirSync(inData, { recursive: true })
+    const names = (listed: { folders: Array<{ name: string }> }) => listed.folders.map((entry) => entry.name)
+    try {
+      policy.set(t.callerNode, { work: true, terminal: false, editor: false, maxPermissionMode: 'accept_edits', agentReach: 'launched' })
+      expect(names(await t.dispatch('folders.browse', { node: t.node, path: folder }))).not.toContain('.full-control')
+      expect((await t.refused(t.dispatch('folders.browse', { node: t.node, path: hidden }))).code).toBe('forbidden')
+      expect((await t.refused(t.dispatch('folders.browse', { node: t.node, path: ownerHome }))).code).toBe('forbidden')
+      await t.refused(t.dispatch('projects.open', { node: t.node, path: inData }))
+
+      policy.set(t.callerNode, { work: true, terminal: true, editor: true, maxPermissionMode: 'full', agentReach: 'all' })
+      expect(names(await t.dispatch('folders.browse', { node: t.node, path: folder }))).toContain('.full-control')
+      expect(names(await t.dispatch('folders.browse', { node: t.node, path: hidden }))).toEqual(['inner'])
+      expect((await t.dispatch('folders.browse', { node: t.node, path: ownerHome })).path).toBe(realpathSync(ownerHome))
+      cloneMakesFolder()
+      const destination = join(hidden, 'web-app')
+      await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
+      await t.dispatch('projects.open', { node: t.node, path: inData })
+      expect(t.owner.projects.listProjects().map((project) => project.path)).toEqual(expect.arrayContaining([destination, realpathSync(inData)]))
+    } finally {
+      policy.set(t.callerNode, { work: before.work, terminal: before.terminal, editor: before.editor, maxPermissionMode: before.maxPermissionMode, agentReach: before.agentReach })
+    }
+  }, 60_000)
   it('gives the one-time code only to the computer that started Connect, not to one that only views', async () => {
     const operation = { id: 'op1', phase: 'code' as const, code: 'AB12-CD34', url: 'https://github.com/login/device' }
     const signingIn = { id: 'github' as const, name: 'GitHub', state: 'signed-out' as const, operation }

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
 import type { BotRuntimeAdapter, Clock, RpcCaller, SyncSession } from '../net/contracts'
@@ -393,7 +394,7 @@ export class BridgeProfileService {
       }
     })
     this.remote = new RemoteApi(
-      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode),
+      new MmsRemoteBackend(services, undefined, undefined, (node) => rt.policy.get(node).maxPermissionMode, (node) => accessPresetOf(rt.policy.get(node)) === 'full'),
       this.clock
     )
     for (const method of this.remote.methods())
