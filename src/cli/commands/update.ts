@@ -179,10 +179,14 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
 async function installThroughService(home: string, target: string, yes: boolean, mode: Mode): Promise<void> {
   const { connectDaemonClient } = await import('../daemonClient')
   const client = await connectDaemonClient({ homeDir: home, disableAutoStart: true })
+  const started = Date.now()
   let job: string | undefined
+  // Read before the switch: once the launcher points at the new version, this program is no longer the one it starts.
+  let root: string | undefined
   const limits = remoteUpdateLimits()
   try {
     const info = await client.request<SelfUpdateInfo>(SELF_UPDATE_METHODS.info, {})
+    root = info.install?.root
     if (info.installer === 'none') exitWithError(info.reason ?? 'This computer does not install updates now.', mode)
     if (info.installer === 'app') say(mode, 'The desktop app installs this update.')
     let state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.prepare, { version: target })
@@ -224,9 +228,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
   } finally {
     await client.close().catch(() => undefined)
   }
-  const found = support()
-  const settled = () => ('install' in found ? readJournal(found.install.root).last : undefined)
-  const started = Date.now()
+  const settled = () => (root ? readJournal(root).last : undefined)
   // Until the new version is ready, or the handoff put the previous one back.
   const pid = await waitForVersion(home, target, 2 * limits.restartMs + 30_000, {
     until: () => {
