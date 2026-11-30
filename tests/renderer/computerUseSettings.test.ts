@@ -65,9 +65,9 @@ describe('Settings → Computer use', () => {
   ] as const)('turns "Agents can use this computer" on when the driver Install put there %s', async (_name, afterInstall, turnsOn) => {
     bridge(missing, afterInstall)
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false, answerApprovals: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false, remoteSubagents: true } })
     await click(button('Install'))
-    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true, answerApprovals: true }) })
+    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true, remoteSubagents: true }) })
     else expect(onUpdate).not.toHaveBeenCalled()
   })
 
