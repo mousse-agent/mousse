@@ -20,7 +20,7 @@ const INBOX = bot('b-inbox', 'Inbox helper')
 const ELSEWHERE = bot('b-far', 'Office bot', { lives: { node: 'n2', name: 'Office PC' } })
 
 type Daemon = ReturnType<typeof mockDaemon>
-function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuSide?: 'above' | 'below' } = {}) {
+function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuSide?: 'above' | 'below'; platform?: string } = {}) {
   let bots = options.bots ?? [MOUSSE, INBOX, ELSEWHERE]
   let settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: options.botId ?? null } }
   const settingsListeners: Array<(next: MousseSettings) => void> = []
@@ -48,7 +48,7 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
     return settings
   })
   ;(window as { mousse?: unknown }).mousse = {
-    platform: 'win32',
+    platform: options.platform ?? 'win32',
     pill,
     settings: {
       get: vi.fn(async () => settings),
@@ -131,6 +131,22 @@ const leave = async () => {
   await settle()
 }
 
+/** The stage's parts where the page lays them out; jsdom has no layout of its own. */
+const layOut = () => {
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const stage = this.closest<HTMLElement>('.pill-stage')
+    const at = (element: HTMLElement | null) => element ? { x: parseFloat(element.style.left) || 0, y: parseFloat(element.style.top) || 0 } : { x: 0, y: 0 }
+    const origin = this === stage ? { x: 0, y: 0 } : at(stage)
+    const own = at(this)
+    // The capsule: the 40 px bead, 200 px wide hovered. More: 236 by 165 px.
+    const capsule = this.classList.contains('pill-capsule')
+    const menu = this.getAttribute('role') === 'menu'
+    const width = parseFloat(this.style.width) || (capsule ? (this.dataset.expanded ? 200 : 40) : menu ? 236 : 0)
+    const height = parseFloat(this.style.height) || (capsule ? 40 : menu ? 165 : 0)
+    return new DOMRect(origin.x + own.x, origin.y + own.y, width, height)
+  })
+}
+
 beforeEach(() => {
   resetPillStore()
   // No WebGL here: faces draw flat, as they do before the shader is ready.
@@ -179,19 +195,7 @@ describe('the bead at rest', () => {
   })
 
   it('takes clicks only on what it draws, as each part opens and closes', async () => {
-    // The stage's parts where the page lays them out; jsdom has no layout of its own.
-    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const stage = this.closest<HTMLElement>('.pill-stage')
-      const at = (element: HTMLElement | null) => element ? { x: parseFloat(element.style.left) || 0, y: parseFloat(element.style.top) || 0 } : { x: 0, y: 0 }
-      const origin = this === stage ? { x: 0, y: 0 } : at(stage)
-      const own = at(this)
-      // The capsule: the 40 px bead, 200 px wide hovered. More: 236 by 165 px.
-      const capsule = this.classList.contains('pill-capsule')
-      const menu = this.getAttribute('role') === 'menu'
-      const width = parseFloat(this.style.width) || (capsule ? (this.dataset.expanded ? 200 : 40) : menu ? 236 : 0)
-      const height = parseFloat(this.style.height) || (capsule ? 40 : menu ? 165 : 0)
-      return new DOMRect(origin.x + own.x, origin.y + own.y, width, height)
-    })
+    layOut()
     await mount()
     expect(daemon.pill.setShape).toHaveBeenLastCalledWith([{ x: 336, y: 880, width: 56, height: 56 }])
     // What does not change what it draws sends nothing.
@@ -210,6 +214,23 @@ describe('the bead at rest', () => {
     await leave()
     expect(daemon.pill.setShape).toHaveBeenLastCalledWith([{ x: 336, y: 880, width: 56, height: 56 }])
     expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
+  })
+
+  it('on macOS takes clicks while the pointer is on what it draws, and lets them through elsewhere', async () => {
+    layOut()
+    await mount({ platform: 'darwin' })
+    const move = (x: number, y: number, buttons = 0) =>
+      act(async () => { document.dispatchEvent(new MouseEvent('mousemove', { clientX: x, clientY: y, buttons })) })
+    await move(100, 100)
+    expect(daemon.pill.setPointerThrough).not.toHaveBeenCalled()
+    await move(360, 900)
+    expect(daemon.pill.setPointerThrough).toHaveBeenLastCalledWith(false)
+    // A held button (a drag of the face) keeps the clicks, even off the pill.
+    await move(100, 100, 1)
+    expect(daemon.pill.setPointerThrough).toHaveBeenCalledTimes(1)
+    await move(100, 100)
+    expect(daemon.pill.setPointerThrough).toHaveBeenLastCalledWith(true)
+    expect(daemon.pill.setShape).not.toHaveBeenCalled()
   })
 
   it('asks for no new size when the pointer only passes across the bead', async () => {
