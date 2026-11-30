@@ -173,6 +173,40 @@ describe('the bead at rest', () => {
     expect(button('More')).toBeNull()
   })
 
+  it('asks for no new size when the pointer only passes across the bead', async () => {
+    await mount()
+    daemon.pill.resize.mockClear()
+    await act(async () => { capsule().dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+    await rest(40)
+    await leave()
+    expect(daemon.pill.resize).not.toHaveBeenCalled()
+    expect(button('More')).toBeNull()
+  })
+
+  it('keeps the buttons while the pointer slips off the pill and back', async () => {
+    await mount()
+    await hover()
+    daemon.pill.resize.mockClear()
+    await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+    await rest(HOVER_CLOSE_DELAY / 2)
+    await hover()
+    await rest(HOVER_CLOSE_DELAY)
+    expect(daemon.pill.resize).not.toHaveBeenCalled()
+    expect(button('More')).not.toBeNull()
+  })
+
+  it('keeps the buttons for the keyboard when the pointer leaves', async () => {
+    await mount()
+    await hover()
+    // Tabbing onto a button: focus that shows its ring.
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const more = button('More')!
+    vi.spyOn(more, 'matches').mockImplementation((selector) => selector === ':focus-visible')
+    await act(async () => more.focus())
+    await leave()
+    expect(button('More')).not.toBeNull()
+  })
+
   it('requests no animation frame and no timer under a second at rest (rule 11)', async () => {
     const frames = vi.spyOn(window, 'requestAnimationFrame')
     const timeouts = vi.spyOn(window, 'setTimeout')
