@@ -203,10 +203,13 @@ export async function sendQuickChat(): Promise<void> {
     return
   }
   if (quick().threadId !== threadId) return
-  if (response.error || response.requestAcknowledged === false) {
+  // Refused: nothing ran. An error without that is a send that may have gone through (an answer lost on the way), as
+  // the thread's composer reads it: the toast keeps working, and the thread's turn events say how it went.
+  if (response.error && response.requestAcknowledged === false) {
     showError(text, errorText(response.error, 'The message could not be sent.'))
     return
   }
+  if (response.error) return
   useQuickChatStore.setState({ turnSeen: true })
   // The thread is paused at a usage limit and the message waits behind it.
   if (response.heldByPause) patchToast({ status: 'paused' })
