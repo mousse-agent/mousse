@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs'
+import { closeSync, openSync, readSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
+import type { CliLaunch } from '../../cliConfig'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
 import type { AskForApproval, SandboxMode, SandboxPolicy } from './protocol'
@@ -111,6 +112,50 @@ export function codexPackageOf(binary: string | undefined): string | undefined {
     return dirname(dirname(realpathSync.native(binary)))
   } catch {
     return undefined
+  }
+}
+
+/** How a Codex app-server process starts (`codexProgram`). */
+export interface CodexProgram {
+  /** What to spawn: `target` itself, or its native executable by its resolved path. */
+  launch: CliLaunch
+  /** The folder of the Codex package it runs (`codexPackageOf`). */
+  codexPackage?: string
+}
+
+/**
+ * Starts Codex's own native executable by its resolved path on Linux and macOS, so the path it runs itself again by
+ * inside its sandbox is the one a bot's profile reads (`codexPackage`, from the same resolved path). Codex runs its
+ * sandboxed helpers by the path it was started from (on macOS that is the link as given), and Seatbelt only follows a
+ * link the profile may read: started as `~/.local/bin/codex`, the standalone installer's link to
+ * `~/.codex/packages/standalone/current/bin/codex` (itself a link to a release), a bot's helper was refused at
+ * `sandbox-exec` (exit 71) before its thread could load `AGENTS.md`. No link is made readable instead: Codex grants a
+ * read by the resolved path. Unchanged: Windows, an entry script node runs (`args`), a script (`#!`) whose interpreter
+ * starts Codex by its own path, and a path that doesn't resolve. The entry's configured path stays what it is.
+ */
+export function codexProgram(target: CliLaunch, platform: NodeJS.Platform = process.platform): CodexProgram {
+  if (platform === 'win32' || target.args.length || target.command !== target.path)
+    return { launch: target, codexPackage: codexPackageOf(target.path) }
+  let real: string
+  try {
+    real = realpathSync.native(target.command)
+  } catch {
+    return { launch: target, codexPackage: undefined }
+  }
+  if (real === target.command || isScript(real)) return { launch: target, codexPackage: dirname(dirname(real)) }
+  return { launch: { path: real, command: real, args: [] }, codexPackage: dirname(dirname(real)) }
+}
+
+function isScript(path: string): boolean {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const head = Buffer.alloc(2)
+    return readSync(fd, head, 0, 2, 0) === 2 && head.toString('latin1') === '#!'
+  } catch {
+    return true
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 

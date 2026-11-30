@@ -85,7 +85,7 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -375,6 +375,8 @@ export type CodexServiceDependencies = {
   fetch?: typeof fetch
   /** Overrides the PATH lookup (tests). */
   findBinary?: () => string | undefined
+  /** The platform Codex starts and a bot's sandbox is set up for (`codexProgram`, `codexBotSandbox`; tests). */
+  platform?: NodeJS.Platform
   /** Default per-request timeout (initialize, account/read, thread/start ...). */
   requestTimeoutMs?: number
   /** Overrides both idle-close delays (tests). */
@@ -2873,6 +2875,7 @@ export class CodexProviderService {
     let process: CodexProcess
     let terminalAuth: Pick<TerminalAuth, 'home' | 'atLaunch'> | undefined
     let spawnAt = 0
+    let program: CodexProgram
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       const userArgs = storedCliArgs(this.launchSettings())
@@ -2881,10 +2884,13 @@ export class CodexProviderService {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
         terminalAuth = { home, atLaunch: terminalAuthState(home) }
       }
+      // Its native executable by its resolved path, so a bot's sandbox can start it again (`codexProgram`).
+      program = codexProgram(target, this.dependencies.platform)
+      const { launch } = program
       spawnAt = performance.now()
       process = (this.dependencies.launch ?? spawnCodexAppServer)({
-        binary: target.command,
-        ...(target.args.length ? { entryArgs: target.args } : {}),
+        binary: launch.command,
+        ...(launch.args.length ? { entryArgs: launch.args } : {}),
         // The telemetry switch last: a later -c wins over the entry's own and Mousse's.
         args: [...userArgs, ...(extras?.args ?? []), ...(this.options.telemetry?.()?.args ?? [])],
         env,
@@ -2898,7 +2904,7 @@ export class CodexProviderService {
     const launchTiming: CodexLaunchTiming = { at: spawnAt, spawnMs: performance.now() - spawnAt }
     this.launchTimes.set(conn, launchTiming)
     // The Codex package this process runs: a bot's commands must be able to read it (`codexPackageOf`).
-    this.packages.set(conn, codexPackageOf(target.path))
+    this.packages.set(conn, program.codexPackage)
     this.trackProcess(process, conn, () => extras?.onExit())
     const statuses = new ThreadStatuses()
     conn.onNotification((notification) => this.route(conn, notification, statuses))
@@ -3838,7 +3844,7 @@ export class CodexProviderService {
       ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
-    const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn) }) : undefined
+    const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
       const setup = await readCodexUserSetup(conn, cwd)
