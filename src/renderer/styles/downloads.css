@@ -401,4 +401,4 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
 }
 .downloads-version-current { font-weight: 500; color: var(--success); }
 .downloads-version-computers { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.downloads-row.downloads-computer { min-height: 32px; padding: 5px 4px 5px 8px; }
+.downloads-row.downloads-computer { min-height: 30px; padding: 4px 4px 4px 8px; }
