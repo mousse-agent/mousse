@@ -39,8 +39,8 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // says hello in about 61,010 characters.
 // Command approval and quiet-turn guidance bring the largest cases to 61,720 and 26,309.
 // The power lines' own heading ("What you can ask for", so an owner's edit of Mousse's text never holds them) adds about
-// 20: the chat lane on Codex and Pi says hello in about 62,015 characters.
-const CEILING = { codexPi: 62_100, claude: 26_600 } as const
+// 20: the chat lane on Codex and Pi says hello in about 62,015 characters, on Claude Code about 26,603.
+const CEILING = { codexPi: 62_100, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {
