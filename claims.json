@@ -21,6 +21,20 @@
       "expiresAt": "2026-11-30T00:37:14.853Z"
     },
     {
+      "task": "bot-chat-remote-pictures",
+      "session": "Animatrix-9c272b",
+      "machine": "Animatrix",
+      "branch": "bot-chat-remote-pictures",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/renderer/chat/components/agent-elements/remote-reply-images.ts",
+        "src/renderer/chat/components/agent-elements/thread-images.tsx",
+        "src/shared/bots/personal/remoteFiles.ts"
+      ],
+      "claimedAt": "2026-11-30T08:54:14.572Z",
+      "expiresAt": "2026-11-30T10:54:14.572Z"
+    },
+    {
       "task": "bot-quiet-turn-guidance",
       "session": "Animatrix-022127",
       "machine": "Animatrix",
