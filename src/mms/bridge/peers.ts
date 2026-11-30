@@ -64,8 +64,6 @@ export interface EngineDirectoryPort {
   cutOff?(node: NodeId): 'there' | 'here' | undefined
   name(node: NodeId): string | undefined
   client(node: NodeId): BridgeClient
-  /** No client of `node` is ready yet, but one is coming up (its status is `connecting`). */
-  connecting?(node: NodeId): boolean
   /** Its one status (`docs/plans/online-status.md`); undefined for no serving pairing. */
   computerStatus?(node: NodeId): ComputerStatus | undefined
   /** Hears each computer whose status changed, or went with its pairing. */
@@ -300,12 +298,6 @@ export class PeerDirectory {
       }
       offs.push(this.onChange(done))
     })
-  }
-
-  /** An engine pairing whose client is not ready yet but is coming up, so a call may wait a moment for it. */
-  connecting(node: NodeId): boolean {
-    const engine = this.options.engine()
-    return !!engine?.isEngine(node) && engine.on() && engine.connecting?.(node) === true
   }
 
   /** An engine pairing that is serving (not removing or removed). */

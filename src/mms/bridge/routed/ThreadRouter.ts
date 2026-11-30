@@ -100,7 +100,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'connecting' | 'status'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status'>>
   /** Whether threads route to other computers (`bridgeThreadsOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -140,7 +140,7 @@ export class ThreadRouter implements ThreadRouterPort {
       options.client ??
       new RoutedClient({
         session: (node) => options.peers.client(node),
-        connecting: (node) => options.peers.connecting?.(node) === true,
+        status: (node) => options.peers.status?.(node),
         changed: (node, signal) => options.peers.nextChange(node, signal),
         computer: (node) => this.computer(node),
         signal: options.signal,
