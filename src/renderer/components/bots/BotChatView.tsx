@@ -1254,8 +1254,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // `@` tags the owner's other bots on this computer, the ones this bot can message (`bot_list`): the message carries
   // each tag, so the bot reads exactly which one the owner means.
   const ownBots = useBotsStore((s) => s.bots)
-  const mentionBots = useMemo<TaggableBot[]>(() => ownBots.filter((other) => other.id !== bot.id && !other.lives)
-    .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id])
+  const botNode = bot.lives?.node
+  // This window knows the local bot's peers. For a remote chat it only knows the bots on that chat's computer.
+  const mentionBots = useMemo<TaggableBot[]>(() => ownBots
+    .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
+    .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id, botNode])
   // Voice chat talks to the bot through its chat's own send. While it runs, the face in the header listens, thinks and
   // speaks with it.
   const voiceChat = useMemo(() => ({
@@ -1397,16 +1400,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onInputChange={pasted.change}
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
+            mentionBots={mentionBots}
+            commandSuggestions={commandSuggestions}
             // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
             // threads, and a pasted secret goes as typed (keeping one is its own computer's).
-            {...(remote ? { commandSuggestions } : {
+            {...(!remote && {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
               onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id }),
-              pastedThreadRefusal: botThreadReferenceRefusal,
-              commandSuggestions,
-              mentionBots
+              pastedThreadRefusal: botThreadReferenceRefusal
             })}
             messageLimit={MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}

@@ -167,7 +167,7 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
-import { ensureBuiltInBots } from './bots/builtIn'
+import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
 import type { MmsOptions } from './MmsOptions'
@@ -541,6 +541,11 @@ export class MmsProfileServices {
   private readonly ownerHandle: MmsOwnerHandle | null
   private readonly homeDir: string
   private readonly installationHome: string
+
+  /** A bot's files folder in this profile (`<profile>/bots/files/<botId>`), whether or not the bot is kept here. */
+  botFilesFolder(botId: string): string {
+    return botFilesFolder(this.homeDir, botId)
+  }
 
   constructor(
     config: MousseConfigStore,
@@ -1132,6 +1137,11 @@ export class MmsProfileServices {
         this.botDeviceAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
       } catch (error) {
         console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
+      }
+      try {
+        renameOldDefaultBot(opened.engine)
+      } catch (error) {
+        console.warn('the default bot could not be renamed', error instanceof Error ? error.message : String(error))
       }
       ensurePillBots()
       this.snapshotBotDevices()

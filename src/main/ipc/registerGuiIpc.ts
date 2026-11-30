@@ -1,10 +1,11 @@
 import type { WindowRoles } from '../windows/windowRoles'
+import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
-import { forwardPillEvent } from '../pill/pillEvents'
-import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
+import { forwardPillEvent, type PillFollowedBot } from '../pill/pillEvents'
+import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
@@ -152,6 +153,7 @@ import {
 import { NotificationThreadIndex } from '../notifications/threadNotificationTarget'
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
+import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   BrowserBounds,
@@ -256,7 +258,7 @@ export interface GuiIpcServices {
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
-    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted'> | null
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd' | 'setShape' | 'setPointerThrough'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
     quit(): void
@@ -430,6 +432,14 @@ function stoppedByPerson(data: unknown): boolean {
  */
 export function supervisedWait(data: unknown): boolean {
   return (data as { supervised?: unknown } | null)?.supervised === true
+}
+
+/** The bot a window's bot-terminal call names, and the computer it runs on when it is not this one (`BotTerminalRef`). */
+function botTerminalRef(ref: unknown): BotTerminalRef {
+  const value = ref as Partial<BotTerminalRef> | null
+  if (!value || typeof value.botId !== 'string' || !value.botId || value.botId.length > 64) throw new Error('Invalid bot terminal')
+  if (value.node !== undefined && (typeof value.node !== 'string' || !value.node || value.node.length > 256)) throw new Error('Invalid terminal computer')
+  return { botId: value.botId, ...(value.node ? { node: value.node } : {}) }
 }
 
 function withThreadId<T extends object>(params: T, threadId: unknown): T & { threadId?: string } {
@@ -699,6 +709,8 @@ export function registerGuiIpc(
     }
     return state
   }
+  /** The bot whose chat the pill's voice chat talks in (`pill:followBot`), per pill window. */
+  const pillFollowedBots = new WeakMap<BrowserWindow, PillFollowedBot>()
   const isPillSender = (senderId: number): boolean => {
     const win = windowBySender(senderId)
     return !!win && windows.roleOf(win) === 'pill'
@@ -725,6 +737,31 @@ export function registerGuiIpc(
       throw new Error('The pill needs a valid content size.')
     }
     return pill.resize(size)
+  })
+  // A drag of the bot's face: the page says when it starts, where the pointer goes on screen, and when it ends.
+  const pointerOf = (pointer: unknown): { x: number; y: number } => {
+    const { x, y } = (pointer ?? {}) as { x?: unknown; y?: unknown }
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('The pill needs the pointer\'s screen point.')
+    }
+    return { x, y }
+  }
+  registerHandler('pill:dragStart', (event, pointer: unknown) => requirePill(event.sender.id).dragStart(pointerOf(pointer)))
+  registerHandler('pill:dragMove', (event, pointer: unknown) => requirePill(event.sender.id).dragMove(pointerOf(pointer)))
+  registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
+  registerHandler('pill:setShape', (event, rects: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const valid = Array.isArray(rects) && rects.length <= 32 && rects.every((rect) => {
+      const { x, y, width, height } = (rect ?? {}) as Record<string, unknown>
+      return [x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+        (width as number) >= 0 && (height as number) >= 0
+    })
+    if (!valid) throw new Error('The pill needs up to 32 rectangles for its shape.')
+    pill.setShape((rects as PillShapeRect[]).map(({ x, y, width, height }) => ({ x, y, width, height })))
+  })
+  registerHandler('pill:setPointerThrough', (event, through: unknown) => {
+    if (typeof through !== 'boolean') throw new Error('The pill needs to say whether clicks go through it.')
+    requirePill(event.sender.id).setPointerThrough(through)
   })
   let pillDeliveriesInFlight = 0
   const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
@@ -767,6 +804,26 @@ export function registerGuiIpc(
     const pill = requirePill(event.sender.id)
     pillPresentation(pill.window).setActiveThreadId(threadId === null ? null : threadIdFromPill(threadId))
   })
+  registerHandler('pill:followBot', (event, target: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const { botId, homeThreadId } = (target ?? {}) as { botId?: unknown; homeThreadId?: unknown }
+    if (target === null) pillFollowedBots.delete(pill.window)
+    else if (typeof botId === 'string' && botId) {
+      pillFollowedBots.set(pill.window, { botId, ...(typeof homeThreadId === 'string' && homeThreadId ? { homeThreadId } : {}) })
+    } else throw new Error('Choose a bot first.')
+  })
+  registerHandler('pill:openBot', async (event, botId: unknown) => {
+    requirePill(event.sender.id)
+    if (typeof botId !== 'string' || !botId) throw new Error('Choose a bot first.')
+    const win = await services.pill?.openMousse()
+    if (!win || win.isDestroyed()) throw new Error('The main Mousse window could not open.')
+    const mainProfile = guiMms.getWindowBindingForSender(win.webContents.id)?.profileId
+    const pillProfile = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
+    if (mainProfile && pillProfile && mainProfile !== pillProfile) {
+      throw new Error("Switch the main Mousse window to the pill's profile to open this bot.")
+    }
+    win.webContents.send('notifications:openBot', botId)
+  })
   registerHandler('pill:openThread', async (event, requestedId: unknown) => {
     requirePill(event.sender.id)
     const threadId = threadIdFromPill(requestedId)
@@ -799,6 +856,15 @@ export function registerGuiIpc(
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
   const notificationThreads = new NotificationThreadIndex()
+  // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
+  // in, so that conversation's replies, which it speaks, do not alert as well.
+  const microphones = registerMicrophoneIpc(registerHandler)
+  const voiceChatQuiet = new VoiceChatQuiet(() => {
+    const running = microphones.voiceChat()
+    if (!running || running.owner.isDestroyed()) return undefined
+    const profileId = guiMms.getWindowBindingForSender(running.owner.id)?.profileId ?? currentProfileKey()
+    return { session: running.session, profileId, conversation: running.conversation }
+  })
   // How many threads need the person in each window, for the dock or taskbar badge.
   const attentionCounts = new AttentionCounts()
   // Done is "finished, and you haven't seen it": a window that opens a thread, or shows it in focus, clears it everywhere.
@@ -850,8 +916,14 @@ export function registerGuiIpc(
     // the sidebar is quiet too, unless the person chose to hear about bot threads.
     const about = notificationThreads.resolve(profileId, threadId, kind, profileSettings.notifications?.botThreads === true)
     if (!about) return
-    const content = getThreadNotificationPresentation(kind, profileSettings)
     const win = targetWindow
+    const voice = voiceChatQuiet.decide({ profileId, threadIds: [threadId, about.threadId] }, kind)
+    if (voice !== 'alert') {
+      // Voice chat spoke this reply: the person heard it, so it is seen, and its Done marker does not count as unread.
+      if (voice === 'spoken' && win && !win.isDestroyed()) reportSeen(win.webContents.id, about.threadId)
+      return
+    }
+    const content = getThreadNotificationPresentation(kind, profileSettings)
     const isFocused = win?.isFocused() ?? false
     const viewingThread = activeThreadId === about.threadId || (about.viaThreadId !== undefined && activeThreadId === about.viaThreadId)
     const plan = planThreadNotification(threadNotificationChannels(profileSettings.notifications, kind), {
@@ -950,6 +1022,7 @@ export function registerGuiIpc(
     tellingBanners.delete(key)
     if (!telling.rows.length) return
     const botId = telling.rows[0]!.botId
+    if (voiceChatQuiet.decide({ profileId, botId }, telling.kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, telling.kind), toast: false }
     channels.sound &&= telling.sound
     const viewing = BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && w.isFocused() &&
@@ -985,6 +1058,7 @@ export function registerGuiIpc(
     if (quiet === true) return
     const kind = botNotificationKind(message)
     if (!kind || !botNotifications.first(profileId, message.id)) return
+    if (voiceChatQuiet.decide({ profileId, botId }, kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, kind), toast: false }
     const plan = planThreadNotification(channels, {
       windowFocused: win.isFocused(),
@@ -1451,7 +1525,7 @@ export function registerGuiIpc(
           const pill = services.pill?.getWindow()
           if (pill?.window === win) pill.recordingStarted()
         }
-        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data))
+        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
       }
       return
     }
@@ -3349,6 +3423,25 @@ export function registerGuiIpc(
   registerHandler('pty:kill', async (_e, ptyId: string, threadId?: unknown) => {
     await guiMms.request('pty.kill', withThreadId({ ptyId }, threadId))
   })
+  // A bot's terminals: the daemon opens one in the bot's files folder here, or routes the call to the computer `node`
+  // names, which picks its own folder. The window never names a folder.
+  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown) => {
+    if (typeof agentId !== 'string' || !agentId || agentId.length > 256) throw new Error('Invalid terminal agent')
+    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId })
+  })
+  registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
+    await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
+  })
+  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number) => {
+    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows })
+  })
+  registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
+    await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })
+  })
+  registerHandler('pty:bot:isAlive', async (_e, ref: unknown, ptyId: string) => {
+    const res = await guiMms.request<{ alive: boolean }>('pty.bot.isAlive', { ...botTerminalRef(ref), ptyId })
+    return res.alive
+  })
 
   // ── Scheduler / mcp / skills (daemon protocol) ─────────────────────────
 
@@ -4330,11 +4423,10 @@ export function registerGuiIpc(
   })
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
-  const ownsMicrophone = registerMicrophoneIpc(registerHandler)
   registerMeetingIpc(
     registerHandler,
     guiMms,
-    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    (sender, token) => isPillSender(sender.id) && microphones.owns(sender, 'meeting', token),
     services.systemAudio
   )
   const localSttModels = new LocalModelManager({

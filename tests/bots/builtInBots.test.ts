@@ -45,7 +45,7 @@ function fixture() {
   }
 }
 
-it('turning on the pill adds one Mousse in Chats without a greeting, model call or grant', async () => {
+it('turning on the pill adds one Voice bot in Chats without a greeting, model call or grant', async () => {
   const f = fixture()
   try {
     const naming = vi.spyOn(BotEngine.prototype, 'oneShotFor')
@@ -55,7 +55,7 @@ it('turning on the pill adds one Mousse in Chats without a greeting, model call 
     profile.settings.set({ pill: { enabled: true } })
     const [bot] = engine.service.list().bots
     await expect(call('bots.personal.list', {})).resolves.toMatchObject({
-      bots: [{ id: bot.id, builtIn: 'mousse', name: 'Mousse', look: { kind: 'mousse' } }]
+      bots: [{ id: bot.id, builtIn: 'mousse', name: 'Voice bot', look: { kind: 'mousse' } }]
     })
     expect(engine.service.list().bots).toHaveLength(1)
     expect(engine.service.chatList(bot.id).messages).toEqual([])
@@ -88,7 +88,7 @@ it('keeps a renamed built-in bot across toggles and restart', async () => {
     new SettingsStore(MousseConfigStore.load(f.home)).set({ pill: { enabled: true } })
     const first = f.open()
     const [bot] = first.engine.service.list().bots
-    expect(bot).toMatchObject({ builtIn: 'mousse', name: 'Mousse' })
+    expect(bot).toMatchObject({ builtIn: 'mousse', name: 'Voice bot' })
     first.engine.service.update(bot.id, { name: 'Ask me', description: 'Help with recipes', look: { kind: 'mouse', colour: 'teal', accessory: 'cap' } })
     first.engine.service.pause(bot.id)
     first.profile.settings.set({ pill: { enabled: false } })
@@ -107,7 +107,26 @@ it('keeps a renamed built-in bot across toggles and restart', async () => {
   }
 }, 60_000)
 
-it('keeps Mousse on this computer when the first device snapshot sees the new bot', async () => {
+it('names a default bot made as Mousse Voice bot on open, keeping its chat and settings', async () => {
+  const f = fixture()
+  try {
+    new SettingsStore(MousseConfigStore.load(f.home)).set({ pill: { enabled: true } })
+    const first = f.open()
+    const [bot] = first.engine.service.list().bots
+    // A profile from before Voice bot: the default bot was made as Mousse.
+    first.engine.service.update(bot.id, { name: 'Mousse', look: { kind: 'mousse', colour: 'teal', accessory: 'cap' } })
+    first.engine.service.pause(bot.id)
+    await first.profile.stop()
+    const { engine } = f.open()
+    expect(engine.service.list().bots).toMatchObject([
+      { id: bot.id, builtIn: 'mousse', name: 'Voice bot', look: { colour: 'teal', accessory: 'cap' }, state: 'paused', homeThreadId: bot.homeThreadId }
+    ])
+  } finally {
+    await f.close()
+  }
+}, 60_000)
+
+it('keeps Voice bot on this computer when the first device snapshot sees the new bot', async () => {
   const f = fixture()
   try {
     // With a network database, the legacy snapshot waits for the linked device list.

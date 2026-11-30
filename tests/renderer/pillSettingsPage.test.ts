@@ -2,7 +2,7 @@
 /**
  * Settings › Pill over a real settings store standing in for the service: each control writes its field of
  * `settings.pill`, the desktop shortcuts show main's registration status, a Wayland session gets the commands to
- * bind instead, "Show the pill" refuses to turn off while a meeting records, and the bot picker falls back to Mousse.
+ * bind instead, "Show the pill" refuses to turn off while a meeting records, and the bot picker falls back to Voice bot.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -29,7 +29,7 @@ const platform = process.platform
 const bot = (id: string, name: string, extra: Partial<BotSummary> = {}): BotSummary =>
   ({ id, name, description: '', look: { colour: 'coral', accessory: 'none' }, ...extra }) as BotSummary
 
-const MOUSSE_BOT = bot('bot-mousse', 'Mousse', { builtIn: 'mousse' })
+const MOUSSE_BOT = bot('bot-mousse', 'Voice bot', { builtIn: 'mousse' })
 
 describe('Settings › Pill', () => {
   let root: Root
@@ -209,48 +209,48 @@ describe('Settings › Pill', () => {
       await show()
       await click(combobox('Bot for the pill'))
       const options = [...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)
-      expect(options).toEqual(['Inbox helper', 'Sous-chef', 'MousseThe default'])
+      expect(options).toEqual(['Inbox helper', 'Sous-chef', 'Voice botThe default'])
     })
 
-    it('shows Mousse when no bot is chosen or the chosen one was deleted, and choosing Mousse stores no bot', async () => {
+    it('shows Voice bot when no bot is chosen or the chosen one was deleted, and choosing Voice bot stores no bot', async () => {
       bots = [MOUSSE_BOT, bot('b1', 'Inbox helper')]
       await show()
-      expect(combobox('Bot for the pill').textContent).toContain('Mousse')
+      expect(combobox('Bot for the pill').textContent).toContain('Voice bot')
 
       await pick('Bot for the pill', 'Inbox helper')
       expect(store.get().pill?.botId).toBe('b1')
       expect(combobox('Bot for the pill').textContent).toContain('Inbox helper')
 
-      // Inbox helper is deleted; the pill shows Mousse while the stored choice waits.
+      // Inbox helper is deleted; the pill shows Voice bot while the stored choice waits.
       bots = [MOUSSE_BOT, bot('b4', 'Sous-chef')]
       await act(async () => { for (const listener of botListeners) listener() })
-      expect(combobox('Bot for the pill').textContent).toContain('Mousse')
+      expect(combobox('Bot for the pill').textContent).toContain('Voice bot')
 
       await pick('Bot for the pill', 'Sous-chef')
-      await pick('Bot for the pill', 'Mousse')
+      await pick('Bot for the pill', 'Voice bot')
       expect(store.get().pill?.botId).toBeNull()
     })
 
-    it('offers Mousse before it is made, and with no bots of the owner’s own says Mousse is the default', async () => {
+    it('offers Voice bot before it is made, and with no bots of the owner’s own says Voice bot is the default', async () => {
       await show()
-      expect(row('Bot for the pill').textContent).toContain('Mousse, the default')
+      expect(row('Bot for the pill').textContent).toContain('Voice bot, the default')
       expect(row('Bot for the pill').querySelector('[role="combobox"]')).toBeNull()
       expect(row('Bot for the pill').querySelector('button')?.textContent).toBe('New bot')
     })
 
-    it('shows a built-in bot the pill wears, with Mousse to go back to and New bot, while the owner has none', async () => {
+    it('shows a built-in bot the pill wears, with Voice bot to go back to and New bot, while the owner has none', async () => {
       bots = [MOUSSE_BOT, bot('bot-notes', 'Meeting notes', { builtIn: 'meeting_notes' })]
       store.set({ pill: { botId: 'bot-notes' } })
       await show()
       expect(combobox('Bot for the pill').textContent).toContain('Meeting notes')
-      expect(row('Bot for the pill').textContent).not.toContain('Mousse, the default')
+      expect(row('Bot for the pill').textContent).not.toContain('Voice bot, the default')
       expect([...row('Bot for the pill').querySelectorAll('button')].some((item) => item.textContent === 'New bot')).toBe(true)
 
-      await pick('Bot for the pill', 'Mousse')
+      await pick('Bot for the pill', 'Voice bot')
       expect(store.get().pill?.botId).toBeNull()
-      // Back on Mousse with no bot of the owner's own: the plain row again.
+      // Back on Voice bot with no bot of the owner's own: the plain row again.
       expect(row('Bot for the pill').querySelector('[role="combobox"]')).toBeNull()
-      expect(row('Bot for the pill').textContent).toContain('Mousse, the default')
+      expect(row('Bot for the pill').textContent).toContain('Voice bot, the default')
     })
 
     it('offers New bot, not a list of built-in bots, while the owner has no bot of their own', async () => {

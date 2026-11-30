@@ -352,3 +352,47 @@ export function splitSpeechSegments(text: string): SpeechSegment[] {
   }
   return segments
 }
+
+/** A piece of a reply as it streams in: a whole sentence, or its opening part while the rest is still coming. */
+export interface SpeechPiece {
+  text: string
+  /** The sentence goes on in the next piece. */
+  continues?: boolean
+}
+
+/**
+ * Cuts a streamed reply into the segments a local model voices, one piece at a time, with the
+ * sizes `splitSpeechSegments` gives a whole text: the reply's first segment is cut near
+ * `FIRST_SEGMENT_CHARS` so audio starts early, and later ones may grow. Sentences are not packed
+ * together, since each is voiced as soon as it arrives instead of waiting for the next one.
+ */
+export function createStreamSegmenter(): (piece: SpeechPiece) => SpeechSegment[] {
+  let count = 0
+  let first = MIN_FIRST_SEGMENT_CHARS
+  let midSentence = false
+  const limit = (index: number): number =>
+    Math.floor(Math.min(MAX_SEGMENT_CHARS, SEGMENT_CHARS * SEGMENT_GROWTH ** index, first * RAMP_GROWTH ** index))
+  return ({ text, continues = false }) => {
+    let rest = text.replace(/\s+/g, ' ').trim()
+    const segments: SpeechSegment[] = []
+    while (rest) {
+      const index = count
+      let at: number | null = null
+      if (index === 0 && rest.length > FIRST_SENTENCE_CHARS) {
+        at = clauseCut(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS) ?? cutAt(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS)
+      } else if (index === 0 && rest.length > FIRST_SEGMENT_CHARS) {
+        at = clauseCut(rest, FIRST_SENTENCE_CHARS - 1, FIRST_SEGMENT_CHARS)
+      } else if (index > 0 && rest.length > limit(index)) {
+        at = cutAt(rest, limit(index) - 1, limit(index) - 1)
+      }
+      const cut = at !== null && at > 0 && at < rest.length
+      const body = cut ? keepGoing(rest.slice(0, at!).trim().replace(/\s*[-–—]$/, '')) : continues ? keepGoing(rest) : rest
+      segments.push({ text: body, startsMidSentence: midSentence, endsMidSentence: cut || continues })
+      midSentence = cut || continues
+      if (index === 0) first = Math.max(body.length, MIN_FIRST_SEGMENT_CHARS)
+      count++
+      rest = cut ? rest.slice(at!).trim() : ''
+    }
+    return segments
+  }
+}

@@ -220,7 +220,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.lookup': 'terminal',
     'pty.scrollback': 'terminal',
     'pty.isAlive': 'terminal',
-    'pty.outputSince': 'terminal'
+    'pty.outputSince': 'terminal',
+    'pty.bot.isAlive': 'terminal',
+    'pty.bot.outputSince': 'terminal'
   }),
 
   // ---------------------------------------------------------------- routed: chat and changes
@@ -322,6 +324,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.kill': 'terminal',
     'pty.write': 'terminal',
     'pty.resize': 'terminal',
+    'pty.bot.create': 'terminal',
+    'pty.bot.kill': 'terminal',
+    'pty.bot.write': 'terminal',
+    'pty.bot.resize': 'terminal',
     'threads.create': 'work',
     'projects.rename': 'work',
     'projects.pin': 'work',

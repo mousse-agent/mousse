@@ -18,13 +18,15 @@ vi.mock('electron', async () => {
     }),
     BrowserWindow: class extends EventEmitter {
       static getFocusedWindow() { return null }
-      webContents = { setWindowOpenHandler() {}, on() {} }
+      webContents = { setWindowOpenHandler() {}, on() {}, getZoomFactor: () => 1 }
       private focused = false
       constructor(options: Electron.BrowserWindowConstructorOptions) {
         super()
         electron.options = options
       }
       setAlwaysOnTop() {}
+      setShape() {}
+      setIgnoreMouseEvents() {}
       removeMenu() {}
       async loadFile() { this.emit('ready-to-show') }
       async loadURL() { this.emit('ready-to-show') }
