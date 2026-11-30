@@ -45,8 +45,9 @@ export function TitleBar() {
   useEffect(() => {
     void window.mousse?.app?.setAttentionCount?.(needsMeCount)?.catch(() => undefined)
   }, [needsMeCount])
-  // In the Chats tab, New starts an agent chat. Search is in the navigation rail.
-  const chatsMode = useAppStore((s) => s.sidebarMode === 'chats')
+  // New follows the sidebar tab on screen, not the workspace behind it: the Chats tab starts an agent chat, Threads and
+  // Projects start a thread. Search is in the navigation rail.
+  const chatsTab = useAppStore((s) => s.threadsSidebarView === 'chats')
   // New thread asks which project first; with none to pick from, or the picker off, it starts the thread at once.
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const hasProjects = useAppStore((s) => s.projects.length > 0)
@@ -108,23 +109,20 @@ export function TitleBar() {
                 </span>
               )}
             </IconButton>
-            {/* Projects hold threads, so the Chats tab has no use for it. */}
-            {!chatsMode && (
-              <IconButton
-                icon={FolderPlus}
-                label="Add project"
-                title={addProjectTitle}
-                variant="titlebar"
-                onClick={() => useAppStore.getState().setNewProjectOpen(true)}
-              />
-            )}
+            <IconButton
+              icon={FolderPlus}
+              label="Add project"
+              title={addProjectTitle}
+              variant="titlebar"
+              onClick={() => useAppStore.getState().setNewProjectOpen(true)}
+            />
             <IconButton
               icon={Edit}
-              label={chatsMode ? 'New chat' : 'New thread'}
-              title={chatsMode ? 'New chat' : newThreadTitle}
+              label={chatsTab ? 'New chat' : 'New thread'}
+              title={chatsTab ? 'New chat' : newThreadTitle}
               variant="titlebar"
               onClick={() => {
-                if (chatsMode) useChatsStore.setState({ newChatOpen: true, newChatKind: 'direct' })
+                if (chatsTab) useChatsStore.setState({ newChatOpen: true, newChatKind: 'direct' })
                 else if (hasProjects && pickerOn) setProjectPickerOpen(true)
                 else void runWithToast('start a thread', createAndSelectThread, { retry: true })
               }}
