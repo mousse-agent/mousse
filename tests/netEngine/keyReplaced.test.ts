@@ -175,8 +175,10 @@ describe('a lost network key', () => {
     await restart(mac, () => lost.fake()!.kill())
     expect(mac.mms.netEngine.status().keyReplaced).toBeUndefined()
 
-    // Remove on the old pairing takes only its row.
+    // Remove on the old pairing takes only its row, never the grant the same computer holds at the new endpoint.
+    fabric.network.grant(next, owner.endpoint)
     const grantsBefore = fabric.network.grantsAt(next)
+    expect(grantsBefore.map((grant) => grant.caller)).toContain(owner.endpoint)
     await mac.dispatch('netEngine.remove', { node: ownerOnCaller }, true)
     expect(mac.mms.netEngine.status().devices.some((item) => item.node === ownerOnCaller)).toBe(false)
     expect(fabric.network.grantsAt(next)).toEqual(grantsBefore)
@@ -264,6 +266,22 @@ describe('a lost network key', () => {
       expect(args).toContain('init')
       if (asideExists) expect(args.slice(-2)).toEqual(['--settings-from', aside])
       else expect(args).not.toContain('--settings-from')
+    }, 60_000)
+
+    it("starts nothing when the replacement's record can't be read, and says so", async () => {
+      const mac = await fabric.computer('mac-init-unreadable')
+      rmSync(endpointFolder(mac), { recursive: true, force: true })
+      rmSync(join(folder, 'args'), { force: true })
+      writeFileSync(join(engineFolder(mac), 'recovery.json'), 'not json')
+      process.env.MOUSSE_NET_HELPER = standIn
+      mac.mms.netEngine.launcher = () => mac.mms.netEngine.launchBuilt()
+      mac.kill()
+      await eventually(() =>
+        expect(mac.mms.netEngine.status().helper).toEqual({ state: 'failed', text: HELPER_TEXT.recoveryUnreadable })
+      )
+      expect(existsSync(join(folder, 'args'))).toBe(false)
+      expect(existsSync(endpointFolder(mac))).toBe(false)
+      expect(readFileSync(join(engineFolder(mac), 'recovery.json'), 'utf8')).toBe('not json')
     }, 60_000)
   })
 })

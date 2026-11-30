@@ -82,6 +82,7 @@ import {
 } from './helper/process'
 import {
   HELPER_TEXT,
+  HelperHalted,
   HelperNotInBuild,
   HelperSupervisor,
   type HelperStatus
@@ -2468,6 +2469,8 @@ export class NetEngineService implements EngineDirectoryPort {
       mkdirSync(this.directory, { recursive: true })
       // A replacement for a lost key keeps the owner's listener settings from the endpoint set aside.
       const recovery = this.recovery()
+      // A replacement whose record can't be read: which folder holds those settings is unknown, so nothing starts.
+      if (recovery?.state === 'replacing' && !recovery.aside) throw new HelperHalted(HELPER_TEXT.recoveryUnreadable)
       const settingsFrom =
         recovery?.state === 'replacing' && recovery.aside && existsSync(recovery.aside) ? recovery.aside : undefined
       await initEndpoint(
