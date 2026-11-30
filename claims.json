@@ -207,6 +207,21 @@
       "expiresAt": "2026-11-30T20:57:19.090Z"
     },
     {
+      "task": "pair-ip-computer-names",
+      "session": "Animatrix-11e55d",
+      "machine": "Animatrix",
+      "branch": "pair-ip-computer-names",
+      "paths": [
+        "src/renderer/components/netEngine/PairWithIpParts.tsx",
+        "src/mms/netEngine/pairing.ts",
+        "src/shared/netEngine/local.ts",
+        "native/net-helper/ENGINE_COMMIT",
+        "src/renderer/components/netEngine/engine.css"
+      ],
+      "claimedAt": "2026-11-30T22:52:22.633Z",
+      "expiresAt": "2026-12-01T00:52:22.633Z"
+    },
+    {
       "task": "paired-device-documents",
       "session": "Animatrix-1f493a",
       "machine": "Animatrix",
