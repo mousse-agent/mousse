@@ -47,7 +47,7 @@ import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
 import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
-import type { ProviderLoginEvent, ProviderUsage, UseLimitResetResponse } from '../../shared/providerAuth'
+import type { ProviderLoginEvent, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import {
   currentDefaultName,
   legacyProviderForInstance,
@@ -459,6 +459,9 @@ export interface HarnessInstances {
   usageFor(scope: ProviderScope, instanceId: string): Promise<ProviderUsage | undefined>
   /** Uses one limit-reset credit of a listed, signed-in instance whose runtime has them. */
   useLimitReset(scope: ProviderScope, instanceId: string, creditId: string | undefined): Promise<UseLimitResetResponse>
+  /** Saves or clears the management key of the proxy a listed instance's usage is read through (`DriverRuntime.usageProxyKey`). */
+  setUsageProxyKey(scope: ProviderScope, instanceId: string, key: string): Promise<UsageProxyKeyResult>
+  clearUsageProxyKey(scope: ProviderScope, instanceId: string): void
   add(input: AddInstanceInput): Promise<InstanceSnapshot>
   /** `add`, telling whether the entry existed already (a fixed-id entry is then returned unchanged). */
   addInstance(input: AddInstanceInput): Promise<{ snapshot: InstanceSnapshot; existed: boolean }>
@@ -1054,6 +1057,15 @@ export class Harness implements HarnessGateway {
         } finally {
           clearTimeout(timer)
         }
+      },
+      setUsageProxyKey: async (scope, instanceId, key) => {
+        const listed = this.usageIds(scope, true).some((entry) => entry.instanceId === instanceId)
+        const proxyKey = listed ? this.recordOrUndefined(instanceId)?.runtime.usageProxyKey : undefined
+        if (!proxyKey) return { ok: false, reason: 'no_proxy' }
+        return proxyKey.set(key, AbortSignal.timeout(USAGE_READ_MS))
+      },
+      clearUsageProxyKey: (scope, instanceId) => {
+        if (this.usageIds(scope, true).some((entry) => entry.instanceId === instanceId)) this.recordOrUndefined(instanceId)?.runtime.usageProxyKey?.clear()
       },
       usageFor: async (scope, instanceId) => {
         const listed = this.usageIds(scope, true).find((entry) => entry.instanceId === instanceId)

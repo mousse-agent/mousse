@@ -149,6 +149,18 @@ describe('the usage proxy key methods', () => {
     await expect(clear.result).resolves.toEqual({ ok: true })
   })
 
+  it("take a Codex entry's key to that entry, for the proxy its route points at", async () => {
+    const instances = { setUsageProxyKey: vi.fn(async () => ({ ok: true })), clearUsageProxyKey: vi.fn() }
+    const claudeSubscription = { setUsageProxyKey: vi.fn(), clearUsageProxyKey: vi.fn() }
+    const ctx = { mms: { claudeSubscription, harness: { instances } } as never, globalSequence: () => 0, connection: { clientType: 'gui' } as never }
+    await expect(dispatchMethod(ctx, 'providers.setUsageProxyKey', { providerId: 'codex', key: 'k' })).resolves.toEqual({ ok: true })
+    expect(instances.setUsageProxyKey).toHaveBeenCalledWith({ kind: 'device' }, 'codex', 'k')
+    await expect(dispatchMethod(ctx, 'providers.clearUsageProxyKey', { providerId: 'codex' })).resolves.toEqual({ ok: true })
+    expect(instances.clearUsageProxyKey).toHaveBeenCalledWith({ kind: 'device' }, 'codex')
+    expect(claudeSubscription.setUsageProxyKey).not.toHaveBeenCalled()
+    expect(claudeSubscription.clearUsageProxyKey).not.toHaveBeenCalled()
+  })
+
   it('refuse another computer or a phone, and never reach the service', async () => {
     for (const method of ['providers.setUsageProxyKey', 'providers.clearUsageProxyKey']) {
       const { result, claudeSubscription } = call('bridge', method)

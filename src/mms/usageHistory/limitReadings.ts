@@ -13,6 +13,9 @@ const WINDOWS: ReadonlyArray<[LimitTrendWindowId, string, readonly string[]]> = 
   ['seven_day', 'Weekly', ['seven_day', 'weekly']]
 ]
 
+/** The name an older build gave a sign-in's copy of its windows: the window's own label. */
+const SIGN_IN_COPY = / · (5-hour|Weekly|\d+-(hour|day)) limit$/
+
 /** [share used in %, when the window resets in ms or null when the provider does not say]. */
 type WindowReading = [number, number | null]
 interface Reading { t: number; p: string; l: string; w: Partial<Record<LimitTrendWindowId, WindowReading>> }
@@ -82,7 +85,9 @@ export class LimitReadingStore {
         if (Object.keys(w).length) entries.push({ t: at, p: scope ? `${id}#${scope.id}` : id, l: scope ? `${label} · ${scope.name}` : label, w })
       }
     }
-    add(usage.id, usage.label, usage.windows)
+    // A provider that reads several sign-ins lists their windows again in its own, one copy per sign-in
+    // (`0:five_hour`, "5-hour limit · work@"): each sign-in is kept once, as itself, and the copies not at all.
+    if (!usage.accounts?.length) add(usage.id, usage.label, usage.windows)
     for (const account of usage.accounts ?? []) {
       if (account.pending) continue
       add(`${usage.id}#${account.id}`, `${usage.label} · ${account.label}`, account.windows)
@@ -122,6 +127,8 @@ export class LimitReadingStore {
     const trends: LimitTrend[] = []
     for (const [id, list] of byProvider) {
       if (list[list.length - 1]!.t < Math.min(from, now - LIMIT_WINDOW_MS.seven_day)) continue
+      // A sign-in's copy kept by an older build (`claude#0`, "Claude · 5-hour limit"): that sign-in has its own trend.
+      if (/#\d+$/.test(id) && SIGN_IN_COPY.test(list[list.length - 1]!.l)) continue
       // Only the windows the provider reports now: one it stopped reporting is not its limit any more.
       const latest = list[list.length - 1]!.w
       const windows = WINDOWS.filter(([windowId]) => latest[windowId]).map(([windowId, label]) => trendWindow(windowId, label, list, from, now)).filter((window): window is LimitTrendWindow => !!window)
