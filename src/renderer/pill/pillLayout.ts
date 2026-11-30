@@ -158,3 +158,22 @@ export function restToastSizeRequest({ size, expanded, modeButtons, toastHeight 
   const width = Math.max(COMPOSER_WIDTH, expanded ? capsuleWidth(size, modeButtons) : 0) + 2 * BEAD_INSET
   return { layout: 'menu', width, height: box + MENU_GAP + Math.ceil(toastHeight) + BEAD_INSET, beadSize: box }
 }
+
+/** Meeting notes' start card, beside the bead as a menu is. */
+export const MEETING_CARD_WIDTH = 300
+/** Before the start card has been measured, the pill asks for this much room for it. */
+export const MEETING_CARD_FALLBACK_HEIGHT = 200
+
+/**
+ * The start card's one size request: the bead, the gap and the card, on the side with room (`menuPlacement` places
+ * it), as a menu is.
+ */
+export function meetingCardSizeRequest({ size, cardHeight }: { size: PillSize; cardHeight: number }): PillSizeRequest {
+  const box = beadBox(size)
+  return {
+    layout: 'menu',
+    width: MEETING_CARD_WIDTH + 2 * BEAD_INSET,
+    height: box + MENU_GAP + Math.ceil(cardHeight) + BEAD_INSET,
+    beadSize: box
+  }
+}
