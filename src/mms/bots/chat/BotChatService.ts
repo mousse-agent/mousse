@@ -33,7 +33,7 @@ import {
 } from '../../../shared/bots/personal/deviceAccess'
 import { lateAnsweringLine, plainChoices, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
-import { replyWebImage } from '../../../shared/replyImages'
+import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
@@ -1009,15 +1009,17 @@ export class BotChatService {
   /**
    * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`),
    * fetched and kept by this computer's service, for this computer's window and the owner's other devices alike. Only an
-   * address the named message of this bot, written by the bot, shows as a picture is ever fetched: a window or another
-   * device names a picture of the chat, never an address of its own. The message is looked up again once the picture is
-   * read, so a chat cleared meanwhile hands nothing over.
+   * address the named message of this bot shows as a picture is ever fetched: one of its own replies or reports, never
+   * the owner's words, nor another bot's message posted here (its text comes from that bot's computer). A window or
+   * another device names a picture of the chat, never an address of its own. The message is looked up again once the
+   * piece is read, so a chat cleared meanwhile hands nothing over.
    */
   async webPicture(botId: string, messageId: string, src: string, offset: number, length: number): Promise<BotWebPicturePiece> {
     const shownBy = () => {
       this.engine.definitionOf(botId)
       const row = this.store.message(messageId)
-      const address = row && row.botId === botId && row.author === 'bot' ? replyWebImage(row.text, src) : null
+      const own = row && row.botId === botId && row.author === 'bot' && (row.kind === 'text' || row.kind === 'run_report')
+      const address = own ? replyWebImage(row.text, src) : null
       if (!address) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
       return address
     }
@@ -1031,8 +1033,8 @@ export class BotChatService {
       if (error instanceof WebPictureError) throw new BotEngineError('web_picture_failed', error.message, { reason: `web_${error.code}` })
       throw error
     }
-    shownBy()
     const piece = await pictures.readPiece(kept, offset, length)
+    shownBy()
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64') }
   }
 

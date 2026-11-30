@@ -94,25 +94,6 @@ export function webImageAddress(src: string): string | null {
   }
 }
 
-/**
- * The web address `src` names when a reply's text shows that address as an image, outside code; null otherwise. The
- * only way a service agrees to fetch a picture from the web: a window, or another computer, can ask for what a reply
- * shows, never for an address of its own choosing.
- */
-export function replyWebImage(text: string, src: string): string | null {
-  const address = webImageAddress(src)
-  if (!address) return null
-  const shown = [...markdownImages(text).map((image) => image.src), ...htmlImages(text)]
-  return shown.some((image) => webImageAddress(image) === address) ? address : null
-}
-
-const HTML_IMAGE = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
-/** The addresses of the HTML pictures (`<img src="…">`) a text shows, outside code: a chat draws those too. */
-function htmlImages(text: string): string[] {
-  if (!/<img/i.test(text)) return []
-  return [...text.replace(CODE, '').matchAll(HTML_IMAGE)].map((match) => (match[1] ?? match[2] ?? '').replace(/&amp;/g, '&').trim()).filter(Boolean)
-}
-
 /** The picture type the first bytes of a file say it is, or undefined when they are no picture a chat shows. */
 export function imageTypeOfBytes(bytes: Uint8Array): string | undefined {
   const at = (index: number, ...values: number[]) => values.every((value, offset) => bytes[index + offset] === value)

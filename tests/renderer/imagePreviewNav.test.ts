@@ -308,6 +308,14 @@ describe("a picture from the web a thread's reply shows", () => {
     expect(link.getAttribute('aria-label')).toBe("Ferry (Couldn’t load, open link)")
   })
 
+  it("says it couldn't be shown beside its link when the bytes handed over don't draw", async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    await act(async () => { host.querySelector('img')!.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('a.an-md-image-web')?.getAttribute('aria-label')).toBe('Ferry (Not a picture, open link)')
+  })
+
   it('shows as its link where no thread can hand it over', async () => {
     await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready' })))
     expect(replyImage).not.toHaveBeenCalled()

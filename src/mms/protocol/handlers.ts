@@ -186,7 +186,8 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, replyWebImage, webImageAddress } from '../../shared/replyImages'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, webImageAddress } from '../../shared/replyImages'
+import { replyWebImage } from '../webPictures/replyWebImage'
 import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -3167,12 +3168,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
-      const reply = unloaded
-        ? await ctx.mms.threads.readMessage(threadId, messageId)
-        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
       // A picture from the web the reply shows: fetched and kept by this service (`WebPictures`), never by a window, and
-      // only an address the reply's own text shows as a picture. The reply is read again once the picture is read, so a
+      // only an address the reply's own text shows as a picture. The reply is read again once the piece is read, so a
       // thread deleted or cleared meanwhile hands nothing over.
       if (webImageAddress(src)) {
         const shown = async () => {
@@ -3193,11 +3190,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
           throw error
         }
-        await shown()
         if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
         const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        await shown()
         return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
       }
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const reply = unloaded
+        ? await ctx.mms.threads.readMessage(threadId, messageId)
+        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
       const path = reply?.role === 'assistant'
         ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
         : null

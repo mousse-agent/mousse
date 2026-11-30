@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useState } from "react";
 import { botFileImageUrl, useFileImage } from "../../../components/bots/BotImages";
 import { botImageSource, fileNameOf } from "../../../components/bots/imageSources";
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
@@ -48,7 +48,10 @@ function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; m
   const node = isQualifiedId(threadId) ? parseQualifiedId(threadId)?.node : undefined;
   const computer = useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const link = webPictureLink(src);
-  if (image.step === "ready") return <MessageImage src={image.url} alt={alt} title={src} />;
+  // Bytes that turned out not to draw say so beside the link, as a picture that could not be read does.
+  const [brokenUrl, setBrokenUrl] = useState<string>();
+  if (image.step === "ready" && brokenUrl === image.url && link) return <WebPictureNotShown label={alt} href={link} why={webPictureFailureLine("not_picture", computer)} />;
+  if (image.step === "ready") return <MessageImage src={image.url} alt={alt} title={src} onError={() => setBrokenUrl(image.url)} />;
   if (image.step === "failed") {
     const why = webPictureFailureLine(image.reason, computer);
     return link ? <WebPictureNotShown label={alt} href={link} why={why} /> : <PictureNotShown label={alt} why={why} />;

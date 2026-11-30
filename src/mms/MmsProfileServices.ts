@@ -1816,6 +1816,9 @@ export class MmsProfileServices {
         this.threads.projectPurgedIndex(record)
         this.threadRuntimes.disposeRuntime(record.taskId)
         this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
+        // The copies of web pictures its replies showed go with it (each thread of the family, also a purge finished at
+        // the next start); nothing could ask for them again.
+        void this.webPictures.drop({ kind: 'thread', id: record.taskId }).catch(() => undefined)
       },
       configurationChanged: () => {
         this.config.reloadFromDisk()
@@ -2260,10 +2263,7 @@ export class MmsProfileServices {
     this.threads.assertLifecycleMutationAvailable()
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
-    const record = await this.threadDeletes.delete(taskId, options)
-    // The copies of web pictures its replies showed go with it; nothing could ask for them again.
-    if (this.webPicturesKept) void this.webPicturesKept.drop({ kind: 'thread', id: taskId }).catch(() => undefined)
-    return record
+    return this.threadDeletes.delete(taskId, options)
   }
 
   /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */

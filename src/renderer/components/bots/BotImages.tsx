@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Image as ImageIcon, Paperclip } from '../../lib/icons'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
@@ -76,7 +76,7 @@ export function useFailedFileImages(paths: readonly string[]): ReadonlySet<strin
  * One thumbnail. `url` is the picture (a file's once read, or a `data:` image); without one the box shows empty
  * (still reading, or a file not sent yet) or, when the file can't be read, its name.
  */
-function Thumb({ id, url, name, failed, className }: { id: string; url?: string; name?: string; failed?: boolean; className?: string }) {
+function Thumb({ id, url, name, failed, className, broken: whenBroken }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode }) {
   const gallery = useImageGallery()
   const [open, setOpen] = useState(false)
   // Broken is that picture only: a file read again gives a new one.
@@ -84,6 +84,8 @@ function Thumb({ id, url, name, failed, className }: { id: string; url?: string;
   const broken = !!url && brokenUrl === url
   const label = name?.trim() || undefined
   const classes = `bot-image${className ? ` ${className}` : ''}`
+  // Bytes that turned out not to draw (a picture from the web cut short, say): its own way of saying so, when it has one.
+  if (broken && whenBroken) return <>{whenBroken}</>
   if (!url || broken) {
     const shut = failed || broken
     return <span className={`${classes} is-empty${shut ? ' is-failed' : ''}`} title={label} role="img" aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown)` : `${label ?? 'Image'} (loading)`}>
@@ -120,7 +122,8 @@ function WebThumb({ botId, messageId, src, name, computer }: { botId: string; me
   const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src))
   const link = webPictureLink(src)
   if (state.step === 'failed' && link) return <WebPictureNotShown label={name} href={link} why={webPictureFailureLine(state.reason, computer)} />
-  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" />
+  const broken = link ? <WebPictureNotShown label={name} href={link} why={webPictureFailureLine('not_picture', computer)} /> : undefined
+  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" broken={broken} />
 }
 
 type BotFiles = NonNullable<BotChatMessage['attachments']>

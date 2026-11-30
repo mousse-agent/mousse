@@ -62,7 +62,7 @@ describe("a bot's pictures from the web", () => {
     expect(asked).toEqual([])
   })
 
-  it("refuses a picture in the owner's words, and a message of another bot", async () => {
+  it("refuses a picture in the owner's words, a message of another bot, and another bot's message here", async () => {
     const { f, asked } = await setUp()
     const { botId } = await createBot(f, { reply: `![x](${TOWER})` })
     const other = await createBot(f, { name: 'Other', reply: 'hi' })
@@ -70,6 +70,9 @@ describe("a bot's pictures from the web", () => {
     f.store.insertMessage({ id: 'owner-1', botId, at: new Date().toISOString(), author: 'owner', kind: 'text', text: `![x](${TOWER})`, chips: [], askId: null, error: null, activationId: null, clientRequestId: 'owner-1' } as never)
     expect(await failure(f.bots.service.webPicture(botId, 'owner-1', TOWER, 0, 1024))).toBe('image_not_found')
     expect(await failure(f.bots.service.webPicture(other.botId, mine.id, TOWER, 0, 1024))).toBe('image_not_found')
+    // A message from another bot is posted here as a notice, its text written on that bot's computer: no proof.
+    f.store.insertMessage({ id: 'from-bot-1', botId, at: new Date().toISOString(), author: 'bot', kind: 'notice', text: `From Loki: ![x](${TOWER})`, chips: [], askId: null, error: null, activationId: null, clientRequestId: 'from-bot-1' } as never)
+    expect(await failure(f.bots.service.webPicture(botId, 'from-bot-1', TOWER, 0, 1024))).toBe('image_not_found')
     expect(asked).toEqual([])
   })
 
