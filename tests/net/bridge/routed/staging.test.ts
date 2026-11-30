@@ -12,7 +12,9 @@ import { uploadInParts, uploadTransition, type StageCall, type UploadState } fro
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_PARTS_IN_FLIGHT, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
-import { newId } from '../../../../src/shared/net'
+import { NetError, newId } from '../../../../src/shared/net'
+import { translateNetError } from '../../../../src/mms/bridge/routed/computerErrors'
+import { queueFullError } from '../../../../src/mms/net/link/mux'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
 
@@ -487,15 +489,16 @@ describe('a value sent a part at a time by the caller', () => {
     return { call, seen }
   }
   const stalled = () => new Error('stalled')
+  const studio = { node: 'nod_studio' as never, name: 'Studio' }
 
-  it('sends a part again while the link or the owner is busy, and says it was busy if it never goes', async () => {
+  it('sends a part again while this computer\'s link has no room for it, and says it was busy if it never goes', async () => {
     const { f, staging } = await routedOwner({ staging: {} })
     const value = 'x'.repeat(12 * P)
     const { call } = link(staging!, f.callerNode)
-    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it: at once,
-    // having sent nothing. It goes again as the same request.
+    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it, having
+    // sent nothing, and as the routed client passes that on. It goes again as the same request.
     const keys = new Map<number, string[]>()
-    const busy = () => new DomainRpcError('rate_limited', 'Studio is busy. Try again in a moment.')
+    const busy = () => translateNetError(queueFullError(), studio, 'stage.part')!
     const crowded: StageCall = async (method, params, options) => {
       const offset = (params as { offset?: number }).offset ?? -1
       const tried = keys.get(offset) ?? []
@@ -522,24 +525,18 @@ describe('a value sent a part at a time by the caller', () => {
     expect(tries).toBeGreaterThan(4)
   }, 120_000)
 
-  it('ends at once on a busy refusal that came after a wait: the link already waited for the owner', async () => {
+  it('ends at once when the other computer is busy: its link already waited for it', async () => {
     const { f, staging } = await routedOwner({ staging: {} })
     const { call } = link(staging!, f.callerNode)
-    vi.useFakeTimers({ toFake: ['Date'] })
     let tries = 0
-    const slow: StageCall = async (method, params, options) => {
+    const owner: StageCall = async (method, params, options) => {
       if (method !== 'stage.part') return call(method, params, options)
       tries += 1
-      vi.setSystemTime(Date.now() + 60_000)
-      throw new DomainRpcError('rate_limited', 'Studio is busy. Try again in a moment.')
+      throw translateNetError(new NetError('rate_limited'), studio, 'stage.part')!
     }
-    try {
-      await expect(
-        uploadInParts(slow, 'z'.repeat(2 * P), { signal: new AbortController().signal, stallMs: 120_000, stalled, window: 1 })
-      ).rejects.toMatchObject({ code: 'rate_limited' })
-    } finally {
-      vi.useRealTimers()
-    }
+    await expect(
+      uploadInParts(owner, 'z'.repeat(2 * P), { signal: new AbortController().signal, stallMs: 120_000, stalled, window: 1 })
+    ).rejects.toMatchObject({ code: 'rate_limited' })
     expect(tries).toBe(1)
   }, 120_000)
 

@@ -40,12 +40,6 @@ export type StageCall = (
 /** The first and the longest wait before a call refused as busy is made again (`uploadInParts`). */
 export const STAGE_BUSY_FIRST_MS = 50
 export const STAGE_BUSY_MAX_MS = 2_000
-/**
- * A busy refusal that comes back within this is a full queue on the link, which refused the part without sending it.
- * One that took longer already waited (the new networking waits a minute for the owner to take another stream) and ends
- * the upload.
- */
-export const STAGE_BUSY_AT_ONCE_MS = 1_000
 
 export interface PartUploadOptions {
   signal: AbortSignal
@@ -149,18 +143,18 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
     return { stage: result.stage, received: received as number }
   }
   /**
-   * One call, made again while it is refused as busy at once: the link's queue is full (other calls, or other uploads,
-   * share it) and nothing went, so the same request goes again, after a wait that grows. It ends with the upload's
-   * stall, which then says the computer was busy. A refusal that came after a wait is the answer (`STAGE_BUSY_AT_ONCE_MS`).
+   * One call, made again while this computer's link refuses it with a full queue (other calls, or other uploads, share
+   * it): nothing went, so the same request goes again, after a wait that grows. It ends with the upload's stall, which
+   * then says the computer was busy. Any other busy answer (the other computer's, after the link waited for it) is final.
    */
   const patiently = async (attempt: () => Promise<RoutedReply>, stop: AbortSignal): Promise<RoutedReply> => {
     for (let wait = STAGE_BUSY_FIRST_MS; ; wait = Math.min(wait * 2, STAGE_BUSY_MAX_MS)) {
-      const started = Date.now()
       try {
         return await attempt()
       } catch (error) {
-        const atOnce = Date.now() - started < STAGE_BUSY_AT_ONCE_MS
-        if (!(error instanceof DomainRpcError && error.code === 'rate_limited') || !atOnce || stop.aborted) throw error
+        const queueFull =
+          error instanceof DomainRpcError && (error.details as { queueFull?: unknown } | undefined)?.queueFull === true
+        if (!queueFull || stop.aborted) throw error
         busy = error
         await delay(wait, undefined, { signal: stop })
       }
