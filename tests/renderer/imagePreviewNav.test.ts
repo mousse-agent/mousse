@@ -256,14 +256,18 @@ describe("an image file a reply of another computer's thread shows", () => {
   })
 
   it.each([
-    ['the reply shows no such picture', 'That reply shows no such picture.'],
-    ['that computer is too old for it', 'Update Mousse on Mac mini to do this.'],
-    ['the file is gone', "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'"]
-  ])('shows only its name when that computer refuses it (%s), and is not asked for again', async (_why, refusal) => {
-    replyImage.mockRejectedValue(new Error(refusal))
+    ['the reply shows no such picture', { code: 'image_not_found', message: 'That reply shows no such picture.' }, 'File not found'],
+    ['that computer is too old for it', { code: 'computer_needs_update', message: 'Update Mousse on Mac mini to do this.' }, 'Update needed'],
+    ['the file is gone', { code: 'file_unavailable', message: "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'" }, 'File not found'],
+    ['this device may not view the thread', { code: 'computer_forbidden', message: 'Not allowed.' }, 'Access denied on Another computer'],
+    ['that computer is offline', { code: 'computer_offline', message: 'Mac mini is offline.' }, 'Another computer is offline'],
+    ['the file is no picture', { code: 'not_an_image', message: 'That file is not a picture.' }, 'Not a picture']
+  ])('says why in its place when that computer can’t hand it over (%s), and is not asked for again', async (_why, refusal, why) => {
+    replyImage.mockRejectedValue(refusal)
     const messages = reply(`![page](${PATH})`)
     await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
-    expect(host.querySelector(`[aria-label="page (can't be shown)"]`)).not.toBeNull()
+    await act(async () => {})
+    expect(host.querySelector(`[aria-label="page (can't be shown: ${why})"]`)).not.toBeNull()
     act(() => root.unmount())
     root = createRoot(host)
     await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))

@@ -1,7 +1,9 @@
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import type { BotChatAttachment } from '../../shared/bots/personal/methods'
 import { isBotFileRef } from '../../shared/bots/personal/remoteFiles'
+import type { FileAsset } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
+import { fileLocation } from '../utils/filesBrowse'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { isImageFile } from '../components/bots/imageSources'
 
@@ -114,6 +116,28 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false)
   }).finally(() => { if (loading.get(key) === work) loading.delete(key) })
   loading.set(key, work)
   return work
+}
+
+/** The key of a picture a bot of another computer names in its words, by its place there (`remotePictures.ts`). */
+export const remoteBotPictureKey = (botId: string, ref: string): string => `bot\n${keyOf(botId, ref)}`
+
+/** The start of the keys of every such picture of `botId`. */
+export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
+
+/**
+ * The bytes of a picture a bot of another computer names in its words: its copy here (read from the bot's files
+ * folder there the first time, as its sent files are), read as the Files panel reads a file.
+ */
+export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead): Promise<FileAsset> {
+  const readCopy = (path: string) => {
+    const at = fileLocation(path)
+    return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+  }
+  const known = copies.has(keyOf(botId, ref))
+  const path = await copyOf(botId, ref, read)
+  if (!known) return readCopy(path)
+  // This computer keeps its copies within limits and may have let this one go: it is read from there again.
+  return readCopy(path).catch(async () => readCopy(await copyOf(botId, ref, read, true)))
 }
 
 /** Reads the pictures of `messages` (placed) that have no copy here yet. */
