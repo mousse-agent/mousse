@@ -43,8 +43,11 @@ export function runProgram(command: string, args: string[], options: RunOptions)
       { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', windowsHide: true },
       (error, stdout, stderr) => {
         if (error) {
+          // What it said, or how it ended; never the whole command line, which says nothing a person can act on.
           const said = `${stderr || ''}${stdout || ''}`.trim().split('\n').slice(-3).join(' ')
-          reject(new Error(said || error.message))
+          const code = (error as NodeJS.ErrnoException).code
+          const ended = error.killed ? 'it was stopped after too long' : typeof code === 'number' ? `it exited with code ${code}` : (code ?? error.message)
+          reject(new Error(said ? `${said} (${ended})` : ended))
         } else resolve(`${stdout}${stderr ? `\n${stderr}` : ''}`)
       }
     )

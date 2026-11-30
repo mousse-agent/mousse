@@ -71,21 +71,45 @@ export function systemdUnitOf(pid: number | 'self'): string | undefined {
   }
 }
 
+/**
+ * The systemd user unit whose main process is `pid`, whatever its name. The cgroup alone can't tell: the full package's
+ * Electron moves itself into a scope of its own (`app-mousse-<pid>.scope`), while its unit still counts it as main.
+ */
+export async function systemdUnitByMainPid(pid: number): Promise<string | undefined> {
+  const inCgroup = systemdUnitOf(pid)
+  if (inCgroup) return inCgroup
+  const listed = await runCommand('systemctl', ['--user', 'list-units', '--type=service', '--state=running', '--plain', '--no-legend', '--no-pager']).catch(() => undefined)
+  const units = (listed?.code === 0 ? listed.stdout : '')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/u)[0] ?? '')
+    .filter((unit) => /^[A-Za-z0-9@._:-]+\.service$/u.test(unit))
+  if (!units.length) return undefined
+  const shown = await runCommand('systemctl', ['--user', 'show', '-p', 'Id', '-p', 'MainPID', ...units]).catch(() => undefined)
+  if (shown?.code !== 0) return undefined
+  for (const block of shown.stdout.split(/\n\s*\n/u)) {
+    const id = /^Id=(.+)$/mu.exec(block)?.[1]?.trim()
+    const main = Number(/^MainPID=(\d+)$/mu.exec(block)?.[1])
+    if (id && main === pid) return id
+  }
+  return undefined
+}
+
 /** The service's own arguments from `service` on, to start it again the same way when nothing supervises it. */
 export function serviceArguments(argv: readonly string[] = process.argv): string[] {
   const at = argv.indexOf('service')
   return at === -1 ? ['service', 'run'] : argv.slice(at).filter((arg) => arg !== '--cli' && !arg.startsWith('--ozone-platform') && arg !== '--disable-gpu' && !arg.startsWith('--password-store'))
 }
 
-/** This service's supervisor, as it knows it from inside. */
-export async function ownSupervisor(env: NodeJS.ProcessEnv = process.env): Promise<Supervisor> {
+/** This service's supervisor, as it knows it from inside; started again by hand, it keeps its arguments and `home`. */
+export async function ownSupervisor(home: string, env: NodeJS.ProcessEnv = process.env): Promise<Supervisor> {
   if (process.platform === 'linux' && env.INVOCATION_ID) {
-    const unit = systemdUnitOf('self')
+    const unit = await systemdUnitByMainPid(process.pid)
     if (unit) return { kind: 'systemd', unit }
   }
   if (process.platform === 'darwin' && env.XPC_SERVICE_NAME === MACOS_LABEL) return { kind: 'launchd', label: MACOS_LABEL }
   if (process.platform === 'win32' && (await windowsTaskExists())) return { kind: 'task', name: WINDOWS_TASK_NAME }
-  return { kind: 'process', args: serviceArguments() }
+  const args = serviceArguments()
+  return { kind: 'process', args: args.includes('--home') || args.some((arg) => arg.startsWith('--home=')) ? args : [...args, '--home', home] }
 }
 
 async function windowsTaskExists(): Promise<boolean> {
@@ -93,27 +117,26 @@ async function windowsTaskExists(): Promise<boolean> {
   return result?.code === 0
 }
 
-/** The supervisor of the service of `home`, from outside it (`mousse-cli update rollback`). */
+/**
+ * The supervisor of the service of `home`, from outside it (`mousse-cli update rollback`). A service nobody supervises
+ * starts again for the same home, named explicitly: its own command line can't be read from outside, since Chromium
+ * rewrites what `/proc/<pid>/cmdline` shows.
+ */
 export async function detectSupervisor(home: string): Promise<Supervisor> {
   const status = resolveRuntimeStatus(home)
   const pid = status.record?.pid ?? status.owner?.record?.pid
   if (!status.running || !pid) return { kind: 'none' }
+  const again: Supervisor = { kind: 'process', args: ['service', 'run', '--home', home] }
   if (process.platform === 'linux') {
-    const unit = systemdUnitOf(pid)
-    if (unit) return { kind: 'systemd', unit }
-    try {
-      const args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean)
-      return { kind: 'process', args: serviceArguments(args) }
-    } catch {
-      return { kind: 'process', args: ['service', 'run'] }
-    }
+    const unit = await systemdUnitByMainPid(pid)
+    return unit ? { kind: 'systemd', unit } : again
   }
   if (process.platform === 'darwin') {
     const printed = await runCommand('launchctl', ['print', `gui/${userInfo().uid}/${MACOS_LABEL}`]).catch(() => undefined)
     if (printed?.code === 0 && new RegExp(`^\\s*pid = ${pid}$`, 'mu').test(printed.stdout)) return { kind: 'launchd', label: MACOS_LABEL }
   }
   if (process.platform === 'win32' && (await windowsTaskExists())) return { kind: 'task', name: WINDOWS_TASK_NAME }
-  return { kind: 'process', args: ['service', 'run'] }
+  return again
 }
 
 // ---------------------------------------------------------------------------- stop, switch, start

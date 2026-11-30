@@ -71,47 +71,76 @@ To try the updater from a checkout, serve a folder with a `latest.yml` (or `nigh
 
 ### Updating Mousse without its desktop app
 
-A Linux computer that runs only the Mousse service (a server, WSL) installs updates itself (`src/mms/updates/selfInstall/`): from another computer's **Update**, from Update everywhere, and from `mousse-cli update`. It reports `update.self` to its other computers, so they offer it like a computer whose app is open. A desktop app that connects to the same service takes the requests over while it runs.
+A computer that runs only the Mousse service (a server, WSL, a Mac mini, a Windows box with no window open) installs updates itself (`src/mms/updates/selfInstall/`): from another computer's **Update**, from Update everywhere, and from `mousse-cli update`. It reports `update.self` (and `update.rollback`, the version it kept) to its other computers, so they offer it like a computer whose app is open. A desktop app that connects to the same service takes the requests over while it runs.
 
-- **Layout.** It updates in place when it runs from a versioned install with a Mousse launcher: every version unpacked under one root (`<root>/<version>/squashfs-root/mousse-cli`, or `mousse` for the full package), and a launcher script, the stable path the service unit and the shell start, that `exec`s one of them. Add over SSH installs this layout (`~/.local/share/mousse/cli`, `~/.local/bin/mousse-cli`). Anything else says why it can't, and `mousse-cli update status` names the reason. `service install` run from such an install writes the launcher into the unit, and an update points an older unit that names one version's program at the launcher.
-- **Download and checks.** Only the exact version asked for, only from the project's GitHub releases over HTTPS (redirects are held to HTTPS too), and only a file whose SHA-256 matches its one line in the same release's `SHA256SUMS-<version>.txt`. The file is the same package that runs (`mousse-cli-<version>-linux-<x86_64|arm64>.AppImage`, or `Mousse-<version>[-arm64].AppImage` for the full one). An update only goes forward, and a stable build takes stable releases only. It needs about 1.2 GB free.
-- **Install.** The file is downloaded into a private staging folder under the root (same file system), unpacked with its own `--appimage-extract` (no FUSE needed), and started once with `--version`, which must report the version asked for; a build that cannot start here (a missing library) fails now, with its message, and nothing changes. The folder then moves beside the running version, and the launcher is rewritten in one rename. The profile, settings and credentials in `MOUSSE_HOME` are not touched.
-- **Restart.** The service hands the restart to a process outside itself (`systemd-run --user` when the systemd user unit runs it, otherwise a detached process), which restarts the unit, or stops the service cleanly and starts it again through the launcher, then waits for the service to report ready on the new version. If it does not within `MOUSSE_NET_UPDATE_RESTART_MS` (3 min), the launcher goes back to the previous version, the service restarts on it, and the reason is kept. A switch the journal still holds after its handoff is long gone (the computer restarted mid-update) is settled when the service next starts.
-- **Roll back.** The previous version stays unpacked until the next update; `mousse-cli update rollback` switches back to it and restarts the service the same way. Data a newer version wrote may not read in an older one, as with any downgrade.
-- **Progress.** The request's `step` (checking, downloading, verifying, unpacking, testing, installing, restarting) and, on failure, `detail` travel with `update.status`; the asking computer's Update everywhere row shows the reason. A computer from before ignores both.
+Every platform takes the same steps; only how a version is switched differs.
+
+- **Download and checks.** Only the exact version asked for, only from the project's GitHub releases over HTTPS (redirects are held to HTTPS too), and only a file whose SHA-256 matches its one line in the same release's `SHA256SUMS-<version>.txt`. The file is written through one stream, so a full disk fails the request with its reason and the service keeps running. An update only goes forward, and a stable build takes stable releases only.
+- **Staging.** The file becomes a version folder in a private staging folder on the install's own file system, is checked there (below), and only then moves to `<root>/<version>`. The running version is kept beside it for Roll back. The profile, settings and credentials in `MOUSSE_HOME` are never touched.
+- **Handoff.** The service hands the switch to a process outside itself (`systemd-run --user` under systemd, a detached process of its own session elsewhere, a PowerShell script for an installed Windows app), which takes the install lock over from it in one step. The handoff stops the service cleanly, switches, starts it the way it ran (its systemd unit by name, its login agent, its scheduled task, or the same command and arguments), and waits for it to report ready on the new version. If it does not within `MOUSSE_NET_UPDATE_RESTART_MS` (3 min), the previous version goes back the same way and the reason is kept. A switch whose handoff is gone (the computer restarted mid-update) is settled when the service next starts.
+- **Roll back.** The previous version stays until the next update. `mousse-cli update rollback` switches back to it here; from another computer, Settings → Devices → **Roll back** asks for exactly the version that computer reported keeping, through the same request, countdown and Full control; any other older version is refused. Data a newer version wrote may not read in an older one, as with any downgrade.
+- **Progress.** The request's `step` (checking, downloading, verifying, unpacking, testing, installing, restarting) and, on failure, `detail` travel with `update.status`. Update everywhere's rows and the Devices dialog show them, and a failed computer shows its reason under its name. A computer from before ignores both.
 - **Command line.** `mousse-cli update status | check | install [version] | rollback`. `install` asks the running service, so it takes the same path as a request from another computer, and asks before restarting while turns run (`--yes` skips the question). With no service running it installs, and the service starts on the new version next time. The journal (`<root>/.mousse-update.json`) keeps the version kept for Roll back and how the last switch ended.
-- **Not yet.** macOS and Windows without their desktop app, and a Linux service started from an AppImage file or a folder outside this layout. A test feed for development: `MOUSSE_UPDATE_RELEASES_URL=http://127.0.0.1:<port>` serves `/releases` (the GitHub API list) and `/download/v<version>/<file>`.
 
-To move an existing headless Linux install into this layout once (for example a full x64 AppImage unpacked by hand), as the user that runs the service, with `V` the release to install. On Ubuntu 22.04 that release must also carry the fix for the networking helper's glibc (#2450), or the computer cannot be reached after the move.
+Per platform:
+
+| | Release file | Checked by | Switched by | Started by |
+|---|---|---|---|---|
+| Linux, x64 | `Mousse-<v>.AppImage` (full) or `mousse-cli-<v>-linux-x86_64.AppImage` (CLI), the package that runs | `--appimage-extract` (no FUSE), then `--version` must report `<v>` | rewriting the launcher in one rename | the systemd user unit, whatever its name, or the same command |
+| Linux, arm64 | `Mousse-<v>-arm64.AppImage` or `mousse-cli-<v>-linux-arm64.AppImage` | same | same | same |
+| macOS | `Mousse-<v>-<arm64\|x64>-mac.zip` | `ditto`, then `codesign --verify --deep --strict`, the same Team ID as the running bundle, Gatekeeper (`spctl`), and `--version` | a clone of the kept bundle swapped in at the bundle's path (two renames on one volume) | the login agent (`launchctl kickstart`), whose program path stays |
+| Windows, portable | `mousse-cli-<v>-win-<x64\|arm64>.exe` | its `ProductVersion` (the portable launcher prints nothing) | replacing the portable file in one rename once the service let go of it | the `MousseMMS` scheduled task, or the same command |
+| Windows, installed | `Mousse.Setup.<v>.exe` (`-arm64` on arm64) | the checksum | its setup program run silently (`--updated /S`), from a PowerShell handoff outside the install folder | the scheduled task, or `Mousse.exe --cli` with the same arguments |
+
+- **Linux layout.** Every version unpacked under one root (`<root>/<version>/squashfs-root/mousse`, or `mousse-cli`), and a launcher script, the stable path the unit and the shell start, that `exec`s one of them. Add over SSH installs this layout with the CLI package (`~/.local/share/mousse/cli`, `~/.local/bin/mousse-cli`). `service install` run from such an install writes the launcher into the unit, and an update points an older unit that names one version at the launcher. Anything else says why it can't; `mousse-cli update status` names the reason.
+- **macOS.** `Mousse.app` must be signed by a team and sit in a folder this user can write; the kept versions go in `.mousse-versions` beside it. A bundle elsewhere (owned by another user) says to move it to `~/Applications` and run `mousse-cli service install` there.
+- **Windows.** A portable CLI keeps its versions in `.mousse-versions` beside it; the handoff runs from the kept copy of the version it replaces, never from the file it swaps. An app installed for this user keeps setup programs in `%LOCALAPPDATA%\Mousse\updates`, the running version's too (downloaded once, for Roll back). An app installed for all users (Program Files) needs an administrator, so it says so instead. A portable launch unpacks itself first, about 30 s each time.
+- **Not yet proven on a real Mac or a real Windows update**; see the PR's Verification. A test feed for development: `MOUSSE_UPDATE_RELEASES_URL=http://127.0.0.1:<port>` serves `/releases` (the GitHub API list) and `/download/v<version>/<file>`.
+
+**Moving an existing headless Linux install into this layout, once.** For example a full x64 AppImage unpacked by hand and run by a systemd user unit. Use the first release that has both this updater and the networking helper that runs on Ubuntu 22.04's glibc (#2465); an older one updates but can't be reached over the networking afterwards. The block keeps the package the computer runs (full), the unit's name, its arguments and its `MOUSSE_HOME` exactly as they are: only the program at the start of `ExecStart=` changes. It stops at the first failure, before anything changes if the checksum does not match.
 
 ```sh
-V=0.1.5-nightly.YYYYMMDD.N
-HOME_DIR=$(systemctl --user show mousse-mms -p Environment --value | tr ' ' '\n' | sed -n 's/^MOUSSE_HOME=//p')
-echo "MOUSSE_HOME stays: ${HOME_DIR:-~/.mousse}"
-F=mousse-cli-$V-linux-x86_64.AppImage
-D=~/.local/share/mousse/cli/$V
-mkdir -p "$D" ~/.local/bin && cd "$D"
-curl -fLO "https://github.com/mousse-agent/mousse/releases/download/v$V/$F"
-curl -fLO "https://github.com/mousse-agent/mousse/releases/download/v$V/SHA256SUMS-$V.txt"
-grep "  $F\$" "SHA256SUMS-$V.txt" | sha256sum -c -
-chmod +x "$F" && "./$F" --appimage-extract >/dev/null && rm "$F" "SHA256SUMS-$V.txt"
-cat > ~/.local/bin/mousse-cli <<EOF
+(
+set -eu
+V=0.1.5-nightly.YYYYMMDD.N   # the first release with the self-updater and #2465
+UNIT=mousse-mms              # the name of your unit, if you named it otherwise
+BASE=https://github.com/mousse-agent/mousse/releases/download
+F="Mousse-$V.AppImage"       # on arm64: Mousse-$V-arm64.AppImage
+D="$HOME/.local/share/mousse/app/$V"
+L="$HOME/.local/bin/mousse-cli"
+mkdir -p "$D" "$HOME/.local/bin"
+cd "$D"
+curl -fL -o "$F" "$BASE/v$V/$F"
+curl -fL -o "SHA256SUMS-$V.txt" "$BASE/v$V/SHA256SUMS-$V.txt"
+awk -v f="$F" '$2 == f' "SHA256SUMS-$V.txt" > "$F.sha256"
+test "$(wc -l < "$F.sha256")" -eq 1
+sha256sum -c "$F.sha256"
+chmod +x "$F"
+"./$F" --appimage-extract >/dev/null
+rm "$F" "$F.sha256" "SHA256SUMS-$V.txt"
+cat > "$L.new" <<EOF
 #!/bin/sh
 # mousse-managed manual
 export ELECTRON_DISABLE_SANDBOX=1
 if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ]; then
   set -- "\$@" --ozone-platform=headless --disable-gpu --password-store=gnome-libsecret
 fi
-exec "$D/squashfs-root/mousse-cli" "\$@"
+exec "$D/squashfs-root/mousse" --cli "\$@"
 EOF
-chmod 755 ~/.local/bin/mousse-cli
-~/.local/bin/mousse-cli --version
-~/.local/bin/mousse-cli service install --headless ${HOME_DIR:+--home "$HOME_DIR"}
-systemctl --user restart mousse-mms
-~/.local/bin/mousse-cli update status ${HOME_DIR:+--home "$HOME_DIR"}
+chmod 755 "$L.new"
+"$L.new" --version
+mv -f "$L.new" "$L"
+U=$(systemctl --user show -p FragmentPath --value "$UNIT")
+test -f "$U"
+cp "$U" "$U.before-self-update"
+sed -i "s|^ExecStart=[^ ]*\( --cli\)\{0,1\}|ExecStart=$L|" "$U"
+grep '^ExecStart=' "$U"
+systemctl --user daemon-reload
+systemctl --user restart "$UNIT"
+)
 ```
 
-`service install` rewrites the unit to start the launcher with the same `MOUSSE_HOME`; `update status` shows the service ready on `V` and "Installs its own updates". For the full package instead, download `Mousse-$V.AppImage` and end the launcher with `exec "$D/squashfs-root/mousse" --cli "\$@"`. Remove the old unpacked folder once the service runs on `V`.
+Then check it from the service's own home: `MOUSSE_HOME="$(tr '\0' '\n' < /proc/$(systemctl --user show -p MainPID --value mousse-mms)/environ | sed -n 's/^MOUSSE_HOME=//p')" ~/.local/bin/mousse-cli update status` (with your unit's name, and adding `--home` instead if the unit passes one). It shows the service ready on `V` and "Installs its own updates". Remove the old unpacked folder once the service runs on `V`; `$U.before-self-update` is the unit as it was. The CLI package (`mousse-cli-$V-linux-x86_64.AppImage`, launcher ending in `exec "$D/squashfs-root/mousse-cli" "\$@"`) works the same way, but only the full package's networking helper is checked by the release workflow.
 
 ## Contract versions, not component versions
 

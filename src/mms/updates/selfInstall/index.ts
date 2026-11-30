@@ -147,7 +147,7 @@ export function startSelfInstall(input: { home: string; hub: RemoteUpdates; log:
       installer,
       limits,
       handoff: async ({ from, to, kind }) =>
-        spawnHandoff({ home: input.home, target: installer.target, from, to, kind, supervisor: await ownSupervisor(), timeoutMs: limits.restartMs, lockHolder: process.pid })
+        spawnHandoff({ home: input.home, target: installer.target, from, to, kind, supervisor: await ownSupervisor(input.home), timeoutMs: limits.restartMs, lockHolder: process.pid })
     })
     agent.start()
     active = { agent, installer }
