@@ -95,7 +95,13 @@ async function refValue(gitDir: string, common: string, ref: string): Promise<st
   return value
 }
 
-/** Read only ordinary files-based repositories. Git validates more formats and extensions than this reader handles. */
+const GIT_BOOLEAN = /^(?:true|false|yes|no|on|off|1|0)$/i
+
+/**
+ * Read only ordinary files-based repositories. Git validates more formats and extensions than this reader handles. The
+ * one extension read is `worktreeConfig` (Git's per-worktree settings): it only makes Git also read the checkout's own
+ * `config.worktree`, and a checkout that has one is left to Git.
+ */
 async function configFingerprint(gitDir: string, common: string): Promise<string | undefined> {
   const overrides = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS']
   if (overrides.some((key) => process.env[key]) || Number(process.env.GIT_CONFIG_COUNT || 0) !== 0) return undefined
@@ -111,15 +117,19 @@ async function configFingerprint(gitDir: string, common: string): Promise<string
       const header = /^\[([a-z][a-z0-9-]*)(?:\.[a-z0-9.-]+|[\t ]+"(?:[^"\\]|\\["\\])*")?[\t ]*\]/i.exec(line)
       if (!header) return undefined
       section = header[1]!.toLowerCase()
-      if (['extensions', 'include', 'includeif'].includes(section)) return undefined
+      if (['include', 'includeif'].includes(section) || (section === 'extensions' && header[0] !== `[${header[1]}]`)) return undefined
       line = line.slice(header[0].length).replace(/^[\t ]+/, '')
     }
     if (!line || /^[#;]/.test(line)) continue
     const entry = /^([a-z][a-z0-9-]*)[\t ]*(?:=((?:"(?:[^"\\]|\\[ntb"\\])*"|\\[ntb"\\]|[^"\\#;])*))?(?:[#;].*)?$/i.exec(line)
     if (!section || !entry) return undefined
-    if (section !== 'core') continue
     const key = entry[1]!.toLowerCase()
     const value = entry[2]?.replace(/^[\t ]+|[\t ]+$/g, '')
+    if (section === 'extensions') {
+      if (key !== 'worktreeconfig' || (value !== undefined && !GIT_BOOLEAN.test(value))) return undefined
+      continue
+    }
+    if (section !== 'core') continue
     if (key === 'worktree' || (key === 'bare' && value !== 'false')) return undefined
     if (key === 'repositoryformatversion' && value !== '0' && value !== '1') return undefined
   }
