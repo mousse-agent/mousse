@@ -103,17 +103,6 @@
       "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
-      "task": "issue-2490-offer-guidance",
-      "session": "Animatrix-dcc229",
-      "machine": "Animatrix",
-      "branch": "issue-2490-offer-guidance",
-      "paths": [
-        "src/mms/run/mcp/appTools/bots.ts"
-      ],
-      "claimedAt": "2026-11-30T22:01:36.722Z",
-      "expiresAt": "2026-12-01T00:01:36.722Z"
-    },
-    {
       "task": "issue-565-pill-menu-placement",
       "session": "Aeonix-1b86ac",
       "machine": "Aeonix",
@@ -175,19 +164,6 @@
       ],
       "claimedAt": "2026-11-30T05:15:00.865Z",
       "expiresAt": "2026-11-30T07:15:00.865Z"
-    },
-    {
-      "task": "one-click-actions",
-      "session": "Animatrix-3a2aed",
-      "machine": "Animatrix",
-      "branch": "one-click-actions",
-      "paths": [
-        "src/renderer/components",
-        "src/harness",
-        "src/main"
-      ],
-      "claimedAt": "2026-11-29T21:11:36.197Z",
-      "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
       "task": "owner-answer-relay",
