@@ -252,7 +252,7 @@ export interface GuiIpcServices {
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
-    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
     quit(): void

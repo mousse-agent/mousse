@@ -33,6 +33,7 @@ export class PillWindow {
   private showOnReady: boolean
   private rendererLoaded = false
   private readonly pendingMessages: (['pill:action', PillAction] | ['pill:hideRefused', string])[] = []
+  private pendingToggle?: Promise<void>
   private recordingRevision = 0
 
   constructor(private readonly options: PillWindowOptions) {
@@ -141,6 +142,7 @@ export class PillWindow {
   }
 
   recordingStarted(): void {
+    // A recording can start while a hide request is crossing the daemon connection.
     this.recordingRevision++
     if (!(this.readyToShow ? this.window.isVisible() : this.showOnReady)) this.show()
   }
@@ -148,17 +150,24 @@ export class PillWindow {
   private send(...message: ['pill:action', PillAction] | ['pill:hideRefused', string]): void {
     if (this.window.isDestroyed()) return
     const contents = this.window.webContents
-    if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send(...message)
+    if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send(message[0], message[1])
     else this.pendingMessages.push(message)
   }
 
   toggleVisibility(onToggled?: () => void): void {
-    if (this.readyToShow ? this.window.isVisible() : this.showOnReady) {
-      void this.hide().then(hidden => { if (hidden) onToggled?.() })
-    } else {
+    const toggle = () => {
+      if (this.window.isDestroyed()) return
+      if (this.readyToShow ? this.window.isVisible() : this.showOnReady)
+        return this.hide().then(hidden => { if (hidden) onToggled?.() })
       this.show()
       onToggled?.()
     }
+    const pending = this.pendingToggle ? this.pendingToggle.then(toggle) : toggle()
+    if (!pending) return
+    this.pendingToggle = pending
+    void pending.finally(() => {
+      if (this.pendingToggle === pending) this.pendingToggle = undefined
+    })
   }
 
   private show(): void {

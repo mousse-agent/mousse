@@ -370,6 +370,13 @@ it('keeps the pill visible on the tray, shortcut, and launch-command routes whil
       toggleFromCommand()
       expect(pill.isVisible()).toBe(true)
     }
+    pill.webContents.send.mockClear()
+    toggleShortcut()
+    toggleFromCommand()
+    await vi.waitFor(() => expect(pill.webContents.send.mock.calls).toEqual([
+      ['pill:action', 'toggle-pill'], ['pill:action', 'toggle-pill']
+    ]))
+    expect(pill.isVisible()).toBe(true)
   } finally {
     startup.meetingActive = false
     startup.readSettings = undefined
