@@ -141,10 +141,8 @@ export class DevicesHost {
     const confirmed = params.confirmed === true
     if (operation.kind === 'workOnThreads') {
       const on = this.ports.workOnThreads()
-      if (revision !== workOnThreadsRevision(on))
-        throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.', {
-          workOnThreads: { on, revision: workOnThreadsRevision(on) }
-        })
+      // The caller reads the page again: a refusal's details carry no values.
+      if (revision !== workOnThreadsRevision(on)) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
       this.cuts(operation, caller, confirmed)
       if (on !== operation.enabled) await this.ports.setWorkOnThreads(operation.enabled).catch((error) => { throw asRefusal(error) })
       const now = this.ports.workOnThreads()
@@ -157,10 +155,7 @@ export class DevicesHost {
     if (!row) throw refused('not_found', 'That device is no longer on this computer.')
     const engine = () => this.ports.engineDevices().find((device) => device.node === row.node)
     const current = policyOf(this.ports.policy.get(row.node))
-    if (revision !== policyRevision(current))
-      throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.', {
-        device: this.project(row, caller, engine())
-      })
+    if (revision !== policyRevision(current)) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
     this.cuts(operation, caller, confirmed)
     const device = row.node as NodeId
     if (operation.kind === 'remove') {

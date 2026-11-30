@@ -4,7 +4,6 @@ import { computerFailureKind, type ComputerFailureKind } from '../../shared/brid
 import {
   DEVICES_CHANGED_THERE,
   DEVICES_NEEDS_CONFIRM,
-  type RemoteDevice,
   type RemoteDevicesReceipt,
   type RemoteDevicesView,
   type RemoteDevicesWrite
@@ -38,8 +37,6 @@ export type RemoteDevicesEvent =
   /** Its pushed status: a failure kind, or none when it is online. */
   | { type: 'status'; failure?: DevicesFailure; since?: number }
   | { type: 'receipt'; device?: string; receipt: RemoteDevicesReceipt }
-  /** A refusal that names what is stored there now (`changed_there`). */
-  | { type: 'row'; row: RemoteDevice }
 
 const viewOf = (state: RemoteDevicesState): RemoteDevicesView | undefined =>
   state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
@@ -73,12 +70,6 @@ export function nextRemoteDevices(state: RemoteDevicesState, event: RemoteDevice
         view: { ...state.view, devices, ...(receipt.workOnThreads ? { workOnThreads: receipt.workOnThreads } : {}) }
       }
     }
-    case 'row':
-      if (state.kind !== 'ready') return state
-      return {
-        kind: 'ready',
-        view: { ...state.view, devices: state.view.devices.map((row) => (row.device === event.row.device ? event.row : row)) }
-      }
   }
 }
 
@@ -231,12 +222,18 @@ export async function writeRemoteDevices(
     setWrite(node, key, receipt.applied ? undefined : { kind: 'applying' })
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code
-    if (computerFailureKind(error) === 'uncertain' || code === 'outcome_uncertain') {
+    const uncertain = computerFailureKind(error) === 'uncertain' || code === 'outcome_uncertain'
+    // A confirmed change that ends this computer's Full control there ends its own call before the answer: what that
+    // computer holds now is read again, and the page says access changed, never that it was saved.
+    if (uncertain && params.confirmed === true) {
+      setWrite(node, key, { kind: 'refused', why: `Access changed on ${name}.` })
+      void readRemoteDevices(node)
+      return
+    }
+    if (uncertain) {
       setWrite(node, key, { kind: 'uncertain', requestId, method, params })
       return
     }
-    const row = (error as { details?: { device?: unknown } } | null)?.details?.device
-    if (code === DEVICES_CHANGED_THERE && row && typeof row === 'object') dispatch(node, { type: 'row', row: row as RemoteDevice })
     if (code === DEVICES_NEEDS_CONFIRM && onNeedsConfirm) {
       setWrite(node, key, undefined)
       onNeedsConfirm()

@@ -76,8 +76,8 @@ describe('Settings → Devices of another computer', () => {
     expect(off.code).toBe('needs_confirm')
     expect(t.owner.net.nodePolicyConfig().workOnThreads).not.toBe(false)
 
-    const confirmed = await write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision, confirmed: true })
-    expect(confirmed.device?.policy.terminal).toBe(false)
+    // Confirmed, it applies; the caller's own call may end before its answer, as it no longer has Full control there.
+    await write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision, confirmed: true }).catch(() => undefined)
     expect(stored().terminal).toBe(false)
   }, 60_000)
 
@@ -87,8 +87,9 @@ describe('Settings → Devices of another computer', () => {
     await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'off' })
     const refused = await t.refused(write('devices.policy', { device: row.device, change: { bots: 'full' }, revision: row.revision }))
     expect(refused.code).toBe('changed_there')
-    expect((refused.details as { device: { policy: { bots: string } } }).device.policy.bots).toBe('off')
     expect(stored().bots).toBe('off')
+    // Read again, the page shows what is stored there now.
+    expect((await callerRow()).policy.bots).toBe('off')
   }, 60_000)
 
   it("refuses an agent's call: the rows take no agent mark", () => {
