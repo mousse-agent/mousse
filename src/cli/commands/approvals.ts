@@ -11,22 +11,7 @@ import {
   listPendingApprovals,
   revokeApprovalRules
 } from '../interactive/approvals'
-
-export const APPROVALS_HELP = `Usage:
-  mousse-cli approvals [--thread <id>]
-  mousse-cli approvals answer <requestId> <optionId> [--feedback <text>]
-  mousse-cli approvals rules <threadId>
-  mousse-cli approvals reset <threadId> [ruleId]
-
-Lists the approval requests that wait for an answer, with their option ids and why they ask, or
-answers one. A request saved before a daemon restart is answered the same way: answering continues the
-thread. Another client may answer first; the command then says who did.
-
-A request may offer the option allow_always ("Always for this thread"): answer it with that id to allow
-this exact request again, in this thread only, without asking. Other commands, folders and tools still
-ask, and the rule is ignored while the thread's permission mode is stricter than when it was made.
-"rules" lists a thread's rules; "reset" revokes one (by the start of its id) or all of them.
-`
+import { APPROVALS_HELP } from '../help'
 
 export async function runApprovals(args: ParsedArgs): Promise<void> {
   const { globals, subcommand, positional, flags } = args
