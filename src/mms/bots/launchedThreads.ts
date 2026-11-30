@@ -64,7 +64,8 @@ export type RunStanding = 'goes' | 'waits' | 'held' | 'never'
  * (`compareLaunched`). Those that work come first (oldest first), then those that wait on the owner (on hold too), then
  * idle ones, then ended ones (most recently updated first); of those not going, at most `BOT_LAUNCHED_ENDED_SHOWN`, and
  * with `doneSince` (the bot's "Recent" list) only those not archived and updated at or after it (`BOT_LAUNCHED_RECENT_MS`).
- * `activeRuns`: the profile's runs not ended; `lastRun`: a thread's newest run; `standing`: how a run of a thread the bot
+ * `activeRuns`: the runs not ended of the threads asked for (those started by `creators` and the subagents below them);
+ * `lastRun`: a thread's newest run; `standing`: how a run of a thread the bot
  * started, or of a subagent below one, stands (`runStanding`). A run nothing will start does not make its thread go, a
  * run waiting in the queue behind a run only a person moves on is on hold with it, and an archived thread (or subagent)
  * never goes, whatever runs or questions it left: either reads as its last run ended. A thread on hold lists with what
@@ -73,7 +74,7 @@ export type RunStanding = 'goes' | 'waits' | 'held' | 'never'
 export function launchedThreadsOf(input: {
   creators: ReadonlySet<string>
   threads: readonly LaunchedThreadMeta[]
-  activeRuns: readonly RunRecord[]
+  activeRuns(threadIds: ReadonlySet<string>): readonly RunRecord[]
   lastRun(threadId: string): RunRecord | undefined
   asks(threadId: string): boolean
   standing(run: RunRecord): RunStanding
@@ -90,7 +91,7 @@ export function launchedThreadsOf(input: {
   const active = new Map<string, RunRecord>()
   const held = new Map<string, RunRecord>()
   const waiting = new Map<string, RunRecord>()
-  for (const run of input.activeRuns) {
+  for (const run of relevant.size ? input.activeRuns(relevant) : []) {
     if (!relevant.has(run.threadId)) continue
     const standing = input.standing(run)
     const into = standing === 'goes' ? active : standing === 'held' ? held : standing === 'waits' ? waiting : undefined
@@ -212,7 +213,9 @@ export function launchedThreadsIn(profile: {
   return launchedThreadsOf({
     creators,
     threads: profile.threads.listAllThreads(),
-    activeRuns: profile.engine.store.listNonTerminalRuns(),
+    // Only the runs of the threads looked at, through the thread index: each bot summary and job check reads these, and
+    // reading every run of the profile took 10–30 ms each time on a profile with thousands of runs.
+    activeRuns: (threadIds) => profile.engine.store.listNonTerminalRunsOf(threadIds),
     lastRun: (id) => profile.engine.store.listRuns(id, { limit: 1 })[0],
     asks: profile.asks,
     standing: (run) => runStanding(profile.engine, run, queue),
