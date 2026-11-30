@@ -429,7 +429,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       expect(described('home', name)).not.toMatch(/agent messages that follow(ed)? one person's message/)
       expect(described('mine', name)).toMatch(/agent messages that follow(ed)? one person's message/)
     }
-    expect(described('home', 'thread_create')).toMatch(/no limit on how many work at once/)
+    const create = described('home', 'thread_create')
+    expect(create).toMatch(/no limit on how many work at once/)
+    expect(create).toContain('Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread.')
+    expect(create).toContain('"not a background job"')
   })
 
   it('a wait that ends once its turn no longer holds "use your threads" returns the refusal and nothing of the thread', async () => {

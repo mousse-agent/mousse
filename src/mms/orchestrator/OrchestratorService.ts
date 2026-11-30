@@ -6460,9 +6460,9 @@ export class OrchestratorService extends EventEmitter {
         title,
         remoteProjectId: project.projectId,
         worktree: input.workspace === 'new_worktree',
-        // A bot's sends hidden only when it named it; none shows the thread there, as before. An agent's is a handoff and
+        // A new bot thread starts hidden unless the bot asks to show it. An agent's thread is a handoff and
         // shows there (#2004).
-        hidden: bot ? input.hidden ?? null : false,
+        hidden: bot !== undefined && input.hidden !== false,
         instanceId: input.instanceId ?? null,
         // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
         model: input.model ? agentModelId(input.model, input.effort) : null,

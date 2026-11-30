@@ -271,7 +271,7 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(createRemoteThread.mock.calls.length).toBe(calls)
       expect(await call('thread_create', { computer: 'Mac mini', fromProjectId: 'p1', title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: false })
       expect(createRemoteThread).toHaveBeenCalledWith(expect.objectContaining({ computer: 'Mac mini', fromProjectId: 'p1' }), expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_create:work:/) }))
-      // Its request names no hidden: the thread shows there, and a key it stored before hidden existed keeps its
+      // Its request names no hidden, so a key it stored before hidden existed keeps its
       // fingerprint, so its retry is the same launch.
       const [request] = createRemoteThread.mock.calls.at(-1)! as unknown as [Record<string, unknown>]
       expect(request).not.toHaveProperty('hidden')
