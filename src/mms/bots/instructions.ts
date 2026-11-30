@@ -290,9 +290,9 @@ export const BOT_CHAT_MOUSSE_TEXT = `${BOT_BASE_INSTRUCTIONS}\n\n${BOT_CHAT_INST
 const shortHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 const BOT_CHAT_MOUSSE_TEXT_HASH = shortHash(BOT_CHAT_MOUSSE_TEXT)
 
-/** A short hash of Mousse's chat text (this build's when none is given): an edit saved against another one is `behind`. */
-export function botMousseTextHash(text?: string): string {
-  return text === undefined ? BOT_CHAT_MOUSSE_TEXT_HASH : shortHash(text)
+/** A short hash of this build's Mousse chat text: an edit saved against another one is `behind`. */
+export function botMousseTextHash(): string {
+  return BOT_CHAT_MOUSSE_TEXT_HASH
 }
 
 /**

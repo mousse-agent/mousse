@@ -261,7 +261,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return systemOf(botId)
     }))
   }
-  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxChars: 32_000 })
+  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000 })
   return fake
 }
 

@@ -6,7 +6,7 @@ import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
@@ -328,7 +328,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     // About → System instructions: a person at a Mousse window only, as for a held chain's answer.
     case 'bots.systemInstructions.set':
-      ok(p.text === null || (typeof p.text === 'string' && p.text.length <= MAX_BOT_SYSTEM_TEXT_CHARS * 2))
+      ok(p.text === null || (typeof p.text === 'string' && p.text.length <= MAX_BOT_SYSTEM_TEXT_BYTES))
     // falls through: both need the person
     case 'bots.systemInstructions.get':
       if (p[BOT_PERSON_KEY] !== 'person')

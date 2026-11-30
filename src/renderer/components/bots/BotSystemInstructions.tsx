@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { AlertTriangle, Loader2, Pencil } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotSystemInstructions as Loaded } from '../../../shared/bots/personal/methods'
+import { botSystemTextSize } from '../../../shared/bots/personal/definition'
 import { botsClient } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { Modal } from '../ui/Modal'
@@ -48,11 +49,14 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
       setOpening(false)
     }
   }
+  // Plays the close, then drops the dialog. The owner's Cancel, Escape and backdrop click (`dismiss`) wait while a save or
+  // reset is on its way, so its answer never lands in a closed dialog.
   const close = () => {
     if (closing) return
     setClosing(true)
     timer.current = window.setTimeout(() => { setDraft(null); setClosing(false); setBusy(null); setError(null) }, scaleMotionMs(CLOSE_MS))
   }
+  const dismiss = () => { if (!busy) close() }
   const send = async (text: string | null, kind: 'save' | 'reset') => {
     setBusy(kind)
     setError(null)
@@ -66,7 +70,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
     }
   }
 
-  const tooLong = open && draft.length > loaded.maxChars
+  const tooLong = open && botSystemTextSize(draft) > loaded.maxBytes
   const canSave = open && !busy && Boolean(draft.trim()) && !tooLong && draft !== loaded.text
   const title = blocked ?? 'What Mousse tells it in its chat. Your edit applies to its chat.'
 
@@ -79,7 +83,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
     </button>
     {error && !open ? <p className="bot-about-empty bot-prompt-error" role="alert">{error}</p> : null}
     {open ? createPortal(
-      <Modal open surface title="System instructions" onClose={close} closeDisabled={busy !== null}
+      <Modal open surface title="System instructions" onClose={dismiss} closeDisabled={busy !== null}
         className={`bot-sysinstr-dialog${closing ? ' is-closing' : ''}`}
         footer={<>
           <button type="button" className="bot-prompt-reset" disabled={!loaded.edited || busy !== null}
@@ -87,7 +91,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
             {busy === 'reset' ? <Loader2 size={12} className="chat-spin" aria-hidden /> : null}Reset to default
           </button>
           <span className="bot-prompt-spacer" />
-          <button type="button" className="bot-ghost-button" disabled={busy !== null} onClick={close}>Cancel</button>
+          <button type="button" className="bot-ghost-button" disabled={busy !== null} onClick={dismiss}>Cancel</button>
           <button type="button" className="chat-primary-button" disabled={!canSave} title="Applies from its next message" onClick={() => void send(draft, 'save')}>
             {busy === 'save' ? <><Loader2 size={12} className="chat-spin" aria-hidden />Saving…</> : 'Save'}
           </button>
@@ -96,7 +100,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
         <textarea className="bot-sysinstr-field" aria-label={`${bot.name}'s system instructions`} spellCheck={false}
           value={draft} disabled={busy !== null} aria-invalid={tooLong || undefined} onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && canSave) { event.preventDefault(); void send(draft, 'save') } }} />
-        {tooLong ? <p className="bot-about-empty bot-prompt-error" role="alert">{draft.length.toLocaleString('en-US')} of {loaded.maxChars.toLocaleString('en-US')} characters: shorten it to save.</p> : null}
+        {tooLong ? <p className="bot-about-empty bot-prompt-error" role="alert">Too long to save: shorten it.</p> : null}
         {error ? <p className="bot-about-empty bot-prompt-error" role="alert">{error}</p> : null}
       </Modal>, document.body) : null}
   </>

@@ -110,11 +110,12 @@ import {
   type BotThreadCheck,
   type BotThreadSpec,
   type BotSystemText,
-  MAX_BOT_SYSTEM_TEXT_CHARS
+  MAX_BOT_SYSTEM_TEXT_BYTES,
+  botSystemTextSize
 } from '../../../shared/bots/personal/definition'
 import { addedPermissions, BOT_FULL_TRUST_PERMISSION, intersectManifest, manifestSubset, mcpIdentity, narrowManifest, withFullTrust } from '../../../shared/bots/personal/manifest'
 import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, startDepthOf, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
-import type { BotModelOption } from '../../../shared/bots/personal/methods'
+import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
@@ -1386,7 +1387,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A new revision of a bot with the same manifest (rename, look, description, model): published
-   * and pointed at, with the draft kept equal to it. No approval: the grant still covers it.
+   * and pointed at. A draft equal to the published revision is kept equal to the new one; a draft with unpublished
+   * edits of its own gets the same change and keeps them. No approval: the grant still covers it.
    */
   publishProfile(botId: string, change: (definition: BotDefinition) => BotDefinition): BotDefinition {
     const entry = this.entry(botId)
@@ -1395,8 +1397,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (JSON.stringify(next.permissions) !== JSON.stringify(base.permissions)) throw new BotEngineError('bot_invalid', 'A profile change cannot change permissions.')
     const revision = this.definitionCall(() => this.host.definitions.publishRevision(next))
     this.store.setPublished(botId, revision.revision!)
+    const draftAhead = entry.published !== undefined && entry.draftHash !== entry.published.revision
     try {
-      this.host.definitions.save(revision, entry.draftHash)
+      this.host.definitions.save(draftAhead ? change({ ...entry.draft }) : revision, entry.draftHash)
     } catch (error) {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
     }
@@ -4271,18 +4274,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * About → System instructions: the Mousse-written block of the bot's chat turns as its next one gets it
    * (`botMousseText`), whether it is the owner's edit, and whether that edit was made from an older Mousse text.
    */
-  systemInstructions(botId: string): { text: string; edited: boolean; behind: boolean; maxChars: number } {
+  systemInstructions(botId: string): BotSystemInstructions {
     const chat = this.published(botId).systemText?.chat
-    return { text: botMousseText(chat ? { chat } : undefined), edited: Boolean(chat), behind: Boolean(chat) && chat!.from !== botMousseTextHash(), maxChars: MAX_BOT_SYSTEM_TEXT_CHARS }
+    return { text: botMousseText(chat ? { chat } : undefined), edited: Boolean(chat), behind: Boolean(chat) && chat!.from !== botMousseTextHash(), maxBytes: MAX_BOT_SYSTEM_TEXT_BYTES }
   }
 
   /**
    * The owner saves an edit of the bot's Mousse-written chat block, or (`null`) goes back to Mousse's text. Line endings
-   * are made `\n`; text that is only whitespace or longer than `MAX_BOT_SYSTEM_TEXT_CHARS` is refused, and text equal to
+   * are made `\n`; text that is only whitespace or larger than `MAX_BOT_SYSTEM_TEXT_BYTES` is refused, and text equal to
    * Mousse's own is a reset. One revision written whole, then pointed at, as the owner's prompt edit is: a turn already
    * running keeps its text and the next one reads the new one. Refused while the bot is moving to another computer.
    */
-  setSystemInstructions(botId: string, text: string | null): { text: string; edited: boolean; behind: boolean; maxChars: number } {
+  setSystemInstructions(botId: string, text: string | null): BotSystemInstructions {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const current = this.published(botId)
@@ -4290,7 +4293,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (text !== null) {
       const normal = text.replace(/\r\n?/g, '\n')
       if (!normal.trim()) throw new BotEngineError('invalid_params', "The instructions are empty. Reset to default goes back to Mousse's text.")
-      if (normal.length > MAX_BOT_SYSTEM_TEXT_CHARS) throw new BotEngineError('invalid_params', `The instructions are at most ${MAX_BOT_SYSTEM_TEXT_CHARS.toLocaleString('en-US')} characters.`)
+      if (botSystemTextSize(normal) > MAX_BOT_SYSTEM_TEXT_BYTES) throw new BotEngineError('invalid_params', 'The instructions are too long to save. Shorten them.')
       if (normal !== BOT_CHAT_MOUSSE_TEXT) next = { chat: { text: normal, from: botMousseTextHash() } }
     }
     if (JSON.stringify(current.systemText ?? null) !== JSON.stringify(next ?? null)) {

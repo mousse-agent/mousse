@@ -172,7 +172,8 @@ export interface BotSystemInstructions {
   text: string
   edited: boolean
   behind: boolean
-  maxChars: number
+  /** The most an edit holds, in bytes (`botSystemTextSize`). */
+  maxBytes: number
 }
 
 /** Most messages one `bots.chat.list` page returns. */
@@ -218,7 +219,7 @@ export interface BotsPersonalV2Api {
   /**
    * About → System instructions: Mousse's own text of the bot's chat turns (its base and chat text, as one block) as its
    * next chat turn gets it. `edited`: the owner's edit stands in for Mousse's text; `behind`: that edit was made from an
-   * older Mousse text; `maxChars`: the most an edit holds. `set` saves an edit, or with `text: null` goes back to
+   * older Mousse text; `maxBytes`: the most an edit holds. `set` saves an edit, or with `text: null` goes back to
    * Mousse's text. Only from a Mousse window; an older service lacks both.
    */
   'bots.systemInstructions.get': { params: { botId: string }; result: BotSystemInstructions }

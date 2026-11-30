@@ -230,8 +230,16 @@ export const MAX_BOT_DESCRIPTION_CHARS = 500
 
 export type BuiltInBot = 'mousse' | 'meeting_notes'
 
-/** The most characters an owner's edit of Mousse's text for a bot holds (About → System instructions). */
-export const MAX_BOT_SYSTEM_TEXT_CHARS = 32_000
+/**
+ * The most an owner's edit of Mousse's text for a bot holds (About → System instructions), in bytes of its JSON-encoded
+ * UTF-8 (otSystemTextSize): small enough that a call from another computer carries it either way in one message.
+ */
+export const MAX_BOT_SYSTEM_TEXT_BYTES = 40_000
+
+/** The size MAX_BOT_SYSTEM_TEXT_BYTES limits: the text's bytes as a JSON string in UTF-8. */
+export function botSystemTextSize(text: string): number {
+  return new TextEncoder().encode(JSON.stringify(text)).length
+}
 
 /**
  * The owner's edit of Mousse's own text for a bot, by section. `chat`: the base and chat text of its chat turns, as one

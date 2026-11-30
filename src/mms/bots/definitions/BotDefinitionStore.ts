@@ -8,7 +8,8 @@ import {
   DEFAULT_BOT_MODEL,
   MAX_BOT_CONTEXT_THREADS,
   MAX_BOT_DESCRIPTION_CHARS,
-  MAX_BOT_SYSTEM_TEXT_CHARS,
+  MAX_BOT_SYSTEM_TEXT_BYTES,
+  botSystemTextSize,
   MAX_BOT_NAME_CHARS,
   type BotDefinition,
   type BotDefinitionV1,
@@ -94,7 +95,7 @@ function systemTextProblem(value: unknown): boolean {
   if (given.chat === undefined) return false
   const chat = given.chat
   return !chat || typeof chat !== 'object' || Object.keys(chat).some((key) => key !== 'text' && key !== 'from') ||
-    typeof chat.text !== 'string' || !chat.text.trim() || chat.text.length > MAX_BOT_SYSTEM_TEXT_CHARS ||
+    typeof chat.text !== 'string' || !chat.text.trim() || botSystemTextSize(chat.text) > MAX_BOT_SYSTEM_TEXT_BYTES ||
     typeof chat.from !== 'string' || !/^[a-f0-9]{16}$/.test(chat.from)
 }
 

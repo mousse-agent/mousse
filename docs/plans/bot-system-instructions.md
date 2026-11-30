@@ -15,7 +15,7 @@ Approved UI: under the owner's words in About → Instructions, a dimmed "System
 - R5. Reset to default always works with only the bot's id.
 - R6. The override has one owner, the bot's definition, so it is moved, backed up and deleted with it.
 - R7. A save applies from the next turn; a running turn keeps its text.
-- R8. Size is bounded; empty text is refused (Reset is the way back).
+- R8. Size is bounded (in bytes, so it fits one remote message); empty text is refused (Reset is the way back).
 
 ## Decision
 
@@ -25,8 +25,8 @@ Approved UI: under the owner's words in About → Instructions, a dimmed "System
 - **What the field edits.** One block: the Mousse-written text of a chat turn, `base + chat` as one string. Stored as `BotDefinition.systemText?: { chat?: { text: string; from: string } }`, where `from` is a short hash of the default block at save time. Absent means unedited. Keyed by section so a `run` section can be added later without a migration. Run, consult and subagent turns keep Mousse's text in this version; the line's tooltip says the edit applies to its chat.
 - **One builder.** `botMousseText(systemText)` in `instructions.ts` returns the effective block (override or default). `botInstructions` and the read call both use it, so the shown text is the sent text. The chat turn becomes: who → effective block → power notes → catalogue → allowed.
 - **Shell-withheld rewrite.** `botShellWithheld` today rewrites the first `- Run commands: yes` line of the whole text, so an owner's line could take it. It now rewrites only inside the generated allowed block.
-- **Calls.** `bots.systemInstructions.get {botId}` → `{ text, edited, behind, maxChars }`; `bots.systemInstructions.set {botId, text | null}`. Window callers only, at the bot's Full setup level: a bot, a thread it started or the CLI can never rewrite instructions. Remote rows route both to the computer the bot lives on, like the other setup calls; offline, restricted or an older host disables the line with the reason. The summary gains `systemEdited?: true | 'behind'`.
-- **Save.** Normalise line endings, refuse whitespace-only and over 32,000 characters, store nothing when the text equals the current default (that is a reset). Publish a new definition revision with the field, keeping any unpublished draft changes. Refused while the bot is moving (same check chat send uses). Saving the same text again succeeds.
+- **Calls.** `bots.systemInstructions.get {botId}` → `{ text, edited, behind, maxBytes }`; `bots.systemInstructions.set {botId, text | null}`. Window callers only, at the bot's Full setup level: a bot, a thread it started or the CLI can never rewrite instructions. Remote rows route both to the computer the bot lives on, like the other setup calls; offline, restricted or an older host disables the line with the reason. The summary gains `systemEdited?: true | 'behind'`.
+- **Save.** Normalise line endings, refuse whitespace-only and over 40,000 bytes of JSON-encoded UTF-8 (so a call from another computer carries it either way in one message), store nothing when the text equals the current default (that is a reset). Publish a new definition revision with the field; a draft with unpublished changes gets the same change and keeps them (`publishProfile`, for every profile edit). Refused while the bot is moving (same check chat send uses). Saving the same text again succeeds.
 - **Mousse updates.** Unedited bots follow the build. An edited bot keeps its block while every generated part follows the build. When `from` differs from today's default hash, the summary says `behind` and the Edited mark's tooltip says Mousse's text changed since the edit; Reset brings today's default.
 - **Move and delete.** The transfer carries the definition whole, so the edit moves; on the target, `behind` is computed against that build. Purge deletes the definition, and the edit with it.
 

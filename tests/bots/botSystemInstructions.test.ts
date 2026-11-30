@@ -12,7 +12,7 @@ import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
-import { MAX_BOT_SYSTEM_TEXT_CHARS } from '../../src/shared/bots/personal/definition'
+import { MAX_BOT_SYSTEM_TEXT_BYTES } from '../../src/shared/bots/personal/definition'
 import type { BotSystemInstructions } from '../../src/shared/bots/personal/methods'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
@@ -55,7 +55,7 @@ describe('the chat turn is sent what About shows', () => {
   it('the block get returns is in the turn verbatim; an edit replaces it and keeps the generated parts; Reset sends the default byte for byte', async () => {
     const before = await chat('Hi', 'm1')
     const shown = await get()
-    expect(shown).toMatchObject({ text: BOT_CHAT_MOUSSE_TEXT, edited: false, behind: false, maxChars: MAX_BOT_SYSTEM_TEXT_CHARS })
+    expect(shown).toMatchObject({ text: BOT_CHAT_MOUSSE_TEXT, edited: false, behind: false, maxBytes: MAX_BOT_SYSTEM_TEXT_BYTES })
     expect(before.prepared.instructions).toContain(shown.text)
     await finish(f, before.payload, 'completed', { text: 'Hi!' })
 
@@ -120,8 +120,10 @@ describe('saving', () => {
   const rows: Array<[string, () => string, { kept?: string; reset?: true; refused?: RegExp }]> = [
     ['Windows line endings', () => 'Line one.\r\nLine two.\r', { kept: 'Line one.\nLine two.\n' }],
     ['only whitespace', () => ' \n\t\n', { refused: /empty/ }],
-    ['one character over the limit', () => 'x'.repeat(MAX_BOT_SYSTEM_TEXT_CHARS + 1), { refused: /at most/ }],
-    ['exactly the limit', () => 'x'.repeat(MAX_BOT_SYSTEM_TEXT_CHARS), { kept: 'x'.repeat(MAX_BOT_SYSTEM_TEXT_CHARS) }],
+    // The limit is bytes of the JSON-encoded text, so it fits one message to or from another computer.
+    ['one byte over the limit', () => 'x'.repeat(MAX_BOT_SYSTEM_TEXT_BYTES - 1), { refused: /too long/ }],
+    ['exactly the limit', () => 'x'.repeat(MAX_BOT_SYSTEM_TEXT_BYTES - 2), { kept: 'x'.repeat(MAX_BOT_SYSTEM_TEXT_BYTES - 2) }],
+    ['fewer characters, but three bytes each', () => '漢'.repeat(14_000), { refused: /too long/ }],
     ["Mousse's own text", () => BOT_CHAT_MOUSSE_TEXT, { reset: true }],
     ["Mousse's own text with Windows line endings", () => BOT_CHAT_MOUSSE_TEXT.replace(/\n/g, '\r\n'), { reset: true }]
   ]
@@ -137,6 +139,19 @@ describe('saving', () => {
     else expect(saved).toMatchObject({ text: outcome.kept, edited: true })
     // Kept in the bot's definition, so it moves and is purged with the bot.
     expect(f.bots.definitionOf(botId).systemText).toEqual(outcome.reset ? undefined : { chat: { text: outcome.kept, from: expect.stringMatching(/^[a-f0-9]{16}$/) } })
+  })
+
+  it("keeps the bot's unpublished draft edits, with the edit or the reset applied to them too", async () => {
+    const definitions = f.host.definitions
+    const entry = definitions.get(botId)!
+    definitions.save({ ...entry.draft, role: 'An unpublished role.' }, entry.draftHash)
+    await set('My edit.')
+    expect(definitions.get(botId)!.draft).toMatchObject({ role: 'An unpublished role.', systemText: { chat: { text: 'My edit.' } } })
+    expect(f.bots.definitionOf(botId).role).not.toBe('An unpublished role.')
+    await set(null)
+    const draft = definitions.get(botId)!.draft
+    expect(draft.role).toBe('An unpublished role.')
+    expect(draft.systemText).toBeUndefined()
   })
 
   it('the same text twice succeeds and keeps one revision', async () => {
