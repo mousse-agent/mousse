@@ -34,6 +34,26 @@
       "expiresAt": "2026-11-30T07:24:42.597Z"
     },
     {
+      "task": "bot-sandbox-setting",
+      "session": "Animatrix-38c360",
+      "machine": "Animatrix",
+      "branch": "bot-sandbox-setting",
+      "paths": [
+        "src/mms/harness/claude",
+        "src/mms/harness/drivers/claudeCode.ts",
+        "src/mms/harness/drivers/claudeCode",
+        "src/mms/harness/vendors/codex",
+        "src/mms/secrets",
+        "src/shared/bots/personal/subagentHold.ts",
+        "src/shared/bots/personal/sandbox.ts",
+        "src/mms/bots/sandbox",
+        "src/renderer/components/bots/BotAboutPanel.tsx",
+        "docs/plans/bot-sandbox-setting.md"
+      ],
+      "claimedAt": "2026-11-30T22:43:32.128Z",
+      "expiresAt": "2026-12-01T00:43:32.128Z"
+    },
+    {
       "task": "codex-plan-usage-via-cliproxy",
       "session": "Animatrix-bf16b5",
       "machine": "Animatrix",
