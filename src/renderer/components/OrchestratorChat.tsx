@@ -96,10 +96,11 @@ import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadR
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
-import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
+import { useRunOnDevices } from '../hooks/useRunOnDevices'
+import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
@@ -386,7 +387,7 @@ export function OrchestratorChat() {
   // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
   // are not offered for a thread that will not have them.
   const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
-  const remoteOptions = useRemoteComposerOptions(remoteNode, remoteThreadId)
+  const remoteOptions = useComputerComposerOptions(remoteNode, remoteThreadId)
   const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
@@ -1387,7 +1388,7 @@ export function OrchestratorChat() {
         if ((refusedCode === 'thread_settings_changed' || refusedCode === 'first_send_unbound') && targetThreadId) {
           void window.mousse.threads.get(targetThreadId).then((thread) => { if (thread && stillVisible()) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
           const node = useAppStore.getState().threads.find((thread) => thread.id === targetThreadId)?.node
-          if (node) void refreshRemoteComposerOptions(node as NodeId).catch(() => undefined)
+          if (node) void readComputerModels(node as NodeId).catch(() => undefined)
         }
         const changes = pendingChangesDetails(error)
         setSendChanges(changes ? { line: sendErrorLine(error), message: errorText(error), details: changes } : null)

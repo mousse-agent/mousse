@@ -19,7 +19,7 @@ import { composerFilePaths, fileAttachments, prestageImages, REMOTE_FILES_REFUSA
 import type { NodeId } from '../../../shared/net'
 import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
-import { useRemoteComposerOptions } from '../../hooks/useRunOnDevices'
+import { useComputerComposerOptions } from '../../lib/computerModels'
 import { preparedSend } from '../../lib/attachmentPreparation'
 import { useAttachmentPreparation } from '../../hooks/useAttachmentPreparation'
 import { pickerIdFor, pickerProviders, projectScope, useProviderSnapshots } from '../../lib/providerSnapshots'
@@ -215,7 +215,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
     void window.mousse.settings.get().then((settings) => { if (current) setDefaultMode(normalizePermissionMode(settings.permissions?.defaultMode)) }).catch(() => undefined)
     return () => { current = false }
   }, [])
-  const remoteOptions = useRemoteComposerOptions(remoteNode)
+  const remoteOptions = useComputerComposerOptions(remoteNode)
   const remoteComputer = useComputer(remoteNode)
   const { snapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : thread.projectId))
   const providers = useMemo(

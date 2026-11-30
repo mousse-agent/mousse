@@ -1816,3 +1816,47 @@ describe('each computer\'s project list state (stage 4 of #2287)', () => {
     expect(h.lists.projectLists()).toEqual([])
   })
 })
+
+describe("each computer's model-list revision (stage 8 of #2287)", () => {
+  const projects = [{ id: 'rp', name: 'rp', path: '/home/o/rp', order: 0 }]
+  const stateOf = (h: ReturnType<typeof harness>) => h.lists.projectLists().find((entry) => entry.node === h.node)
+  const send = (h: ReturnType<typeof harness>, models?: string) =>
+    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: { ...snapshot([], { projects }), ...(models ? { models } : {}) } })
+  const pushed = (h: ReturnType<typeof harness>) => {
+    const event = h.ofType('projects.updated').at(-1)!
+    return (projectEventFor('gui', event as never, h.lists).data as { computers: Array<{ node: string; models?: string; revision: number }> }).computers
+  }
+
+  it('reaches the windows with the project list state, and a new one alone pushes it with a newer revision', async () => {
+    const h = harness()
+    await h.lists.reconcile()
+    send(h, 'r1')
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', models: 'r1' }))
+    const before = stateOf(h)!.revision
+    const pushes = h.ofType('projects.updated').length
+    // Only the models changed there: the projects are the same.
+    send(h, 'r2')
+    expect(stateOf(h)).toMatchObject({ models: 'r2' })
+    expect(stateOf(h)!.revision).toBeGreaterThan(before)
+    expect(h.ofType('projects.updated').length).toBe(pushes + 1)
+    expect(pushed(h)).toEqual([expect.objectContaining({ node: h.node, models: 'r2' })])
+    // The same snapshot again pushes nothing.
+    send(h, 'r2')
+    expect(h.ofType('projects.updated').length).toBe(pushes + 1)
+  })
+
+  it('is absent for a computer that sends none, and not taken from the copy kept on disk', async () => {
+    const h = harness({ cacheSettleMs: 20 })
+    await h.lists.reconcile()
+    send(h)
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready' }))
+    expect(stateOf(h)).not.toHaveProperty('models')
+    send(h, 'r1')
+    await vi.waitFor(() => expect(h.store.snapshots()).toHaveLength(1), { timeout: 5000 })
+    h.online.delete(h.node)
+    const lists = h.restart()
+    await lists.reconcile()
+    expect(lists.projectLists()).toEqual([expect.objectContaining({ node: h.node, kind: 'ready', live: false })])
+    expect(lists.projectLists()[0]).not.toHaveProperty('models')
+  })
+})
