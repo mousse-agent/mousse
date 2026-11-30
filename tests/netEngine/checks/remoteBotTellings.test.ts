@@ -82,9 +82,12 @@ describe('notifications of another computer’s bots', () => {
 
   it('tells what came while the owner was away once, without a sound, and what follows as usual', async () => {
     const count = told().length
-    await fabric.restartHelper(owner)
-    await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
-    const away = say('Restore the backup now?', 'now')
+    let away!: ReturnType<typeof say>
+    // A helper restart can reconnect automatically, so post before starting the engine again.
+    await fabric.restartEngine(owner, async () => {
+      await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
+      away = say('Restore the backup now?', 'now')
+    })
     await fabric.connect(viewer, ownerOnViewer)
     await listedUpTo(away.id)
     await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 30_000 })

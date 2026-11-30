@@ -916,9 +916,10 @@ export class Fabric {
   }
 
   /** The computer's daemon stops and starts again (its engine and its helper), as an app restart does. */
-  async restartEngine(computer: Computer): Promise<void> {
+  async restartEngine(computer: Computer, whileStopped?: () => Promise<void>): Promise<void> {
     const before = computer.engine
     await computer.mms.netEngine.stop()
+    await whileStopped?.()
     await computer.mms.netEngine.enable()
     await computer.mms.netEngine.startHelper()
     computer.engine = await running(computer.mms, before)
