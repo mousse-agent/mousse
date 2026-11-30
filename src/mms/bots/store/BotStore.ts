@@ -1830,18 +1830,17 @@ export class BotStore {
   }
 
   /**
-   * An owner's message joined or continued chat activation `id` (issue #2490 stage 2): the turn keeps the run token of its
-   * grant only when that message carried one too (its window holds the grant), and then the newer one. A message with
-   * none (another window, another device) leaves the turn with none, so nothing it offers from then on is sent on its
-   * own. Inside the caller's transaction.
+   * An owner's message joined or continued chat activation `id` (issue #2490 stage 2). The turn keeps its own run token,
+   * never another: a message with one (its window's grant, or a newer grant's) changes nothing, so a grant opened later
+   * never takes over a turn an ended one started. A message with none (another window, another device) takes it off,
+   * so nothing the turn offers from then on is sent on its own. Inside the caller's transaction.
    */
   narrowOwnerRun(id: string, run: string | undefined): void {
+    if (run !== undefined) return
     const row = this.activation(id)
-    const held = row?.trigger.kind === 'manual' ? row.trigger.owner?.run : undefined
-    if (!row || held === undefined || held === run) return
+    if (!row || row.trigger.kind !== 'manual' || row.trigger.owner?.run === undefined) return
     const { run: _dropped, ...owner } = (row.trigger as { owner: BotOwnerTurn }).owner
-    const trigger = { ...row.trigger, owner: run ? { ...owner, run } : owner }
-    this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id)
+    this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...row.trigger, owner }), id)
   }
 
   /** A running activation waits for the internet, or no longer does. False when it is not running (or did not wait). */

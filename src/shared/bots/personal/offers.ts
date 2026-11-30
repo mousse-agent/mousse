@@ -157,10 +157,14 @@ const quote = (message: string): string => message.split('\n').map((line) => (li
 
 /**
  * The card as `device` gets it from the bot's computer: never the node id kept there, and `forYou` with the run token
- * when the offer is that device's. With no device (a stream every device may read), never for anyone.
+ * when the offer is that device's. With no device (a stream every device may read), never for anyone. An offer for a
+ * device from before outcomes (`unsupported`) goes out in the shape that device reads (stage 1 takes no other field),
+ * so its Send keeps working; only this computer's own chat shows that state.
  */
 export function offerCardFor(card: BotOfferCard, device: string | undefined): BotOfferCard {
-  const { node, forYou: _forYou, run, ...rest } = card
+  const { node, forYou: _forYou, run, ...given } = card
+  const { state: _state, sentTo: _sentTo, stateAt: _stateAt, ...older } = given
+  const rest = card.state === 'unsupported' ? older : given
   const mine = device !== undefined && node !== undefined && node === device
   return { ...rest, ...(mine ? { forYou: true as const, ...(run ? { run } : {}) } : {}) }
 }

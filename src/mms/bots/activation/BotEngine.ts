@@ -11932,7 +11932,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `bots.offers.outcome` (issue #2490): what became of offer `offerId` of bot `botId`, as device `from` reports it. Only
    * the device the offer was made for is heard; any other is told there is no such offer, as for a guess. Kept on the
    * offer's card (`state`, and for `delivered` the bot's name there) and published again, so the chat shows it; it
-   * starts nothing. Sent is final: a later report never takes it back. The same report again changes nothing.
+   * starts nothing. Sent and expired are final: a later report (a late retry of `busy`) never takes them back. The same
+   * report again changes nothing.
    */
   recordOfferOutcome(input: { botId: string; offerId: string; from: string; state: BotOfferOutcome; to?: string }): { state: string } {
     const id = `${OFFER_ROW_PREFIX}${input.offerId}`
@@ -11942,7 +11943,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const index = cards.findIndex((card) => card.type === 'offer' && card.offerId === input.offerId && card.node === input.from)
       if (index < 0) throw new BotEngineError('offer_not_found', 'This bot has no such offer.')
       const card = cards[index] as BotOfferCard
-      if (card.state === 'delivered' || card.state === input.state) return { state: card.state }
+      if (card.state === 'delivered' || card.state === 'expired' || card.state === input.state) return { state: card.state }
       const sentTo = input.state === 'delivered' && input.to ? plainOfferName(input.to) : undefined
       const { sentTo: _was, ...rest } = card
       const next: BotOfferCard = { ...rest, state: input.state, ...(sentTo ? { sentTo } : {}), stateAt: this.store.now() }

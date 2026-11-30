@@ -45,6 +45,7 @@ export class ChatGrants {
   /** Why the last grant of each chat ended, for its windows to say. */
   private readonly lastEnd = new Map<string, BotChatGrantEnd>()
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly endCounts = new Map<string, number>()
   private readonly idleMs: number
   private readonly maxMs: number
 
@@ -54,11 +55,32 @@ export class ChatGrants {
   }
 
   get(node: NodeId, botId: string): ChatGrant | undefined {
-    return this.open.get(keyOf(node, botId))
+    return this.current(keyOf(node, botId))
   }
 
   all(): ChatGrant[] {
-    return [...this.open.values()]
+    return [...this.open.keys()].map((key) => this.current(key)).filter((grant): grant is ChatGrant => grant !== undefined)
+  }
+
+  /**
+   * How many grants of the chat have ended while this computer runs: a caller that waited on something reads it before
+   * and after, and a change means an end (End access among them) came in between, which wins.
+   */
+  ends(node: NodeId, botId: string): number {
+    return this.endCounts.get(keyOf(node, botId)) ?? 0
+  }
+
+  /**
+   * The chat's open grant, read at its time: one past its end is ended here and now, so nothing is sent under it
+   * between its deadline and its timer (a busy event loop runs that late).
+   */
+  private current(key: string): ChatGrant | undefined {
+    const grant = this.open.get(key)
+    if (!grant) return undefined
+    const due = this.deadline(grant)
+    if (due.at > this.options.now()) return grant
+    this.finish(grant, due.reason, true)
+    return undefined
   }
 
   /**
@@ -67,7 +89,7 @@ export class ChatGrants {
    */
   start(input: { node: NodeId; botId: string; window: string; recipients: readonly string[]; stream?: { close(): void } }): ChatGrant {
     const key = keyOf(input.node, input.botId)
-    const before = this.open.get(key)
+    const before = this.current(key)
     const runs = before?.window === input.window ? before.runs : new Set<string>()
     if (before) this.finish(before, 'ended', before.window !== input.window)
     const now = this.options.now()
@@ -81,7 +103,7 @@ export class ChatGrants {
 
   /** Ends the chat's grant, if one is open, for `reason`. */
   end(node: NodeId, botId: string, reason: BotChatGrantEnd): boolean {
-    const grant = this.open.get(keyOf(node, botId))
+    const grant = this.current(keyOf(node, botId))
     if (!grant) return false
     this.finish(grant, reason, true)
     return true
@@ -90,7 +112,7 @@ export class ChatGrants {
   /** Ends every grant `match` names, for `reason`. */
   endWhere(match: (grant: ChatGrant) => boolean, reason: BotChatGrantEnd): number {
     let ended = 0
-    for (const grant of [...this.open.values()]) {
+    for (const grant of this.all()) {
       if (!match(grant)) continue
       this.finish(grant, reason, true)
       ended += 1
@@ -103,7 +125,7 @@ export class ChatGrants {
    * opened it. Undefined otherwise (no grant, or another window's), and the message then carries none.
    */
   issueRun(node: NodeId, botId: string, window: string): string | undefined {
-    const grant = this.open.get(keyOf(node, botId))
+    const grant = this.current(keyOf(node, botId))
     if (!grant || grant.window !== window) return undefined
     const run = randomUUID()
     grant.runs.add(run)
@@ -114,20 +136,20 @@ export class ChatGrants {
   /** The grant `run` was issued under, while it is open; undefined for a token of none, or of one that ended. */
   holds(node: NodeId, botId: string, run: string | undefined): ChatGrant | undefined {
     if (!run) return undefined
-    const grant = this.open.get(keyOf(node, botId))
+    const grant = this.current(keyOf(node, botId))
     return grant?.runs.has(run) ? grant : undefined
   }
 
   /** Its window sent a message: its idle time starts again. */
   touch(grant: ChatGrant): void {
-    if (this.open.get(keyOf(grant.node, grant.botId)) !== grant) return
+    if (this.current(keyOf(grant.node, grant.botId)) !== grant) return
     grant.activeAt = this.options.now()
     this.arm(grant)
   }
 
   /** The chat's grant as window `window` sees it, with the names of its bots from `names`. */
   view(node: NodeId, botId: string, window: string | undefined, names: (botId: string) => BotOfferRecipient | undefined): BotChatGrantView {
-    const grant = this.open.get(keyOf(node, botId))
+    const grant = this.current(keyOf(node, botId))
     if (!grant) {
       const ended = this.lastEnd.get(keyOf(node, botId))
       return { active: false, recipients: [], ...(ended ? { ended } : {}) }
@@ -174,6 +196,7 @@ export class ChatGrants {
     if (this.open.get(key) !== grant) return
     this.open.delete(key)
     this.lastEnd.set(key, reason)
+    this.endCounts.set(key, (this.endCounts.get(key) ?? 0) + 1)
     const timer = this.timers.get(key)
     if (timer) clearTimeout(timer)
     this.timers.delete(key)

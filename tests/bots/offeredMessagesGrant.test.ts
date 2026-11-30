@@ -367,9 +367,45 @@ describe('Allow for this chat', () => {
     const { row, card } = await offers_(turn, 'Old news.', 'Beta')
     mac.f.clock.now += OFFER_TTL_MS + 60_000
     await expect(send(w1, row, card, beta)).rejects.toMatchObject({ code: 'offer_expired' })
-    streamBrings([row])
+    // Send found it expired: the Mac hears so then, not only when the offer next comes in.
     await settled()
     expect(onMac(card.offerId).state).toBe('expired')
+    // Expired is final there: a late report of another state changes nothing.
+    await macHandles(pc.node, 'bots.offers.outcome', { botId: loki, offerId: card.offerId, state: 'busy' })
+    expect(onMac(card.offerId).state).toBe('expired')
+  })
+
+  it('a grant opened later never takes over a turn an ended one started; End access wins over an Allow still on its way', async () => {
+    const runOf = (trigger: unknown) => (trigger as { owner?: { run?: string } }).owner?.run
+    await allow(w1, [alpha])
+    const turn = await ownerFrom(w1, 'Tell Alpha when it builds.')
+    const first = runOf(turn.activation.trigger)
+    router.grantEnd(w1, { botId: q })
+    await allow(w2, [alpha])
+    // The second window's message, with its own grant's token, joins the turn: the turn keeps its own, now dead.
+    await router.dispatch(w2, 'bots.chat.send', { botId: q, text: 'And this.', clientRequestId: 'join-new-grant' })
+    await flush()
+    expect(runOf(mac.f.store.activation(turn.activation.id)!.trigger)).toBe(first)
+    const { row, card } = await offers_(turn, 'After the takeover try.', 'Alpha')
+    streamBrings([row])
+    await settled()
+    expect(keptOnPc(alpha)).toEqual([])
+    expect(onMac(card.offerId).state).toBe('expired')
+    router.grantEnd(w2, { botId: q })
+
+    // Allow, then End access while Allow still waits on the Mac's versions: nothing opens after the end.
+    await allow(w1, [alpha])
+    const client = (router as unknown as { options: { client: { botVersions: () => Promise<Record<string, number>> } } }).options.client
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const versionsNow = vi.spyOn(client, 'botVersions').mockImplementationOnce(async () => { await held; return versions })
+    const pending = router.grantOpen(w1, { botId: q, recipients: [alpha, beta] })
+    await flush()
+    expect(router.grantEnd(w1, { botId: q }).grant).toMatchObject({ active: false, ended: 'ended' })
+    release()
+    expect((await pending).grant).toMatchObject({ active: false })
+    expect(router.grants.all()).toEqual([])
+    versionsNow.mockRestore()
   })
 
   it('a report that was lost is told again the next time the offer comes in, or on its own a while later; the Mac takes reports from the device it was for alone', async () => {
@@ -420,13 +456,14 @@ describe('Allow for this chat', () => {
     await expect(router.dispatch(w1, 'bots.devices.set', { botId: q, access: { mode: 'this_computer' }, offers: true })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
-  it('a PC that does not report (stage 1) has its offers marked unsupported on the Mac', async () => {
+  it('a PC that does not report (stage 1) has its offers marked unsupported on the Mac, and reads them in the shape it knows', async () => {
     versions = { 'bots.chat.send': 3 }
     const turn = await ownerFrom(w1, 'Tell Alpha.')
     expect((turn.activation.trigger as { owner?: { offers?: number } }).owner?.offers).toBe(1)
     const { card } = await offers_(turn, 'Older PC.', 'Alpha')
-    expect(card).toMatchObject({ state: 'unsupported' })
-    expect(card).not.toHaveProperty('run')
+    expect(onMac(card.offerId).state).toBe('unsupported')
+    // As the PC reads it: stage 1's card fields alone (its parser refuses any other), so its Send still works.
+    expect(Object.keys(card).sort()).toEqual(['computer', 'forYou', 'message', 'offerId', 'to', 'type'])
     expect(offeredRowId(mac.node, loki, card.offerId)).toMatch(/^bm_offered_/)
   })
 })

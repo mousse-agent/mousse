@@ -776,8 +776,14 @@ export class BotRouter implements BotRouterPort {
       const found = await this.offerOf(node, botId, input.messageId, input.seq, input.offerId)
       if (!found.card.forYou) throw offerRefused('offer_not_here')
       if (found.card.message !== input.message) throw offerRefused('offer_changed')
-      // Checked right before the commit, with nothing awaited from here on.
-      const done = this.commitOffer(node, botId, found, input.to)
+      // Checked right before the commit, with nothing awaited from here on. One found expired here: its computer hears so.
+      let done: ReturnType<BotRouter['commitOffer']>
+      try {
+        done = this.commitOffer(node, botId, found, input.to)
+      } catch (error) {
+        if ((error as { code?: unknown } | null)?.code === 'offer_expired') this.tellOutcome(node, botId, found.card, 'expired')
+        throw error
+      }
       this.tellOutcome(node, botId, found.card, 'delivered', done.delivered.to.name)
       return { state: 'delivered', delivered: done.delivered, ...(done.replayed ? { replayed: true as const } : {}) }
     } finally {
@@ -947,7 +953,8 @@ export class BotRouter implements BotRouterPort {
         if (this.closed || attempt + 1 >= OUTCOME_TRIES) return
         const timer = setTimeout(() => {
           this.retries.delete(timer)
-          if (!this.closed) this.tellOutcome(node, botId, card, state, to, attempt + 1)
+          // Another outcome was told meanwhile (it expired after it was busy): that one stands.
+          if (!this.closed && !this.told.has(key)) this.tellOutcome(node, botId, card, state, to, attempt + 1)
         }, OUTCOME_RETRY_MS * 4 ** attempt)
         timer.unref?.()
         this.retries.add(timer)
@@ -1007,6 +1014,8 @@ export class BotRouter implements BotRouterPort {
     const held = this.grants.get(node, botId)
     if (held && held.window !== window) throw grantRefused('grant_elsewhere')
     if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
+    // An end that comes in while this waits (End access, pressed after Allow) wins: nothing opens after it.
+    const ends = this.grants.ends(node, botId)
     if ((await this.sendVersion(node, 'bots.chat.send')) < BOT_GRANT_SEND_VERSION) throw grantRefused('grant_unsupported')
     // Its own hold on the chat's stream: the stream ending, or a new snapshot (a connection that dropped and came back,
     // either computer restarted), ends the grant. The window's stream is open, so nothing is waited for here.
@@ -1020,6 +1029,10 @@ export class BotRouter implements BotRouterPort {
     const stream = await this.options.registry.chats.open(node, botId, { snapshot: () => end(), restarted: () => end(), ended: (code) => end(code) })
     // Checked again after the wait, with nothing awaited from here to the grant: what changed meanwhile wins.
     try {
+      if (this.grants.ends(node, botId) !== ends) {
+        stream.close()
+        return { grant: this.grantView(node, botId, window) }
+      }
       if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
       if (!this.options.online(node)) throw grantRefused('grant_offline')
       const now = this.grants.get(node, botId)

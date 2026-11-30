@@ -73,6 +73,17 @@ describe('a chat grant', () => {
     expect(ended).toEqual([['loki', 'idle']])
   })
 
+  it('holds nothing past its time though its timer has not run yet (a busy event loop)', () => {
+    grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
+    const run = grants.issueRun(MAC, 'loki', 'w1')!
+    // The clock moves on with no timer run.
+    vi.setSystemTime(Date.now() + IDLE + 1)
+    expect(grants.holds(MAC, 'loki', run)).toBeUndefined()
+    expect(grants.issueRun(MAC, 'loki', 'w1')).toBeUndefined()
+    expect(ended).toEqual([['loki', 'idle']])
+    expect(grants.ends(MAC, 'loki')).toBe(1)
+  })
+
   it('ends at its end however busy', () => {
     const grant = grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
     for (let at = 0; at < MAX; at += IDLE / 2) {
