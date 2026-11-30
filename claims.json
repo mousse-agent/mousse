@@ -32,23 +32,6 @@
       "expiresAt": "2026-11-29T19:52:27.401Z"
     },
     {
-      "task": "claude-turn-start-latency",
-      "session": "Animatrix-a6fdaa",
-      "machine": "Animatrix",
-      "branch": "claude-turn-start-latency",
-      "paths": [
-        "src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService.ts",
-        "src/mms/harness/windowsProviderProcess.ts",
-        "src/mms/diagnostics/turnBoundary.ts",
-        "src/mms/harness/gateway.ts",
-        "src/mms/harness/driver.ts",
-        "src/mms/harness/drivers/claudeCode.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-11-30T01:58:36.616Z",
-      "expiresAt": "2026-11-30T03:58:36.616Z"
-    },
-    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
