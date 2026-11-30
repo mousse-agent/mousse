@@ -3,7 +3,7 @@
  * Prevents cross-process lost updates on queue.json RMW.
  */
 
-import { statSync } from 'node:fs'
+import { lstatSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { QueuedMessage, QueuedMessageClaim } from '../../shared/types'
 import type { ThreadDataStore } from '../data/ThreadDataStore'
@@ -89,9 +89,51 @@ function queueStamp(file: string): string | undefined {
   }
 }
 
+/**
+ * The folder each thread's queue was last read from in full, with the folder's identity then. Finding a thread's
+ * folder checks its lifecycle record, location index and every folder on its path, some twenty file system calls;
+ * `peekUnchangedDurableQueue` skips that while the folder is still the same directory.
+ */
+const lastFolders = new Map<string, { dir: string; identity: string }>()
+
+/** The identity of the directory at `path` itself, or undefined when it is missing, a link or has no identity. */
+function directoryIdentity(path: string): string | undefined {
+  try {
+    const info = lstatSync(path, { bigint: true })
+    return info.isDirectory() && info.ino ? `${info.dev}:${info.ino}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The thread's queue as its last full read (`readDurableQueue`) found it, when nothing could have changed it since:
+ * the thread's folder is still the same directory at the same path, and its `queue.json` the same file. Undefined
+ * otherwise, and the caller reads in full. Two `stat` calls instead of finding the folder again, for a caller that
+ * reads the same queue again and again: a running turn's steer poll, ten times a second.
+ *
+ * A thread's folder only ever moves by rename (to the trash and back), which leaves nothing at the old path, and a
+ * new folder there has another identity. A thread fenced or trashed in place still has its queue read here; a caller
+ * that must refuse such a thread reads in full.
+ */
+export function peekUnchangedDurableQueue(threadId: string): QueuedMessage[] | undefined {
+  const folder = lastFolders.get(threadId)
+  if (!folder || directoryIdentity(folder.dir) !== folder.identity) return undefined
+  const kept = lastReads.get(`${threadId}\0${folder.dir}`)
+  if (!kept || queueStamp(join(folder.dir, 'queue.json')) !== kept.stamp) return undefined
+  return structuredClone(kept.items)
+}
+
 export function readDurableQueue(store: ThreadDataStore, threadId: string): QueuedMessage[] {
   const threadDir = store.getThreadDir(threadId)
   const key = `${threadId}\0${threadDir}`
+  // Taken before the stamp: a folder replaced after this has another identity, which the next peek sees.
+  const identity = directoryIdentity(threadDir)
+  lastFolders.delete(threadId)
+  if (identity) {
+    lastFolders.set(threadId, { dir: threadDir, identity })
+    if (lastFolders.size > LAST_READS_MAX) lastFolders.delete(lastFolders.keys().next().value!)
+  }
   // Taken before the locked read: a write that lands in between leaves a newer file than this stamp, which the next read sees.
   const stamp = queueStamp(join(threadDir, 'queue.json'))
   const kept = stamp ? lastReads.get(key) : undefined

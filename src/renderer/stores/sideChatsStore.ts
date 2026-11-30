@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatMessage, Thread } from '../../shared/types'
 import { isDefaultThreadName } from '../../shared/threadTitle'
+import { cursorIndex } from '../../shared/pageCursor'
 import { reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
 
 /**
@@ -35,6 +36,12 @@ function writeTranscript(threadId: string, change: (current: readonly ChatMessag
     const next = change(current)
     return next === current ? state : { transcripts: { ...state.transcripts, [threadId]: next } }
   })
+}
+
+/** The rows before the message `cursor` names, or undefined when it is not among them. */
+function rowsBefore(messages: readonly ChatMessage[], cursor: string): ChatMessage[] | undefined {
+  const at = cursorIndex(messages, cursor)
+  return at < 0 ? undefined : messages.slice(0, at)
 }
 
 /** Reads `threadId`'s transcript and follows it from now on. */
@@ -108,9 +115,16 @@ export function watchSideChats(): () => void {
       window.mousse.orchestrator.onThreadMessages((snapshot) => {
         if (!followed(snapshot.threadId)) return
         flush()
-        writeTranscript(snapshot.threadId, (current) => (snapshot.replace
-          ? sortMessagesDeterministic([...snapshot.messages])
-          : reconcileMessageSnapshot([...current], snapshot.messages)))
+        let whole = true
+        writeTranscript(snapshot.threadId, (current) => {
+          if (!snapshot.replace) return reconcileMessageSnapshot([...current], snapshot.messages)
+          // A replacement of a long side chat is its newest part (`earlier`): the rows before where it begins stay.
+          const kept = snapshot.earlier ? rowsBefore(current, snapshot.earlier.before) : []
+          whole = !snapshot.earlier || kept !== undefined
+          return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages])
+        })
+        // Where its newest part begins is not among the rows shown (another branch): the rest is read again.
+        if (!whole) void loadSideChat(snapshot.threadId)
       }),
       // Another profile's side chats are not this one's.
       useAppStore.subscribe((state, previous) => {

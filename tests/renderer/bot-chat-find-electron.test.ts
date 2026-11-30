@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
@@ -15,7 +15,8 @@ import { build as viteBuild } from 'vite'
 
 /** The composer's microphone loads noise-suppression audio files this test never plays: its module is left out, as in the jsdom chat tests. */
 const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
-  builder.onResolve({ filter: /^\.\/microphone$/ }, ({ importer }) => (/[\\/]dictation[\\/]/.test(importer) ? { path: 'microphone', namespace: 'no-microphone' } : undefined))
+  // Reached from dictation itself and from voice chat (`../dictation/microphone`).
+  builder.onResolve({ filter: /^\.\.?\/.*microphone(\.ts)?$/ }, ({ path, importer }) => (/[\\/]src[\\/]renderer[\\/]dictation[\\/]microphone(\.ts)?$/.test(join(dirname(importer), path)) ? { path: 'microphone', namespace: 'no-microphone' } : undefined))
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }', loader: 'js' }))
 } }
 

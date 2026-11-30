@@ -423,6 +423,16 @@ export default function App() {
       // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
       window.mousse.orchestrator.onThreadMessages((snapshot) => {
         if (!isCurrentProfile()) return
+        // The rows a turn changed land like single messages: never the transcript a thread being opened waits for.
+        if (snapshot.partial) {
+          if (!isSelectedThread(snapshot.threadId)) {
+            for (const message of snapshot.messages) useAppStore.getState().holdOpeningMessage(snapshot.threadId, message)
+            return
+          }
+          messageUpdates.flush()
+          startTransition(() => applyThreadMessages(snapshot, profileId))
+          return
+        }
         if (isSelectedThread(snapshot.threadId)) messageUpdates.flush()
         // Restore events replace retired rows; hydration snapshots retain a live tail.
         // The store checks selection/profile atomically, including a switch in flight.

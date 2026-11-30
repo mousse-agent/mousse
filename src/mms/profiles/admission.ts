@@ -54,17 +54,16 @@ export async function resolveBoundServices(args: {
   const host = args.installation.getInstallationHost()
   if (!host) return { services: args.installation, binding: args.binding }
 
-  const activeCount = host.activeProfileCount()
-  const hasProfiles = args.capabilities.has(PROFILES_V1_CAPABILITY)
-
   if (!args.binding) {
-    if (activeCount <= 1) {
+    // Counting the profiles reads every one of them, so only a request without a profile does it.
+    if (host.activeProfileCount() <= 1) {
       const defaultId = host.getDefaultProfileId()
       return {
         services: args.installation,
         binding: { profileId: defaultId, epoch: 1 }
       }
     }
+    const hasProfiles = args.capabilities.has(PROFILES_V1_CAPABILITY)
     throw new DomainRpcError(
       hasProfiles ? 'profile_binding_required' : 'upgrade_required',
       hasProfiles
@@ -73,10 +72,13 @@ export async function resolveBoundServices(args: {
     )
   }
 
+  // Read on every request, so a profile archived meanwhile (by this or another process) is refused at once. The read
+  // costs a `stat` of the two registry files while they are unchanged (`ProfileManager`), and the record is passed on
+  // rather than read again.
   const record = host.manager.get(args.binding.profileId)
   if (record.status !== 'active') {
     throw new DomainRpcError('profile_archived', 'Bound profile is not active')
   }
-  const services = await args.installation.getInstallationHost()!.getProfileServices(record.id)
+  const services = await host.getProfileServices(record.id, record)
   return { services, binding: args.binding }
 }

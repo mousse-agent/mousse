@@ -470,7 +470,8 @@ export class AttachedThreads {
                 type,
                 data: qualified(type, {
                   messages: change?.messages ?? data.messages,
-                  ...(data.replace ? { replace: true } : {})
+                  ...(data.replace ? { replace: true } : {}),
+                  ...(data.partial === true ? { partial: true } : {})
                 })
               }
             ]

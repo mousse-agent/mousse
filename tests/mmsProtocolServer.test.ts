@@ -435,6 +435,34 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   })
 
+  it("sends a long thread's whole transcript as its newest page, and a turn's changed rows whole, each kept for replay", async () => {
+    const internal = server as unknown as { ringFor(profileId: string): EventSequenceRing }
+    const ring = internal.ringFor(mms.profileId)
+    const from = ring.currentSequence
+    const listsOf = (threadId: string) =>
+      ring.replayAfter(from).events.filter((event) => event.type === 'thread.messages' && event.threadId === threadId)
+    const all = Array.from({ length: 937 }, (_, index) => ({ id: `m${index}`, role: 'assistant', content: `${index}` }))
+    const ids = (event: { data: unknown } | undefined) => ((event?.data as { messages: Array<{ id: string }> }).messages).map((row) => row.id)
+
+    // An undo: the whole transcript, replacing. Windows are sent the newest 200, told where the older ones begin.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all, replace: true })
+    const [replaced] = listsOf('long')
+    expect(ids(replaced)).toEqual(all.slice(737).map((row) => row.id))
+    expect(replaced!.data).toMatchObject({ replace: true, earlier: { before: 'm737', count: 737 } })
+
+    // A turn ends: its two rows, whole, merged. They replace nothing, so the replacement before them stays for replay.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-2), partial: true })
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-1), partial: true })
+    const lists = listsOf('long')
+    expect(lists).toHaveLength(3)
+    expect(ids(lists[1])).toEqual(['m935', 'm936'])
+    expect(lists[1]!.data).toEqual({ messages: all.slice(-2), partial: true })
+
+    // A short thread's whole transcript is all of it.
+    mms.orchestrator.emit('thread-messages', { threadId: 'short', messages: all.slice(0, 3) })
+    expect(listsOf('short')[0]!.data).toEqual({ messages: all.slice(0, 3) })
+  })
+
   it('oversized subscribe replay requests a snapshot without closing the connection', async () => {
     const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()

@@ -144,6 +144,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
   'threads.delete': ['discard'],
+  // An owner from before it starts the terminal in the thread's folder.
+  'pty.create': ['cwd'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -284,6 +286,18 @@ export const ROUTED_FORBIDDEN_KEYS = [
   // The folder the Files panel of a window on the computer itself browses (any folder of that computer).
   'root'
 ] as const
+
+/**
+ * The forbidden keys a terminal row may take: what a shell starts with. Only a row that needs the device's terminal
+ * switch (`terminal`) and lists them takes them; that device has a shell on the owner as the owner already.
+ */
+export const ROUTED_TERMINAL_LAUNCH_KEYS: readonly string[] = ['cwd', 'command', 'shellArgs', 'env']
+
+/** Whether `row` may never carry `key`: a forbidden key, unless it is a terminal row's launch key. */
+export function routedKeyForbidden(row: Pick<RoutedRow, 'terminal' | 'keys'>, key: string): boolean {
+  if (!(ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key)) return false
+  return !(row.terminal && ROUTED_TERMINAL_LAUNCH_KEYS.includes(key) && row.keys.includes(key))
+}
 
 export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze({
   // ---------------------------------------------------------------- thread reads
@@ -759,10 +773,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
 
   // ---------------------------------------------------------------- terminals
   // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the
-  // owner's default shell and environment: the caller names no folder, shell, arguments or variables.
-  'pty.create': write('thread', ['threadId', 'agentId'], {
+  // owner's default shell and environment, unless the caller names a folder of the thread's, a command, shell arguments
+  // or variables (`ROUTED_TERMINAL_LAUNCH_KEYS`), as a window on the owner may: the row needs the device's terminal
+  // switch, which already gives it a shell there as the owner.
+  // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
+  // the terminal in the thread's folder, so `cwd` is dropped for it (`ROUTED_DROPPABLE_KEYS`); the rest need an update.
+  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], {
     terminal: true,
-    required: ['agentId']
+    required: ['agentId'],
+    version: 3,
+    since: { cwd: 3, command: 3, shellArgs: 3, env: 3 }
   }),
   'pty.kill': write('thread', ['threadId', 'ptyId'], {
     terminal: true,
@@ -1009,8 +1029,6 @@ export function parseTerminalOffMessage(message: string): { computer: string } |
   return found ? { computer: found[1] } : undefined
 }
 
-/** Terminals one computer may have open on another at once (the same number as its terminal streams). */
-export const ROUTED_TERMINALS_PER_NODE = 4
 /** The most one numbered input call carries; the caller cuts a longer paste into calls of this size, in order. */
 export const ROUTED_PTY_INPUT_MAX_CHARS = 16 * 1024
 /**

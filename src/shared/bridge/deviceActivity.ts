@@ -172,6 +172,8 @@ const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opene
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
+// Its own words: a new folder also trusts that repository's Git settings, so the owner can find it in the log.
+const PROJECT_FOLDER: Phrase = phrase('Changed a project’s folder', 'changed a project’s folder', 'changed projects’ folders {n} times')
 const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
 const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
@@ -309,6 +311,8 @@ const PHRASES: Record<string, Phrase> = {
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
+  'projects.setIcon': PROJECT,
+  'projects.setPath': PROJECT_FOLDER,
   'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,

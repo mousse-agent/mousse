@@ -15,45 +15,7 @@ import type {
   NetEngineReach,
   NetEngineStatus
 } from '../../shared/netEngine/local'
-
-export const NET_ENGINE_HELP = `Usage:
-  mousse-cli net-engine status
-  mousse-cli net-engine devices
-  mousse-cli net-engine invite [--link]
-  mousse-cli net-engine join <link> [--both] [--yes]
-  mousse-cli net-engine remove <device>
-  mousse-cli net-engine addresses <device> <route>...
-  mousse-cli net-engine routes [--lan on|off] [--tailnet on|off] [--public <host:port>] [--tunnel <url>] [--port <N>] [--test]
-  mousse-cli net-engine ssh add <target> [--profile <selector> | --new <label>] [--local-profile <profile>]
-  mousse-cli net-engine ssh
-
-These drive the networking of a profile this Mousse runs, through the Mousse service on this computer, with the same
-steps as Settings > Devices. --profile picks the profile, as for every command; in ssh add it names the other
-computer's profile instead, and --local-profile picks this computer's.
-
-status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
-computers. A <device> is a device's id, its name or the start of its identity.
-invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. invite --link makes a link to send in a chat, and shows a six-digit code to read to the other
-person another way; after a wrong code it shows a new one. Both wait until the pairing finishes or you press Ctrl+C, which ends the invitation.
-join opens a link made with invite --link. It lists the addresses it will contact and asks before dialling, then
-asks for the code shown on the other computer. The code is read from the terminal only, never from an argument or
-a pipe; without a terminal join refuses. --yes skips the address question and also needs a terminal. join pairs one
-way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
-lets the other computer use this one.
-remove ends a pairing on both computers.
-addresses sets the addresses this computer dials a device at, replacing the ones set before: tcp://host:port,
-wss://host/.../mousse-net/1, ws://127.0.0.1:port/.../mousse-net/1 for a tunnel client on this computer, or ssh://.
-Without a route it clears them.
-routes shows or changes where this computer can be reached: the local network, a tailnet, a port forward from the
-internet (--public, the address the router forwards to) and tunnels (--tunnel, the tunnel's public URL). --port
-keeps the listening port. --test checks each route from this computer. Some changes restart networking for about
-a second.
-ssh add adds the computer at <target> (user@host, or a name from ~/.ssh/config) over SSH, with your SSH keys or
-agent. It shows the server's key fingerprint and asks you to trust it the first time. Without --profile or --new
-it lists the profiles there and asks which one.
-ssh (no arguments) is what ssh add runs on the other computer. It is not meant to be run by hand.
-`
+import { NET_ENGINE_HELP } from '../help'
 
 /** What a `net-engine` command line asks for, checked before anything connects. */
 export type NetEngineCliRequest =

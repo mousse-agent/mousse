@@ -100,7 +100,7 @@ import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platf
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
 import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
 import { BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
-import { BROWSER_ACCESS_METHODS } from '../../shared/browser/access'
+import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
 import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
 import {
   appearanceUsesAcrylic,
@@ -312,7 +312,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BUG_REPORT_METHODS,
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
-  ...BROWSER_ACCESS_METHODS,
+  ...BROWSER_TAB_REQUEST_METHODS,
   ...BROWSER_GUI_METHODS,
   ...BROWSER_VIEW_METHODS,
   ...BROWSER_SETUP_METHODS,
@@ -3248,13 +3248,20 @@ export function registerGuiIpc(
       if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
-      // On another computer the terminal starts in the thread's own folder, in that computer's default shell:
-      // this window names no folder of its own, no shell arguments and no environment.
+      // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
+      // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)
       const res = await guiMms.request<{ ptyId: string }>(
         'pty.create',
         remote
-          ? { threadId, agentId: request.agentId }
+          ? {
+              threadId,
+              agentId: request.agentId,
+              ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+              ...(request.command !== undefined ? { command: request.command } : {}),
+              ...(request.env !== undefined ? { env: request.env } : {}),
+              ...(request.shellArgs !== undefined ? { shellArgs: request.shellArgs } : {})
+            }
           : {
               threadId,
               agentId: request.agentId,

@@ -49,11 +49,14 @@ bot at all.
 3. Type again to go on: same thread. The toast shows the latest reply only.
 4. The toast leaves after 8 s unless the pointer or focus is on it. Copy copies the reply. Open in Mousse shows the
    main window on that thread, where the whole conversation is.
-5. Esc or × closes Quick chat. The conversation is over; the thread stays in the sidebar under No project, labelled
+5. Esc or a click on the face closes Quick chat (× on the toast closes only the toast). The conversation is over; the thread stays in the sidebar under No project, labelled
    "Quick chat". The next Quick chat is a new thread.
 6. Failure paths: the agent asks a question or for an approval → the toast shows the choices and stays until
    answered. The run fails → an error toast with Open in Mousse. Quick chat is closed while a run is going → the run
-   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse.
+   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse. Opened again while that
+   thread still waits (a question, a reply on its way, a usage limit), the same Quick chat comes back; the next one
+   after it settles is new. After a change of bot it does not come back: its toast, with Open in Mousse, stays until
+   the next message, which starts a new thread with the new bot.
 7. Nothing typed → no thread is made.
 
 **Changing the bot**: click the arrow beside the face → pick a bot. If a Quick chat is open it ends; the next message
@@ -464,7 +467,9 @@ as too much memory (then option B of 4.3).
 - **Quick chat**: the first Send calls `threads:create` with `answeredAs` and no project, then
   `orchestrator.sendToThread`. It never calls `threads:select` or `createAndSelect` (6.1). Later sends go to the same
   thread. The toast shows the streaming reply of the latest turn. Questions and approvals use the existing request
-  calls. Open in Mousse calls `pill:openThread`.
+  calls. Open in Mousse calls `pill:openThread`. The composer and its toast ask main for the `menu` size, which keeps the
+  bead in place and grows the window sideways like the composer and up or down toward room; main's `toast` size
+  centres the window on the bead, which a composer that grows sideways from it does not fit.
 - The renderer build makes one stylesheet for all pages (`cssCodeSplit: false`), so the pill page loads the app's
   whole stylesheet: every rule in `pill.css` is scoped under the pill's root class and none of it styles a bare
   element.
@@ -558,7 +563,9 @@ as too much memory (then option B of 4.3).
   `position` (by screen layout), `voice.endOfTurnMs`, `voice.interruptByVoice`, `meeting.sources`.
   Desktop shortcuts use `pill.shortcuts` so builds that predate the pill preserve their overrides when saving other settings.
 - Settings › Pill follows the mockup's page: Show the pill; Bot; Size; Opacity at rest; Reply toast; the five
-  shortcuts; Voice chat; Dictation; Meeting notes. The rows the mockup dropped stay dropped.
+  shortcuts; Voice chat; Dictation; Meeting notes. The rows the mockup dropped stay dropped. No setting is read for
+  dictation yet, so the page has no Dictation group: Dictate's shortcut is with the others and its model is in
+  Settings › Speech. Settings › Shortcuts lists only in-app commands and links to Settings › Pill for the desktop ones.
 - "Show the pill" is **off by default**. A floating window that appears after an update without being asked for is
   not acceptable. Until slice B5 the only switch is the setting itself, so unfinished parts are not reachable.
 

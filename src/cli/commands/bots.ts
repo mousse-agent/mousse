@@ -5,6 +5,7 @@ import { NetError } from '../../shared/net'
 import type { BotsLocalMethod, BotsLocalParams } from '../../shared/bots/space/local'
 import { validateBotsLocal } from '../../mms/bots/space/registerMethods'
 import { netCliFailure } from './net'
+import { BOTS_HELP } from '../help'
 
 export const BOTS_SUBCOMMANDS = [
   'add',
@@ -16,27 +17,6 @@ export const BOTS_SUBCOMMANDS = [
   'grant',
   'presence'
 ] as const
-export const BOTS_HELP = `Usage:
-  mousse-cli bots add <space-id> <name> --id <rpc-id> [--profile-kind chat|reader]
-      [--visibility public|private] [--steer owner|everyone|roles] [--roles owner,admin,member]
-  mousse-cli bots list [--limit <count>] [--after-space <space-id> --after-bot <bot-id>]
-  mousse-cli bots configure <space-id> <bot-id> --adapter <id> --profile-kind chat|reader|operator
-      --definition-revision <revision> --profile-digest <digest> --daily-budget <units>
-      --run-ceiling <units> --max-concurrent <count> --runs-per-member-hour <count> [--project-id <id>]
-  mousse-cli bots qualify <space-id> <bot-id> --definition-revision <revision> --profile-digest <digest>
-  mousse-cli bots stop <space-id> <bot-id>
-  mousse-cli bots resume <space-id> <bot-id>
-  mousse-cli bots grant <stream-id> <request-id> --approve|--deny
-  mousse-cli bots presence <space-id> <bot-id> <channel-stream-id>
-
-Use --profile <profile> to bind the local daemon profile. Configure requires an
-existing owner-signed bot placement and local keys. Reader project IDs identify
-projects already registered in this profile. Qualification requires independently
-installed adapter evidence; the default production native adapter is inactive.
-Grant signs the exact private owner decision and returns its actual delivery state.
-Resume does not qualify a runtime. Add requires an unlocked protected root-authority
-profile; retain --id to recover the original registration after an unknown response.
-`
 export interface BotsCliRequest {
   method: BotsLocalMethod
   params: BotsLocalParams[BotsLocalMethod]

@@ -56,7 +56,7 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     expect(report.hydrated).toMatchObject({ workspaceReady: true, transcript: true, errors: [] })
     expect(report.after.calls.some((row: any) => row.method === 'settings.get')).toBe(true)
     expect(report.after.calls.some((row: any) => row.method === 'platformRequest.request' && row.params === 'chats.snapshot')).toBe(true)
-    const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.access.status')
+    const browserCalls = report.after.calls.filter((row: any) => row.method === 'platformRequest.request' && row.params === 'browser.tabRequests')
     expect(browserCalls.length).toBeGreaterThan(0)
     for (const call of browserCalls) expect(call.input).toEqual({ profileId: 'prf_startup-bound' })
     for (const sample of report.acrylic) {

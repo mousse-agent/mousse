@@ -110,16 +110,16 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 
 **Provenance.**
 - Every run records it. Unknown provenance grants no person authority.
-- `person` is held only when the run's source is a person source (`approvalRights.ts:67`: `gui`, `cli`, `resume_now`).
+- `person` is held only when the run's source is a person source (`approvalRights.ts`: `gui`, `cli`, `resume_now`), or when it is a remote send whose sender the remote bridge verified as the owner in their signed roster (`remote` with `RunOutcome.sentByOwner`, a linked phone). The source alone never says so.
 
 | Run started by | Map |
 |---|---|
-| A person (GUI, CLI, bridge) | Mode ceiling ∩ permission mode ∩ profile agent settings, plus `person`. It roots a browser grant (§2.6). |
+| A person (GUI, CLI, their verified phone) | Mode ceiling ∩ permission mode ∩ profile agent settings, plus `person`. It roots a browser grant (§2.6). |
 | The person pressing Resume now | As a person-started run, but it starts no new browser grant (`mainBrowserBinding.ts:19`). |
 | The timer's resume | The original run's map without `person`. It keeps the tree's browser grant only while that grant lives. |
 | A child's result waking its parent (`OrchestratorService.ts:8639`) | The thread's map without `person`. It shares the live tree grant. |
-| Another agent's message or work | The stricter of the target's mode and the sender's. No `person`. |
-| A schedule or webhook (`:16234`) | The automation's stored authority. No `person`, and no browser grant. |
+| Another agent's message or work | The stricter of the target's mode and the sender's. No `person`. It roots a browser grant unless its chain started at a webhook's run or on another computer (§2.6). |
+| A schedule or webhook (`:16234`) | The automation's stored authority. No `person`. A schedule's run roots a browser grant; a webhook's roots none (§2.6). |
 | A remote origin (`:16492`) | The destination's policy for that origin ∩ the origin's map. |
 | A definition or workflow run (`registry.ts:492`) | The definition's tools ∩ the thread's map. |
 | A bot chat, work, consult, tapped-answer or scheduled turn | The bot grant (read live) ∩ provider hold ∩ narrowing. Only owner-facing tools differ by source. |
@@ -354,11 +354,12 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 
 **The grant.**
 - A browser grant belongs to a task tree, not to a source label. It records the backend, the browser workspace, the allowed operations, domains, owner, revision and life.
-- It is rooted in a person-started run. It covers that run and every run descended from it: its children and the result wakes of the same tree.
+- It is rooted in one of the owner's runs (`browserTreeGrants.ts`): a person's run at the window or the command line, their send from their phone once the remote bridge verified them as the owner (`sentByOwner`), a scheduled run, or a message one of their agents sent. It covers that run and every run descended from it: its children, the result wakes and the continuations of the same tree.
+- A webhook's run roots none. Webhooks arrive as `schedule` runs too; the run's receipt names the occurrence (`webhook:<id>`, `scheduledReceiptIsWebhook`), and a schedule run whose occurrence can't be read counts as a webhook's.
+- A webhook's restriction carries through its tree: its subagents, wakes and continuations join nothing, and a message its agents send roots nothing, because that message's chain starts at the webhook's run. A message whose chain this computer can't follow to its start (one from another computer's agent) roots nothing either.
 - It lives until the tree has no running or queued run and no undelivered result or notice, or until Stop or revocation.
 - A run paused by a usage limit or parked on a request keeps the grant.
-- Schedule, webhook, remote-origin and agent-message turns start no grant.
-- This loosens the rule at `mainBrowserBinding.ts:17–19` in one case: runs inside a live, person-started tree. Subagents need the browser there, and the person's agent-browser permission covers it.
+- Grants are held in memory but survive a restart: a run that finds no live grant for its cause follows the stored run chain (delegations, wakes, continuations) to its top, and when that run roots a grant, roots it again there. A tree whose grant ended in the same process is not re-rooted.
 
 **Remote.**
 - A tree has one browser authorization lineage, with a binding issued separately on each executing computer.
@@ -379,8 +380,8 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 
 **Backend.**
 - The backend is fixed when the grant is made:
-  - the in-app browser, if a window of this profile is attached and the person allowed agent browser access;
-  - otherwise, the profile's managed browser workspace, which has its own sign-ins (`MmsBrowserService.ts:159`).
+  - the in-app browser for a tree rooted at the window (`gui`);
+  - otherwise (the command line, a schedule, the owner's phone, an agent's message), the profile's managed browser workspace, which has its own sign-ins (`MmsBrowserService.ts:159`).
 - Sign-ins are never copied between backends.
 - If the backend disappears, browser calls pause the work with one rebind request per grant. There is no automatic move to the other backend.
 - An in-app grant whose request is answered from another device also pauses with a rebind request.
@@ -391,7 +392,7 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - **`browser_ask_human` from a child:** the request goes to the root.
 - **Stale refs:** action refs carry the tab generation and observation id.
 - **Person takeover:** holds agent input (`person_has_tab`) until released.
-- **Binding caps:** the 100-call and 30-minute caps (`mainBrowserBinding.ts:33`) become visible counts.
+- **No binding caps:** a turn's browser calls have no count or time cap. Each call has its own deadline, so a page that never answers does not hold the turn.
 
 **What the person sees.** Each tab shows a chip with the agent's name, a spinner while it acts, its observers, and a link to the agent's thread. This builds on #1052 and #822.
 

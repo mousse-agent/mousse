@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
@@ -477,6 +477,20 @@ describe('JSON fidelity of saved rows', () => {
     let counter = 0
     store.save(dir, { agents: [{ toJSON: () => ({ n: ++counter }) }] as never })
     expect(store.load(dir).agents).toEqual(new ThreadDbStore(client).load(dir).agents)
+  })
+
+  it('compares a thread of plain messages without probing each object for a boxed value', () => {
+    // Each probe threw and caught an exception per object: a save of a 10,000-message thread took seconds.
+    const messages = Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: 'x', timestamp: 't', parts: [{ type: 'text', meta: { n: i } }] }))
+    const skeletons = messages.map((message) => skeletonOf(message))
+    const probes = [vi.spyOn(Number.prototype, 'valueOf'), vi.spyOn(String.prototype, 'valueOf'), vi.spyOn(Boolean.prototype, 'valueOf')]
+    try {
+      expect(messages.every((message, i) => sameAsSkeleton(message, skeletons[i]))).toBe(true)
+      expect(messages.map((message) => skeletonOf(message))).toEqual(skeletons)
+      for (const probe of probes) expect(probe).not.toHaveBeenCalled()
+    } finally {
+      for (const probe of probes) probe.mockRestore()
+    }
   })
 
   it('follows JSON.stringify for functions with toJSON, boxed values, BigInt objects and cycles', () => {

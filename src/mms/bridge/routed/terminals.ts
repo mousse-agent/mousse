@@ -1,6 +1,5 @@
 import { engineControl } from '../../netEngine/limits'
 import type { NodeId } from '../../../shared/net'
-import { ROUTED_TERMINALS_PER_NODE } from '../../../shared/bridge/routed'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RoutedTerminalsPort } from '../../protocol/routedTerminalsPort'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -29,21 +28,28 @@ export type TerminalEnd =
   /** The shell started, but the call that started it failed afterwards. */
   | 'create_failed'
 
+/** A terminal another computer opened here: who, when, and what went in and out, for its audit row. */
 interface Entry {
   node: NodeId
   threadId: string
   ptyId: string
   openedAt: number
+  bytesIn: number
+  bytesOut: number
+  end?: TerminalEnd
+}
+
+/** One device's numbered input into one terminal of a thread: any of the thread's terminals, its own or not. */
+interface InputLine {
   /** The newest input number taken; a number at or below it is a resend. */
   lastSeq: number
   /** Calls waiting for the number before theirs, by their own number. */
   waiting: Map<number, () => void>
   /** Input is applied one call at a time in the order the numbers were taken. */
   line: Promise<unknown>
-  bytesIn: number
-  bytesOut: number
-  end?: TerminalEnd
 }
+
+const inputKey = (node: string, ptyId: string): string => `${node}\u0000${ptyId}`
 
 /**
  * Input from one computer, in bytes. A shell reads what it is given without question, so a device that
@@ -69,8 +75,6 @@ export interface RoutedTerminalsOptions {
   services: Pick<MmsProfileServices, 'ptyManager'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead'>
   clock?: Pick<Clock, 'now'>
-  /** Terminals one computer may have at once (default 4). */
-  perNode?: number
   /** Whether a session with `node` is open now. Without it a device is never "away". */
   connected?: (node: NodeId) => boolean
   /** The name the owner knows a device by. */
@@ -103,9 +107,9 @@ const sleep = (ms: number): Promise<void> =>
  * no longer have it. A terminal here is a shell on this computer, so everything about it is kept in one
  * place:
  *
- * - **Ownership.** A device reads, types into, resizes and stops only the terminals it opened.
- * - **Limit.** At most four per computer; the slot is taken before the shell starts, so two calls made at
- *   once cannot both pass.
+ * - **Reach.** A device whose terminal switch is on reads, types into, resizes and stops every terminal of a thread it
+ *   works on, as a window here does: it gets a shell here as the owner anyway. The ones it opened are its own: they
+ *   are counted for it, audited for it, and end with its permission.
  * - **Input.** Numbered calls: each `(computer, terminal, number)` is applied once, in number order, and a
  *   resend of one that was already applied (a reply that got lost) is answered without typing it again.
  *   Calls may be sent without waiting for each reply; they are put back in order here. Held to a steady rate.
@@ -115,23 +119,25 @@ const sleep = (ms: number): Promise<void> =>
  */
 export class RoutedTerminals implements RoutedTerminalsPort {
   private readonly entries = new Map<string, Entry>()
+  private readonly inputs = new Map<string, InputLine>()
   private readonly claims = new Set<{ node: NodeId; ptyId?: string; cancelled?: TerminalEnd }>()
   private readonly buckets = new Map<NodeId, { bytes: number; calls: number; at: number }>()
   private readonly away = new Map<NodeId, number>()
   private readonly clock: Pick<Clock, 'now'>
-  private readonly perNode: number
   private readonly onData: (payload: { ptyId: string; data: string }) => void
   private readonly onExit: (payload: { ptyId: string }) => void
   private sweepTimer?: ReturnType<typeof setInterval>
 
   constructor(private readonly options: RoutedTerminalsOptions) {
     this.clock = options.clock ?? systemClock
-    this.perNode = options.perNode ?? ROUTED_TERMINALS_PER_NODE
     this.onData = ({ ptyId, data }) => {
       const entry = this.entries.get(ptyId)
       if (entry) entry.bytesOut += Buffer.byteLength(data)
     }
-    this.onExit = ({ ptyId }) => this.closed(ptyId)
+    this.onExit = ({ ptyId }) => {
+      this.dropInputs(ptyId)
+      this.closed(ptyId)
+    }
     options.services.ptyManager.on('data', this.onData)
     options.services.ptyManager.on('exit', this.onExit)
     if (options.connected) {
@@ -149,6 +155,10 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     if (this.sweepTimer) clearInterval(this.sweepTimer)
     this.sweepTimer = undefined
     await this.endAndWait('net_off')
+    // No device types into anything here any more.
+    const lines = [...this.inputs.values()]
+    this.inputs.clear()
+    for (const line of lines) for (const wake of line.waiting.values()) wake()
     this.options.services.ptyManager.off('data', this.onData)
     this.options.services.ptyManager.off('exit', this.onExit)
   }
@@ -160,10 +170,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     return entry && { node: entry.node, name: this.options.name?.(entry.node) ?? 'another computer', openedAt: entry.openedAt }
   }
 
-  opened(node: string, ptyId: string): boolean {
-    return this.entries.get(ptyId)?.node === node
-  }
-
   /** The terminal ids `node` has open, and the thread of each. */
   heldBy(node: NodeId): Array<{ ptyId: string; threadId: string }> {
     return [...this.entries.values()]
@@ -171,8 +177,8 @@ export class RoutedTerminals implements RoutedTerminalsPort {
       .map((entry) => ({ ptyId: entry.ptyId, threadId: entry.threadId }))
   }
 
-  lastSeq(ptyId: string): number {
-    return this.entries.get(ptyId)?.lastSeq ?? 0
+  lastSeq(node: string, ptyId: string): number {
+    return this.inputs.get(inputKey(node, ptyId))?.lastSeq ?? 0
   }
 
   /** How many terminals `node` has open here, counting one that is starting. */
@@ -183,16 +189,10 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     return count
   }
 
-  /** Whether `node` opened this terminal, in this thread. */
-  owns(node: NodeId, ptyId: string, threadId: string): boolean {
+  /** `node` is stopping the terminal; one it opened is audited as closed by it. */
+  markKilled(node: NodeId, ptyId: string): void {
     const entry = this.entries.get(ptyId)
-    return entry !== undefined && entry.node === node && entry.threadId === threadId
-  }
-
-  /** The terminal is being stopped by its device; its end is audited as a close by the device. */
-  markKilled(ptyId: string): void {
-    const entry = this.entries.get(ptyId)
-    if (entry) entry.end ??= 'killed'
+    if (entry?.node === node) entry.end ??= 'killed'
   }
 
   /** A person on this computer is stopping it. */
@@ -204,17 +204,10 @@ export class RoutedTerminals implements RoutedTerminalsPort {
   // ------------------------------------------------------------------ starting one
 
   /**
-   * Takes a slot for a terminal that is about to start. Refused when the computer already has its terminals
-   * open. A block (or anything else that ends the device's terminals) while the shell is still starting is
-   * remembered: the shell is stopped the moment it exists, and is never handed back.
+   * Takes a slot for a terminal that is about to start. A block (or anything else that ends the device's terminals)
+   * while the shell is still starting is remembered: the shell is stopped the moment it exists, and is never handed back.
    */
   claim(node: NodeId, threadId: string, agentId: string): TerminalClaim {
-    if (this.count(node) >= this.perNode)
-      throw new DomainRpcError(
-        'terminal_limit',
-        `This device already has ${this.perNode} terminals open here. Close one first.`,
-        { limit: this.perNode }
-      )
     const claim: { node: NodeId; ptyId?: string; cancelled?: TerminalEnd } = { node }
     this.claims.add(claim)
     // What this thread already had, so a shell the call made but never reported (a listener of the shell's creation
@@ -229,9 +222,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
           threadId,
           ptyId,
           openedAt: this.clock.now(),
-          lastSeq: 0,
-          waiting: new Map(),
-          line: Promise.resolve(),
           bytesIn: 0,
           bytesOut: 0,
           ...(claim.cancelled ? { end: claim.cancelled } : {})
@@ -264,9 +254,6 @@ export class RoutedTerminals implements RoutedTerminalsPort {
               threadId,
               ptyId,
               openedAt: this.clock.now(),
-              lastSeq: 0,
-              waiting: new Map(),
-              line: Promise.resolve(),
               bytesIn: 0,
               bytesOut: 0
             }
@@ -296,42 +283,45 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     | { duplicate: true; lastSeq: number }
     | { duplicate: false; apply<T>(bytes: number, work: () => Promise<T>): Promise<T> }
   > {
-    const entry = this.entries.get(ptyId)
-    if (!entry || entry.node !== node)
-      throw new DomainRpcError('pty_not_found', 'No such terminal in this thread', { id: ptyId })
+    // The terminal is one of the thread's (`OwnerRoutes` checked it); each device numbers its own input into it.
+    const key = inputKey(node, ptyId)
+    const line = this.inputs.get(key) ?? { lastSeq: 0, waiting: new Map<number, () => void>(), line: Promise.resolve() }
+    this.inputs.set(key, line)
     // The once-or-unknown check's control applies a repeated number again.
-    if (seq <= entry.lastSeq && !engineControl('no-host-dedupe')) return { duplicate: true, lastSeq: entry.lastSeq }
-    if (seq > entry.lastSeq + 1) {
+    if (seq <= line.lastSeq && !engineControl('no-host-dedupe')) return { duplicate: true, lastSeq: line.lastSeq }
+    if (seq > line.lastSeq + 1) {
       // Calls sent one after the other arrive in order, but nothing promises it: the one before this waits its turn.
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
-          entry.waiting.delete(seq)
+          line.waiting.delete(seq)
           resolve()
         }, TERMINAL_GAP_WAIT_MS)
         timer.unref?.()
-        entry.waiting.set(seq, () => {
+        line.waiting.set(seq, () => {
           clearTimeout(timer)
           resolve()
         })
       })
-      if (seq <= entry.lastSeq) return { duplicate: true, lastSeq: entry.lastSeq }
+      if (seq <= line.lastSeq) return { duplicate: true, lastSeq: line.lastSeq }
     }
-    entry.lastSeq = seq
+    line.lastSeq = seq
     // The call after this one may be waiting for it.
-    const next = entry.waiting.get(seq + 1)
+    const next = line.waiting.get(seq + 1)
     if (next) {
-      entry.waiting.delete(seq + 1)
+      line.waiting.delete(seq + 1)
       next()
     }
-    const before = entry.line
+    const before = line.line
     let done!: () => void
-    entry.line = new Promise<void>((resolve) => (done = resolve))
+    line.line = new Promise<void>((resolve) => (done = resolve))
     return {
       duplicate: false,
       apply: async (bytes, work) => {
         await before
         try {
-          entry.bytesIn += bytes
+          // Counted on the audit row of a terminal another computer opened, whoever types into it.
+          const opened = this.entries.get(ptyId)
+          if (opened) opened.bytesIn += bytes
           const wait = this.reserve(node, bytes)
           if (wait > 0) await sleep(wait)
           return await work()
@@ -374,6 +364,7 @@ export class RoutedTerminals implements RoutedTerminalsPort {
 
   /** Ends the terminals of `node` (or, without one, of every computer). Returns how many were stopped. */
   end(reason: TerminalEnd, node?: NodeId): number {
+    for (const key of [...this.inputs.keys()]) if (node === undefined || key.startsWith(`${node}\u0000`)) this.inputs.delete(key)
     return this.stop(reason, (candidate) => node === undefined || candidate === node)
   }
 
@@ -443,12 +434,20 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     }
   }
 
+  /** The terminal is gone: every device's numbered input into it ends, and a call waiting its turn goes on. */
+  private dropInputs(ptyId: string): void {
+    for (const [key, line] of [...this.inputs]) {
+      if (!key.endsWith(`\u0000${ptyId}`)) continue
+      this.inputs.delete(key)
+      for (const wake of line.waiting.values()) wake()
+    }
+  }
+
   /** The terminal is gone, however it ended: one audit row says who, how and how much. */
   private closed(ptyId: string): void {
     const entry = this.entries.get(ptyId)
     if (!entry) return
     this.entries.delete(ptyId)
-    for (const wake of entry.waiting.values()) wake()
     const { audit } = this.options
     audit.record({
       node: entry.node,

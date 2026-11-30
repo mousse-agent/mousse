@@ -68,13 +68,13 @@ export function terminalParts(subject: string): { threadId: string; ptyId: strin
 
 /**
  * What one device may hold open at once on this computer: 16 thread streams, one lists stream, one channel stream and
- * 4 terminals; one bots feed and 8 bot chats. Together the computers may hold 32 thread streams.
+ * 16 terminals (it reads every terminal of a thread it works on); one bots feed and 8 bot chats. Together the computers may hold 32 thread streams.
  */
 export const PRIVATE_STREAM_QUOTA: Readonly<Record<PrivateStreamKind, number>> = Object.freeze({
   thread: 16,
   lists: 1,
   channel: 1,
-  terminal: 4,
+  terminal: 16,
   bots: 1,
   bot: 8
 })

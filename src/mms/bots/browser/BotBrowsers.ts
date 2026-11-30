@@ -953,11 +953,7 @@ export class BotBrowsers implements BotBrowserHost {
       target: { backend: 'managed-chromium' },
       keeper: BOT_BROWSER_KEEPER
     }
-    try {
-      return await call(context)
-    } finally {
-      this.options.browser()?.sessions.retireViewerBudget(context)
-    }
+    return await call(context)
   }
 
   private markUsed(state: BotBrowserState, activationId: string): void {

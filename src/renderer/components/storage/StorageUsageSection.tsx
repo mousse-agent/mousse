@@ -168,8 +168,8 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
   const token = useRef(0)
   const mounted = useRef(true)
   // The other computers, and whether each is online, from the one store of computers the window keeps current.
-  const { devices } = useComputers()
-  const machines = useMemo(() => otherMachines(devices), [devices])
+  const { reachable } = useComputers()
+  const machines = useMemo(() => otherMachines(reachable), [reachable])
   const machinesRef = useRef<MachineChoice[]>(machines)
   machinesRef.current = machines
   const threads = useAppStore((state) => state.threads)

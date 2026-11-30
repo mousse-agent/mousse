@@ -439,6 +439,8 @@ describe('P3 real MMS remote Bridge', () => {
         .catch((error) => error)
     // The first turn of a fresh profile starts its runtime (and loads its modules) first.
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
+    // The sender is verified as the owner in the signed roster, so the run is the person's own (it holds `person`).
+    expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'remote', outcome: { sentByOwner: true } })
     // Live deltas are batched and published about every 100 ms.
     await vi.waitFor(() => expect(deltas.length).toBeGreaterThan(0))
     expect(await expired).toMatchObject({ code: 'deadline_exceeded' })

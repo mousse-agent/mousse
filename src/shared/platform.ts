@@ -3,7 +3,7 @@ import type { ChatResourceMethod } from './chatResources'
 import type { WorkflowRunMethod } from './workflowRunPlatform'
 import type { BrowserGuiMethod } from './browser/host'
 import type { BrowserSetupMethod } from './browser/setup'
-import type { BrowserAccessMethod } from './browser/access'
+import type { BrowserTabRequestMethod } from './browser/tabRequests'
 import type { ChatNetworkMethod } from './chatsNetwork'
 import type { NetLocalMethod } from './net/local'
 import type { NetEngineLocalMethod } from './netEngine/local'
@@ -25,7 +25,7 @@ import type { SourceControlMethod } from './sourceControl'
 import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
 
-export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserAccessMethod
+export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceMethod | BotsBrowserMethod | BrowserViewMethod
   | AutomationsMethod

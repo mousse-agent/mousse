@@ -414,6 +414,7 @@ import {
 import {
   completeClaimDurable,
   mutateDurableQueue,
+  peekUnchangedDurableQueue,
   readDurableQueue,
   reclaimAbandonedClaimsDurable,
   releaseClaimDurable,
@@ -759,6 +760,12 @@ export interface OrchestratorSendOptions extends TurnSender {
 export interface RemoteTurnOptions {
   modelOverride?: ModelOverride
   sentFrom?: Thread['sentFrom']
+  /**
+   * The sender was verified as this profile's own user in the owner's signed roster (`RemoteApi`, a linked phone): the
+   * run records it (`RunOutcome.sentByOwner`) and holds `person`, as a send from the window does. Without it a remote
+   * turn is not a person's.
+   */
+  verifiedOwner?: true
   /** Ends the turn; without one, only the profile's shutdown does. */
   signal?: AbortSignal
   drainSteer?: () => string | undefined
@@ -3490,7 +3497,7 @@ export class OrchestratorService extends EventEmitter {
           ...(currentMode ? { currentMode } : {}),
           approvals: binding?.policy.approvals ?? 'ask',
           // No binding, no known starter: not a person's turn.
-          startedByPerson: binding !== undefined && startedByPerson({ origin, source: run.source })
+          startedByPerson: binding !== undefined && startedByPerson({ origin, source: run.source, sentByOwner: run.outcome?.sentByOwner === true })
         }
       },
       effectDelivery: () => this.effectsEnabled(),
@@ -4969,7 +4976,7 @@ export class OrchestratorService extends EventEmitter {
       if (run && run.threadId !== caller.threadId && this.botThreads?.roleOf(run.threadId)) return false
       const binding = root ? engine?.bindingForRun(root) : undefined
       // Provenance the run cannot show (no run or no binding) holds no person authority.
-      return holdsPerson(run && binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
+      return holdsPerson(run && binding ? { origin: policyOrigin(binding.policy), source: run.source, sentByOwner: run.outcome?.sentByOwner === true } : undefined)
     } catch {
       return false
     }
@@ -4986,7 +4993,7 @@ export class OrchestratorService extends EventEmitter {
       if (engine.delegations.getLineage(caller.threadId)?.relationship === 'subagent') return false
       const run = engine.getRun(caller.runId)
       const binding = engine.bindingForRun(caller.runId)
-      return run?.threadId === caller.threadId && holdsPerson(binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
+      return run?.threadId === caller.threadId && holdsPerson(binding ? { origin: policyOrigin(binding.policy), source: run.source, sentByOwner: run.outcome?.sentByOwner === true } : undefined)
     } catch {
       return false
     }
@@ -5626,7 +5633,7 @@ export class OrchestratorService extends EventEmitter {
       const run = engine.getRun(runId)
       if (!run) return false
       const binding = engine.bindingForRun(runId)
-      return startedByPerson({ origin: binding ? policyOrigin(binding.policy) : 'interactive', source: run.source })
+      return startedByPerson({ origin: binding ? policyOrigin(binding.policy) : 'interactive', source: run.source, sentByOwner: run.outcome?.sentByOwner === true })
     } catch {
       return true
     }
@@ -11118,9 +11125,16 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Reload durable queue into the session under the mutation lock. */
-  private refreshSessionQueueFromDisk(session: ThreadSession): void {
+  private refreshSessionQueueFromDisk(session: ThreadSession, { poll = false }: { poll?: boolean } = {}): void {
     if (!this.threadStore || session.threadId === '__unbound__') return
     try {
+      // The steer poll of every running turn reads the queue ten times a second. While the queue is unchanged since
+      // its last full read it takes those items again, without finding the thread's folder (`peekUnchangedDurableQueue`).
+      const unchanged = poll ? peekUnchangedDurableQueue(session.threadId) : undefined
+      if (unchanged) {
+        session.queue = unchanged
+        return
+      }
       if (!this.threadStore.getThread(session.threadId)) return
       session.queue = readDurableQueue(this.threadStore, session.threadId)
     } catch {
@@ -11980,6 +11994,19 @@ export class OrchestratorService extends EventEmitter {
     if (threadId === this.boundSession.threadId) {
       this.emit('messages-sync', [...visible])
     }
+  }
+
+  /**
+   * A turn's end sends the rows it added or replaced (those not among `rowsAtStart`), marked `partial`: readers merge
+   * them into what they hold, as they merged the whole transcript this used to send. A window showing a long thread's
+   * newest page keeps that page, instead of being given every message at each turn's end. Each row also went out as
+   * it was written; this repeats the turn's rows so one lost on the way still shows.
+   */
+  private emitTurnMessages(session: ThreadSession, rowsAtStart: ReadonlySet<ChatMessage>): void {
+    const changed = session.messages.filter((message) => !rowsAtStart.has(message) && !message.hidden)
+    if (!changed.length) return
+    this.maskThreadSecrets(session.threadId, changed)
+    this.emit('thread-messages', { threadId: session.threadId, messages: changed, partial: true })
   }
 
   /** Always emit thread-scoped add; legacy `message` only for the bound session. */
@@ -15026,11 +15053,11 @@ export class OrchestratorService extends EventEmitter {
    * (`source: 'remote'`), so rule 4 and the rest of the engine see the thread busy. A run that
    * cannot be recorded leaves the turn to run without one, like any other bridge write.
    */
-  private async recordRemoteRun(threadId: string): Promise<string | undefined> {
+  private async recordRemoteRun(threadId: string, verifiedOwner?: true): Promise<string | undefined> {
     const engine = this.runEngine
     if (!engine) return undefined
     try {
-      const result = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `remote:${uuidv4()}`, source: 'remote' })
+      const result = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `remote:${uuidv4()}`, source: 'remote', ...(verifiedOwner ? { sentByOwner: true as const } : {}) })
       return result.status === 'accepted' ? result.runId : undefined
     } catch (error) {
       console.warn('run engine could not record a remote turn', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -16139,6 +16166,8 @@ export class OrchestratorService extends EventEmitter {
     }
   ): Promise<OrchestratorResponse> {
     const session = this.session
+    // The transcript's rows as the turn begins: its end sends only the rows added or replaced since (`emitTurnMessages`).
+    const rowsAtStart = new Set(session.messages)
     const queueItemId = opts?.queueItemId
     const claimOwnerToken = opts?.claimOwnerToken
     const suppressAutoQueueDrain = opts?.suppressAutoQueueDrain === true
@@ -17728,7 +17757,7 @@ export class OrchestratorService extends EventEmitter {
       })
       await checkpointTurn('stopped')
       this.persist(true)
-      this.emitThreadMessages(session.threadId, session.messages)
+      this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
       this.releaseSessionExecutionLease(session)
       // The queue is held while the run is paused (`scheduleQueueDrain`); this drain is what picks up the continue
@@ -17833,7 +17862,7 @@ export class OrchestratorService extends EventEmitter {
       this.persist(true)
       // Cross-channel IPC delivery and an in-flight renderer snapshot can otherwise leave
       // the persisted stopped message invisible until the thread is reopened.
-      this.emitThreadMessages(session.threadId, session.messages)
+      this.emitTurnMessages(session, rowsAtStart)
       this.emit('response', response)
       settleOnce(true)
       // Stop aborts the active turn but retains normal queued messages.
@@ -18040,7 +18069,7 @@ export class OrchestratorService extends EventEmitter {
     }
     turnBoundaryMark(session.threadId, 'completed')
     this.emit('response', response)
-    this.emitThreadMessages(session.threadId, session.messages)
+    this.emitTurnMessages(session, rowsAtStart)
     settleOnce(aborted, executionFailed)
     this.releaseSessionExecutionLease(session)
     if (!suppressAutoQueueDrain) session.drainAfterSettle = true
@@ -18152,7 +18181,7 @@ export class OrchestratorService extends EventEmitter {
         logDebug('OrchestratorService', 'a pending Send now could not be finished by the held poll', error, { threadId: session.threadId })
       }
     }
-    this.refreshSessionQueueFromDisk(session)
+    this.refreshSessionQueueFromDisk(session, { poll: true })
     const disk = listPendingQueue(session.queue).filter(
       (item) =>
         item.intent === 'steer' &&
@@ -20227,7 +20256,7 @@ export class OrchestratorService extends EventEmitter {
         return workflow
       }
       let wasAborted = false
-      const runId = await this.recordRemoteRun(threadId)
+      const runId = await this.recordRemoteRun(threadId, opts?.verifiedOwner)
       admittedSession = null
       const result = await this.runTurnOnSession(
         session,

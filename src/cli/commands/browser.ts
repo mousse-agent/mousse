@@ -2,29 +2,12 @@ import type { ParsedArgs } from '../parseArgs'
 import { flagString } from '../parseArgs'
 import { connectDaemonClient, type DaemonClient } from '../daemonClient'
 import { writeError, writeOutput } from '../output'
+import { BROWSER_HELP } from '../help'
 import {
   BROWSER_SETUP_IN_APP_NOTE,
   BROWSER_SETUP_OPERATION_ID_PATTERN,
   type BrowserSetupStatus
 } from '../../shared/browser/setup'
-
-export const BROWSER_HELP = `Usage:
-  mousse-cli browser status
-  mousse-cli browser install [--wait | --no-wait]
-  mousse-cli browser cancel <operation-id>
-
-Installs official Stable Chrome for Testing into the daemon-owned managed
-browser root. The command is an explicit user action; tool execution never
-auto-installs. In-app browser tabs do not need this download.
-
-status reports availability and any shared install operation. install starts
-the daemon-owned download and returns an operation id immediately; --wait
-(the default) polls that same operation. cancel requires the exact operation
-id. Disconnecting or Ctrl+C during --wait stops monitoring only — it does not
-cancel the install.
-
-No --channel, --version, --url, --path, or --hash flags are accepted.
-`
 
 const COMMANDS = new Set(['status', 'install', 'cancel'])
 const COMMON_FLAGS = ['profile', 'mode']
