@@ -7,6 +7,7 @@ import { abortRace, plainSchema, truncateForDisplay, truncateForModel, type AppT
 import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome } from '../../../secrets/SecretRequests'
 import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { checkMessage } from '../../../../shared/bots/personal/walls'
 
 /** What the secret tools need from the thread's owner. Values pass through `run` only, never through a tool result. */
 export interface SecretToolHost {
@@ -137,6 +138,11 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
     if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
+    // A bot's command with a secret is a command: a destructive one waits for its owner's OK, as its other commands do.
+    if (ctx.turn.bot) {
+      const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'secret_run', args: { command, cwd } })
+      if (!decided.ok) return { text: checkMessage(decided), isError: true }
+    }
     if (!Array.isArray(args.secrets) || args.secrets.length === 0 || args.secrets.length > 8) return { text: 'Name one to eight secrets.', isError: true }
     const wanted: Array<Pick<SecretForCommand, 'name' | 'as'>> = []
     for (const raw of args.secrets) {

@@ -252,7 +252,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
-      if (controller.signal.aborted) {
+      if (controller.signal.aborted && !method.finishesOnCancel) {
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
           error: { code: 'outcome_uncertain', message: 'Cancellation did not prove rollback.' }
         })

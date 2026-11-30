@@ -76,6 +76,12 @@ export interface BotAskCard {
   details?: { summary: string; items: string[]; more?: string }
   /** An MCP ask whose server has not listed its tools yet: Allow is off until they are filled in (Not now works). */
   loading?: true
+  /**
+   * One destructive command's ask: the card offers Allow once (`allow_once`: this command, now) beside Allow, which gives
+   * Full commands. `allowedOnce`: it was answered with Allow once.
+   */
+  once?: true
+  allowedOnce?: true
 }
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'

@@ -87,7 +87,7 @@ describe('a bot asking for and using the browser', () => {
       activationEnded: (input) => { ended.push(input.activationId) }
     }
     f.host.browser = browser
-    botId = (await createBot(f, { name: 'Noobesh', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Noobesh', reply: 'Hello.', commands: false })).botId
   })
 
   afterEach(() => f.close())

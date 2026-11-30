@@ -18,8 +18,8 @@ import { isNeutralTool, NEUTRAL_TOOLS, neutralToolIdempotent, type NeutralTool }
 const repoRoot = resolve(__dirname, '..', '..')
 
 describe('neutral tool names', () => {
-  it('lists the eight built-ins, and only reads are idempotent', () => {
-    expect([...NEUTRAL_TOOLS]).toEqual(['read', 'list', 'search', 'edit', 'write', 'shell', 'web_fetch', 'web_search'])
+  it('lists the built-ins, with a bot\'s Full commands, and only reads are idempotent', () => {
+    expect([...NEUTRAL_TOOLS]).toEqual(['read', 'list', 'search', 'edit', 'write', 'shell', 'shell_full', 'web_fetch', 'web_search'])
     expect(NEUTRAL_TOOLS.filter(neutralToolIdempotent)).toEqual(['read', 'list', 'search', 'web_fetch', 'web_search'])
     expect(isNeutralTool('read')).toBe(true)
     expect(isNeutralTool('powershell')).toBe(false)

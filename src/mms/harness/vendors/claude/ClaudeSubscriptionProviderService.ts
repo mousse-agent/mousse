@@ -3169,7 +3169,7 @@ export class ClaudeSubscriptionProviderService {
                     // No turn runs (between a warm process's turns): nothing is decided, and nothing runs.
                     if (turn.controller.signal.aborted) return deny('No turn of this bot is running, so this call does not run.')
                     const args = (event.tool_input ?? {}) as Record<string, unknown>
-                    const decided = turn.locked.preToolUse(event.tool_name, args)
+                    const decided = turn.locked.preToolUse(event.tool_name, args, event.tool_use_id)
                     if (!decided.ok) return deny(decided.reason)
                     await turn.editCounter.start(event.tool_use_id, event.tool_name, event.tool_input)
                     const stamped = turn.input.mcp && turn.input.mcpTurnToken && isMousseServerTool(event.tool_name)
