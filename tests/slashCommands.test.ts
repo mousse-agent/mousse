@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { COMPOSER_COMMANDS, filterComposerCommandSuggestions, parseComposerCommand } from '../src/shared/composerCommands'
 import { SLASH_COMMANDS, runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
+import { composerFailure } from '../src/renderer/components/ComputerNotice'
 
 function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
   return {
@@ -147,7 +148,14 @@ describe('runSlashCommand', () => {
 
   it('reports a failed command in one line', async () => {
     const e = env({ clearContext: vi.fn(async () => { throw new Error("Error invoking remote method 'threads:clearContext': Error: Thread not found\nstack") }) })
-    expect(await runSlashCommand('/clear', e)).toEqual({ kind: 'refused', message: 'Thread not found' })
+    expect(await runSlashCommand('/clear', e)).toEqual({ kind: 'refused', message: 'Thread not found', cause: expect.any(Error) })
+  })
+
+  it('keeps the failure a refusal came from, so the composer can offer to update a computer too old for the command', async () => {
+    const outdated = { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } }
+    const result = await runSlashCommand('/goal Ship it', env({ goal: vi.fn(async () => { throw outdated }) }))
+    expect(result).toEqual({ kind: 'refused', message: 'Update Mousse on Laptop to do this.', cause: outdated })
+    expect(composerFailure((result as { message: string }).message, (result as { cause?: unknown }).cause)).toEqual({ message: 'Update Mousse on Laptop to do this.', update: 'Laptop' })
   })
 
   it('/goal sets, shows and clears the goal, also while a turn runs; on a new chat the text is sent and becomes the goal', async () => {

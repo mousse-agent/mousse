@@ -1578,7 +1578,7 @@ export function OrchestratorChat() {
         // Only a refusal before the compaction started is said here, and only on the thread that asked.
         const line = compactNowFailureLine(error)
         if (!line) console.warn('[compact] Compact now got no answer', { threadId, error: errorText(error) })
-        else if (useAppStore.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line)
+        else if (useAppStore.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line, error)
       })
       .finally(() => setCompactingThread((current) => (current === threadId ? null : current)))
   }, [activeThreadId, turnActive, loading, subagentsWorking])
@@ -1782,7 +1782,7 @@ export function OrchestratorChat() {
       }
       if (command.kind === 'keep') return
       if (command.kind === 'refused') {
-        if (stillVisible()) setSendError(command.message)
+        if (stillVisible()) setSendError(command.message, command.cause)
         return
       }
       // A /steer no turn took: next-turn guidance, sent as an ordinary message.
