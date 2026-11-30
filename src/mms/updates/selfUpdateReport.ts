@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { atomicWriteFile } from '../integrations/atomicWrite'
 import { channelForVersion, parseSelfUpdateReport, type SelfUpdateReport, type UpdateState } from '../../shared/updates'
 import { mousseVersion } from '../appVersion'
+import { activeSelfInstaller, selfInstallReason } from './selfInstall'
 
 /**
  * The desktop updater runs in the app's main process, which the background service cannot ask. The app keeps what
@@ -25,8 +26,12 @@ export function selfUpdateReportOf(state: Pick<UpdateState, 'phase' | 'channel' 
   return { channel: state.channel, self, ...(!self && state.disabledReason ? { reason: state.disabledReason } : {}) }
 }
 
-/** This computer's report: the desktop app's, or, with no app here, the build's channel and why it can't. */
+/**
+ * This computer's report: a service that installs its own updates (`selfInstall/`) says so; otherwise the desktop
+ * app's, or, with no app here, the build's channel and why it can't.
+ */
 export function readSelfUpdateReport(home: string, version = mousseVersion()): SelfUpdateReport {
+  if (activeSelfInstaller()) return { channel: channelForVersion(version), self: true }
   try {
     const report = parseSelfUpdateReport(JSON.parse(readFileSync(selfUpdateReportPath(home), 'utf8')))
     // Whether it takes requests now is the app's live registration's to say, never a file's.
@@ -37,7 +42,7 @@ export function readSelfUpdateReport(home: string, version = mousseVersion()): S
   } catch {
     // No desktop app has written one here.
   }
-  return { channel: channelForVersion(version), self: false, reason: NO_DESKTOP_APP_REASON }
+  return { channel: channelForVersion(version), self: false, reason: selfInstallReason() ?? NO_DESKTOP_APP_REASON }
 }
 
 /**

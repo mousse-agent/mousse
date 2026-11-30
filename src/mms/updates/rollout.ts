@@ -630,7 +630,12 @@ export class UpdateRollouts {
         break
       case 'failed':
       case 'cancelled':
-        Object.assign(row, { phase: 'failed', percent: undefined, error: ERROR_TEXT[status.error ?? 'cancelled'] })
+        // A computer that installs itself says why in words too (a checksum mismatch, a missing library).
+        Object.assign(row, {
+          phase: 'failed',
+          percent: undefined,
+          error: status.detail ? `${ERROR_TEXT[status.error ?? 'cancelled']}: ${status.detail}` : ERROR_TEXT[status.error ?? 'cancelled']
+        })
         break
     }
     for (const key of Object.keys(row) as Array<keyof RolloutRow>) if (row[key] === undefined) delete row[key]

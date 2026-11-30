@@ -1,7 +1,9 @@
 import { existsSync } from 'fs'
+import { homedir } from 'os'
 import { basename, dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { HEADLESS_DISPLAY_SWITCHES } from '../shared/headlessSwitches'
+import { managedLauncherFor } from '../mms/updates/selfInstall/linuxLayout'
 
 /**
  * The runnable CLI script for code in `moduleUrl`: the `index.js` beside it. The CLI bundle is split into chunks next
@@ -75,6 +77,11 @@ export function resolveCliPathForInstall(
   scriptPath?: string,
   host: { execPath?: string; platform?: NodeJS.Platform } = {}
 ): string {
+  // A versioned Linux install starts through its launcher, which an update switches; the program itself is one version.
+  if ((host.platform ?? process.platform) === 'linux' && process.env.MOUSSE_VERSION) {
+    const managed = managedLauncherFor(host.execPath ?? process.execPath, process.env.MOUSSE_VERSION, homedir())
+    if (managed) return managed
+  }
   const launcher = resolvePackagedCliLauncher()
   if (launcher) return launcher
   // A macOS app keeps its launcher in Contents/Resources, beside Contents/MacOS/Mousse: without it the entry would
