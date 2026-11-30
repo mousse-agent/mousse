@@ -73,8 +73,8 @@ starts a new thread with the new bot.
 5. Failure paths: no speech model chosen → the existing model picker opens first. Microphone refused → the composer's
    microphone error. Nothing heard → nothing is sent.
 
-**Voice chat in the pill**: the shortcut or the bead's voice button starts it. It is the same loop, and its thread is a
-Quick chat thread. The voice bar takes the composer's place (face, wave and the words heard, Mute, End, Send now) and
+**Voice chat in the pill**: the shortcut or the bead's voice button starts it. It is the same loop, and it talks in the
+pill's bot's own chat, so the bot's chat in the main window shows the whole spoken conversation. The voice bar takes the composer's place (face, wave and the words heard, Mute, End, Send now) and
 takes no focus. The model picker is in the main window, so with no speech model chosen the pill says which one is
 missing in an error toast with Open Mousse instead of opening it; a refused or held microphone is said the same way.
 
@@ -489,10 +489,9 @@ as too much memory (then option B of 4.3).
   table dividers wait for enough Markdown to identify the table.
 - **`VoiceSession`**: the loop. States: starting, listening, hearing, thinking, speaking, muted, ended. It knows
   nothing about threads; it talks to a **target** with three calls: send a turn's text, hear the reply's text as it
-  streams, hear that the turn ended. There are three targets:
+  streams, hear that the turn ended. There are two targets:
   - a thread: `handleSend`, and the thread's live text;
-  - a bot chat: `submitBotChat`, and the bot's live reply;
-  - the pill's Quick chat thread.
+  - a bot chat: `submitBotChat`, and the bot's live reply. The pill's voice chat uses it for the pill's bot.
   Because the target sends through the same call as the Send button, rule 6 holds by construction: queueing,
   open questions and attachments behave as typed. A spoken turn during a run is queued, never steered. A thread's
   Send answers when its turn ends, so its voice target resolves once the message is saved or queued instead.
@@ -628,7 +627,7 @@ bot code) and is built first.
 | C2 | Streaming speaker (spike S5 first) | Core | – | `src/renderer/voice/streamingSpeaker.ts`, `src/renderer/readAloud/readAloudStore.ts`, `localEngine.ts`, `providerEngine.ts` | Unit, with a fake voice: order kept, code not spoken, abort within one clip, the sidebar's Stop ends it. Read aloud's own tests still pass. |
 | C3 | `VoiceSession`, its targets and the microphone lock (spike S3 first) | Core | C1, C2, after B1 | `src/renderer/voice/*`, `registerGuiIpc.ts`, `src/preload/index.ts`, `src/renderer/dictation/useDictation.ts` (claims the lock) | Unit, with fakes: a whole turn, interrupting, mute, end, nothing heard, a failed send, a second claim refused with the holder's kind. |
 | C4 | Voice chat in the composer of threads and bot chats | UI | C3 | `ComposerFooter.tsx`, `ChatComposer.tsx`, `OrchestratorChat.tsx`, `bots/BotChatView.tsx`, `docs/GLOSSARY.md` | Component: the button shows only when empty with no run. Trial with a fake microphone file: the words arrive as a normal message and the reply is spoken. |
-| C5 | Voice chat in the pill | UI | C3, B3, B6 | `src/renderer/pill/*` | Trial as C4, from the pill; the thread is a Quick chat. |
+| C5 | Voice chat in the pill | UI | C3, B3, B6 | `src/renderer/pill/*` | Trial as C4, from the pill; the conversation is the pill's bot's chat. |
 | C6 | Spoken turns ask for short replies | Core | C3, after A3 | send payload types, `OrchestratorService.ts`, the bot chat's send | Unit: the line is in a spoken turn's preamble and in no other; the stored message is the same as a typed one. |
 | D1 | Text delivery into other apps (spike S6 first) | Core | – | `src/main/pill/textDelivery/*`, `native/input-helper/` or the driver, packaging | Unit: which path is chosen, the clipboard is restored, the fallback. By hand per system, listed in the PR. |
 | D2 | Dictation in the pill | UI | D1, B4, C3, after C5 | `src/renderer/pill/*` | Trial with a fake microphone file into a text field of another window: typed, Undo, the clipboard fallback, nothing heard, cancel. Focus never leaves the other window. |
