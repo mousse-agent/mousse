@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "agent-tools-open",
-      "session": "Animatrix-fbe9e6",
-      "machine": "Animatrix",
-      "branch": "agent-tools-open",
-      "paths": [
-        "src/mms/run/mcp",
-        "src/mms/automations",
-        "src/shared/diagnostics/profiler.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/monitors"
-      ],
-      "claimedAt": "2026-11-29T21:31:51.482Z",
-      "expiresAt": "2026-11-30T01:30:12.967Z"
-    },
-    {
       "task": "agents-across-computers",
       "session": "Animatrix-3745f7",
       "machine": "Animatrix",
