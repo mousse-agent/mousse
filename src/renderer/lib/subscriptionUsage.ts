@@ -1,4 +1,4 @@
-import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets } from '../../shared/providerAuth'
+import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageResets, UsagePlanCredits } from '../../shared/providerAuth'
 
 /**
  * The share of a window that is left, as the provider reported it: a whole percent from 0 to 100,
@@ -81,11 +81,27 @@ function minutesUntil(resetsAt: string | undefined, now: number): number | undef
   return Number.isNaN(at) ? undefined : Math.floor((at - now) / 60_000)
 }
 
-/** The line under a bar: "Resets in 1h 12m", "Resets in 3d 4h", "Resets soon", or undefined when the provider did not say. */
+/**
+ * When a reset happens on this computer's clock: "16:40" today, "Thu 16:40" later in the week, and
+ * with its date ("Thu 12 Nov 16:40") once the weekday alone could mean this week or the next.
+ */
+export function resetClock(resetsAt: string, now: number): string {
+  const date = new Date(resetsAt)
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  if (date.toDateString() === new Date(now).toDateString()) return time
+  const far = date.getTime() - now >= 6 * 86_400_000
+  return `${date.toLocaleDateString([], far ? { weekday: 'short', day: 'numeric', month: 'short' } : { weekday: 'short' })} ${time}`
+}
+
+/**
+ * The line under a bar: the countdown and the exact time, "Resets in 1h 12m · 16:40" or "Resets in
+ * 6d 2h · Sat 09:17"; "Resets at 16:40" within the last minute; undefined when the provider did not say.
+ */
 export function formatResetLine(resetsAt: string | undefined, now: number): string | undefined {
   const minutes = minutesUntil(resetsAt, now)
   if (minutes === undefined) return undefined
-  return minutes < 1 ? 'Resets soon' : `Resets in ${formatCountdown(minutes)}`
+  const clock = resetClock(resetsAt!, now)
+  return minutes < 1 ? `Resets at ${clock}` : `Resets in ${formatCountdown(minutes)} · ${clock}`
 }
 
 /** The exact reset on hover: "Resets Thu 16:40 · in 3d 4h". */
@@ -212,6 +228,14 @@ export function accountHue(id: string): number {
   let hash = 0
   for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
   return hash % 360
+}
+
+/** A plan's credits beside its limits, as a count: "44,836 credits", "Unlimited credits", "Credits available". */
+export function planCreditsLabel(credits: UsagePlanCredits | undefined): string | undefined {
+  if (!credits) return undefined
+  if (credits.unlimited) return 'Unlimited credits'
+  if (typeof credits.balance !== 'number' || !Number.isFinite(credits.balance)) return 'Credits available'
+  return `${credits.balance.toLocaleString()} credit${credits.balance === 1 ? '' : 's'}`
 }
 
 /** "2 resets", "1 reset"; undefined at none, so nothing is shown. */

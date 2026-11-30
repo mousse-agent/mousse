@@ -5,7 +5,7 @@ import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, Inst
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
-import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse } from '../../shared/providerAuth'
+import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import type { AcpSource } from './acp/preset'
@@ -129,7 +129,7 @@ export interface ManagedInstall {
 }
 
 /** What a runtime says of the account's usage; the gateway adds the instance's id and name. */
-export type RuntimeUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'manageUrl' | 'source' | 'readAt' | 'plan' | 'resets'>
+export type RuntimeUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'manageUrl' | 'source' | 'readAt' | 'plan' | 'resets' | 'proxy' | 'accounts' | 'planCredits'>
 
 /** Runtime facts as a runtime reports them; the gateway stamps the instance and its counters. */
 export type RuntimeFactsReport = Omit<RuntimeFacts, 'instanceId' | 'configRevision' | 'accountGeneration'>
@@ -380,6 +380,11 @@ export interface DriverRuntime {
    * reads the limits again. Absent: the provider has no resets to use.
    */
   useLimitReset?(creditId: string | undefined, signal: AbortSignal): Promise<UseLimitResetResponse>
+  /**
+   * The management key of the local CLI-to-API proxy the usage is read through (`providers.setUsageProxyKey`):
+   * saved for that proxy only after it accepts the key, never returned. Absent: the usage reads no proxy.
+   */
+  usageProxyKey?: { set(key: string, signal?: AbortSignal): Promise<UsageProxyKeyResult>; clear(): void }
   /** `force` skips the runtime's own cache (Recheck; turn admission without `identity`). */
   auth(options: { force: boolean; signal?: AbortSignal }): Promise<AuthReading>
   /**

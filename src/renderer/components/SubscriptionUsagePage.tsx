@@ -7,7 +7,7 @@ import type { LimitTrend, LimitTrendRange } from '../../shared/limitTrends'
 import { AlertTriangle, ExternalLink, RefreshCw } from '../lib/icons'
 import { useComputers } from '../lib/computers'
 import {
-  ALL_COMPUTERS, THIS_COMPUTER, resetsLabel, totalResets, formatResetLine, orderUsageWindows, remainingNow, rememberedUsageComputer, rememberUsageComputer, resetTooltip, shortUsageNote,
+  ALL_COMPUTERS, THIS_COMPUTER, planCreditsLabel, resetsLabel, totalResets, formatResetLine, orderUsageWindows, remainingNow, rememberedUsageComputer, rememberUsageComputer, resetTooltip, shortUsageNote,
   usageLevel, usageReadAtLabel, usageReadingTime, usageRows, usageRunningLow, usageSelection, type ComputerUsage, resetEffect, resetOutcomeText
 } from '../lib/subscriptionUsage'
 import { useAppStore } from '../stores/appStore'
@@ -23,6 +23,7 @@ import { providerLogo, usageProviderTitle } from '../lib/usageProviderName'
 import { activeAccountsLabel, UsageAccountsView } from './UsageAccountsView'
 import { UsageResetsChip } from './UsageResetsChip'
 import { soonestCredit, UsageResetButton, UsageResetConfirm, type ResetFlow } from './UsageResetAction'
+import { ipcErrorLine } from '../lib/errorText'
 import type { UsageRowActions } from './UsageRowMenu'
 import { showToast } from './ui/Toast'
 import { runWithToast } from '../lib/actionToast'
@@ -123,9 +124,10 @@ const UsageProviderCard = memo(function UsageProviderCard({ provider, computerNa
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
     icon={providerLogo(provider.id)}
-    titleAction={provider.plan || multi || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
+    titleAction={provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
       ? <>
           {provider.plan && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-plan">{provider.plan}</span>}
+          {!multi && planCreditsLabel(provider.planCredits) && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-credits">{planCreditsLabel(provider.planCredits)}</span>}
           {multi && provider.proxy && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-source">via CLI API proxy</span>}
           {!multi && <UsageResetsChip resets={provider.resets} now={now} />}
           {!multi && canReset && <UsageResetButton
@@ -242,8 +244,9 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
       setResetFlow({ providerId: provider.id, phase: 'done', message: resetEffect(credit?.type ?? 'codexRateLimits').done })
       refreshOne(provider.id)
       setTimeout(() => setResetFlow((current) => (current?.providerId === provider.id && current.phase === 'done' ? null : current)), 2500)
-    } catch {
-      setResetFlow({ providerId: provider.id, phase: 'failed', message: "Couldn't use the reset" })
+    } catch (error) {
+      // Why, when the provider or its proxy said (no proxy key, ChatGPT refused it), in its few words.
+      setResetFlow({ providerId: provider.id, phase: 'failed', message: ipcErrorLine(error) || "Couldn't use the reset" })
       // The reset may still have been used (a timeout): read the limits again before anyone tries again.
       refreshOne(provider.id)
     } finally {
