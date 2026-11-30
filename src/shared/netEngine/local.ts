@@ -107,6 +107,11 @@ export interface NetEngineDirectInvite {
   address: string
   /** The way's other addresses. */
   addresses: string[]
+  /**
+   * This computer's name, as the other computer may type it instead of the IP address (with the same port): given by
+   * networking that reads one, lowercased; never `localhost`.
+   */
+  hostName?: string
   /** `XXXX-XXXX-XXXX`: only in the reply that made it (or `netEngine.invite.code`), never in the status or logs. */
   code?: string
   attemptsLeft: number
@@ -176,6 +181,62 @@ export function directCode(typed: string): string | undefined {
     code += read
   }
   return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : undefined
+}
+
+/**
+ * The helper feature that dials a typed computer name for Pair with IP (`join.direct {address: "name:port"}`) and
+ * gives the host's name with its code (listed with `pair-with-ip`, from wire minor 4). Without it, Pair with IP takes an IP
+ * address only.
+ */
+export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
+
+/** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
+export const isDirectName = (host: string): boolean => !!host && !IPV4.test(host) && !host.includes(':')
+
+/** `host:port` (an IPv6 address in brackets) split for showing: the host without brackets, and the port. */
+export function splitDirectAddress(address: string): { host: string; port: string } {
+  const v6 = /^\[([^\]]+)\]:(\d+)$/.exec(address)
+  if (v6) return { host: v6[1]!, port: v6[2]! }
+  const at = address.lastIndexOf(':')
+  return at > 0 ? { host: address.slice(0, at), port: address.slice(at + 1) } : { host: address, port: '' }
+}
+
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+
+/**
+ * What Pair with IP's joiner typed, as `join.direct` takes it: `host:port` with an IPv6 address in brackets. The
+ * computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without brackets; a port
+ * typed after it (`192.168.1.20:47100`) is used when the Port field is empty. Names are read by the helper, which
+ * refuses one it never dials (`bad_address`); this only shapes the text and says what is missing.
+ */
+export function directAddress(
+  computer: string,
+  portText: string,
+  names: boolean
+): { address: string; host: string; name: boolean } | { error: string } {
+  let host = computer.trim()
+  let port = portText.trim()
+  const bracketed = /^\[([^\]]+)\](?::(\d*))?$/.exec(host)
+  let v6 = false
+  if (bracketed) {
+    host = bracketed[1]!
+    v6 = true
+    if (!port && bracketed[2]) port = bracketed[2]
+  } else if ((host.match(/:/g) ?? []).length > 1) v6 = true
+  else if (host.includes(':')) {
+    const [before, after] = host.split(':') as [string, string]
+    host = before
+    if (!port) port = after
+  }
+  if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
+  if (v6 ? !/^[0-9A-Fa-f:.]+(%[\w.-]+)?$/.test(host) : /[\s/@\\[\]]/.test(host))
+    return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
+  const name = !v6 && isDirectName(host)
+  if (name && !names) return { error: 'That isn’t an IP address.' }
+  if (!port) return { error: 'Type its port.' }
+  const value = Number(port)
+  if (!/^\d{1,5}$/.test(port) || value < 1 || value > 65535) return { error: 'The port is a number from 1 to 65535.' }
+  return { address: v6 ? `[${host}]:${value}` : `${host}:${value}`, host, name }
 }
 
 /** A short device id (16 hex digits) in groups of four, as both computers show it. */
@@ -432,6 +493,9 @@ export const ENGINE_FEATURES = [
   'managed-tunnel',
   'version-refusals',
   'pair-with-ip',
+  // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
+  // its own (`host_name`); listed with `pair-with-ip`, from wire minor 4.
+  'pair-with-ip-names',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).

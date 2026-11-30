@@ -5,13 +5,14 @@
  * line; the host's tab shows the address, the code, the expiry and tries, then the Allow prompt with the device id,
  * "Waiting for <name> to reconnect" for a device allowed while away, and the code again once the request ended;
  * the joiner's tab shows each step, its own device id while it waits for Allow, and Cancel; closing the dialog drops
- * the typed code, but never ends the host's code: it stays open until used, expired or cancelled. The daemon is
- * stubbed at `platformRequest`.
+ * the typed code, but never ends the host's code: it stays open until used, expired or cancelled. Where the helper
+ * lists `pair-with-ip-names`, the host shows its computer name beside the IP and the joiner types a name or an IP;
+ * without it, an IP only. The daemon is stubbed at `platformRequest`.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { directCode, type NetEngineApproval, type NetEngineStatus } from '../../src/shared/netEngine/local'
+import { directAddress, directCode, type NetEngineApproval, type NetEngineStatus } from '../../src/shared/netEngine/local'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -25,7 +26,10 @@ const ADDRESS = '192.168.1.20:47100'
 const DEVICE = '0a1b2c3d4e5f6071'
 
 /** The daemon: a status the test changes, and every call it was asked. */
-function daemon(initial: Partial<NetEngineStatus> = {}, options: { invite?: () => Promise<unknown> } = {}) {
+function daemon(
+  initial: Partial<NetEngineStatus> = {},
+  options: { invite?: () => Promise<unknown>; hostName?: string; address?: string } = {}
+) {
   const state: { status: NetEngineStatus } = {
     status: {
       enabled: true,
@@ -61,8 +65,9 @@ function daemon(initial: Partial<NetEngineStatus> = {}, options: { invite?: () =
           return {
             invitation: 'inv-ip',
             way: params.way,
-            address: ADDRESS,
+            address: options.address ?? ADDRESS,
             addresses: ['10.0.0.5:47100'],
+            ...(options.hostName ? { hostName: options.hostName } : {}),
             code: CODE,
             attemptsLeft: 5,
             expiresAt: Math.floor(Date.now() / 1000) + 600
@@ -127,6 +132,8 @@ const input = (label: string) =>
   [...document.querySelectorAll('label')]
     .filter((item) => item.textContent === label)
     .map((item) => document.getElementById(item.htmlFor) as HTMLInputElement)[0]!
+/** What the host's Pair with IP shows under one label (Computer name, IP, Port, Code), or undefined. */
+const fact = (label: string) => document.querySelector(`dd[aria-label="${label}"]`)?.textContent ?? undefined
 
 /** A dialog with the status the daemon gives now; the answer re-renders it with a changed status. */
 async function dialog(d: ReturnType<typeof daemon>, side: 'in' | 'out', onClose: () => void = () => undefined) {
@@ -176,6 +183,32 @@ describe('the code as typed', () => {
   })
 })
 
+describe('the computer and port as typed', () => {
+  // Inputs: a name (with and without names), IPv4, a port typed after the address, bracketed and bare IPv6, a missing,
+  // out-of-range or non-numeric port, an empty or spaced computer.
+  it.each([
+    ['office-pc', '47100', true, { address: 'office-pc:47100', host: 'office-pc', name: true }],
+    ['Office-PC.local', '47100', true, { address: 'Office-PC.local:47100', host: 'Office-PC.local', name: true }],
+    ['office-pc', '47100', false, { error: 'That isn’t an IP address.' }],
+    ['192.168.1.20', '47100', false, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
+    [' 192.168.1.20 ', ' 47100 ', true, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
+    ['192.168.1.20:47100', '', false, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
+    ['office-pc:47100', '', true, { address: 'office-pc:47100', host: 'office-pc', name: true }],
+    ['[fd00::5]', '47100', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
+    ['[fd00::5]:47100', '', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
+    ['fd00::5', '47100', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
+    ['192.168.1.20', '', true, { error: 'Type its port.' }],
+    ['192.168.1.20', '0', true, { error: 'The port is a number from 1 to 65535.' }],
+    ['192.168.1.20', '70000', true, { error: 'The port is a number from 1 to 65535.' }],
+    ['192.168.1.20', 'http', true, { error: 'The port is a number from 1 to 65535.' }],
+    ['', '47100', true, { error: 'Type its computer name or IP address.' }],
+    ['', '47100', false, { error: 'Type its IP address.' }],
+    ['office pc', '47100', true, { error: 'That isn’t a computer name or IP address.' }]
+  ])('%j port %j (names %s) reads as %j', (computer, port, names, read) => {
+    expect(directAddress(computer, port, names)).toEqual(read)
+  })
+})
+
 describe('how a join ended, in one line', () => {
   it.each([
     ['unreachable', undefined, 'Can’t reach that address.'],
@@ -202,6 +235,17 @@ describe('how a join ended, in one line', () => {
     ['something_new', undefined, 'Couldn’t pair. Try again.']
   ])('%s (%s tries left) reads %j', (error, left, line) => {
     expect(directJoinText(error, left)).toBe(line)
+  })
+
+  it.each([
+    ['not_found', 'Can’t find office-pc. Try its IP.'],
+    ['unreachable', 'Can’t reach office-pc. Try its IP.'],
+    ['not_mousse', 'Can’t reach office-pc. Try its IP.'],
+    ['bad_address', 'Mousse doesn’t connect to office-pc. Try its IP.'],
+    ['pairing_failed', 'That code didn’t work.'],
+    ['declined', 'That computer didn’t allow it.']
+  ])('%s for a typed name reads %j', (error, line) => {
+    expect(directJoinText(error, undefined, 'office-pc')).toBe(line)
   })
 })
 
@@ -243,8 +287,11 @@ describe('Let a device in → Pair with IP', () => {
     const update = await dialog(d, 'in')
     await click(tab('Pair with IP'))
     expect(d.called('netEngine.invite')).toContainEqual({ kind: 'direct', way: 'lan' })
-    expect(text()).toContain(ADDRESS)
-    expect(text()).toContain(CODE)
+    expect(fact('IP')).toBe('192.168.1.20')
+    expect(fact('Port')).toBe('47100')
+    expect(fact('Code')).toBe(CODE)
+    // No computer name where the helper doesn't dial names.
+    expect(fact('Computer name')).toBeUndefined()
     expect(text()).toMatch(/Expires in (9|10):\d\d · 5 tries left/)
     // Other addresses open on demand.
     expect(text()).not.toContain('10.0.0.5:47100')
@@ -339,12 +386,95 @@ describe('Let a device in → Pair with IP', () => {
   })
 })
 
+describe('Let a device in → Pair with IP, with computer names', () => {
+  const NAMES = ['invite-way', 'route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
+
+  it('shows the computer name beside the IP and port, with when to use the IP in its tooltip', async () => {
+    const d = daemon({ features: NAMES }, { hostName: 'office-pc' })
+    await dialog(d, 'in')
+    await click(tab('Pair with IP'))
+    expect(fact('Computer name')).toBe('office-pc')
+    expect(document.querySelector('dd[aria-label="Computer name"]')?.getAttribute('title')).toMatch(/use the IP/)
+    expect(fact('IP')).toBe('192.168.1.20')
+    expect(fact('Port')).toBe('47100')
+    expect(fact('Code')).toBe(CODE)
+  })
+
+  it('leaves the name out when the reply has none, or networking here doesn’t list names', async () => {
+    const none = daemon({ features: NAMES })
+    await dialog(none, 'in')
+    await click(tab('Pair with IP'))
+    expect(fact('Computer name')).toBeUndefined()
+    expect(fact('IP')).toBe('192.168.1.20')
+    act(() => root.unmount())
+    root = createRoot(host)
+    const unlisted = daemon({}, { hostName: 'office-pc' })
+    await dialog(unlisted, 'in')
+    await click(tab('Pair with IP'))
+    expect(fact('Computer name')).toBeUndefined()
+    expect(text()).not.toContain('office-pc')
+  })
+
+  it('shows an IPv6 address without its brackets, and its port apart', async () => {
+    const d = daemon({ features: NAMES }, { address: '[fd00::5]:47100' })
+    await dialog(d, 'in')
+    await click(tab('Pair with IP'))
+    expect(fact('IP')).toBe('fd00::5')
+    expect(fact('Port')).toBe('47100')
+  })
+})
+
+describe('Use another computer → Pair with IP, with computer names', () => {
+  const NAMES = ['invite-way', 'route-readiness', 'pair-with-ip', 'pair-with-ip-names'] as NetEngineStatus['features']
+
+  it('takes a computer name and port, and says to try the IP when the name can’t be found', async () => {
+    const d = daemon({ features: NAMES })
+    const update = await dialog(d, 'out')
+    await click(tab('Pair with IP'))
+    expect(input('Computer name or IP').getAttribute('title')).toMatch(/use the IP/)
+    await type(input('Computer name or IP'), 'office-pc')
+    await type(input('Port'), '47100')
+    await type(input('Code'), CODE)
+    await click(button('Connect'))
+    expect(d.called('netEngine.join.direct')).toEqual([{ address: 'office-pc:47100', code: CODE }])
+    await update({ directJoins: [{ join: 'direct-1', flow: 'f1', address: 'office-pc:47100', error: 'not_found' }] })
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('Can’t find office-pc. Try its IP.')
+    // What was typed stays, to switch to the IP.
+    expect(input('Computer name or IP').value).toBe('office-pc')
+  })
+
+  it('sends an IPv6 address in brackets, typed with or without them', async () => {
+    const d = daemon({ features: NAMES })
+    await dialog(d, 'out')
+    await click(tab('Pair with IP'))
+    await type(input('Computer name or IP'), 'fd00::5')
+    await type(input('Port'), '47100')
+    await type(input('Code'), CODE)
+    await click(button('Connect'))
+    expect(d.called('netEngine.join.direct')).toEqual([{ address: '[fd00::5]:47100', code: CODE }])
+  })
+})
+
 describe('Use another computer → Pair with IP', () => {
   async function fill(d: ReturnType<typeof daemon>, code: string) {
     await click(tab('Pair with IP'))
-    await type(input('Address'), ADDRESS)
+    await type(input('IP address'), '192.168.1.20')
+    await type(input('Port'), '47100')
     await type(input('Code'), code)
   }
+
+  it('takes an IP address only where networking doesn’t dial names, and sends nothing for a name', async () => {
+    const d = daemon()
+    await dialog(d, 'out')
+    await click(tab('Pair with IP'))
+    expect(input('Computer name or IP')).toBeUndefined()
+    await type(input('IP address'), 'office-pc')
+    await type(input('Port'), '47100')
+    await type(input('Code'), CODE)
+    await click(button('Connect'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('That isn’t an IP address.')
+    expect(d.called('netEngine.join.direct')).toEqual([])
+  })
 
   it('sends the canonical code, shows each step and this computer’s id while it waits for Allow, and cancels', async () => {
     const d = daemon()
@@ -404,7 +534,7 @@ describe('Use another computer → Pair with IP', () => {
     await dialog(d, 'out')
     await click(tab('Pair with IP'))
     expect(input('Code').value).toBe('')
-    expect(input('Address').value).toBe('')
+    expect(input('IP address').value).toBe('')
   })
 })
 
@@ -513,7 +643,7 @@ describe('review fixes', () => {
     const d = daemon()
     const update = await dialog(d, 'out')
     await click(tab('Pair with IP'))
-    await type(input('Address'), ADDRESS)
+    await type(input('IP address'), ADDRESS)
     await type(input('Code'), CODE)
     await click(button('Connect'))
     await update({ directJoins: [{ join: 'direct-1', flow: 'f1', address: ADDRESS, error: 'needs_update' }] })

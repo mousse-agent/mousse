@@ -771,11 +771,52 @@
   margin: 0;
 }
 
-.engine-direct-address {
+/* What the host reads out, label and value per row: Computer name, IP, Port and Code. */
+.engine-direct-facts {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  align-items: baseline;
+  justify-content: center;
+  column-gap: var(--space-16);
+  row-gap: var(--space-4);
+  margin: 0;
+}
+
+.engine-direct-fact {
+  display: contents;
+}
+
+.engine-direct-fact dt {
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small, 12.5px);
+  text-align: right;
+}
+
+.engine-direct-fact dd {
+  margin: 0;
   font-family: var(--font-mono);
   font-size: 15px;
-  text-align: center;
   user-select: all;
+}
+
+.engine-direct-fact dd.engine-direct-code {
+  font-size: 24px;
+  letter-spacing: 0.08em;
+  cursor: default;
+}
+
+/* The joiner's computer and port side by side; the port is short. */
+.engine-direct-where {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: var(--space-8);
+}
+
+.engine-direct-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
 }
 
 .engine-direct-others {
@@ -792,7 +833,6 @@
 }
 
 .engine-direct-code {
-  font-size: 24px;
   white-space: nowrap;
 }
 
@@ -821,6 +861,7 @@
 }
 
 /* A second field's label keeps its distance from the field above it. */
+.engine-pair-form > .engine-direct-where + .engine-field-label,
 .engine-pair-form > .settings-input + .engine-field-label {
   margin-top: var(--space-8);
 }
