@@ -422,7 +422,12 @@ describe('ending voice chat', () => {
       await settle()
     }],
     ['the shortcut again', async () => bridge.action('voice-chat')],
-    ['hiding the pill', async () => bridge.action('toggle-pill')]
+    ['hiding the pill', async () => bridge.action('toggle-pill')],
+    ['the window hidden another way (the tray)', async () => {
+      setVisibility('hidden')
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await settle()
+    }]
   ])('%s releases the microphone and leaves only the conversation', async (_how, end) => {
     await mount()
     await startVoice()
