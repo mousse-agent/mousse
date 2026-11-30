@@ -59,20 +59,29 @@ export function updateAffordance(
 }
 
 /**
- * "Go back to <version>" for an executable whose installed version differs from `worked`, the last one a turn
- * finished on there (`WorkedVersions`). The command is the driver's for the copy's owner
- * (`installVersionCommand`), `manual` when it needs rights Mousse lacks; without one the version is still offered,
- * with nothing to run.
+ * Roll back to an earlier version than the installed one (a newer one is Update's).
+ * - Mousse's own install: the version its last update replaced, `kept` on disk and restored in place.
+ * - The user's own copy: `worked`, the last version a turn finished on there, else `replaced`, the one there before
+ *   its last update, whoever ran it (`WorkedVersions`). The command is the driver's for the copy's owner
+ *   (`installVersionCommand`), `manual` when it needs rights Mousse lacks; without one the version is still offered,
+ *   with nothing to run.
  */
 export function rollbackOffer(
   driver: Pick<HarnessDriver, 'installVersionCommand'>,
   binary: InstanceBinary | undefined,
-  worked: string | undefined
+  earlier: { worked?: string; replaced?: string; kept?: string }
 ): RollbackOffer | undefined {
-  if (!binary?.path || !binary.version || !worked || worked === binary.version) return undefined
-  // No driver has one for Mousse's own install: it puts only the version it ships, with its checksums.
-  const command = binary.owner ? driver.installVersionCommand?.(binary.owner, worked, binary.package, binary.path) : undefined
-  return { version: worked, ...(command ? { command } : {}), ...(command && binary.needsElevation ? { manual: true } : {}) }
+  const installed = binary?.version
+  if (!binary?.path || !installed) return undefined
+  const older = (version: string | undefined) => (version !== undefined && compareVersions(version, installed) < 0 ? version : undefined)
+  if (binary.owner === 'managed') {
+    const kept = older(earlier.kept)
+    return kept ? { version: kept, kept: true } : undefined
+  }
+  const version = older(earlier.worked) ?? older(earlier.replaced)
+  if (!version) return undefined
+  const command = binary.owner ? driver.installVersionCommand?.(binary.owner, version, binary.package, binary.path) : undefined
+  return { version, ...(command ? { command } : {}), ...(command && binary.needsElevation ? { manual: true } : {}) }
 }
 
 function withDeadline<T>(work: Promise<T>, ms: number): Promise<{ value: T } | { timedOut: true }> {

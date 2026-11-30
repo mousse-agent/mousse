@@ -150,6 +150,12 @@ export function antigravityDriver(options: {
         ...(own ? { deleteCredentials: () => service.deleteHome() } : {}),
         install: async (onProgress) => void (await service.install((message, fraction, bytes) =>
           onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
+        keptInstall: () => {
+          const version = service.keptVersion()
+          return version ? { version } : undefined
+        },
+        restoreInstall: async (onProgress) => void (await service.restore((message, fraction, bytes) =>
+          onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
         cancelInstall: () => service.cancelInstall(),
         installState: () => service.installState(),
         holdExecutable: (held) => service.holdExecutable(held),

@@ -219,6 +219,24 @@ describe('which Antigravity runs', () => {
     expect(fetchFile.mock.calls.filter(([url]) => String(url).endsWith('.exe'))).toHaveLength(1)
   })
 
+  it('after Roll back, the update on its own leaves the newer release alone; Update still installs it', async () => {
+    const first = setup({ feed: '1.5.12' })
+    await first.service.install()
+    first.feed.version = '1.5.13'
+    await first.service.install()
+    expect(first.service.keptVersion()).toBe('1.5.12')
+    await first.service.restore()
+    expect(first.service.managedRuntime()?.version).toBe('1.5.12')
+    expect(first.service.keptVersion()).toBe('1.5.13')
+    const { service, driver, fetchFile } = setup({ home: first.home, feed: '1.5.13' })
+    void driver.latestVersion
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalled())
+    await flush()
+    expect(service.managedRuntime()?.version).toBe('1.5.12')
+    await service.install()
+    expect(service.managedRuntime()?.version).toBe('1.5.13')
+  })
+
   it('waits while a turn runs', async () => {
     const first = setup({ feed: '1.5.12' })
     await first.service.install()

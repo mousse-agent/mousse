@@ -3,7 +3,7 @@
  *
  *   <installationHome>/agents/registry.json                      the registry cache
  *   <installationHome>/agents/<agentId>/<version>/<platform>/    receipt.json + dist/
- *   <installationHome>/agents/<agentId>/refs/<profileId>.json    which entries use which version
+ *   <installationHome>/agents/<agentId>/refs/<profileId>.json    which entries use which version, and the one each kept
  *   <installationHome>/agents/<agentId>/.staging-<random>/       an install in progress
  *   <installationHome>/agents/<agentId>/pending-delete.json      old versions still to delete
  *   <installationHome>/agents/<agentId>/lock.db                  the agent's lock (SQLite, never deleted)
@@ -11,6 +11,9 @@
  * A version is downloaded (or installed with npm) into a staging folder, checked, given a receipt
  * and renamed into place under the agent's lock. A published version is never changed; a launch
  * refuses files that differ from its receipt.
+ *
+ * An update keeps the version it replaced (the entry's reference names it as `previous`), so Roll back
+ * can make it the one that runs again without a download. One version is kept per entry.
  */
 import { createHash } from 'node:crypto'
 import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -104,9 +107,14 @@ function errorText(error: unknown): string {
 
 const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1_048_576))} MB`
 
-/** References one profile keeps: entry id → the version and platform it runs. */
-type RefFile = { instances: Record<string, { version: string; platform: string }> }
 type Ref = { version: string; platform: string }
+/** An entry's reference: the version it runs and, after an update, the one it replaced (kept for Roll back). */
+type EntryRef = Ref & { previous?: Ref }
+/** References one profile keeps: entry id → the version and platform it runs, and the one it kept. */
+type RefFile = { instances: Record<string, EntryRef> }
+
+const sameRef = (a: Ref | undefined, b: Ref | undefined): boolean => Boolean(a && b && a.version === b.version && a.platform === b.platform)
+const isRef = (value: unknown): value is Ref => isRecord(value) && typeof value.version === 'string' && typeof value.platform === 'string'
 
 /** Processes running from an install root in this process, so its files are not deleted under them. */
 const running = new Map<string, number>()
@@ -449,13 +457,15 @@ export class AgentInstalls {
       this.sweep()
       const { source } = input
       const agentDir = this.agentDir(source.agentId)
-      const previous = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
+      const before = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
       let installed = this.installed(source)
       // A copy another entry or profile published, unchanged since, serves this one too.
       if (!installed || (await this.changed(installed, undefined, signal))) installed = await this.download(input, agentDir, signal, stage)
       else await withLock(this.lockPath(source.agentId), () => this.writeRef(source.agentId, input.instanceId, installed), { signal })
-      if (previous && (previous.version !== installed.receipt.version || previous.platform !== installed.receipt.platform))
-        await this.retire(source.agentId, previous)
+      // The version the entry ran is kept for Roll back; the one it kept before that is let go.
+      const after = this.readRefs(source.agentId, this.options.profileId).instances[input.instanceId]
+      for (const old of [before, before?.previous])
+        if (old && !sameRef(old, after) && !sameRef(old, after?.previous)) await this.retire(source.agentId, { version: old.version, platform: old.platform })
       return installed
     } finally {
       this.installs.delete(input.instanceId)
@@ -471,9 +481,41 @@ export class AgentInstalls {
     return this.install({ ...input, source: this.packageSource(spec) }, (staging, signal) => this.stagePackageBinary(spec, staging, input, signal))
   }
 
-  /** The version and platform the entry `instanceId` of this profile uses of `agentId`, if any. */
-  reference(agentId: string, instanceId: string): Ref | undefined {
+  /** The version and platform the entry `instanceId` of this profile uses of `agentId`, if any, and the one it kept. */
+  reference(agentId: string, instanceId: string): EntryRef | undefined {
     return this.readRefs(agentId, this.options.profileId).instances[instanceId]
+  }
+
+  /**
+   * The version the entry kept when an update replaced it, while its files are on disk: what Roll back
+   * restores. Its files are checked when it is restored, not here (snapshots read this often).
+   */
+  kept(agentId: string, instanceId: string, distribution: RegistrySource['distribution'] = 'binary'): InstalledAgent | undefined {
+    const previous = this.reference(agentId, instanceId)?.previous
+    if (!previous) return undefined
+    const installed = this.installed({ kind: 'registry', agentId, version: previous.version, distribution })
+    return installed?.receipt.platform === previous.platform ? installed : undefined
+  }
+
+  /**
+   * Roll back: the version the entry kept becomes the one it runs, and the one it ran is kept in its place (so
+   * Update, or another Roll back, returns to it). Refused when nothing is kept or its files changed since install.
+   */
+  async restore(input: { instanceId: string; agentId: string; label: string; distribution?: RegistrySource['distribution']; signal?: AbortSignal }): Promise<InstalledAgent> {
+    const kept = this.kept(input.agentId, input.instanceId, input.distribution)
+    if (!kept) throw new Error(`Mousse no longer has the earlier ${input.label} on disk. Install the version you want instead.`)
+    const changed = await this.changed(kept, undefined, input.signal)
+    if (changed) throw new Error(`The earlier ${input.label} files changed since install (${changed}), so Mousse won't run them. Install the version you want instead.`)
+    return withLock(this.lockPath(input.agentId), () => {
+      const refs = this.readRefs(input.agentId, this.options.profileId)
+      const current = refs.instances[input.instanceId]
+      if (!current?.previous || !sameRef(current.previous, { version: kept.receipt.version, platform: kept.receipt.platform }))
+        throw new Error(`${input.label} changed meanwhile. Check again, then roll back.`)
+      refs.instances[input.instanceId] = { ...current.previous, previous: { version: current.version, platform: current.platform } }
+      this.writeRefs(input.agentId, refs)
+      deleteWhenIdle.delete(kept.root)
+      return kept
+    }, input.signal ? { signal: input.signal } : undefined)
   }
 
   /** The source a package binary's install is found under. */
@@ -753,8 +795,11 @@ export class AgentInstalls {
       const value: unknown = JSON.parse(readFileSync(this.refPath(agentId, profileId), 'utf8'))
       if (isRecord(value) && isRecord(value.instances)) {
         const instances: RefFile['instances'] = {}
-        for (const [id, entry] of Object.entries(value.instances))
-          if (isRecord(entry) && typeof entry.version === 'string' && typeof entry.platform === 'string') instances[id] = { version: entry.version, platform: entry.platform }
+        for (const [id, entry] of Object.entries(value.instances)) {
+          if (!isRef(entry)) continue
+          const previous = (entry as { previous?: unknown }).previous
+          instances[id] = { version: entry.version, platform: entry.platform, ...(isRef(previous) ? { previous: { version: previous.version, platform: previous.platform } } : {}) }
+        }
         return { instances }
       }
     } catch {
@@ -763,11 +808,17 @@ export class AgentInstalls {
     return { instances: {} }
   }
 
-  /** Call with the agent's lock held. `installed` undefined drops the entry's reference. */
+  /**
+   * Call with the agent's lock held. `installed` undefined drops the entry's reference. Another version than the
+   * entry ran (an update) keeps the one it ran as `previous`; the same version keeps what it kept.
+   */
   private writeRef(agentId: string, instanceId: string, installed: InstalledAgent | undefined): void {
     const refs = this.readRefs(agentId, this.options.profileId)
     if (installed) {
-      refs.instances[instanceId] = { version: installed.receipt.version, platform: installed.receipt.platform }
+      const now: Ref = { version: installed.receipt.version, platform: installed.receipt.platform }
+      const was = refs.instances[instanceId]
+      const previous = was && !sameRef(was, now) ? { version: was.version, platform: was.platform } : was?.previous
+      refs.instances[instanceId] = { ...now, ...(previous && !sameRef(previous, now) ? { previous } : {}) }
       // A version in use again is no longer waiting to be deleted.
       deleteWhenIdle.delete(installed.root)
       const pending = this.readPending(agentId)
@@ -777,6 +828,11 @@ export class AgentInstalls {
         else rmSync(this.pendingPath(agentId), { force: true })
       }
     } else delete refs.instances[instanceId]
+    this.writeRefs(agentId, refs)
+  }
+
+  /** Call with the agent's lock held: this profile's references as they are now. */
+  private writeRefs(agentId: string, refs: RefFile): void {
     const path = this.refPath(agentId, this.options.profileId)
     if (!Object.keys(refs.instances).length) {
       rmSync(path, { force: true })
@@ -786,8 +842,11 @@ export class AgentInstalls {
     atomicWriteJsonSync(path, refs)
   }
 
-  /** Every reference that counts: of profiles the installation still lists. */
-  private liveRefs(agentId: string): Array<{ profileId: string; instanceId: string } & Ref> {
+  /**
+   * Every reference that counts: of profiles the installation still lists. A version an entry kept for Roll back
+   * counts too (`kept`), so it is not deleted, but it never stops the files' own entry from deleting them.
+   */
+  private liveRefs(agentId: string): Array<{ profileId: string; instanceId: string; kept?: true } & Ref> {
     let files: string[]
     try {
       files = readdirSync(join(this.agentDir(agentId), 'refs')).filter((name) => name.endsWith('.json'))
@@ -804,13 +863,23 @@ export class AgentInstalls {
       return Object.entries(this.readRefs(agentId, profileId).instances)
         // Nor does one this profile kept for an entry it no longer has.
         .filter(([instanceId]) => profileId !== this.options.profileId || !own || own.has(instanceId))
-        .map(([instanceId, entry]) => ({ profileId, instanceId, ...entry }))
+        .flatMap(([instanceId, entry]) => [
+          { profileId, instanceId, version: entry.version, platform: entry.platform },
+          ...(entry.previous ? [{ profileId, instanceId, ...entry.previous, kept: true as const }] : [])
+        ])
     })
   }
 
-  /** The entry was removed: its reference goes (its files stay unless deleted). */
+  /** The entry was removed: its reference goes (its files stay unless deleted), and the version it kept is let go. */
   async release(instanceId: string, source: RegistrySource): Promise<void> {
-    await withLock(this.lockPath(source.agentId), () => this.writeRef(source.agentId, instanceId, undefined))
+    await withLock(this.lockPath(source.agentId), () => this.dropRef(source.agentId, instanceId))
+  }
+
+  /** Call with the agent's lock held: drops the entry's reference and deletes the version it kept once unused. */
+  private dropRef(agentId: string, instanceId: string): void {
+    const kept = this.readRefs(agentId, this.options.profileId).instances[instanceId]?.previous
+    this.writeRef(agentId, instanceId, undefined)
+    if (kept) this.queueDelete(agentId, kept)
   }
 
   /**
@@ -824,10 +893,11 @@ export class AgentInstalls {
     if (installed) await this.idle(installed.root, this.options.exitGraceMs ?? 5_000)
     return withLock(this.lockPath(agentId), (): RemoveInstallResult => {
       if (!installed) {
-        this.writeRef(agentId, input.instanceId, undefined)
+        this.dropRef(agentId, input.instanceId)
         return { removed: true, bytes: 0 }
       }
-      const others = this.liveRefs(agentId).filter((ref) =>
+      // Another entry's kept copy never blocks: that entry loses only its Roll back.
+      const others = this.liveRefs(agentId).filter((ref) => !ref.kept &&
         ref.version === installed.receipt.version && ref.platform === installed.receipt.platform &&
         !(ref.profileId === this.options.profileId && ref.instanceId === input.instanceId))
       if (others.length && !input.force) {
@@ -844,7 +914,7 @@ export class AgentInstalls {
       }
       if ((running.get(installed.root) ?? 0) > 0) throw new Error('A chat is still running on these files. Stop it, then delete them.')
       if (!tryDelete(installed.root)) throw new Error('Mousse could not delete the files. Close anything using them, then try again.')
-      this.writeRef(agentId, input.instanceId, undefined)
+      this.dropRef(agentId, input.instanceId)
       return { removed: true, bytes: installed.receipt.bytes }
     })
   }
@@ -879,11 +949,15 @@ export class AgentInstalls {
    * process here ends, or at the next start.
    */
   private async retire(agentId: string, old: Ref): Promise<void> {
-    await withLock(this.lockPath(agentId), () => {
-      const pending = [...this.readPending(agentId).filter((entry) => entry.version !== old.version || entry.platform !== old.platform), old]
-      atomicWriteJsonSync(this.pendingPath(agentId), pending)
-      this.deletePending(agentId)
-    }).catch((error) => console.warn('[agents] could not delete an old version', { agentId, error: errorText(error) }))
+    await withLock(this.lockPath(agentId), () => this.queueDelete(agentId, old))
+      .catch((error) => console.warn('[agents] could not delete an old version', { agentId, error: errorText(error) }))
+  }
+
+  /** Call with the lock held: `old` is deleted once no live reference names it (`retire`). */
+  private queueDelete(agentId: string, old: Ref): void {
+    const pending = [...this.readPending(agentId).filter((entry) => !sameRef(entry, old)), { version: old.version, platform: old.platform }]
+    atomicWriteJsonSync(this.pendingPath(agentId), pending)
+    this.deletePending(agentId)
   }
 
   /** Call with the lock held: deletes pending versions no live reference names. */

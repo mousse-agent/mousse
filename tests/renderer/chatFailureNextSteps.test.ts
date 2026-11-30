@@ -297,15 +297,15 @@ describe('going back to the CLI version that worked, from a failed turn', () => 
     { id: `${id}-u`, role: 'user', content: 'Fix the deploy', timestamp: '2026-11-05T10:00:00.000Z' },
     { id: `${id}-s`, role: 'system', content: `[${code}] failed`, timestamp: '2026-11-05T10:00:01.000Z', error: { code, message: 'It failed.' } }
   ]
-  const back = () => [...host.querySelectorAll('button')].filter((entry) => entry.textContent?.startsWith('Go back') || entry.textContent === 'Going back…')
+  const back = () => [...host.querySelectorAll('button')].filter((entry) => entry.textContent?.startsWith('Roll back') || entry.textContent === 'Rolling back…')
   const shown = (messages: ChatMessage[], run: () => Promise<void>) =>
     createElement(
       TurnActionsContext.Provider,
-      { value: { ...createTurnActions({ prompt: (id) => messages.find((message) => message.id === id), send: vi.fn() }), rollback: { label: 'Go back to v2.1.0', title: 'Install Claude Code v2.1.0', run } } },
+      { value: { ...createTurnActions({ prompt: (id) => messages.find((message) => message.id === id), send: vi.fn() }), rollback: { label: 'Roll back to v2.1.0', title: 'Run Claude Code v2.1.0 again', run } } },
       createElement(MessageList, { messages: mousseToUIMessages(messages), status: chatStatusFromPhase('failed') })
     )
 
-  it('offers it before Retry on the last failed turn only, and reads Going back… until it ends', async () => {
+  it('offers it before Retry on the last failed turn only, and reads Rolling back… until it ends', async () => {
     let finish!: () => void
     const run = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
     render(shown([...failed('t1', 'provider_api_error'), ...failed('t2', 'orchestrator_turn_failed')], run))
@@ -313,10 +313,10 @@ describe('going back to the CLI version that worked, from a failed turn', () => 
     expect(back()[0]!.nextElementSibling?.textContent).toBe('Retry')
     act(() => back()[0]!.click())
     expect(run).toHaveBeenCalledOnce()
-    expect(back()[0]!.textContent).toBe('Going back…')
+    expect(back()[0]!.textContent).toBe('Rolling back…')
     expect(back()[0]!.disabled).toBe(true)
     await act(async () => finish())
-    expect(back()[0]!.textContent).toBe('Go back to v2.1.0')
+    expect(back()[0]!.textContent).toBe('Roll back to v2.1.0')
   })
 
   it('is not offered for a failure a version cannot cause', () => {
@@ -326,22 +326,23 @@ describe('going back to the CLI version that worked, from a failed turn', () => 
     }
   })
 
-  it('is offered only while the entry offers a version Mousse can install, and says how it went', async () => {
-    const entry = snapshotWith({ version: '2.1.0', command: 'claude install 2.1.0' })
+  it('is offered only while Mousse can roll back itself (a kept version or a command it runs), and says how it went', async () => {
+    const entry = snapshotWith({ version: '2.1.0', kept: true })
     const say = vi.fn()
     const start = vi.fn(async (instanceId: string) => ({ operationId: 'op', instanceId, kind: 'rollback' as const }))
     const outcome = vi.fn(async () => ({ operationId: 'op', instanceId: 'claude', kind: 'rollback' as const, phase: 'completed' as const }))
     expect(providerRollbackAction(snapshotWith(undefined), { start, outcome, say })).toBeUndefined()
     expect(providerRollbackAction(snapshotWith({ version: '2.1.0' }), { start, outcome, say })).toBeUndefined()
+    expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'claude install 2.1.0' }), { start, outcome, say })?.label).toBe('Roll back to v2.1.0')
     expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'sudo npm i -g x@2.1.0', manual: true }), { start, outcome, say })).toBeUndefined()
     const action = providerRollbackAction(entry, { start, outcome, say })!
-    expect(action.label).toBe('Go back to v2.1.0')
+    expect(action.label).toBe('Roll back to v2.1.0')
     await action.run()
     expect(start).toHaveBeenCalledWith('claude', '2.1.0')
     expect(say).toHaveBeenCalledWith('success', 'Claude Code is back on v2.1.0.')
-    outcome.mockResolvedValueOnce({ operationId: 'op', instanceId: 'claude', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'Still 2.2.0 after claude install 2.1.0.' } } as never)
+    outcome.mockResolvedValueOnce({ operationId: 'op', instanceId: 'claude', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'The earlier Claude Code files changed since install.' } } as never)
     await action.run()
-    expect(say).toHaveBeenLastCalledWith('error', 'Still 2.2.0 after claude install 2.1.0.')
+    expect(say).toHaveBeenLastCalledWith('error', 'The earlier Claude Code files changed since install.')
   })
 })
 

@@ -25,7 +25,11 @@ const activePath = (installationHome: string) => join(nativeRoot(installationHom
 /** What `verified.json` in a release folder records: written only after every check passed. */
 interface VerifiedRecord { version: string; sha512: string; target: NativeTarget; executable: string; executableSize: number }
 interface ActiveRef { id: string; version: string }
-interface ActiveFile extends ActiveRef { target: NativeTarget; previous?: ActiveRef }
+/**
+ * `previous`: the release before the active one, kept for a running turn, a fall back and Roll back. `declined`: the
+ * version Roll back left, which the update on its own skips (Update still installs it).
+ */
+interface ActiveFile extends ActiveRef { target: NativeTarget; previous?: ActiveRef; declined?: string }
 
 export interface NativeRuntime { binary: string; version: string; id: string }
 
@@ -66,6 +70,55 @@ export function activeNativeRuntime(installationHome: string, target: NativeTarg
   const active = readJson<ActiveFile>(activePath(installationHome))
   if (!active || active.target !== target) return undefined
   return verifiedRelease(installationHome, active, target, withdrawn) ?? verifiedRelease(installationHome, active.previous, target, withdrawn)
+}
+
+/**
+ * The release before the active one, kept on disk, while the active one is what runs: what Roll back restores.
+ * Undefined when the active one is broken (the kept one already runs as its fall back) or nothing is kept.
+ */
+export function keptNativeRuntime(installationHome: string, target: NativeTarget | undefined, withdrawn: readonly string[] = WITHDRAWN_NATIVE_VERSIONS): NativeRuntime | undefined {
+  if (!target) return undefined
+  const active = readJson<ActiveFile>(activePath(installationHome))
+  if (!active || active.target !== target || !verifiedRelease(installationHome, active, target, withdrawn)) return undefined
+  const kept = verifiedRelease(installationHome, active.previous, target, withdrawn)
+  return kept && kept.id !== active.id ? kept : undefined
+}
+
+/** The version Roll back left: the update on its own does not install it again. */
+export function declinedNativeVersion(installationHome: string): string | undefined {
+  const declined = readJson<ActiveFile>(activePath(installationHome))?.declined
+  return typeof declined === 'string' ? declined : undefined
+}
+
+/**
+ * Roll back: the kept release becomes the active one once it answers `initialize` with Google's name and its own
+ * version, and the active one is kept in its place. The version left is `declined`, so the update on its own does
+ * not bring it straight back.
+ */
+export async function restoreNativeAntigravity(installationHome: string, options: { target: NativeTarget; withdrawn?: readonly string[]; signal?: AbortSignal; progress?: (message: string) => void; verify?: NativeVerifier }): Promise<NativeRuntime> {
+  const { target } = options
+  const withdrawn = options.withdrawn ?? WITHDRAWN_NATIVE_VERSIONS
+  const current = activeNativeRuntime(installationHome, target, withdrawn)
+  const kept = keptNativeRuntime(installationHome, target, withdrawn)
+  if (!current || !kept) throw new Error('Mousse no longer has the earlier Antigravity on disk. Update to install the newest one.')
+  const root = nativeRoot(installationHome)
+  if (running.has(root)) throw new Error('Antigravity is already being installed')
+  running.add(root)
+  const scratch = join(root, `.stage-${randomUUID()}`)
+  try {
+    options.progress?.(`Checking Antigravity ${kept.version}…`)
+    mkdirSync(scratch, { recursive: true })
+    const agent = await (options.verify ?? verifyNativeHandshake)(kept.binary, scratch, options.signal ?? new AbortController().signal)
+    if (agent.name !== NATIVE_AGENT_NAME || agent.version !== kept.version)
+      throw new Error(`The earlier Antigravity reports ${agent.name ?? 'no name'} ${agent.version ?? 'without a version'}, not ${kept.version}.`)
+    options.signal?.throwIfAborted()
+    const active: ActiveFile = { id: kept.id, version: kept.version, target, previous: { id: current.id, version: current.version }, declined: current.version }
+    atomicWriteJsonSync(activePath(installationHome), active)
+    return kept
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+    running.delete(root)
+  }
 }
 
 /** Starts `binary acp` on a private profile, answers `initialize` once, and returns its `agentInfo`. */
@@ -170,6 +223,12 @@ export async function installNativeAntigravity(installationHome: string, options
   if (current && compareVersions(current.version, release.version) > 0) throw new Error(`Antigravity ${current.version} is newer than ${release.version}; Mousse does not install an older version.`)
   const id = release.sha512.slice(0, 32)
   if (current?.id === id) return current
+  // The release Roll back left is still on disk: it becomes the active one again, without a download.
+  const kept = keptNativeRuntime(installationHome, target, withdrawn)
+  if (current && kept?.id === id) {
+    atomicWriteJsonSync(activePath(installationHome), { id, version: kept.version, target, previous: { id: current.id, version: current.version } } satisfies ActiveFile)
+    return kept
+  }
   const root = nativeRoot(installationHome)
   if (running.has(root)) throw new Error('Antigravity is already being installed')
   running.add(root)

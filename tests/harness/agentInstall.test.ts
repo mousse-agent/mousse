@@ -2,8 +2,8 @@
  * Managed installs of registry agents (agent CLIs plan §4, v3 B): downloads are checked against
  * the registry checksum, capped and pinned to their host; the receipt records every file and a
  * changed file refuses the launch; an unverified download needs consent for each version; profiles
- * share one copy under the agent's lock; references of deleted profiles keep nothing alive; an old
- * version goes once no process uses it.
+ * share one copy under the agent's lock; references of deleted profiles keep nothing alive; an update
+ * keeps the version it replaced for Roll back, and an older one goes once no process uses it.
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -264,8 +264,8 @@ describe('managed agent installs', () => {
     expect(await installs('p1').removeInstall({ instanceId: 'acp:demo', source: binarySource(), force: false })).toEqual({ removed: true, bytes: installed.receipt.bytes })
   })
 
-  it('deletes the version an update replaced once no process and no other entry uses it', async () => {
-    const server = await downloads({ 'demo.tar.gz': archive, 'demo-2.tar.gz': archive })
+  it('keeps the version an update replaced, and deletes the one before it once no process and no other entry uses it', async () => {
+    const server = await downloads({ 'demo.tar.gz': archive, 'demo-2.tar.gz': archive, 'demo-3.tar.gz': archive })
     const { registry, installs, env, agentDir } = setup()
     registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`)
     const manager = installs('p1')
@@ -276,24 +276,88 @@ describe('managed agent installs', () => {
     registry.current = agent('1.1.0', `${server.base}/archive/demo-2.tar.gz`)
     await manager.install({ instanceId: 'acp:demo', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
     await manager.install({ instanceId: 'acp:pinned', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
+    // Kept for Roll back: nothing waits to be deleted.
+    expect(manager.kept('demo-agent', 'acp:demo')?.receipt.version).toBe('1.0.0')
+    expect(existsSync(join(agentDir, 'pending-delete.json'))).toBe(false)
+    registry.current = agent('1.2.0', `${server.base}/archive/demo-3.tar.gz`)
+    await manager.install({ instanceId: 'acp:demo', source: binarySource('1.2.0'), env, label: 'Demo', onProgress: () => {} })
+    // acp:pinned still keeps 1.0.0.
+    expect(existsSync(join(v1.root, 'receipt.json'))).toBe(true)
+    await manager.install({ instanceId: 'acp:pinned', source: binarySource('1.2.0'), env, label: 'Demo', onProgress: () => {} })
     // Still running here: kept, and recorded for the next start.
     expect(existsSync(v1.root)).toBe(true)
     expect(JSON.parse(readFileSync(join(agentDir, 'pending-delete.json'), 'utf8'))).toEqual([{ version: '1.0.0', platform: KEY }])
     running()
     expect(existsSync(v1.root)).toBe(false)
+    expect(manager.kept('demo-agent', 'acp:demo')?.receipt.version).toBe('1.1.0')
     expect(existsSync(join(agentDir, '1.1.0', KEY, 'receipt.json'))).toBe(true)
   })
 
-  it('keeps an old version another profile reuses while it waited to be deleted', async () => {
+  it('rolls back in place to the version it kept, keeping the newer one; never to changed files', async () => {
+    const server = await downloads({ 'demo.tar.gz': archive, 'demo-2.tar.gz': archive })
+    const { registry, installs, env, agentDir } = setup()
+    registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`)
+    const manager = installs('p1')
+    expect(manager.kept('demo-agent', 'acp:demo')).toBeUndefined()
+    await expect(manager.restore({ instanceId: 'acp:demo', agentId: 'demo-agent', label: 'Demo' })).rejects.toThrow(/no longer has the earlier Demo/)
+    const v1 = await manager.install({ instanceId: 'acp:demo', source: binarySource(), env, label: 'Demo', onProgress: () => {} })
+    registry.current = agent('1.1.0', `${server.base}/archive/demo-2.tar.gz`)
+    const v2 = await manager.install({ instanceId: 'acp:demo', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
+    const hits = server.hits.length
+
+    const restored = await manager.restore({ instanceId: 'acp:demo', agentId: 'demo-agent', label: 'Demo' })
+    expect(restored.root).toBe(v1.root)
+    expect(server.hits.length).toBe(hits)
+    // Another process (or profile) reads the swap from disk.
+    expect(installs('p1').reference('demo-agent', 'acp:demo')).toEqual({ version: '1.0.0', platform: KEY, previous: { version: '1.1.0', platform: KEY } })
+    expect(existsSync(join(v2.root, 'receipt.json'))).toBe(true)
+
+    // Update again: the copy on disk serves, with no download, and 1.0.0 is kept again.
+    await manager.install({ instanceId: 'acp:demo', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
+    expect(server.hits.length).toBe(hits)
+    expect(manager.reference('demo-agent', 'acp:demo')).toEqual({ version: '1.1.0', platform: KEY, previous: { version: '1.0.0', platform: KEY } })
+
+    // Files changed since install: never run.
+    writeFileSync(join(v1.root, 'dist', 'lib', 'helper.txt'), 'changed')
+    await expect(manager.restore({ instanceId: 'acp:demo', agentId: 'demo-agent', label: 'Demo' })).rejects.toThrow(/changed since install/)
+    expect(manager.reference('demo-agent', 'acp:demo')?.version).toBe('1.1.0')
+
+    // Deleting the entry's files deletes the version it kept too.
+    expect(await manager.removeInstall({ instanceId: 'acp:demo', source: binarySource('1.1.0'), force: false })).toMatchObject({ removed: true })
+    expect(existsSync(v1.root)).toBe(false)
+    expect(existsSync(v2.root)).toBe(false)
+    expect(existsSync(join(agentDir, 'pending-delete.json'))).toBe(false)
+  })
+
+  it("another entry's kept copy never blocks deleting the files", async () => {
     const server = await downloads({ 'demo.tar.gz': archive, 'demo-2.tar.gz': archive })
     const { registry, installs, env } = setup()
+    registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`)
+    const manager = installs('p1')
+    const v1 = await manager.install({ instanceId: 'acp:demo', source: binarySource(), env, label: 'Demo', onProgress: () => {} })
+    await manager.install({ instanceId: 'acp:other', source: binarySource(), env, label: 'Demo', onProgress: () => {} })
+    registry.current = agent('1.1.0', `${server.base}/archive/demo-2.tar.gz`)
+    await manager.install({ instanceId: 'acp:other', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
+    expect(manager.kept('demo-agent', 'acp:other')?.root).toBe(v1.root)
+    expect(await manager.removeInstall({ instanceId: 'acp:demo', source: binarySource(), force: false })).toMatchObject({ removed: true })
+    expect(existsSync(v1.root)).toBe(false)
+    // The other entry only loses its Roll back.
+    expect(manager.kept('demo-agent', 'acp:other')).toBeUndefined()
+  })
+
+  it('keeps an old version another profile reuses while it waited to be deleted', async () => {
+    const server = await downloads({ 'demo.tar.gz': archive, 'demo-2.tar.gz': archive, 'demo-3.tar.gz': archive })
+    const { registry, installs, env, agentDir } = setup()
     registry.current = agent('1.0.0', `${server.base}/archive/demo.tar.gz`)
     const p1 = installs('p1')
     const v1 = await p1.install({ instanceId: 'acp:demo', source: binarySource(), env, label: 'Demo', onProgress: () => {} })
     const running = p1.track(v1.root)
     registry.current = agent('1.1.0', `${server.base}/archive/demo-2.tar.gz`)
     await p1.install({ instanceId: 'acp:demo', source: binarySource('1.1.0'), env, label: 'Demo', onProgress: () => {} })
+    registry.current = agent('1.2.0', `${server.base}/archive/demo-3.tar.gz`)
+    await p1.install({ instanceId: 'acp:demo', source: binarySource('1.2.0'), env, label: 'Demo', onProgress: () => {} })
     expect(existsSync(v1.root)).toBe(true)
+    expect(existsSync(join(agentDir, 'pending-delete.json'))).toBe(true)
     // p2 adds the old version while p1's process still runs from it: it reuses the published copy.
     const reused = await installs('p2').install({ instanceId: 'acp:old', source: binarySource('1.0.0'), env, label: 'Demo', onProgress: () => {} })
     expect(reused.root).toBe(v1.root)

@@ -436,6 +436,16 @@ export interface DriverRuntime {
   /** A Mousse-managed install and its known version. */
   managed?(): ManagedInstall | undefined
   /**
+   * The version of Mousse's own install that the last update replaced, kept on disk for Roll back; undefined when
+   * none is kept. Read with every snapshot: no hashing, no process.
+   */
+  keptInstall?(): { version: string } | undefined
+  /**
+   * Roll back: makes the kept version the one that runs again, in place and without a download, and keeps the
+   * one it replaces (Update returns to it). Throws, saying why, when the kept files are gone or changed.
+   */
+  restoreInstall?(onProgress: (progress: InstallProgress) => void): Promise<void | InstallResult>
+  /**
    * The runtime runs only Mousse's own install, at the version Mousse ships: no binary on PATH is
    * ever used, and an update is a newer version Mousse ships, not the vendor's latest.
    */

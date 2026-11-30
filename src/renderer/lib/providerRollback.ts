@@ -8,10 +8,10 @@ import { readableError } from './errorText'
 type Finished = Extract<ProviderOperationEvent, { phase: 'completed' | 'failed' | 'cancelled' }>
 
 /**
- * "Go back to <version>" for a failed turn's error: the thread's provider entry on this computer, while its snapshot
- * offers a version to go back to that Mousse can install itself. Undefined otherwise (no offer, a command to run by
- * hand, or no entry). `run` starts it (`providers.instances.update` with the version), waits for it to end, and says
- * how it went.
+ * "Roll back to <version>" for a failed turn's error: the thread's provider entry on this computer, while it offers
+ * an earlier version Mousse can roll back to itself (a version its own install kept, or a command it can run).
+ * Undefined otherwise (no offer, a command to run by hand, or no entry). `run` starts it (`providers.instances.update`
+ * with the version), waits for it to end, and says how it went.
  */
 export function providerRollbackAction(
   snapshot: InstanceSnapshot | undefined,
@@ -26,15 +26,15 @@ export function providerRollbackAction(
   const shown = formatVersion(offer.version) ?? offer.version
   const name = snapshot.displayName
   return {
-    label: `Go back to ${shown}`,
-    title: `Install ${name} ${shown}, the last version that finished a turn here`,
+    label: `Roll back to ${shown}`,
+    title: `Roll ${name} back to ${shown}, the version before its last update`,
     run: async () => {
       try {
         const end = await calls.outcome(await calls.start(snapshot.instanceId, offer.version))
         if (end.phase === 'completed') calls.say('success', `${name} is back on ${shown}.`)
         else if (end.phase === 'failed') calls.say('error', end.error.message)
       } catch (error) {
-        calls.say('error', readableError(error, `${name} couldn't go back to ${shown}.`))
+        calls.say('error', readableError(error, `${name} couldn't roll back to ${shown}.`))
       }
     }
   }

@@ -649,6 +649,15 @@ function createGrokRuntime(context: DriverContext, options: GrokDriverOptions, r
         await agents.installPackageBinary({ instanceId: context.instanceId, spec: wanted, env: context.env, label, onProgress })
         filesChanged = undefined
       },
+      keptInstall: () => {
+        const version = agents.kept(GROK_AGENT_ID, context.instanceId)?.receipt.version
+        return version ? { version } : undefined
+      },
+      restoreInstall: async (onProgress) => {
+        onProgress({ message: `Rolling back ${label}…` })
+        await agents.restore({ instanceId: context.instanceId, agentId: GROK_AGENT_ID, label })
+        filesChanged = undefined
+      },
       cancelInstall: () => agents.cancel(context.instanceId),
       installState: () => ({ installing: agents.installing(context.instanceId) }),
       managed,
