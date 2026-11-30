@@ -639,3 +639,37 @@ describe('a refusal while another mode has the pill', () => {
     expect(button('Open Mousse')).toBeTruthy()
   })
 })
+
+describe('after Done', () => {
+  /** Ends that are not Cancel: the text still arrives, and is kept for Copy instead of typed (rule 9). */
+  const interruptions: Array<{ name: string; end: () => Promise<void> }> = [
+    { name: 'the pill shortcut hiding the pill', end: () => bridge.action('toggle-pill') },
+    {
+      name: 'the window hidden another way',
+      end: async () => { await act(async () => { setVisibility('hidden', true) }) }
+    },
+    { name: 'Quick chat opening', end: () => bridge.action('quick-chat') }
+  ]
+
+  it.each(interruptions)('$name while transcribing keeps the text with Copy and types nothing', async ({ end }) => {
+    await mount()
+    await dictate()
+    await bridge.action('dictate')
+    expect(bar()?.dataset.dictationPhase).toBe('transcribing')
+    await end()
+    await settle()
+    await act(async () => { live.text('Hi Priya, the deck is ready.') })
+    await settle()
+    setVisibility('visible', true)
+    // Back at rest, the text is there with Copy.
+    if (usePillStore.getState().mode === 'quickChat') {
+      await act(async () => { host.querySelector('.pill-composer-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      await settle()
+    }
+    expect(bridge.pill.deliverText).not.toHaveBeenCalled()
+    expect(toastText()).toContain('Not typed')
+    expect(toast()!.querySelector('.pill-dictation-kept')?.textContent).toBe('Hi Priya, the deck is ready.')
+    expect(button('Copy')).toBeTruthy()
+    released()
+  })
+})
