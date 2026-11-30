@@ -1448,7 +1448,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Update everywhere is started and followed on the computer whose window shows it; that computer updates the others itself.'
   },
   {
-    prefixes: ['net.', 'netEngine.', 'bridge.', 'profiles.', 'speech.host.'],
+    prefixes: ['net.', 'netEngine.', 'bridge.', 'profiles.', 'speech.host.', 'speech.remote.'],
     reason: 'Networking, devices, profiles and speech relay are managed on each computer itself.'
   },
   {

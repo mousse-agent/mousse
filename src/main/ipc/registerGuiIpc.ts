@@ -88,7 +88,7 @@ import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { profileBrowserPartition } from '../browser/browserPolicy'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
-import { SPEECH_HOST_METHODS } from '../../shared/speechRelay'
+import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS, SPEECH_REMOTE_PROGRESS_EVENT } from '../../shared/speechRelay'
 import {
   LOCAL_STT_MODELS,
   PROVIDER_STT_MAX_BYTES,
@@ -319,6 +319,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BUG_REPORT_METHODS,
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
+  ...SPEECH_REMOTE_METHODS,
   ...BROWSER_TAB_REQUEST_METHODS,
   ...BROWSER_GUI_METHODS,
   ...BROWSER_VIEW_METHODS,
@@ -1514,6 +1515,8 @@ export function registerGuiIpc(
     if (event.type === 'bots.browser.frame') win.webContents.send('bots:browserFrame', event.data)
     // A picture of a thread's browser without a window this window watches.
     if (event.type === 'browser.view.frame') win.webContents.send('browser:viewFrame', event.data)
+    // Live progress of a remote speech call (download state, streamed audio clips, partial transcripts).
+    if (event.type === SPEECH_REMOTE_PROGRESS_EVENT) win.webContents.send('speech:remoteProgress', event.data)
   })
   guiMms.on('window-event', ({ senderId, event, replay, instance }: { senderId: number; event: ProtocolEvent; replay?: boolean; instance?: string }) => {
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)

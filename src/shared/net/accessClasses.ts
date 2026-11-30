@@ -96,6 +96,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'speech.options': 'speech',
   'speech.choose': 'speech',
   'speech.download': 'speech',
+  'speech.cancelDownload': 'speech',
+  // Deleting a model or changing speech settings changes this computer: "Work on threads" governs them.
+  'speech.delete': 'work',
+  'speech.configure': 'work',
   'speech.upload': 'speech',
   'speech.transcribe': 'speech',
   'speech.speak': 'speech',
