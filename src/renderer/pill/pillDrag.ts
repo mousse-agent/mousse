@@ -18,7 +18,7 @@ const report = (what: string) => (error: unknown) => console.error(`The pill cou
  * drag region, which would take the face's clicks. A press that does not move is the face's click.
  */
 export function useFaceDrag(enabled: boolean, onClick: () => void) {
-  const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
+  const press = useRef<{ x: number; y: number; screen: { x: number; y: number }; dragging: boolean } | null>(null)
   // The click that follows a drag's release is the drag's, not the face's.
   const dragged = useRef(false)
 
@@ -35,7 +35,7 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       dragged.current = false
       if (!enabled || event.button !== 0 || !event.isPrimary) return
-      press.current = { x: event.clientX, y: event.clientY, dragging: false }
+      press.current = { x: event.clientX, y: event.clientY, screen: screenPoint(event), dragging: false }
       // The window moves under the pointer; holding it keeps the moves and the release coming here.
       event.currentTarget.setPointerCapture?.(event.pointerId)
     },
@@ -48,7 +48,8 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
         if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < FACE_DRAG_THRESHOLD) return
         held.dragging = true
         dragged.current = true
-        void window.mousse.pill.dragStart(screenPoint(event)).catch(report('start moving'))
+        // Main holds the bead where it was pressed, so it catches up with the pointer at once.
+        void window.mousse.pill.dragStart(held.screen).catch(report('start moving'))
       }
       void window.mousse.pill.dragMove(screenPoint(event)).catch(report('move'))
     },
