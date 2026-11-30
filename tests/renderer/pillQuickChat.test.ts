@@ -10,6 +10,7 @@ import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, PendingUserQuestions, ThreadMessagesSnapshot, TurnPhase, TurnState } from '../../src/shared/types'
+import { mainFrame, pillFrameApi, stageBox } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -48,10 +49,9 @@ function mockBridge(options: { botId?: string | null; toastSeconds?: number } = 
   const calls: string[] = []
   let threadCount = 0
   const pill = {
-    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
-      if (size.height === size.beadSize) return { width: size.width, height: size.height, beadX: 0, beadY: 0 }
-      return { width: size.width, height: size.height, beadX: 0, beadY: size.height - size.beadSize, menuSide: 'above' }
-    }),
+    // Main's fixed frame, with the bead at a screen's bottom edge: Quick chat and menus open above it.
+    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => mainFrame(size)),
+    ...pillFrameApi(),
     focusForTyping: vi.fn(async (typing: boolean) => typing),
     setCurrentThread: vi.fn(async (threadId: string | null) => { calls.push(`current:${threadId}`) }),
     openThread: vi.fn(async () => undefined),
@@ -209,7 +209,9 @@ describe('opening Quick chat', () => {
     expect(field()).not.toBeNull()
     expect(document.activeElement).toBe(field())
     expect(field()!.placeholder).toBe('Ask anything')
-    expect(bridge.pill.resize).toHaveBeenLastCalledWith({ layout: 'composer', width: 372, height: 56, beadSize: 56 })
+    // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
+    expect(stageBox()).toMatchObject({ width: 372, height: 56 })
+    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
   })
 
   it('opens from a click on the face and from the hover button', async () => {
@@ -367,13 +369,13 @@ describe('the reply toast', () => {
     expect(toast()!.textContent).toContain('Again')
   })
 
-  it('asks main for the room the toast takes, above the composer', async () => {
+  it('lays out the room the toast takes, above the composer, without asking main', async () => {
     await mount()
     await openQuickChat()
     await send('Hi')
-    const request = bridge.pill.resize.mock.calls.at(-1)![0]
-    expect(request).toMatchObject({ layout: 'menu', width: 372, beadSize: 56 })
-    expect(request.height).toBeGreaterThan(56)
+    expect(stageBox().width).toBe(372)
+    expect(stageBox().height).toBeGreaterThan(56)
+    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
     const top = (element: Element | null) => parseFloat((element as HTMLElement).style.top)
     expect(top(host.querySelector('.pill-toaster'))).toBeLessThan(top(host.querySelector('.pill-composer')))
   })
@@ -596,7 +598,7 @@ describe('ending', () => {
     expect(toast()!.textContent).toContain('Dana needs the figures')
     expect(button('Open in Mousse')).toBeTruthy()
     expect(bead().getAttribute('aria-label')).toBe('Mousse, reply ready')
-    expect(bridge.pill.resize.mock.calls.at(-1)![0]).toMatchObject({ layout: 'menu' })
+    expect(stageBox().height).toBeGreaterThan(56)
 
     // Unseen, the toast leaves after its time and lets the thread go; the unread dot stays.
     await advance(8_000)
