@@ -14,8 +14,8 @@ import type { AppToolTurn, JsonSchema, MousseTool, ToolImage, ToolListing, ToolO
  * changes the thread's capability revision, and the runtime lists again.
  *
  * `computer_use_request` is how an agent that needs the computer asks for that setup: a card above the composer, never a
- * wait (`ComputerUseSetupRequests`). It is listed for a thread's own agent (never a subagent) wherever it may use the
- * computer, whatever the driver's state, so the list stays the same; a call needs a turn a person started. A bot's run
+ * wait (`ComputerUseSetupRequests`). It is listed for any thread's agent, subagents included, wherever it may use the
+ * computer, whatever the driver's state, so the list stays the same. A bot's run
  * its owner asked for in the chat holds it while the bot holds "use the computer".
  */
 
@@ -141,14 +141,13 @@ export function computerTools(host: AppToolHost): MousseTool[] {
     if (state === 'missing' || state === 'installing') return false
     return threadId === undefined || cu.allowedFor(threadId)
   }
-  // The setup request: a thread's own agent where it may use the computer, or a bot's run that holds it.
+  // The setup request: any thread's agent where it may use the computer, or a bot's run that holds it.
   const requestListed = (listing: ToolListing): boolean => {
     if (listing.botRole) return listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(COMPUTER_USE_REQUEST_TOOL))
-    if (!computer() || listing.subagent) return false
+    if (!computer()) return false
     return listing.threadId === undefined || computer()!.allowedFor(listing.threadId)
   }
   const requestAvailable = (turn: AppToolTurn): true | string => {
-    if (turn.subagent) return "Only the thread's own agent asks for computer use, not a subagent."
     if (turn.bot) {
       // A bot asks only in work its owner asked for in its chat: never from a schedule, a reminder or another bot.
       if (!turn.bot.appTools.has(COMPUTER_USE_REQUEST_TOOL)) return 'Ask your owner for "use the computer" with permission_ask first.'
@@ -172,7 +171,6 @@ export function computerTools(host: AppToolHost): MousseTool[] {
       inputSchema: REQUEST_SCHEMA,
       access: 'actsAsCaller',
       class: 'read',
-      needsPerson: true,
       listed: requestListed,
       available: requestAvailable,
       describe: () => 'Ask to set up computer use',

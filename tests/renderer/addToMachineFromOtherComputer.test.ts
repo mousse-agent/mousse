@@ -111,3 +111,42 @@ it("offers Add to machine for another computer's project this computer lacks, wi
   // The project is read on the computer that has it.
   expect(requests).toContainEqual({ method: 'sourceControl.projectSource', params: { projectId: `${PC}:web-app` } })
 }, 60_000)
+
+it("lists a computer whose projects are still being read, then picks it up once they are; a failed read offers Retry", async () => {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { useComputersStore } = await import('../../src/renderer/lib/computers')
+  const { takeComputerProjects } = await import('../../src/renderer/lib/computerProjects')
+  const draft = { id: 'draft-2', name: 'New thread', createdAt: now, updatedAt: now, order: 0 } as unknown as Thread
+  useAppStore.setState({
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
+    appInfo: { deviceName: 'Laptop' },
+    activeThreadId: draft.id, threads: [draft], composerDrafts: {}, composerReferences: {}, messages: [],
+    projects: [
+      { id: 'app', name: 'app', path: 'C:\code\app', createdAt: now, order: 0 },
+      { id: `${PC}:app`, name: 'app', path: 'E:\code\app', createdAt: now, order: 0, node: PC, sameAs: 'app' }
+    ],
+    composerWorkspaceDrafts: { [draft.id]: { projectId: 'app', worktreeEnabled: false } }
+  } as never)
+  const pc = { node: PC, name: 'ANIMATRIX', caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open' }
+  const self = { node: 'nod_self', name: 'Laptop', caps: ['settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
+  useComputersStore.setState({ loaded: true, routed: true, byNode: { [PC]: { node: PC, name: 'ANIMATRIX' } }, devices: [self, pc] } as never)
+  takeComputerProjects([{ node: PC, kind: 'loading', revision: 1 }])
+  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  await act(async () => root.render(createElement(OrchestratorChat)))
+  await settle()
+
+  const menu = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Run on"] button')]
+  await act(async () => button('Run on')!.click())
+  await settle(3)
+  // Being read: listed, not pickable yet.
+  expect(menu().map((item) => item.textContent)).toEqual(['Laptop', 'ANIMATRIX', 'Add to machine'])
+  expect(menu()[1]!.disabled).toBe(true)
+  // Its list arrives with the project: pickable.
+  await act(async () => takeComputerProjects([{ node: PC, kind: 'ready', revision: 2, live: true }]))
+  expect(menu()[1]!.disabled).toBe(false)
+  // Its read failed: the row offers Retry, which asks the service to read it again.
+  await act(async () => takeComputerProjects([{ node: PC, kind: 'failed', revision: 3, failure: 'error', code: 'deadline_exceeded' }]))
+  expect(menu()[1]!.getAttribute('aria-label')).toMatch(/couldn’t read animatrix’s projects/i)
+  await act(async () => menu()[1]!.click())
+  expect(requests).toContainEqual({ method: 'bridge.computerProjects.retry', params: { node: PC } })
+}, 60_000)

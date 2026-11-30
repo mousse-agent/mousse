@@ -102,6 +102,10 @@ export class RecentMap<V> {
   delete(key: string): void {
     this.map.delete(key)
   }
+  /** Removes every key `matches` accepts. */
+  deleteWhere(matches: (key: string) => boolean): void {
+    for (const key of [...this.map.keys()]) if (matches(key)) this.map.delete(key)
+  }
   clear(): void {
     this.map.clear()
   }
@@ -110,10 +114,43 @@ export class RecentMap<V> {
   }
 }
 
-/** Messages followed for appends at once, per profile on the server and per connection. */
-export const APPEND_TRACKED_MESSAGES = 256
+/**
+ * Messages followed for appends at once, per profile on the server and per connection. Only messages still being
+ * written are followed (`isStreaming`), so this is a few at a time; the bound is for a client that never sees them end.
+ */
+export const APPEND_TRACKED_MESSAGES = 64
 
 /** The key a message is followed by: its profile, thread and id. */
 export function appendKey(profileId: string | undefined, threadId: string | undefined, messageId: string): string {
   return `${profileId ?? ''}\u0000${threadId ?? ''}\u0000${messageId}`
+}
+
+/** Whether a key names a message of `threadId` (any profile). */
+export function keyInThread(key: string, threadId: string): boolean {
+  const first = key.indexOf('\u0000')
+  const last = key.lastIndexOf('\u0000')
+  return first >= 0 && last > first && key.slice(first + 1, last) === threadId
+}
+
+/**
+ * What an append is made from or applied to: the id and the two growing texts, never the rest of the message (its
+ * images, its tool output), so following a message holds no more than its text.
+ */
+export interface StreamedText {
+  id: string
+  content?: string
+  thinking?: { content: string }
+}
+
+/** The texts of a message an append needs, or undefined when it is not being written (its last update, or a row that never streams). */
+export function streamedText(message: unknown): StreamedText | undefined {
+  if (!isRow(message) || typeof message.id !== 'string') return undefined
+  const thinking = isRow(message.thinking) ? message.thinking : undefined
+  const writing = message.streaming === true || thinking?.status === 'streaming'
+  if (!writing) return undefined
+  return {
+    id: message.id,
+    ...(typeof message.content === 'string' ? { content: message.content } : {}),
+    ...(typeof thinking?.content === 'string' ? { thinking: { content: thinking.content } } : {})
+  }
 }

@@ -2,16 +2,10 @@ import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullReq
 import { ThreadWakeError, type ThreadWakes } from '../../../wakes/ThreadWakes'
 import { reminderLabel, reminderTime } from './bots'
 import type { AppToolHost } from './host'
-import { json, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
+import { json, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 
 /** The names a thread's agent shares with a personal bot: the same tools, parameters and limits. */
 export const THREAD_WAKE_TOOL_NAMES = ['wake', 'reminder_list', 'reminder_cancel'] as const
-
-/**
- * Why a subagent sets no wake-ups: its task ends with its result to its parent, and a later turn of its own would have
- * nobody to report to. The parent, which holds the context, waits instead: on the subagent's thread or the pull request.
- */
-export const SUBAGENT_WAKE_REFUSAL = 'A subagent cannot set wake-ups: finish your task and return what you found. The thread that started you can wake on your thread or on the pull request.'
 
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
@@ -38,16 +32,15 @@ const WAKE_SCHEMA = {
 /**
  * `wake`, `reminder_list` and `reminder_cancel` for a thread's agent (`ThreadWakes`): it carries on later in its own
  * thread without the person writing. A personal bot keeps its own versions of these names (`botTools`); `shareWakeTools`
- * makes each one tool that serves both. A subagent sets none (`SUBAGENT_WAKE_REFUSAL`). Each acts on the caller's own
+ * makes each one tool that serves both. A subagent sets them like any thread. Each acts on the caller's own
  * thread only; a `thread` it waits on is checked by the service (`ThreadWakesDeps.threadState`: a thread that exists,
  * no bot's, and not a private one from a shared thread).
  */
 export function threadWakeTools(host: AppToolHost): MousseTool[] {
   if (!host.threadWakes) return []
   const service = (): ThreadWakes | undefined => host.threadWakes?.()
-  const subagent = (threadId: string | undefined): boolean => Boolean(threadId && host.subagentThread?.(threadId))
-  const listed = (listing: { botRole?: unknown; subagent?: boolean; threadId?: string }): boolean => !listing.botRole && !listing.subagent && !subagent(listing.threadId) && Boolean(service())
-  const available = (turn: AppToolTurn): true | string => (subagent(turn.threadId) ? SUBAGENT_WAKE_REFUSAL : service() ? true : 'Wake-ups are not available here.')
+  const listed = (listing: { botRole?: unknown }): boolean => !listing.botRole && Boolean(service())
+  const available = (): true | string => (service() ? true : 'Wake-ups are not available here.')
   return [
     {
       name: 'wake',
@@ -58,7 +51,7 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
         'Checks settle when none are queued or running; checks waiting for approval are reported too. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push: read the framed head commit before acting. Reviews by anyone count, including the person\'s own account and review bots: do not post a review to trigger your own wake.',
         `A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why.`,
         `There is no count of wake-ups in a row; only a loop is refused: the same brief, waiting on the same thing, set more than ${MAX_SAME_WAKES} times before the person writes again.`,
-        'List and cancel yours with reminder_list and reminder_cancel. The person sees them with the thread\'s background work, and stopping or archiving the thread cancels them. Subagents cannot set wake-ups.',
+        'List and cancel yours with reminder_list and reminder_cancel. The person sees them with the thread\'s background work, and stopping or archiving the thread cancels them.',
         'End your turn after setting it, and tell the person in a few words what you will follow up on.'
       ].join(' '),
       inputSchema: WAKE_SCHEMA,
@@ -70,7 +63,6 @@ export function threadWakeTools(host: AppToolHost): MousseTool[] {
       describe: () => 'Set a wake-up',
       handler: async (args, ctx) => {
         const threadId = threadOf(ctx)
-        if (subagent(threadId)) return error(SUBAGENT_WAKE_REFUSAL)
         const wakes = service()
         if (!wakes) return error('Wake-ups are not available here.')
         const brief = typeof args.brief === 'string' ? args.brief.trim() : ''

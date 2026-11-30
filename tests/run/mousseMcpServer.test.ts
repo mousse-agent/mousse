@@ -131,7 +131,7 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
     const withMeta = (id: number, name: string, meta: Record<string, unknown>, args: Record<string, unknown> = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args, _meta: meta } })
     const attribution = (byToolUse: Record<string, CallAttribution>) => vi.fn(async (_threadId: string, meta: unknown) => byToolUse[String((meta as Record<string, unknown> | undefined)?.['claudecode/toolUseId'])] ?? { kind: 'host' as const })
 
-    it('holds delegable authority only and takes none of the run\'s notices; the run\'s own call keeps both', async () => {
+    it('takes none of the run\'s notices; the run\'s own call keeps them', async () => {
       const boundary: McpToolBoundary = { deliver: vi.fn(() => ({ text: 'a subagent finished', release: () => undefined })) }
       const attribute = attribution({ toolu_h: { kind: 'helper', agentId: 'toolu_A' }, toolu_u: { kind: 'unattributed' } })
       const { server, attachment } = await setup({}, { boundary, attribute })
@@ -140,9 +140,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
         const read = await rpc(server.url, attachment.token, withMeta(id, 'thread_read', { 'claudecode/toolUseId': toolUseId }))
         expect(JSON.parse(read.body.result.content[0].text).threadId).toBe('thread-a')
         expect(read.body.result.content).toHaveLength(1)
-        // Asking the person is the run's own: refused to a helper as to a subagent.
-        const ask = await rpc(server.url, attachment.token, withMeta(id + 10, 'question_ask', { 'claudecode/toolUseId': toolUseId }, { questions: [{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], wait: false }))
-        expect(refusalOfResponse(ask.body)).toMatchObject({ refused: { code: 'unavailable', message: expect.stringContaining('a helper cannot use it') } })
       }
       expect(boundary.deliver).not.toHaveBeenCalled()
       expect(attribute).toHaveBeenCalledWith('thread-a', { 'claudecode/toolUseId': 'toolu_h' })
@@ -150,25 +147,6 @@ describe('MousseMcpServer (SPEC §15.1)', () => {
       expect(own.body.result.content[1]).toEqual({ type: 'text', text: `${BOUNDARY_NOTICE_HEADER}\n\na subagent finished` })
     })
 
-    it('never holds person, in a run a person started; the run\'s own call does', async () => {
-      const archiveOwnThreadAfterTurn = vi.fn(() => ({ status: 'scheduled' as const }))
-      const attribute = attribution({ toolu_h: { kind: 'helper', agentId: 'toolu_A' } })
-      const { server, attachment } = await setup({ personHeld: () => true, archiveOwnThreadAfterTurn }, { attribute })
-      const helper = await rpc(server.url, attachment.token, withMeta(1, 'thread_archive', { 'claudecode/toolUseId': 'toolu_h' }, { threadId: 'thread-a' }))
-      expect(refusalOfResponse(helper.body)).toMatchObject({ refused: { code: 'lacks_capability', lacks: 'person' } })
-      expect(archiveOwnThreadAfterTurn).not.toHaveBeenCalled()
-      const own = await rpc(server.url, attachment.token, withMeta(2, 'thread_archive', { 'claudecode/toolUseId': 'toolu_own' }, { threadId: 'thread-a' }))
-      expect(JSON.parse(own.body.result.content[0].text)).toMatchObject({ threadId: 'thread-a', archived: 'after_this_turn' })
-      expect(archiveOwnThreadAfterTurn).toHaveBeenCalledTimes(1)
-    })
-
-    it('an attribution that fails holds delegable authority only', async () => {
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-      const { server, attachment } = await setup({}, { attribute: async () => { throw new Error('lost') } })
-      const ask = await rpc(server.url, attachment.token, call(1, 'question_ask', { questions: [{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }] }], wait: false }))
-      expect(refusalOfResponse(ask.body)).toMatchObject({ refused: { code: 'unavailable', message: expect.stringContaining('a helper cannot use it') } })
-      warn.mockRestore()
-    })
   })
 
   it('rejects a missing, invalid or revoked token with 401, and every call after revokeThread', async () => {

@@ -730,7 +730,6 @@ describe('CodexAdapter', () => {
       const store = new RunStore(db)
       const engine = new RunEngine({ store, pid: 1, outbox: new EffectOutbox(store) })
       engine.reconcileOnBoot()
-      questions.setLineageSource((threadId) => engine.delegations.getLineage(threadId))
       questions.setApprovalStore({
         store: engine.approvals,
         context: (threadId) => {

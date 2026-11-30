@@ -8,6 +8,7 @@
  * stdin and stdout through four local methods, in pieces, one call at a time in each direction.
  */
 import type { TunnelFailure, TunnelPath } from './tunnel'
+import { computerFailureLine } from '../bridge/computerErrors'
 
 export const EDITOR_TUNNEL_LOCAL_METHODS = [
   'net.editor.tunnel.open',
@@ -101,7 +102,7 @@ export function proxyMessage(reason: ProxyRefusal | ProxyLocalProblem, computer?
   const text = ((): string => {
     switch (reason) {
       case 'offline':
-        return `${name} is offline.`
+        return `${computerFailureLine('offline', name)}.`
       case 'editor_off':
         return `Editor connections are off for this computer on ${they}.`
       case 'no_ssh_server':

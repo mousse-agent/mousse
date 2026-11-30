@@ -39,7 +39,7 @@ function router(cutOff: 'there' | 'here' | undefined) {
 
 describe('a computer cut off for its version', () => {
   // Inputs: an action, a read, the thread's copy kept here, a hold of a thread in view; either computer older.
-  const refused = { code: 'computer_offline', details: { node: NODE, needsUpdate: 'there' } }
+  const refused = { code: 'computer_needs_update', details: { node: NODE, needsUpdate: 'there' } }
   it.each([
     ['an action', 'orchestrator.steer', { threadId: qualifyId(NODE, 't1'), text: 'hi' }],
     ['a read', 'threads.get', { threadId: qualifyId(NODE, 't1') }],
@@ -53,7 +53,7 @@ describe('a computer cut off for its version', () => {
   it('refuses holding one of its threads in view, and names this computer when it is the older one', async () => {
     const { routed } = router('here')
     await expect(routed.focus(window, qualifyId(NODE, 't1'), true)).rejects.toMatchObject({
-      code: 'computer_offline',
+      code: 'computer_needs_update',
       message: 'Update Mousse here to use Studio.'
     })
   })

@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AlsoOnBadge, ComputerBadgeView, ThreadComputerBadge, alsoOnTitle, computerBadgeTitle } from '../../src/renderer/components/ComputerBadge'
-import { computerNotice } from '../../src/renderer/components/ComputerNotice'
+import { composerFailure, computerNotice } from '../../src/renderer/components/ComputerNotice'
 import { ComposerNotice } from '../../src/renderer/components/ComposerNotice'
 import { ComputerSurfaceNote, surfaceNoteFor } from '../../src/renderer/components/ComputerSurfaceNote'
 import { ThreadComputerBarView } from '../../src/renderer/components/ThreadComputerBar'
@@ -85,26 +85,32 @@ describe('the bar above a thread of another computer', () => {
 
 describe('the line above the composer', () => {
   it('shows what the other computer said as it said it', () => {
-    const notice = html(createElement(ComposerNotice, computerNotice('Studio refused this device.')))
+    const notice = html(createElement(ComposerNotice, computerNotice(composerFailure('Studio refused this device.'))))
     expect(notice).toContain('Studio refused this device.')
     expect(notice).not.toContain('<button')
   })
 
   it('can be dismissed when the composer gives it a dismiss', () => {
-    expect(html(createElement(ComposerNotice, computerNotice('Studio refused this device.', () => undefined)))).toContain('aria-label="Dismiss"')
+    expect(html(createElement(ComposerNotice, computerNotice(composerFailure('Studio refused this device.'), () => undefined)))).toContain('aria-label="Dismiss"')
   })
 
-  it('offers to open Devices for an action only an updated computer can do, and for nothing else', () => {
-    const notice = html(createElement(ComposerNotice, computerNotice('Update Mousse on Build Linux to do this.')))
+  it('offers to open Devices for a failure that needs that computer updated, by its code, and for nothing else', () => {
+    const outdated = { code: 'computer_outdated', message: 'Update Mousse on Build Linux to do this.', details: { node: 'nod_b', name: 'Build Linux' } }
+    const notice = html(createElement(ComposerNotice, computerNotice(composerFailure(outdated.message, outdated))))
     expect(notice).toContain('Update Build Linux…')
     expect(notice).toContain('Update Mousse on Build Linux to do this.')
-    expect(html(createElement(ComposerNotice, computerNotice('Build Linux is offline.')))).not.toContain('Update')
+    const cutOff = { code: 'computer_needs_update', message: 'Build Linux needs a Mousse update.', details: { node: 'nod_b', name: 'Build Linux', needsUpdate: 'there' } }
+    expect(html(createElement(ComposerNotice, computerNotice(composerFailure(cutOff.message, cutOff))))).toContain('Update Build Linux…')
+    const offline = { code: 'computer_offline', message: 'Build Linux is offline.', details: { node: 'nod_b', name: 'Build Linux' } }
+    expect(html(createElement(ComposerNotice, computerNotice(composerFailure(offline.message, offline))))).not.toContain('Update')
+    // The words alone name no computer: only the failure's code and details do.
+    expect(html(createElement(ComposerNotice, computerNotice(composerFailure(outdated.message))))).not.toContain('Update Build Linux…')
   })
 
-  it('reads the computer from the error, or from its message once it has crossed to the window', () => {
+  it('reads the computer to update from the failure’s details', () => {
     expect(outdatedComputerName({ code: 'computer_outdated', message: 'Update Mousse on Studio to do this.', details: { name: 'Studio' } })).toBe('Studio')
-    expect(outdatedComputerName(new Error("Error invoking remote method 'orchestrator:sendToThread': Error: Update Mousse on Build Linux to do this."))).toBe('Build Linux')
-    expect(outdatedComputerName(new Error('Studio is offline.'))).toBeUndefined()
+    expect(outdatedComputerName({ code: 'computer_offline', message: 'Studio is offline.', details: { name: 'Studio' } })).toBeUndefined()
+    expect(outdatedComputerName(new Error('Update Mousse on Studio to do this.'))).toBeUndefined()
     expect(outdatedComputerName(undefined)).toBeUndefined()
   })
 
@@ -163,10 +169,11 @@ describe('opening the thread folder in an editor', () => {
 })
 
 describe('a computer that is away', () => {
-  it('is told apart from other failures, also after the error crossed to the window', () => {
+  it('is told apart from other failures by its code: offline, still connecting, or cut off for its version', () => {
     expect(isComputerOffline({ code: 'computer_offline', message: 'x' })).toBe(true)
-    expect(isComputerOffline(new Error("Error invoking remote method 'actions:list': MmsProtocolError: Computer B is offline."))).toBe(true)
-    expect(isComputerOffline(new Error('Computer B refused this device.'))).toBe(false)
+    expect(isComputerOffline({ code: 'computer_connecting', message: 'x' })).toBe(true)
+    expect(isComputerOffline({ code: 'computer_needs_update', message: 'x' })).toBe(true)
+    expect(isComputerOffline({ code: 'computer_forbidden', message: 'Computer B refused this device.' })).toBe(false)
     expect(isComputerOffline(undefined)).toBe(false)
   })
 })

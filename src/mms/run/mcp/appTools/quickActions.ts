@@ -33,7 +33,7 @@ export function questionApproval(questions: Pick<UserQuestionService, 'requestAn
   }
 }
 
-/** Agent-created quick actions: the main agent only, since each one needs the user's approval. */
+/** Agent-created quick actions, for any thread's agent, subagents included. */
 export function quickActionTools(host: AppToolHost): MousseTool[] {
   const definitions = new QuickActionTools(async () => false, () => undefined).getToolDefinitions()
   return definitions.map((tool): MousseTool => ({
@@ -47,8 +47,6 @@ export function quickActionTools(host: AppToolHost): MousseTool[] {
     // registry holds every call of a bot's turn to that grant, and nothing asks again.
     asksUser: 'approval',
     botGrantAnswers: true,
-    // A button in the owner's own Actions list: an owner preference, which never passes down to a subagent.
-    capabilities: ['quick_actions'],
     botDescription: 'Add a quick action for your owner: a button in their Actions list that sends a message (send-current, send-new-chat) or runs a shell command (bash) when they press it. Your owner allowed "add quick actions", so nothing asks first; add one only when they ask for it, and say what you added.',
     listed: () => Boolean(host.quickActions),
     available: (turn) => (turn.settingsEnabled(tool.name) ? true : disabledInSettings(tool.name)),

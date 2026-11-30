@@ -2061,12 +2061,11 @@ function harnessGateway(ctx: HandlerContext): HarnessGateway {
 
 
 /** A scheduled-job request the profile refuses, with a message the person can act on (a plain Error would be hidden). */
-const SCHEDULED_SETTING_KEYS: readonly string[] = ['agentJobs', ...Object.values(AGENT_JOB_LIMIT_SETTINGS)]
+const SCHEDULED_SETTING_KEYS: readonly string[] = Object.values(AGENT_JOB_LIMIT_SETTINGS)
 
 function scheduledSettings(config: MousseConfigStore): ScheduledSettings {
   const limits = config.agentJobLimits()
   return {
-    agentJobs: config.agentJobsEnabled(),
     agentJobMaxActive: limits.maxActive,
     agentJobMinIntervalMinutes: limits.minIntervalMinutes,
     agentJobLifetimeDays: limits.lifetimeDays
@@ -3421,7 +3420,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const text = asString(p.text, 'text')
       const runId = asOptionalString(p.runId, 256)
       // A person's steer, from a window or the CLI, brings an archived thread back first.
-      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
         const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx)), runId)
@@ -3455,7 +3454,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!Array.isArray(p.itemIds) || p.itemIds.length > 100) throw new DomainRpcError('invalid_params', 'itemIds must be a list of at most 100 ids')
       const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-      await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      await ctx.mms.orchestrator.unarchiveOnSend(threadId)
       ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
       const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
       return { ...runCommandResponse(result, runId), clientRequestId }
@@ -4324,15 +4323,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (Object.keys(p).length === 0) throw jobRefused('Name at least one setting to change')
       // Every value is checked before any is saved, so a refused one changes nothing.
       const update: Partial<ScheduledConfigSection> = {}
-      if (p.agentJobs !== undefined) update.agentJobs = asBoolean(p.agentJobs, 'agentJobs')
       for (const key of Object.keys(AGENT_JOB_LIMIT_SETTINGS) as AgentJobLimitKey[]) {
         const setting = AGENT_JOB_LIMIT_SETTINGS[key]
         if (p[setting] !== undefined) update[setting] = asBoundedInt(p[setting], setting, AGENT_JOB_LIMIT_RANGES[key])
       }
       ctx.mms.config.updateScheduledSection(update)
-      // `agentJobs` is legacy: on lets every thread add automations without the first ask; off brings the ask back and
-      // stops nothing that exists (a person pauses or deletes those in the inbox). A lower limit never pauses or
-      // removes a job: it only refuses the next create or change.
+      // A lower limit never pauses or removes a job: it only refuses the next create or change.
       return { settings: scheduledSettings(ctx.mms.config) }
     }
     case 'scheduled.extend': {

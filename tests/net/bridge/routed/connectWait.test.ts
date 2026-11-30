@@ -10,6 +10,7 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
+import { computerFailureKind } from '../../../../src/shared/bridge/computerErrors'
 
 const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
 const versions = Object.fromEntries(Object.entries(ROUTED_METHODS).map(([method, row]) => [method, row.version]))
@@ -108,11 +109,12 @@ describe('a call to a computer whose connection is coming up', () => {
     expect(lookups()).toBe(1)
   })
 
-  it('is offline when the connection does not come within the wait', async () => {
+  it('is connecting, not offline, when the connection is still coming up after the wait', async () => {
     const { routed } = client(Number.POSITIVE_INFINITY, true)
     const started = Date.now()
     const error = await routed.call(node, 'pullRequests.list', { projectId: 'p1' }).catch((caught: unknown) => caught)
-    expect((error as DomainRpcError).code).toBe('computer_offline')
+    expect((error as DomainRpcError).code).toBe('computer_connecting')
+    expect(computerFailureKind(error)).toBe('connecting')
     expect(Date.now() - started).toBeGreaterThanOrEqual(engineLimits().connectWaitMs)
   })
 })

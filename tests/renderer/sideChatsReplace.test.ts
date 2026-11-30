@@ -52,6 +52,7 @@ describe("a replacement of a long side chat's transcript", () => {
 
   it('reads the whole transcript again when its newest part begins at a row the panel does not hold', async () => {
     const branch = [...rows(0, 50), ...Array.from({ length: 200 }, (_, at) => message(1000 + at))]
+    // `getMessages` answers the whole transcript: its handler reads every page (tests/sideChatTranscriptIpc.test.ts).
     getMessages.mockResolvedValue(branch)
     deliver({ threadId: 'side', messages: branch.slice(50), replace: true, earlier: { before: 'm1000', count: 50 } })
     await vi.waitFor(() => expect(shown()).toEqual(branch.map((row) => row.id)))

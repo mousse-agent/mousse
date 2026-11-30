@@ -140,7 +140,8 @@ describe('subscribed window presentation bootstrap', () => {
     await bootstrapPresentation(gui as unknown as GuiMmsController, state, (channel, data) => { sent.push([channel, data]) }, { preferThreadId: remote })
     expect(state.getActiveThreadId()).toBe(remote)
     expect(sent.map(([channel]) => channel)).toEqual(['projects:updated', 'threads:updated', 'thread:selected', 'thread:view-failed'])
-    expect(sent.at(-1)?.[1]).toEqual({ threadId: remote, reason: 'Laptop is offline.' })
+    // The window gets the failure's kind with its words, so it says why without reading them.
+    expect(sent.at(-1)?.[1]).toEqual({ threadId: remote, reason: 'Laptop is offline.', kind: 'offline' })
   })
 
   it('still rejects a computer error for a thread of this computer', async () => {

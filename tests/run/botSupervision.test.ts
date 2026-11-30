@@ -1,9 +1,8 @@
 /**
  * A bot answers for the threads it started (supervision): a real `OrchestratorService` and Run Engine over a temporary
  * profile, with the bot's threads faked as `botThreadsDaemon.test.ts` does. The bot that started a thread answers that
- * thread's own questions and approvals without the profile's switch, whoever started the turn, labelled as its own;
- * every other caller and request keeps today's rule; and such a request is marked supervised (no ping, not in Needs me)
- * only while the bot can answer it.
+ * thread's own questions and approvals, whoever started the turn, labelled as the bot that started it and held to the
+ * thread's own mode; and such a request is marked supervised (no ping, not in Needs me) only while the bot can answer it.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,9 +46,9 @@ describe('a bot answers for the threads it started', () => {
 
   /**
    * Two bots, alpha (b1) and beta (b2), each with a chat thread holding a turn with every thread tool. `job` is a thread
-   * alpha started; `plain` one nobody did. `roleOf` says what the chat threads are (a subagent of alpha's work, for one case).
+   * alpha started; `child` its subagent.
    */
-  const world = (options: { alphaRole?: 'activation' | 'subagent' } = {}) => {
+  const world = () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-bot-supervision-'))
     previousHome ??= process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -69,7 +68,7 @@ describe('a bot answers for the threads it started', () => {
     }
     const botOfChat = (threadId: string) => Object.entries(chats).find(([, chat]) => chat.id === threadId)?.[0]
     d.orch.setBotThreads({
-      roleOf: (threadId) => (botOfChat(threadId) === 'b1' ? options.alphaRole ?? 'activation' : botOfChat(threadId) ? 'activation' : undefined),
+      roleOf: (threadId) => (botOfChat(threadId) ? 'activation' : undefined),
       botOf: (threadId) => {
         const botId = botOfChat(threadId)
         return botId ? { botId, name: names[botId]! } : undefined
@@ -80,7 +79,6 @@ describe('a bot answers for the threads it started', () => {
     d.orch.setBotSupervision((botId) => (names[botId] && !paused.has(botId) ? { name: names[botId]! } : undefined))
     const job = d.store.createThread('Fix login', project.id, undefined, { createdByThreadId: chats.b1.id, startedByBot: { botId: 'b1', name: 'alpha' } })
     d.orch.setThreadPermissionMode(job.id, 'full')
-    const plain = d.store.createThread('Plain', project.id)
     const child = d.store.createThread('Child', project.id, undefined, { lineage: { parentThreadId: job.id, rootThreadId: job.id, relationship: 'subagent' } })
     let sends = 0
     /** A run working in `threadId`, started by a person (`gui`) or not (`internal`), in `mode`. */
@@ -103,10 +101,10 @@ describe('a bot answers for the threads it started', () => {
     const answer = (botId: 'b1' | 'b2', threadId: string, requestId: string, answers: UserQuestionAnswers, key = `k${++calls}`) =>
       host.answerApproval!(threadId, requestId, answers, { clientRequestId: `approval_respond:${actors[botId]!.threadId}:${key}`, actor: { ...actors[botId]!, toolCallId: key } })
     const rows = (threadId: string) => d.orch.getOrCreateSession(threadId).messages
-    return { d, project, job, plain, child, paused, runIn, ask, answer, rows }
+    return { d, project, job, child, paused, runIn, ask, answer, rows }
   }
 
-  it('answers a plain question on a thread it started, without the switch, labelled as its own; a retry replays', async () => {
+  it('answers a plain question on a thread it started, labelled as its own; a retry replays', async () => {
     const w = world()
     await w.runIn(w.job.id)
     const typed = w.ask(w.job.id)
@@ -119,7 +117,7 @@ describe('a bot answers for the threads it started', () => {
     expect(w.answer('b1', w.job.id, chosen.requestId, { db: 'pg' })).toMatchObject({ ok: true, answered: 'question' })
     expect(await chosen.answered).toEqual({ db: 'pg' })
     // One system row per answer that won, naming the bot; no message as the user.
-    const rows = w.rows(w.job.id).filter((row) => /Answered by alpha \(the bot that started this thread\)/.test(String(row.content)))
+    const rows = w.rows(w.job.id).filter((row) => /^Answered by alpha, the bot that started this thread: /.test(String(row.content)))
     expect(rows).toHaveLength(2)
     expect(rows.every((row) => row.role === 'system')).toBe(true)
     expect(w.rows(w.job.id).some((row) => row.role === 'user')).toBe(false)
@@ -171,7 +169,7 @@ describe('a bot answers for the threads it started', () => {
     expect(result).not.toContain('drawChart')
   })
 
-  it('approves on a thread it started without the switch, named as itself, no wider than the thread\'s own mode', async () => {
+  it('approves on a thread it started, named as itself, no wider than the thread\'s own mode', async () => {
     const w = world()
     await w.runIn(w.job.id)
     const asked = w.ask(w.job.id, tag('command'))
@@ -186,25 +184,6 @@ describe('a bot answers for the threads it started', () => {
     expect(w.answer('b1', w.job.id, edit.requestId, { permission: 'allow' })).toMatchObject({ ok: true, decision: 'allow' })
   })
 
-  // Who asks, where, and what is refused. A question is refused as the user's, an approval by today's rule.
-  it.each([
-    ['another bot', { bot: 'b2' as const }, 'question_for_user', 'approvals_disabled'],
-    ['a subagent of its own work', { alphaRole: 'subagent' as const }, 'question_for_user', 'approvals_disabled'],
-    ['a thread nobody started, with the switch off', { thread: 'plain' as const }, 'question_for_user', 'approvals_disabled'],
-    // A subagent's thread is never a thread the bot started (the rule table covers `not_parent` for it).
-    ['the started thread\'s subagent', { thread: 'child' as const }, 'question_for_user', 'approvals_disabled']
-  ])('refuses %s', async (_name, input, questionReason, approvalReason) => {
-    const w = world(input.alphaRole ? { alphaRole: input.alphaRole } : {})
-    const threadId = w[input.thread ?? 'job'].id
-    await w.runIn(threadId)
-    const question = w.ask(threadId)
-    expect(w.answer(input.bot ?? 'b1', threadId, question.requestId, { db: 'pg' })).toEqual({ ok: false, reason: questionReason })
-    w.d.questions.dismiss(question.requestId)
-    const approval = w.ask(threadId, tag('command'))
-    expect(w.answer(input.bot ?? 'b1', threadId, approval.requestId, { permission: 'allow' })).toEqual({ ok: false, reason: approvalReason })
-    expect(w.d.questions.listPendingForThread(threadId)).toHaveLength(1)
-  })
-
   it('answers on a turn its owner started in a thread it started: the bot owns that thread', async () => {
     const w = world()
     await w.runIn(w.job.id, 'gui', 'full')
@@ -214,9 +193,10 @@ describe('a bot answers for the threads it started', () => {
     expect(await question.answered).toEqual({ db: 'pg' })
     const approval = w.ask(w.job.id, tag('command'))
     expect(w.answer('b1', w.job.id, approval.requestId, { permission: 'allow' })).toEqual({ ok: true, decision: 'allow', replayed: false })
-    // Another bot is still refused there, as a person's turn is the person's to everyone else.
-    const other = w.ask(w.job.id, tag('command'))
-    expect(w.answer('b2', w.job.id, other.requestId, { permission: 'allow' })).toEqual({ ok: false, reason: 'person_turn' })
+    // Another of the owner's bots answers there too, labelled as the user's bot, not as the one that started it.
+    const other = w.ask(w.job.id)
+    expect(w.answer('b2', w.job.id, other.requestId, { db: 'Use SQLite' })).toMatchObject({ ok: true, answered: 'question' })
+    expect(await other.answered).toEqual({ db: 'From beta, the user\'s bot (not the user): Use SQLite' })
   })
 
   it('refuses what the provider keeps for a person and "always", on a thread it started', async () => {

@@ -65,7 +65,6 @@ const DECISIONS: Record<string, string> = {
   'an approval in the composer\'s dock': 'src/renderer/components/ComposerNotice.tsx',
   'an approval in the composer (a plain question is not a decision)': 'src/renderer/components/ComposerQuestionModal.tsx',
   'Needs you asks (bots, workflows, first-creation)': 'src/renderer/components/asks/AskCard.tsx',
-  'an automation\'s ask in the inbox': 'src/renderer/components/automations/inbox/AutomationsInbox.tsx',
   'a workflow run\'s approval': 'src/renderer/components/workflows/WorkflowRunPanel.tsx',
   'a bot\'s ask in its chat': 'src/renderer/components/bots/BotAskReplies.tsx',
   'a bot owner\'s permission decision': 'src/renderer/components/chats/BotPermissionDecision.tsx',

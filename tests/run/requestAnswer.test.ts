@@ -80,19 +80,17 @@ describe('request_answer', () => {
     expect(host.answerApproval).toHaveBeenCalledWith('other', 'req-other', ALLOW, expect.anything())
   })
 
-  it('a grandchild\'s question is not its grandparent\'s: refused as another thread\'s question for the user', async () => {
+  it('a grandchild\'s question is not its grandparent\'s own: it is answered as another thread\'s question', async () => {
     const { call, host, delegation } = await world()
-    const refusal = refusalOf(await call('request_answer', { requestId: 'req-grandchild', answers: ALLOW }))
-    expect(refusal).toMatchObject({ code: 'mousse_scope_denied' })
-    expect(refusal!.message).toMatch(/only the user answers it/)
+    expect((await call('request_answer', { requestId: 'req-grandchild', answers: ALLOW })).isError).toBeFalsy()
     expect(delegation.answerSubagent).not.toHaveBeenCalled()
-    expect(host.answerApproval).not.toHaveBeenCalled()
+    expect(host.answerApproval).toHaveBeenCalledWith('grandchild', 'req-grandchild', ALLOW, expect.anything())
   })
 
   it('a call under answer_subagent answers no other thread\'s approval', async () => {
     const { call, host } = await world()
     expect(await call('answer_subagent', { subagent: 'other', requestId: 'req-other', answers: ALLOW })).toEqual(refused('not_granted',
-      "That request is another thread's approval; answer_subagent answers only a question or approval of the caller's own subagent.", { variant: 'approval' }))
+      "That request is another thread's question or approval; answer_subagent answers only a question or approval of the caller's own subagent.", { variant: 'approval' }))
     expect(host.answerApproval).not.toHaveBeenCalled()
   })
 

@@ -178,12 +178,12 @@ describe('who made a Mousse tool call', () => {
 })
 
 describe('the authority a helper\'s call holds', () => {
-  it('is the run\'s delegable authority: a subagent\'s turn without the run\'s applets, the same view each time', () => {
+  it('is what a subagent of the run holds: the run\'s turn, applets included, the same view each time', () => {
     const live = { threadId: 'host-1', runId: 'r1', onPublishApplet: () => undefined } as unknown as AppToolTurn
     const view = delegableTurn(live)
     expect(view.subagent).toBe(true)
     expect(view.threadId).toBe('host-1')
-    expect('onPublishApplet' in view).toBe(false)
+    expect(view.onPublishApplet).toBe(live.onPublishApplet)
     expect(delegableTurn(live)).toBe(view)
     expect(hostingTurn(view)).toBe(live)
     expect(hostingTurn(live)).toBe(live)

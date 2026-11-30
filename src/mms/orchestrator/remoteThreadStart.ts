@@ -24,6 +24,8 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 /** Codes of failures that say nothing about the call itself: the next attempt tries again. */
 export const REMOTE_START_TRANSIENT: ReadonlySet<string> = new Set([
   'computer_offline',
+  'computer_connecting',
+  'computer_needs_update',
   'deadline_exceeded',
   'rate_limited',
   'cancelled',

@@ -12,6 +12,7 @@ import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../sh
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
+import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
@@ -23,6 +24,7 @@ import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
+import type { ComputerFailureKind } from '../shared/bridge/computerErrors'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
@@ -1080,6 +1082,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, projects: Project[]) => cb(projects)
       ipcRenderer.on('projects:updated', handler)
       return () => ipcRenderer.removeListener('projects:updated', handler)
+    },
+    /** Where this computer is with each other computer's project list, pushed with the project rows. */
+    onComputers: (cb: (computers: ComputerProjectList[]) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, computers: ComputerProjectList[]) => cb(computers)
+      ipcRenderer.on('projects:computers', handler)
+      return () => ipcRenderer.removeListener('projects:computers', handler)
     }
   },
   threads: {
@@ -1257,8 +1265,8 @@ const api = {
       return () => ipcRenderer.removeListener('thread:view', handler)
     },
     /** The thread a window opened on at load could not be read (its computer cannot be reached); no view follows. */
-    onViewFailed: (cb: (payload: { threadId: string; reason?: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string; reason?: string }) => cb(payload)
+    onViewFailed: (cb: (payload: { threadId: string; reason?: string; kind?: ComputerFailureKind }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string; reason?: string; kind?: ComputerFailureKind }) => cb(payload)
       ipcRenderer.on('thread:view-failed', handler)
       return () => ipcRenderer.removeListener('thread:view-failed', handler)
     },

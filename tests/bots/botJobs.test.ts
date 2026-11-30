@@ -336,9 +336,9 @@ describe('the ledger in the bot engine', () => {
     expect(f.store.job(followUp!.id)).toMatchObject({ activationId: turn.id, askedBy: 'self', request: 'Open the PR now.' })
   })
 
-  it('a thread\'s message while it works (message_parent) is one notice turn that wakes the bot; a retry replays, and the flood guards refuse', async () => {
+  it('a thread\'s message while it works (message_parent) is one notice turn that wakes the bot; a retry replays, and the chain limit refuses', async () => {
     const messageTurns = () => f.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith('threadmsg:'))
-    const send = (message: string, requestKey: string, maxWaiting = 3) => f.bots.threadMessage(botId, 't6', { message, title: 'Fix the login page', requestKey, maxWaiting })
+    const send = (message: string, requestKey: string) => f.bots.threadMessage(botId, 't6', { message, title: 'Fix the login page', requestKey })
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: false })
     await flush()
     const [turn] = messageTurns()
@@ -357,19 +357,18 @@ describe('the ledger in the bot engine', () => {
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: true })
     expect(messageTurns()).toHaveLength(1)
 
-    // While the bot answers, one more waits; past the thread's waiting messages it is refused.
-    await send('Also: the tests need a database.', 'k2', 1)
-    await expect(send('And one more thing.', 'k3', 1)).rejects.toMatchObject({ code: 'agent_queue_full_per_sender' })
+    // While the bot answers, more wait.
+    await send('Also: the tests need a database.', 'k2')
     // Past the messages a thread may send since the owner last wrote, it is refused too.
-    for (let n = 3; n <= 6; n += 1) await send(`Finding ${n}`, `k${n + 1}`, 20)
-    await expect(send('Finding 7', 'k8', 20)).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
+    for (let n = 3; n <= 6; n += 1) await send(`Finding ${n}`, `k${n + 1}`)
+    await expect(send('Finding 7', 'k8')).rejects.toMatchObject({ code: 'agent_hops_exceeded' })
     expect(messageTurns()).toHaveLength(6)
 
     // A paused bot reads no messages: the thread is told, and no turn starts.
     const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
     f.host.settings = { get: () => settings } as never
     await f.bots.service.pause(botId)
-    await expect(f.bots.threadMessage(botId, 't7', { message: 'Hello?', title: 'Other', requestKey: 'p1', maxWaiting: 3 })).rejects.toMatchObject({ code: 'bot_paused' })
+    await expect(f.bots.threadMessage(botId, 't7', { message: 'Hello?', title: 'Other', requestKey: 'p1' })).rejects.toMatchObject({ code: 'bot_paused' })
     expect(messageTurns()).toHaveLength(6)
   })
 })
@@ -392,7 +391,7 @@ describe('wake-ups and thread notices stay out of the chat', () => {
     const emitted: unknown[] = []
     f.bots.events.on('message', (event) => emitted.push(event))
     f.bots.events.on('tell', (event) => emitted.push(event))
-    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
     await flush()
     const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(turn.idempotencyKey.startsWith('threadmsg:')).toBe(true)

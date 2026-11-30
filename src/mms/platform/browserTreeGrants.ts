@@ -267,6 +267,45 @@ export class BrowserTreeGrants {
   }
 }
 
+/**
+ * Whether `runId`'s task tree is rooted in a webhook delivery (docs/plans/tool-api.md §1.3 "Provenance"): following what
+ * caused it (the parent of a subagent's run, the run a continuation carries on, the runs whose results a wake delivers)
+ * and the start of the chain of agent messages it is in (`chain:<run>`), it reaches a webhook's `schedule` run. What
+ * cannot be read counts as a webhook's: a run that is gone, a cause chain deeper than `MAX_DEPTH`, and an agent's message
+ * whose chain this computer cannot follow back (one named for another computer, or one with none). A person's run, a
+ * plain scheduled run and anything else at the top of the tree are not.
+ */
+export function rootedInWebhook(facts: BrowserTreeFacts, runId: string): boolean {
+  let frontier = [runId]
+  const seen = new Set<string>()
+  for (let depth = 0; frontier.length; depth += 1) {
+    if (depth >= MAX_DEPTH) return true
+    const next: string[] = []
+    for (const current of frontier) {
+      if (seen.has(current)) continue
+      seen.add(current)
+      const run = safe(() => facts.run(current))
+      if (!run) return true
+      const causes = run.source === 'delegation'
+        ? [safe(() => facts.parentRunOf(current))]
+        : CONTINUATION_SOURCES.has(run.source) && run.continuationOf
+          ? [run.continuationOf]
+          : run.source === 'wake'
+            ? safe(() => facts.wakeCauses(current)) ?? [undefined]
+            : []
+      // A subagent's run whose parent cannot be read has a cause nobody can name.
+      if (causes.some((cause) => cause === undefined)) return true
+      const chain = run.agentChain?.startsWith('chain:') ? run.agentChain.slice('chain:'.length) : undefined
+      if (run.sentByAgent && (!chain || chain === current)) return true
+      const all = [...(causes as string[]), ...(chain && chain !== current ? [chain] : [])]
+      if (run.source === 'schedule' && scheduledReceiptIsWebhook(run.clientRequestId)) return true
+      next.push(...all)
+    }
+    frontier = next
+  }
+  return false
+}
+
 function safe<T>(read: () => T): T | undefined {
   try {
     return read()

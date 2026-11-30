@@ -9,21 +9,20 @@ import { asSettingsPartial } from '../src/mms/protocol/validators'
 import { getDefaultSettings, normalizeAgentAccessSettings } from '../src/shared/settings'
 
 describe('agent access settings (SPEC §15.1)', () => {
-  it('defaults to no approval answers', () => {
-    expect(normalizeAgentAccessSettings()).toEqual({ answerApprovals: false, computerUse: true })
-    expect(getDefaultSettings().agentAccess).toEqual({ answerApprovals: false, computerUse: true })
-    expect(normalizeAgentAccessSettings(null)).toEqual({ answerApprovals: false, computerUse: true })
+  it('defaults to computer use on', () => {
+    expect(normalizeAgentAccessSettings()).toEqual({ computerUse: true })
+    expect(getDefaultSettings().agentAccess).toEqual({ computerUse: true })
+    expect(normalizeAgentAccessSettings(null)).toEqual({ computerUse: true })
   })
 
-  it('drops the removed keys of an older profile, and keeps its approvals switch', () => {
+  it('drops the removed keys of an older profile, the approvals switch among them', () => {
     const older = { level: 'lineage', projectIds: ['p1'], projectsUnreadable: true, answerApprovals: true, remoteSubagents: true, computers: ['node-a'], fromOtherDevices: true }
-    expect(normalizeAgentAccessSettings(older as never)).toEqual({ answerApprovals: true, computerUse: true })
-    expect(normalizeAgentAccessSettings({ answerApprovals: 'yes' as never }).answerApprovals).toBe(false)
+    expect(normalizeAgentAccessSettings(older as never)).toEqual({ computerUse: true })
   })
 
   it('the settings protocol refuses a malformed agentAccess patch, and lets an older client send the removed keys', () => {
     expect(() => asSettingsPartial({ agentAccess: { level: 'read', projectIds: ['p1'], remoteSubagents: true, computers: ['node-a'], fromOtherDevices: 'yes', answerApprovals: false } })).not.toThrow()
-    for (const bad of [{ answerApprovals: 'yes' }, { extra: 1 }])
+    for (const bad of [{ computerUse: 'yes' }, { extra: 1 }])
       expect(() => asSettingsPartial({ agentAccess: bad }), JSON.stringify(bad)).toThrow(/agentAccess/)
     expect(() => asSettingsPartial({ agentAccess: 'manage' })).toThrow()
   })
@@ -36,11 +35,11 @@ describe('agent access settings (SPEC §15.1)', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-agent-access-settings-'))
     try {
       const settings = new SettingsStore(MousseConfigStore.load(home))
-      settings.set({ agentAccess: { answerApprovals: true, computerUse: false } })
+      settings.set({ agentAccess: { computerUse: false } })
       const reloaded = new SettingsStore(MousseConfigStore.load(home))
-      expect(reloaded.get().agentAccess).toEqual({ answerApprovals: true, computerUse: false })
-      reloaded.set({ agentAccess: { answerApprovals: false } as never })
-      expect(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess).toEqual({ answerApprovals: false, computerUse: false })
+      expect(reloaded.get().agentAccess).toEqual({ computerUse: false })
+      reloaded.set({ agentAccess: { computerUse: true } })
+      expect(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess).toEqual({ computerUse: true })
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

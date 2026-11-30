@@ -29,7 +29,7 @@ describe('a thread of another computer that cannot be read', () => {
   it('fails with why its computer could not be reached', async () => {
     const error = await attached(computerNeedsUpdate(computer, 'there')).snapshot(node, 't1', `${node}:t1`).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(DomainRpcError)
-    expect((error as DomainRpcError).code).toBe('computer_offline')
+    expect((error as DomainRpcError).code).toBe('computer_needs_update')
     expect((error as DomainRpcError).message).toBe('ANIMATRIX needs a Mousse update.')
   })
 

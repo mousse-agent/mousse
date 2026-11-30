@@ -838,15 +838,6 @@
 
 .inbox-drafts-row { width: 100%; margin-bottom: 2px; }
 
-.inbox-ask-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 4px 6px 10px;
-  border-radius: 8px;
-}
-.inbox-ask-row .inbox-run-icon { color: var(--status-input); }
-
 /* ── The run strip, above the run's thread in the conversation ── */
 .inbox-strip-name {
   max-width: 220px;

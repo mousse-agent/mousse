@@ -35,11 +35,12 @@ import { applyDaemonTurnState, stoppedAtClick, type StopRequest } from '../lib/o
 import { DEFAULT_THREADS_SIDEBAR_WIDTH } from '../lib/resizerKeys'
 import { savedMainAreaWidth } from '../lib/panelSplit'
 import type { ShortcutOverrides } from '../../shared/commands'
-import { parseCursor } from '../../shared/pageCursor'
+import { cursorIndex, parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { threadPanels, type SavedThreadPanel } from './threadPanels'
+import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
 export type PaletteMode = 'all' | 'messages'
@@ -552,7 +553,7 @@ interface AppState {
    */
   openingCueThreadId: string | null
   /** The selected thread's transcript could not be read (its select failed): the chat says so, with Retry. */
-  transcriptFailed: { threadId: string; reason?: string } | null
+  transcriptFailed: { threadId: string; reason?: string; kind?: ComputerFailureKind } | null
   /** Marks a thread still opening after `OPENING_CUE_MS`, so its row and the title say it is opening. */
   showOpeningCue: (threadId: string) => void
   /**
@@ -576,12 +577,12 @@ interface AppState {
   /** A message (or a change to one) of the thread being opened, which arrived before its view. */
   holdOpeningMessage: (threadId: string, message: ChatMessage) => void
   /** The selected (or held) thread's transcript will not arrive (its select failed): stop waiting for it. */
-  settleTranscript: (threadId: string, reason?: string) => void
+  settleTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   /**
    * The thread the window opened on at load could not be read (its computer cannot be reached). With no messages to
    * show (a warm start may still show its last ones), it says so, with Retry; never an empty or new thread.
    */
-  failLoadedTranscript: (threadId: string, reason?: string) => void
+  failLoadedTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
   addMessage: (message: ChatMessage) => void
@@ -679,6 +680,18 @@ interface AppState {
  * timestamp keep the order they arrived in (the sort is stable): a reply's text and the tool call after it
  * often share a millisecond, and ordering them by id would put the tool call above the text it followed.
  */
+/**
+ * Where in the rows a window holds a replacement's newest part begins (its `earlier.before` cursor), or -1 when that
+ * cannot be told. A cursor naming one copy of a repeated id counts copies from the thread's first message, which only
+ * a window holding the thread from its start (`fromStart`, no older page left to load) can count; any other window
+ * keeps no loaded page, and its prompt to load earlier messages pages them back.
+ */
+function heldBoundary(held: readonly ChatMessage[], cursor: string, fromStart: boolean): number {
+  const { id, occurrence } = parseCursor(cursor)
+  if (occurrence === undefined) return held.findIndex((message) => message.id === id)
+  return fromStart ? cursorIndex(held, cursor) : -1
+}
+
 export function sortMessagesDeterministic(messages: ChatMessage[]): ChatMessage[] {
   // Already sorted fast path.
   let sorted = true
@@ -1053,16 +1066,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const held = openingEarly?.threadId === threadId ? openingEarly.messages : []
     openingEarly = { threadId, messages: upsertMessage(held, message) }
   },
-  failLoadedTranscript: (threadId, reason) =>
+  failLoadedTranscript: (threadId, reason, kind) =>
     set((s) => {
       if (s.activeThreadId !== threadId || s.openingThreadId !== null) return s
       if (s.messages.length > 0) return s.transcriptPending ? { transcriptPending: false } : s
-      return { transcriptPending: false, transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+      return { transcriptPending: false, transcriptFailed: { threadId, ...(reason ? { reason } : {}), ...(kind ? { kind } : {}) }, openingCueThreadId: null }
     }),
-  settleTranscript: (threadId, reason) =>
+  settleTranscript: (threadId, reason, kind) =>
     set((s) => {
       // A thread that was waiting for its transcript shows that it could not be read, never an empty thread.
-      const failed = { transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+      const failed = { transcriptFailed: { threadId, ...(reason ? { reason } : {}), ...(kind ? { kind } : {}) }, openingCueThreadId: null }
       if (s.openingThreadId === threadId) {
         const shown = switchPatch(s, threadId)
         return { ...shown, ...(shown.transcriptPending ? failed : {}), transcriptPending: false }
@@ -1276,11 +1289,12 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // the rows before its boundary are not part of it, and the prompt stays where those pages left it.
       const boundary = earlier ? parseCursor(earlier.before).id : undefined
       const startsAtBoundary = boundary !== undefined && snapshot.messages.some((message) => message.id === boundary)
-      const boundaryAt = startsAtBoundary ? s.messages.findIndex((message) => message.id === boundary) : -1
+      const boundaryAt = startsAtBoundary ? heldBoundary(s.messages, earlier!.before, had === undefined) : -1
       const kept = boundaryAt > 0 ? s.messages.slice(0, boundaryAt) : []
-      // A snapshot that repeats the transcript (a hydration or resync while a reply streams) keeps it as it is.
+      // A snapshot that repeats the transcript (a hydration or resync while a reply streams) keeps it as it is. The
+      // rows kept end where the snapshot begins, so a copy of a repeated id on both sides is two rows, both kept.
       const messages = sharedMessages(s.messages, snapshot.replace
-        ? sortMessagesDeterministic([...kept, ...snapshot.messages.filter((message) => !kept.some((row) => row.id === message.id))])
+        ? sortMessagesDeterministic([...kept, ...snapshot.messages])
         : reconcileMessageSnapshot(s.messages, snapshot.messages))
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       // A replacement is the whole transcript unless it says what is left before it to load.

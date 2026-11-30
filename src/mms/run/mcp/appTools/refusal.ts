@@ -142,6 +142,7 @@ const LEGACY_CODES: Readonly<Record<string, RefusalCode>> = {
 const LATER_CONFLICTS: ReadonlySet<string> = new Set([
   'thread_paused',
   'questions_pending',
+  // An older computer's queue caps, for a routed send there.
   'agent_queue_full_per_sender',
   'agent_queue_full',
   'duplicate_message',
@@ -163,7 +164,8 @@ const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 
 export function remoteRefusal(code: string, message: string, data: Record<string, unknown> = {}): { text: string; isError: true } {
   const options: RefusalOptions = { data: { ok: false, code, ...data } }
   if (REMOTE_SCOPE_CODES.has(code)) return refused('scope_denied', message, options)
-  return refused('unavailable', message, code === 'computer_offline' ? { ...options, retry: 'later' } : options)
+  // Offline or still connecting: asking later may work. Cut off for its version: not until one of them is updated.
+  return refused('unavailable', message, code === 'computer_offline' || code === 'computer_connecting' ? { ...options, retry: 'later' } : options)
 }
 
 /**

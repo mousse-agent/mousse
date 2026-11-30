@@ -1,3 +1,5 @@
+import { computerFailureLine } from '../bridge/computerErrors'
+
 /**
  * One status per paired computer, owned by the background service (`docs/plans/online-status.md`). Windows and the
  * service's own parts read it instead of deciding "online" each on its own.
@@ -49,9 +51,10 @@ export function callable(kind: ComputerStatusKind): boolean {
 
 /** Why nothing can be asked of a computer whose status is not callable, as an agent or a person is told. */
 export function unreachableRefusal(kind: ComputerStatusKind, name: string): { code: string; message: string } {
-  if (kind === 'update') return { code: 'computer_outdated', message: `${name} and this computer need the same Mousse version: update the older one.` }
+  // Cut off for its version: its own code, so it is never read as offline nor as one action this version lacks.
+  if (kind === 'update') return { code: 'computer_needs_update', message: `${name} and this computer need the same Mousse version: update the older one.` }
   if (kind === 'denied') return { code: 'computer_forbidden', message: `${name} no longer lets this computer in.` }
-  return { code: 'computer_offline', message: `${name} is offline.` }
+  return { code: 'computer_offline', message: `${computerFailureLine('offline', name)}.` }
 }
 
 /** A device row's connection state (`bridge.nodes` `state`) as the status reads. */

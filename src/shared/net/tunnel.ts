@@ -1,3 +1,5 @@
+import { computerFailureLine } from '../bridge/computerErrors'
+
 /**
  * Editor tunnels: one computer carries an editor's SSH connection to another computer of the same
  * user, inside the Mousse Net session between them. Browser-safe. Normative description:
@@ -74,7 +76,7 @@ export type TunnelFailure = TunnelReason | (typeof TUNNEL_LOCAL_FAILURES)[number
 /** Plain words for each reason, for a log line or a message the person reads. */
 export const TUNNEL_REASON_TEXT: Readonly<Record<TunnelFailure, string>> = {
   unsupported: 'The other computer runs a version of Mousse that cannot carry editor connections.',
-  offline: 'The other computer is offline.',
+  offline: `${computerFailureLine('offline', 'The other computer')}.`,
   timeout: 'The other computer did not answer in time.',
   cancelled: 'The editor connection was cancelled.',
   closed: 'The editor connection ended.',

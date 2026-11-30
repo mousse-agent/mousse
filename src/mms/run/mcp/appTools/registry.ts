@@ -114,13 +114,13 @@ export interface ToolRegistryOptions {
   toolLedger?(runId: string): ToolLedger | undefined
   /** The thread is a read-only (`shared`) delegated child; it may call only `reads` and `readOnlySafe` tools. */
   readOnlyThread?(threadId: string): boolean
-  /** The thread is a Mousse subagent, from its lineage: it lists and holds nothing that never passes down. */
-  subagentThread?(threadId: string): boolean
   /**
-   * The run holds `person` (§1.3 "Provenance"): a person started it and its thread is not a subagent. Absent, or a run
-   * whose origin cannot be read: it does not.
+   * The run's task tree is rooted in a webhook delivery (`rootedInWebhook`): it never takes the owner's actions in
+   * `WEBHOOK_ROOTED_REFUSED`. Absent: no run is.
    */
-  personHeld?(caller: { threadId: string; runId: string }): boolean
+  rootedInWebhook?(runId: string): boolean
+  /** The thread is a Mousse subagent, from its lineage (its refusals are reported up its tree). */
+  subagentThread?(threadId: string): boolean
   /** The thread a subagent's lineage names as its parent; undefined for a thread that is not a subagent. */
   parentThread?(threadId: string): string | undefined
   /**
@@ -626,7 +626,7 @@ export class ToolRegistry {
    * would refuse before any argument (`heldBeforeArguments`).
    */
   usableNow(turn: AppToolTurn): string[] {
-    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, person: () => this.personHeld(turn) }
+    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, rootedInWebhook: () => this.options.rootedInWebhook?.(turn.runId) === true }
     return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
   }
 
@@ -846,10 +846,6 @@ export class ToolRegistry {
   private async callVariant(name: string, variant: { tool: MousseTool; args: Record<string, unknown> }, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
     const { active, turn, request } = site
     const { tool, args } = variant
-    // A native helper's call holds none of what the run is offered only because it is not a subagent (asking the person,
-    // goals, tasks, secrets, quick actions): availability alone would let it call them.
-    if (request.helper && tool.offered && tool.offered(turn) !== true && tool.offered(hostingTurn(turn)) === true)
-      return refused('unavailable', `${name} belongs to the run that hosts this helper; a helper cannot use it.`)
     const held = this.heldNow(tool, args, caller, site)
     if ('refusal' in held) return held.refusal
     const { compiled } = held
@@ -925,9 +921,6 @@ export class ToolRegistry {
     }
     const lacks = compiled.lacks()
     if (lacks) return { refusal: lacks }
-    // A variant only a turn a person started may make (§1.3 "Provenance").
-    const person = compiled.personRefusal(args)
-    if (person) return { refusal: person }
     // A bot turn: every other app tool is held to the bot's grant, on every call. A thread tool was checked above.
     if (!compiled.botThreads) {
       const refusal = compiled.grantRefusal(args)
@@ -960,19 +953,8 @@ export class ToolRegistry {
       turn,
       readOnly: this.options.readOnlyThread?.(caller.threadId) === true,
       permissionMode: () => this.options.permissionModeFor?.(caller.runId),
-      // A native helper's view of its run is a subagent's (`delegableTurn`): it never holds person either.
-      person: () => turn.subagent !== true && this.personHeld(caller)
+      rootedInWebhook: () => this.options.rootedInWebhook?.(caller.runId) === true
     })
-  }
-
-  /** Whether the caller's run holds `person`: the owner says so, and a subagent never does. */
-  private personHeld(caller: { threadId: string; runId: string }): boolean {
-    if (this.options.subagentThread?.(caller.threadId) === true) return false
-    try {
-      return this.options.personHeld?.(caller) === true
-    } catch {
-      return false
-    }
   }
 
   /**
@@ -1006,19 +988,9 @@ export class ToolRegistry {
     return { ...outcome, text: refusalText(code, `${message} ${told}`, { ...rest, data: { ...(data ?? {}), told: to } }) }
   }
 
-  /** What `threadId` holds now (`parentHolds`): its lineage and its run's provenance. */
+  /** What `threadId` holds now (`parentHolds`): its lineage. */
   private holderState(threadId: string): Parameters<typeof parentHolds>[1] {
-    let active: string | null = null
-    try {
-      active = this.options.activeRunId(threadId)
-    } catch {
-      active = null
-    }
-    return {
-      readOnly: this.options.readOnlyThread?.(threadId) === true,
-      subagent: this.options.subagentThread?.(threadId) === true,
-      person: active !== null && this.personHeld({ threadId, runId: active })
-    }
+    return { readOnly: this.options.readOnlyThread?.(threadId) === true }
   }
 
   /**

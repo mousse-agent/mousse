@@ -12,9 +12,9 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { encodeFrame, FrameDecoder } from '../src/mms/protocol/framing'
-import { MMS_PROTOCOL_VERSION, type ProtocolEvent } from '../src/mms/protocol/types'
+import { MMS_PROTOCOL_VERSION, PARTIAL_MESSAGES_CAPABILITY, type ProtocolEvent } from '../src/mms/protocol/types'
 import { parseEnvelope } from '../src/mms/protocol/validators'
-import { appendBetween, applyAppend, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT } from '../src/mms/protocol/messageAppend'
+import { appendBetween, applyAppend, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, streamedText } from '../src/mms/protocol/messageAppend'
 
 const reply = (content: string, patch: Record<string, unknown> = {}) =>
   ({ id: 'a1', role: 'assistant', content, timestamp: '2026-11-30T00:00:00.000Z', streaming: true, ...patch })
@@ -168,19 +168,92 @@ describe('streamed text on the wire', () => {
       stringify.mockRestore()
     }
   })
+
+  /** A window-like client: it asks for appends, and records the whole messages its listeners see. */
+  async function appendClient(): Promise<{ client: LocalMmsClient; seen: Array<{ type: string; message?: { content?: string } }> }> {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui', requestedCapabilities: [MESSAGE_APPEND_CAPABILITY] })
+    await client.connect()
+    await client.subscribe(0)
+    const seen: Array<{ type: string; message?: { content?: string } }> = []
+    client.onEvent((event) => { if (event.type.startsWith('thread.message')) seen.push({ type: event.type, message: (event.data as { message?: { content?: string } }).message }) })
+    return { client, seen }
+  }
+  const updated = (seen: Array<{ type: string; message?: { content?: string } }>) =>
+    seen.filter((row) => row.type === 'thread.message-updated').map((row) => row.message?.content)
+
+  it('reads a thread again at once after an append it cannot apply, and is then sent its next update whole', async () => {
+    const { client, seen } = await appendClient()
+    try {
+      mms.orchestrator.emit('thread-message', { threadId: 't1', message: reply('') })
+      mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello') })
+      await vi.waitFor(() => expect(updated(seen)).toEqual(['Hello']))
+      // The client loses what it held of the reply (any way a client and the service could disagree).
+      ;(client as unknown as { streamedMessages: { clear(): void } }).streamedMessages.clear()
+      mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello, wor') })
+      // Listeners are told at once (a window checks for a resnapshot on each event), with nothing to apply.
+      await vi.waitFor(() => expect(seen.at(-1)?.type).toBe(MESSAGE_APPENDED_EVENT))
+      expect(client.requiresResnapshot).toBe(true)
+      await client.request('thread.snapshot', { threadId: 't1' }).catch(() => undefined)
+      mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello, world') })
+      await vi.waitFor(() => expect(updated(seen).at(-1)).toBe('Hello, world'))
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('stops following a reply once it is finished: an update after that goes whole', async () => {
+    const reader = await wireReader([MESSAGE_APPEND_CAPABILITY])
+    mms.orchestrator.emit('thread-message', { threadId: 't1', message: reply('') })
+    mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello') })
+    mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello, world', { streaming: false }) })
+    // An edit after the end (a reaction, a hidden flag) that keeps the text and adds to it.
+    mms.orchestrator.emit('thread-message-updated', { threadId: 't1', message: reply('Hello, world!', { streaming: false }) })
+    await vi.waitFor(() => expect(updatesOf(reader)).toHaveLength(4))
+    expect(updatesOf(reader).map((event) => event.type)).toEqual(['thread.message', MESSAGE_APPENDED_EVENT, MESSAGE_APPENDED_EVENT, 'thread.message-updated'])
+  })
+
+  it("sends a turn's changed rows as they are only to a client that merges them; any other gets the newest page whole", async () => {
+    const transcript = Array.from({ length: 250 }, (_, index) => ({ id: `m${index}`, role: 'assistant', content: `${index}`, timestamp: '2026-11-30T00:00:00.000Z' }))
+    vi.spyOn(mms.orchestrator, 'getMessages').mockReturnValue(transcript as never)
+    const merging = await wireReader([PARTIAL_MESSAGES_CAPABILITY])
+    const older = await wireReader([], 'gui')
+    mms.orchestrator.emit('thread-messages', { threadId: 't1', messages: transcript.slice(-2), partial: true })
+    const lists = (events: ProtocolEvent[]) => events.filter((event) => event.type === 'thread.messages').map((event) => event.data as { messages: Array<{ id: string }>; partial?: boolean })
+    await vi.waitFor(() => { expect(lists(merging)).toHaveLength(1); expect(lists(older)).toHaveLength(1) })
+    expect(lists(merging)[0]).toEqual({ messages: transcript.slice(-2), partial: true })
+    // An older app keeps the list it is sent as the whole transcript: it gets the newest 200, not just the turn's rows.
+    expect(lists(older)[0]!.partial).toBeUndefined()
+    expect(lists(older)[0]!.messages.map((row) => row.id)).toEqual(transcript.slice(-200).map((row) => row.id))
+  })
 })
 
-describe('an append the client cannot apply', () => {
-  it('is dropped, and the client asks for a resnapshot as after a gap', () => {
+describe('what following a message for appends keeps', () => {
+  it('keeps the id and the growing texts only, never images or tool output', () => {
+    const image = { name: 'a.png', mimeType: 'image/png', data: 'A'.repeat(1000) }
+    expect(streamedText(reply('Hello', { images: [image], toolCall: { response: 'x'.repeat(1000) } }))).toEqual({ id: 'a1', content: 'Hello' })
+    expect(streamedText(thought('Let me'))).toEqual({ id: 't1', content: '', thinking: { content: 'Let me' } })
+  })
+
+  it('keeps nothing for a message that is no longer being written', () => {
+    expect(streamedText(reply('Hello', { streaming: false }))).toBeUndefined()
+    expect(streamedText(thought('Done', 'complete'))).toBeUndefined()
+  })
+})
+
+describe("a client's appends and the events it is given again", () => {
+  it('keeps following a reply while replayed messages come in: the service counts only live events, and so does the client', () => {
     const client = new LocalMmsClient({ homeDir: tmpdir(), ownerToken: 'x', clientType: 'gui' })
-    const seen: string[] = []
-    client.onEvent((event) => seen.push(event.type))
-    const deliver = (client as unknown as { deliverEvent(event: ProtocolEvent): void }).deliverEvent.bind(client)
-    const event = (sequence: number, type: string, data: unknown): ProtocolEvent => ({ kind: 'event', sequence, type, ts: 'now', threadId: 't1', data }) as ProtocolEvent
-    deliver(event(1, 'thread.message', { message: reply('Hello') }))
-    // It follows an update this client never got (sequence 2).
-    deliver(event(3, MESSAGE_APPENDED_EVENT, appendBetween(reply('Hello, wor'), reply('Hello, world'), 2)))
-    expect(seen).toEqual(['thread.message'])
-    expect(client.requiresResnapshot).toBe(true)
+    const contents: Array<string | undefined> = []
+    client.onEvent((event) => { if (event.type === 'thread.message-updated') contents.push((event.data as { message: { content?: string } }).message.content) })
+    const deliver = (client as unknown as { deliverEvent(event: ProtocolEvent, opts?: { fromReplay?: boolean }): void }).deliverEvent.bind(client)
+    const event = (sequence: number, type: string, data: unknown, threadId = 't1'): ProtocolEvent => ({ kind: 'event', sequence, type, ts: 'now', threadId, data }) as ProtocolEvent
+    deliver(event(1, 'thread.message', { message: reply('') }))
+    deliver(event(2, 'thread.message-updated', { message: reply('Hello') }))
+    // A subscribe after a profile switch replays 300 messages being written in another thread, which this connection
+    // was never sent live.
+    for (let index = 0; index < 300; index += 1) deliver(event(3 + index, 'thread.message', { message: { ...reply('x'), id: `other-${index}` } }, 't2'), { fromReplay: true })
+    deliver(event(303, MESSAGE_APPENDED_EVENT, appendBetween(reply('Hello'), reply('Hello, world'), 2)))
+    expect(contents).toEqual(['Hello', 'Hello, world'])
+    expect(client.requiresResnapshot).toBe(false)
   })
 })

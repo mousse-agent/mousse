@@ -1164,12 +1164,11 @@ const AGENT_ACCESS_PATCH_KEYS: ReadonlySet<string> = new Set(['level', 'projectI
 function assertAgentAccessPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.agentAccess')
   for (const key of Object.keys(patch)) {
-    // `level`, `projectIds` and `projectsUnreadable` are the removed access level's, and `remoteSubagents`, `computers` and
-    // `fromOtherDevices` the removed switches for the user's other computers: an older client may still send them, and
-    // they are dropped.
+    // `level`, `projectIds` and `projectsUnreadable` are the removed access level's, `remoteSubagents`, `computers` and
+    // `fromOtherDevices` the removed switches for the user's other computers, and `answerApprovals` the removed approvals
+    // switch: an older client may still send them, and they are dropped.
     if (!AGENT_ACCESS_PATCH_KEYS.has(key)) throw new Error(`partial.agentAccess.${key} is not allowed`)
   }
-  if (patch.answerApprovals !== undefined && typeof patch.answerApprovals !== 'boolean') throw new Error('partial.agentAccess.answerApprovals must be a boolean')
   if (patch.computerUse !== undefined && typeof patch.computerUse !== 'boolean') throw new Error('partial.agentAccess.computerUse must be a boolean')
   // An empty string clears the chosen driver; anything else must be an absolute path.
   if (patch.computerDriver !== undefined && patch.computerDriver !== '' && normalizeDriverPath(patch.computerDriver) === undefined)
