@@ -30,6 +30,10 @@ vi.mock('electron', async () => {
       async loadURL() { this.emit('ready-to-show') }
       showInactive() { electron.calls.push('showInactive') }
       focus() { this.focused = true; electron.calls.push('focus') }
+      blur() {
+        this.focused = false
+        this.emit('blur')
+      }
       hide() { this.focused = false; electron.calls.push('hide') }
       isFocused() { return this.focused }
       isDestroyed() { return false }
@@ -78,4 +82,18 @@ it('returns focus to the previous app when the pill stayed focused while typing'
   pill.focusForTyping(false)
 
   expect(electron.restoreForeground).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { closeFrom: 'another app', refocus: false },
+  { closeFrom: 'the pill', refocus: true }
+])('forgets the old app after focus moves away, then closes typing from $closeFrom', ({ refocus }) => {
+  const pill = makePill('win32')
+  pill.focusForTyping(true)
+  pill.window.blur()
+  if (refocus) pill.window.focus()
+  pill.focusForTyping(false)
+
+  expect(electron.restoreForeground).not.toHaveBeenCalled()
+  expect(pill.window.isFocused()).toBe(false)
 })
