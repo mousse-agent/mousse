@@ -122,6 +122,21 @@
       "expiresAt": "2026-11-30T01:33:12.789Z"
     },
     {
+      "task": "managed-codex-rollback",
+      "session": "Animatrix-fa289e",
+      "machine": "Animatrix",
+      "branch": "managed-codex-rollback",
+      "paths": [
+        "src/mms/harness/vendors/codex/installation.ts",
+        "src/mms/harness/vendors/codex/managedRuntime.ts",
+        "src/mms/harness/gateway.ts",
+        "src/mms/harness/status.ts",
+        "src/renderer/components/providers/CliSections.tsx"
+      ],
+      "claimedAt": "2026-11-30T04:37:24.861Z",
+      "expiresAt": "2026-11-30T06:37:24.861Z"
+    },
+    {
       "task": "model-list-revision",
       "session": "Animatrix-e0182f",
       "machine": "Animatrix",
