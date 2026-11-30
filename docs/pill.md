@@ -6,7 +6,7 @@ The pill is a small desktop window that floats above other apps. Use it to ask a
 
 Open **Settings › Pill** and turn on **Show the pill**. It starts off by default. Drag the bot's face, or the ring around it, to move it. A press on the face that does not move opens Quick chat. Mousse remembers the position for each display layout and keeps the bead on a visible screen. Settings also controls the size, opacity at rest and how long a finished reply toast stays on screen. The default is eight seconds.
 
-The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in Mousse bot is the default and takes over if the chosen bot is deleted.
+The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in **Voice bot** is the default and takes over if the chosen bot is deleted.
 
 | Sign | Meaning |
 | --- | --- |
@@ -29,7 +29,7 @@ Quick chat and Meeting notes are ordinary threads **answered as a bot**. The thr
 
 ## Voice chat
 
-- **In the pill**, use the **Voice chat** hover button or shortcut while the pill is visible. The bar opens without requesting typing focus. The first spoken message starts or resumes a Quick chat with the pill's bot.
+- **In the pill**, use the **Voice chat** hover button or shortcut while the pill is visible. The bar opens without requesting typing focus. What you say goes to the pill's bot's own chat, the one Mousse shows when you open that bot, and its replies land there too. It never makes a Quick chat thread. The toast beside the bar shows what was heard and the reply as it is written. **Open in Mousse** opens the bot's chat and ends voice chat. Starting voice chat lets go of an open Quick chat; its thread keeps any run going.
 - **In the main window**, use **Voice chat** in the Send slot of an existing thread or bot chat with an empty composer and no run in progress. If a speech model is missing, choose one in the picker and start Voice chat again. The pill instead shows a notice with **Open Mousse**.
 
 Voice chat uses the dictation model and read-aloud voice selected on this computer in **Settings › Speech**. Local transcription can show words as you speak. With a provider dictation model, the recording is sent for transcription at the end of the spoken turn. A pause of 0.8 seconds sends the message by default. Set the pause from 0.5 to 1.5 seconds in **Settings › Pill**, or use **Send now**.
@@ -84,7 +84,7 @@ On Wayland, bind the commands in your desktop's shortcut settings. The form is `
 
 ## Built-in bots
 
-Enabling the pill adds **Mousse**, the helper for quick questions, to Chats. Finishing the first meeting adds **Meeting notes**. This bot writes the notes regardless of which face the pill shows.
+Enabling the pill adds **Voice bot**, the helper for quick questions, to Chats. It is a bot like any other: its chat holds what you say to it in the pill's voice chat, and you can open it from Chats and type there too. A profile made before it was named Voice bot had it as **Mousse**; it is renamed Voice bot when the profile opens, unless you gave it a name of your own. Finishing the first meeting adds **Meeting notes**. This bot writes the notes regardless of which face the pill shows.
 
 Both start with Reach limited to this computer, an empty bot chat and unpicked models. Creating one makes no model call and approves no grant. The owner's first message in the bot's own chat approves the starter grant. The bots keep their built-in identity if renamed. You can change their look, prompt and models or pause them. About shows **Built in**, and the daemon refuses deletion. See [Bots](bots.md#built-in-bot).
 
@@ -94,14 +94,14 @@ Electron main gives the windows two roles, `main` and `pill`. Each window connec
 
 The pill's window is a fixed, transparent frame around the bead, big enough for its largest part: Quick chat's composer with a full reply toast, a long bot list or the meeting card. Main sizes it only for the bead's size and the page's zoom, and moves it only with the bead. Hover, menus, toasts and modes never move or resize it, so the bead never jumps a frame while the desktop catches up with a window that moves and resizes at once. The page lays each state out inside the frame on the side with room, with the bead at its spot. The window takes clicks only on what the page draws: on Windows and Linux the page sends main its parts and main sets the window's shape to them. On macOS the page lets clicks through the window while the pointer is off its parts. Near a screen's edge the frame stops at the edge and the bead sits off its centre. Dragging the face or the ring moves the bead through main, and the frame follows it. The saved position is the bead's.
 
-The pill and composer share `VoiceSession`. A detector listens for the end of speech. Transcription supplies the text, and the session sends it through the same path as the conversation's Send button. Spoken turns can queue behind a reply. A new local turn from a spoken message asks for a short answer that reads well aloud. The speaker reads the streamed prose through Read aloud, skipping code blocks, tables and tool rows. A local voice cuts each streamed sentence into segments as it arrives and voices them on every worker at once, a few segments ahead of playback, so synthesis never waits for the clip before it to start playing. The same loop targets an ordinary thread, a bot chat or the pill's Quick chat.
+The pill and composer share `VoiceSession`. A detector listens for the end of speech. Transcription supplies the text, and the session sends it through the same path as the conversation's Send button. Spoken turns can queue behind a reply. A new local turn from a spoken message asks for a short answer that reads well aloud. The speaker reads the streamed prose through Read aloud, skipping code blocks, tables and tool rows. A local voice cuts each streamed sentence into segments as it arrives and voices them on every worker at once, a few segments ahead of playback, so synthesis never waits for the clip before it to start playing. The same loop targets an ordinary thread or a bot chat. In the pill it targets the pill's bot's chat: the pill loads that bot's chat when voice chat starts, and main forwards the bot's new chat rows and its home thread's streamed reply to the pill while voice chat follows it (`pill:followBot`).
 
 One microphone claim in Electron main covers every window and profile in that app instance. Voice chat, both dictation surfaces and the meeting recorder use it. Closing, reloading or crashing the window releases its claim. A meeting keeps its claim across Pause and releases it when capture closes on Stop, so another window can use the microphone while transcription drains.
 
 ## The rules in practice
 
 1. **The GUI stays a client.** The daemon owns threads, bots, profile settings and meeting records. Each window keeps its own presentation state.
-2. **One pill, one bot.** The desktop app keeps at most one pill. It shows one bot from the profile on this computer and falls back to Mousse.
+2. **One pill, one bot.** The desktop app keeps at most one pill. It shows one bot from the profile on this computer and falls back to Voice bot.
 3. **Quick chat is an ordinary thread.** Opening the composer alone creates nothing. The first send creates the No project thread, which appears in the list once it has a message. Closing Quick chat keeps it.
 4. **Bot chat history stays separate.** The bot's own threads stay out of ordinary thread lists and reject ordinary sends. Answered-as threads belong to the person.
 5. **Provisioning approves nothing.** The built-in bots start with an empty chat, no approved grant and Reach limited to this computer.
