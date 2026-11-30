@@ -30,7 +30,7 @@ import { listingKey, listingServes } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useCommandBindings, useCommandOverlay, useCommands } from '../commands/commandRegistry'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
-import { favoriteKey, useModelFavorites, type ModelFavoriteKey } from '../lib/modelFavorites'
+import { favoriteKey, useModelFavorites, type ModelFavoriteKey, type ModelFavorites } from '../lib/modelFavorites'
 import type { StatusDescription } from '../../shared/harness/status'
 import { formatBinding, type CommandId } from '../../shared/commands'
 
@@ -94,7 +94,16 @@ interface ModelFamilyMenuProps {
     rows?: (all: ModelPickTarget[]) => number
     footer?: (target: ModelPickTarget | undefined, all: ModelPickTarget[]) => ReactNode
   }
+  /**
+   * The other computer whose offer `providers` is, as it lists it (a bot of that computer's models): its own hidden
+   * models already left out there. This computer's entries, hidden models and favorites have nothing to do with it,
+   * even an entry of the same id, so none of them filters or marks it, there are no stars, and nothing is saved here.
+   */
+  offeredBy?: string
 }
+
+/** An offer of another computer: nothing of this computer's hides or stars its models. */
+const OFFERED_ELSEWHERE: ModelFavorites = { isFavorite: () => false, toggle: () => undefined, hiddenOf: () => undefined }
 
 interface FlatModelEntry {
   providerId: string
@@ -240,11 +249,14 @@ function ProfileModelFamilyMenu({
   anchorRef,
   contentRef,
   closing = false,
-  runSettings
+  runSettings,
+  offeredBy
 }: ModelFamilyMenuProps) {
   // The menu mounts when it opens: local servers' lists are read again then (each at most every few seconds).
-  useEffect(() => refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots), [])
-  const favorites = useModelFavorites()
+  // Another computer's offer is read there: this computer's local servers have nothing to do with it.
+  useEffect(() => { if (!offeredBy) refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots) }, [offeredBy])
+  const localFavorites = useModelFavorites()
+  const favorites = offeredBy ? OFFERED_ELSEWHERE : localFavorites
   const { hiddenOf } = favorites
   const groupedProviders = useMemo(
     () => {
@@ -769,7 +781,7 @@ function ProfileModelFamilyMenu({
           {shortcut ? <span className="model-picker-shortcut">{shortcut}</span> : null}
           <span className="model-picker-row-check" aria-hidden="true">{selected ? <Check size={14} /> : null}</span>
         </button>
-        <button
+        {offeredBy ? null : <button
           type="button"
           className={`model-picker-star${isFavorite ? ' active' : ''}`}
           aria-label={isFavorite ? 'Remove from favorites' : 'Add to favorites'}
@@ -777,7 +789,7 @@ function ProfileModelFamilyMenu({
           onClick={(event) => handleToggleFavorite(entry, event)}
         >
           <Star size={14} strokeWidth={2} fill={isFavorite ? 'currentColor' : 'none'} />
-        </button>
+        </button>}
       </div>
     )
   }
@@ -809,8 +821,10 @@ function ProfileModelFamilyMenu({
         <div className="model-picker-main">
           {railItems.length > 1 ? (
             <div className="model-picker-rail" data-tooltip-placement="outside-left">
-              {favoritesToggle('model-picker-rail-item')}
-              <div className="model-picker-rail-sep" aria-hidden="true" />
+              {offeredBy ? null : <>
+                {favoritesToggle('model-picker-rail-item')}
+                <div className="model-picker-rail-sep" aria-hidden="true" />
+              </>}
               <div className="model-picker-rail-tabs" role="tablist" aria-label="Filter by provider">
                 {railItems.map((item) => (
                   <button
@@ -835,7 +849,7 @@ function ProfileModelFamilyMenu({
 
           <div className="model-picker-center">
             <div className="model-picker-search">
-              {railItems.length > 1 ? null : favoritesToggle('model-picker-favorites-toggle')}
+              {railItems.length > 1 || offeredBy ? null : favoritesToggle('model-picker-favorites-toggle')}
               <SettingsSearch
                 className="model-picker-search-field"
                 inputRef={searchInputRef}

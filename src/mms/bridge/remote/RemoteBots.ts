@@ -6,7 +6,7 @@ import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
@@ -24,7 +24,8 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
 import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
@@ -226,6 +227,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(whole(p.index, 0, MAX_BOT_CHAT_ATTACHMENTS - 1))
       if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_IMAGE_BYTES))
       break
+    case 'bots.chat.webPicture':
+      ok(text(p.messageId, 200) && text(p.src, 4096))
+      if (p.offset !== undefined) ok(whole(p.offset, 0, WEB_PICTURE_MAX_BYTES))
+      break
     case 'bots.chat.file':
       ok(isBotFileRef(p.path))
       if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
@@ -325,6 +330,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.holdId, 100) && (p.answer === 'continue' || p.answer === 'stop'))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', 'Only a person at a Mousse window answers this.', { details: { reason: 'person_only' } })
+      break
+    // About → System instructions: a person at a Mousse window only, as for a held chain's answer.
+    case 'bots.systemInstructions.set':
+      ok(p.text === null || (typeof p.text === 'string' && p.text.length <= MAX_BOT_SYSTEM_TEXT_BYTES))
+    // falls through: both need the person
+    case 'bots.systemInstructions.get':
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window reads or edits this.', { details: { reason: 'person_only' } })
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -686,6 +699,11 @@ function refusal(error: unknown): never {
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
   if (code === 'forbidden') throw new NetError('forbidden', message)
   if (code === 'transfer_too_large') throw new NetError('too_large', message)
+  // A picture from the web that could not be read: why, as a code the device's window words itself.
+  if (code === 'web_picture_failed') {
+    const reason = (error as { details?: { reason?: unknown } }).details?.reason
+    throw new NetError('conflict', message, { details: { reason: typeof reason === 'string' && /^web_[a-z_]+$/.test(reason) ? reason : 'web_unreachable' } })
+  }
   // A message between bots the bot here does not take now: the sending bot is told why, in these words.
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
@@ -1148,6 +1166,13 @@ export function remoteBotMethods(options: {
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
     method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0)),
+    // A picture from the web a message of the bot shows, fetched and kept here, a page at a time. The device's reach is
+    // read again once the picture is read: one taken off the bot meanwhile gets nothing.
+    method('bots.chat.webPicture', async (p, port, context) => {
+      const piece = await port.webPicture(botId(p), p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, REMOTE_BOT_FILE_PAGE_BYTES)
+      reachable(botId(p), context)
+      return piece
+    }),
     // An applet a message of this bot shows, at that revision: its source and saved state a page at a time, and its state
     // saved here. The message must be the named bot's and show exactly that applet and revision (`appletThread`); the
     // bot's thread it came from is never named to the device.
@@ -1334,6 +1359,9 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
     ),
+    // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
+    method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
+    method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
     method('bots.chat.react', async (p, port) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p))) })),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

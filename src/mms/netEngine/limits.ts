@@ -78,10 +78,21 @@ export interface EngineLimits {
   /** The longest wait between two opens of a stream the other computer keeps refusing. */
   refusedStreamRetryMaxMs: number
   /**
+   * How long a call keeps opening a stream the other computer refuses unread (all its places for calls are taken)
+   * before it says busy (`rate_limited`); within the call's own deadline. Nothing ran there, so it never says offline.
+   */
+  refusedStreamWaitMs: number
+  /**
    * Bot streams (`mousse.botsub`, `mousse.botrpc`, `mousse.botview`) one connection may have open, counted apart from
    * `appStreamsPerConnection`: a bot open never queues behind thread opens. At most the helper's own bot places (16).
    */
   botStreamsPerConnection: number
+  /**
+   * Control streams (`mousse.hello`: the hello, pairing back and the reverse-access exchange, open as long as the
+   * connection) one connection may have open, counted apart from `appStreamsPerConnection` and the bot places, so a
+   * connection's own hello never holds a call's place. At most the helper's own control places (4).
+   */
+  controlStreamsPerConnection: number
   /**
    * Bytes one stream may have queued for the helper before its producer waits (a blob sender, a replay or a
    * snapshot waits between chunks or pages until the queue is below this).
@@ -116,6 +127,17 @@ export interface EngineLimits {
   helperLockWaitMs: number
   /** How long `init` (a new endpoint, its key into the keystore) may take. */
   helperInitDeadlineMs: number
+  /** Most connections the service's LAN sockets pass to the helper at once (the LAN front); one more is closed. */
+  frontConnectionsMax: number
+  /** How long a connection the LAN front took waits to reach the helper's loopback listener. */
+  frontConnectDeadlineMs: number
+  /**
+   * How long the other side of a connection the LAN front passed on may keep writing once one side closed cleanly
+   * (what it still holds drains first); then both close.
+   */
+  frontLingerMs: number
+  /** How often the LAN front's mDNS reads this computer's networks again, to start on one that appeared. */
+  frontMdnsRefreshMs: number
   /** How long a join waits for the other computer's answer (its owner taps Yes or No there). */
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
@@ -269,7 +291,9 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamsPerConnection: 32,
   refusedStreamRetryFirstMs: 50,
   refusedStreamRetryMaxMs: 1_000,
+  refusedStreamWaitMs: 2_000,
   botStreamsPerConnection: 16,
+  controlStreamsPerConnection: 4,
   appStreamQueueBytes: 1024 * 1024,
   appStreamQueueMaxBytes: 16 * 1024 * 1024,
   appControlQueueBytes: 4 * 1024 * 1024,
@@ -284,6 +308,10 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   scanIntervalMs: DEFAULT_SCAN_INTERVAL_MS,
   helperLockWaitMs: 5_000,
   helperInitDeadlineMs: 60_000,
+  frontConnectionsMax: 256,
+  frontConnectDeadlineMs: 5_000,
+  frontLingerMs: 30_000,
+  frontMdnsRefreshMs: 15_000,
   joinDeadlineMs: 15 * 60_000,
   pairbackDeadlineMs: 60_000,
   joinProbeDeadlineMs: 15_000,
@@ -350,7 +378,9 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
   refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
   refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
+  refusedStreamWaitMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS',
   botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
+  controlStreamsPerConnection: 'MOUSSE_NET_ENGINE_CONTROL_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
   appStreamQueueMaxBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_MAX_BYTES',
   appControlQueueBytes: 'MOUSSE_NET_ENGINE_APP_CONTROL_QUEUE_BYTES',
@@ -365,6 +395,10 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   scanIntervalMs: 'MOUSSE_NET_ENGINE_SCAN_INTERVAL_MS',
   helperLockWaitMs: 'MOUSSE_NET_ENGINE_HELPER_LOCK_WAIT_MS',
   helperInitDeadlineMs: 'MOUSSE_NET_ENGINE_HELPER_INIT_DEADLINE_MS',
+  frontConnectionsMax: 'MOUSSE_NET_ENGINE_FRONT_CONNECTIONS_MAX',
+  frontConnectDeadlineMs: 'MOUSSE_NET_ENGINE_FRONT_CONNECT_DEADLINE_MS',
+  frontLingerMs: 'MOUSSE_NET_ENGINE_FRONT_LINGER_MS',
+  frontMdnsRefreshMs: 'MOUSSE_NET_ENGINE_FRONT_MDNS_REFRESH_MS',
   joinDeadlineMs: 'MOUSSE_NET_ENGINE_JOIN_DEADLINE_MS',
   pairbackDeadlineMs: 'MOUSSE_NET_ENGINE_PAIRBACK_DEADLINE_MS',
   joinProbeDeadlineMs: 'MOUSSE_NET_ENGINE_JOIN_PROBE_DEADLINE_MS',
@@ -407,6 +441,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
 const TIGHTEN_ONLY: ReadonlySet<keyof EngineLimits> = new Set([
   // The helper opens 16 bot streams per connection by default: more here would only wait there.
   'botStreamsPerConnection',
+  // Likewise its 4 control places.
+  'controlStreamsPerConnection',
   'sshRemoteRequestMaxBytes',
   'sshRemoteReadMs',
   'tunnelCloseLingerMs',

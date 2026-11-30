@@ -12,8 +12,9 @@ export interface ThreadIdleServices {
   /**
    * Runs that have not ended, whatever their state: running, waiting to start, held, or paused until a
    * usage limit resets. A paused run is neither active nor queued, so asking for those two would miss it.
+   * Only the thread's own runs are read (`listNonTerminalRunsOf`), never every run of the profile.
    */
-  runEngine?: { store: { listNonTerminalRuns(): Array<{ threadId: string; status: string }> } }
+  runEngine?: { store: { listNonTerminalRunsOf(threadIds: Iterable<string>): Array<{ threadId: string; status: string }> } }
   /** Pending messages in the thread's durable queue, read from disk (not through a session). */
   pendingQueueLength(threadId: string): number
   questions: { listPendingForThread(threadId: string): unknown[] }
@@ -46,7 +47,7 @@ export function threadDescendants(threads: Array<Pick<Thread, 'id' | 'lineage'>>
 
 function ownPendingWork(services: ThreadIdleServices, threadId: string): string | undefined {
   if (services.orchestrator.isTurnActive(threadId) || services.orchestrator.isActiveTurnRunning(threadId)) return 'A turn is running'
-  const run = services.runEngine?.store.listNonTerminalRuns().find((candidate) => candidate.threadId === threadId)
+  const run = services.runEngine?.store.listNonTerminalRunsOf([threadId])[0]
   if (run) return run.status === 'queued' ? 'A run is waiting to start' : run.status === 'paused' ? 'A run is paused until a usage limit resets' : 'A run is active'
   if (services.pendingQueueLength(threadId) > 0) return 'Messages are waiting in the queue'
   if (services.questions.listPendingForThread(threadId).length) return 'A question is waiting for an answer'

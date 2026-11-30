@@ -48,10 +48,13 @@ describe('the access table', () => {
 
 describe('speech (dictation and read-aloud)', () => {
   it('is admitted for every access preset, at every bot level, and refused only to a blocked device', async () => {
-    const speech = Object.keys(METHOD_ACCESS).filter((name) => name.startsWith('speech.'))
+    // Deleting a model and changing speech settings change this computer: they follow "Work on threads".
+    const manage = ['speech.delete', 'speech.configure']
+    const speech = Object.keys(METHOD_ACCESS).filter((name) => name.startsWith('speech.') && !manage.includes(name))
     expect(speech).toContain('speech.transcribe')
     // Its own class, which no device switch reads: not the bots class it shared before.
     for (const method of speech) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('speech')
+    for (const method of manage) expect(METHOD_ACCESS[method as keyof typeof METHOD_ACCESS], method).toBe('work')
     const peer = t.owner.net.session(t.callerNode).peer
     const admitted = (method: string): boolean => {
       try {
@@ -66,6 +69,8 @@ describe('speech (dictation and read-aloud)', () => {
         for (const bots of ['off', 'use', 'full']) {
           await t.owner.net.request('bridge.policy', { node: t.callerNode, ...preset.fields, bots })
           for (const method of speech) expect(admitted(method), `${preset.id}, bots ${bots}: ${method}`).toBe(true)
+          for (const method of manage)
+            expect(admitted(method), `${preset.id}, bots ${bots}: ${method}`).toBe(preset.fields.work)
         }
       // The one device-level rule speech had, and keeps: a blocked device gets nothing.
       await t.owner.net.request('bridge.policy', { node: t.callerNode, blocked: true })

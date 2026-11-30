@@ -107,7 +107,7 @@ beforeEach(async () => {
       return callback.mock.calls[0][0]
     }
   }
-  const owns = registerMicrophoneIpc(register)
+  const { owns } = registerMicrophoneIpc(register)
   registerMeetingIpc(register, { request: daemon, runWithSender: (_sender, callback) => callback() },
     (sender, token) => sender === pill && owns(sender, 'meeting', token), {
       session: { setDisplayMediaRequestHandler },

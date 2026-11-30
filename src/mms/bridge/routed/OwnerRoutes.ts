@@ -74,6 +74,9 @@ import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
+import { DevicesHost, devicesHostPorts } from './devicesHost'
+import { isBotId } from '../../bots/definitions/BotDefinitionStore'
+import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -86,13 +89,21 @@ export interface RoutedStreamsPort {
    */
   open(
     caller: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string },
+    request: RoutedStreamRequest,
     stillAllowed?: () => void
   ): RoutedStreamOpened | Promise<RoutedStreamOpened>
   /** Stops serving the stream `caller` opened, which it no longer reads. Its records stay; it can open it again. */
-  close(caller: NodeId, request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }): void
+  close(caller: NodeId, request: RoutedStreamRequest): void
   /** Where the stream `caller` holds open for `threadId` is now, if it holds one. */
   head(caller: NodeId, threadId: string): { stream: string; epoch: number; seq: number } | undefined
+}
+
+/** A stream a computer asks for: a thread's, or a terminal of a thread (`threadId`) or of a bot (`botId`). */
+export interface RoutedStreamRequest {
+  kind: RoutedStreamKind
+  threadId?: string
+  botId?: string
+  ptyId?: string
 }
 
 export interface OwnerRoutesOptions {
@@ -133,7 +144,7 @@ export interface OwnerRoutesOptions {
    * The first terminal a device ever opens here. Where a window of this computer can show a desktop
    * notification it does (the daemon sends the event); a computer with no window has the audit row only.
    */
-  onFirstTerminal?: (info: { node: NodeId; name: string; threadId: string }) => void
+  onFirstTerminal?: (info: { node: NodeId; name: string; threadId?: string }) => void
   /**
    * The first time a device changes something on a thread here: a desktop notice for the owner, who is told
    * what that computer can now do and where to limit it. Written to the audit too (`thread.first_use`).
@@ -149,6 +160,8 @@ export interface OwnerRoutesOptions {
    * row of its own in the audit (`project.first_open`). It stands in for the first-use notice when both are due.
    */
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
+  /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
+  devices?: DevicesHost
   /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
   terminalAwayMs?: number
   terminalSweepMs?: number
@@ -319,6 +332,10 @@ export function validateRoutedParams(
     }
     case 'computer':
       break
+    // A bot's id is a name, never a path: it is the last part of the folder the owner opens (`bots/files/<botId>`).
+    case 'bot':
+      if (!isBotId(value.botId)) throw new NetError('bad_request', `${method} needs a bot's id.`)
+      break
   }
   for (const key of [
     'threadId',
@@ -361,7 +378,7 @@ export function validateRoutedParams(
       throw new NetError('bad_request', 'pty.resize needs cols and rows.')
   }
   // A terminal opened from another computer is a project shell, like the ones its own panel opens.
-  if (method === 'pty.create' && !isProjectShellAgentId(String(value.agentId)))
+  if ((method === 'pty.create' || method === 'pty.bot.create') && !isProjectShellAgentId(String(value.agentId)))
     throw new NetError('bad_request', 'A terminal from another computer is a project shell.')
   return value
 }
@@ -415,9 +432,12 @@ export class OwnerRoutes {
       policy: options.policy,
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
+    this.devices = options.devices ?? new DevicesHost(devicesHostPorts(options.services, options.policy))
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
   private readonly remoteAgent: RemoteAgentCalls
+  /** Settings → Devices of this computer, read and changed from another one (`devices.*`). */
+  readonly devices: DevicesHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
@@ -504,6 +524,7 @@ export class OwnerRoutes {
         for (const key of ['threadId', 'ptyId'])
           if (value[key] !== undefined && !text(value[key]))
             throw new NetError('bad_request', `${key} is not valid.`)
+        if (value.botId !== undefined && !isBotId(value.botId)) throw new NetError('bad_request', 'botId is not valid.')
         return value
       }
       rpc.register({
@@ -615,20 +636,23 @@ export class OwnerRoutes {
   }
 
   private async openStream(
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string },
+    request: RoutedStreamRequest,
     context: RpcContext
   ): Promise<RoutedReply> {
     const { services, audit, policy, streams } = this.options
     const node = context.caller.node
     try {
-      const need = (key: 'threadId' | 'ptyId', wanted: boolean): void => {
+      const need = (key: 'threadId' | 'botId' | 'ptyId', wanted: boolean): void => {
         if ((request[key] !== undefined) !== wanted)
           throw new NetError(
             'bad_request',
             `A ${request.kind} stream ${wanted ? 'needs' : 'takes no'} ${key}.`
           )
       }
-      need('threadId', request.kind === 'thread' || request.kind === 'terminal')
+      // A terminal is a thread's or a bot's, never both.
+      const bot = request.kind === 'terminal' && request.botId !== undefined
+      need('threadId', request.kind === 'thread' || (request.kind === 'terminal' && !bot))
+      need('botId', bot)
       need('ptyId', request.kind === 'terminal')
       const shared = (): void => {
         if (request.threadId && !this.sharedThread(request.threadId))
@@ -649,8 +673,10 @@ export class OwnerRoutes {
         // The device's terminal switch decides whether it may see terminal output, here and on every record.
         if (!policy.get(node).terminal)
           throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
-        if (!(await this.belongs('pty', request.ptyId!, request.threadId!)))
-          throw notFoundFor('pty', request.ptyId!, request.threadId!)
+        // A bot's terminal is read by its bot (`botTerminalOwner`), as a thread's is by its thread.
+        const owner = bot ? botTerminalOwner(request.botId!) : request.threadId!
+        if (!(await this.belongs('pty', request.ptyId!, owner)) || (bot && !this.openedBy(node, request.ptyId!)))
+          throw notFoundFor('pty', request.ptyId!, owner)
       }
       const opened = await streams!.open(node, request, stillAllowed)
       audit.countRead(node, 0)
@@ -678,6 +704,23 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
+      // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,
+      // even when that call was stopped while the change ran (`DevicesHost.write` never stops half way).
+      ...(method.startsWith('devices.')
+        ? {
+            authorize: (_params: unknown, context: RpcContext) => this.devices.admit(context.caller.node),
+            authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.devices.admit(caller.node),
+            ...(row.durable
+              ? {
+                  finishesOnCancel: true,
+                  answersOwnCut: (result: unknown) =>
+                    (result as { ok?: unknown; result?: { cut?: unknown } } | null)?.ok === true &&
+                    (result as { result: { cut?: unknown } }).result?.cut === true
+                }
+              : {})
+          }
+        : {}),
       // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
       ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>
@@ -714,12 +757,15 @@ export class OwnerRoutes {
     if (method === 'projects.open' && typeof params.path === 'string')
       project = `path:${createHash('sha256').update(params.path).digest('hex').slice(0, 12)}`
     // The first terminal a device opens here is worth telling the owner (below). Read before this call's own row is written.
-    const firstTerminal = method === 'pty.create' && !audit.has(node, 'pty.create')
+    // A thread's terminal or a bot's: both are a shell here, opened, counted and ended alike.
+    const opensTerminal = method === 'pty.create' || method === 'pty.bot.create'
+    const firstTerminal = opensTerminal && !audit.has(node, 'pty.create') && !audit.has(node, 'pty.bot.create')
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
+    // A change of this computer's devices is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     try {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
@@ -763,7 +809,7 @@ export class OwnerRoutes {
         }
         params = rest
       }
-      await this.assertOwned(method, row, params)
+      await this.assertOwned(node, method, row, params)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.admit(node, method, params)
         // Which program an agent is, and what it runs with, decide what runs here: as much as a terminal, so the same switch.
@@ -786,7 +832,8 @@ export class OwnerRoutes {
       // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
-      if (method === 'pty.kill' && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
+      if (method === 'pty.bot.create') slot = this.terminals.claim(node, botTerminalOwner(String(params.botId)), String(params.agentId))
+      if ((method === 'pty.kill' || method === 'pty.bot.kill') && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)
@@ -798,7 +845,10 @@ export class OwnerRoutes {
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
         result = await verdict.apply(sent, () => this.dispatch(method, row, params, context, head))
-      } else if (method === 'providers.events')
+      } else if (method === 'devices.read') result = await this.devices.read(node)
+      // Settings → Devices of this computer: the host decides, from this computer's own row for the caller.
+      else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
+      else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after) ?? { cursor: 0, events: [] }
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
@@ -817,7 +867,7 @@ export class OwnerRoutes {
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
         project = (result as { project?: { id?: string } }).project?.id ?? project
-      if (method === 'pty.create') {
+      if (opensTerminal) {
         const cancelled = slot!.cancelled
         slot!.finish()
         // The device lost its right while the shell was starting: the shell was stopped as it appeared.
@@ -879,7 +929,8 @@ export class OwnerRoutes {
           this.options.onFirstTerminal?.({
             node,
             name: this.options.deviceName?.(node) ?? 'Another computer',
-            threadId: thread!
+            // A bot's terminal is no thread's.
+            ...(thread ? { threadId: thread } : {})
           })
         } catch {
           // A notice that cannot be shown does not undo the terminal.
@@ -935,7 +986,7 @@ export class OwnerRoutes {
   /** What a device needs to know about a terminal it reads: where this computer is in its input numbers (`lastSeq`). */
   private withTerminalState(node: NodeId, method: string, result: unknown): unknown {
     if (!isPlainObject(result)) return result
-    if ((method === 'pty.isAlive' || method === 'pty.lookup') && result.alive === true)
+    if ((method === 'pty.isAlive' || method === 'pty.bot.isAlive' || method === 'pty.lookup') && result.alive === true)
       return { ...result, lastSeq: this.terminals.lastSeq(node, String(result.ptyId)) }
     if (method === 'pty.list' && Array.isArray(result.ptys))
       return {
@@ -1069,7 +1120,16 @@ export class OwnerRoutes {
   }
 
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
+  /**
+   * A bot's terminal is the computer's that opened it, and no other's: bots' ids are the callers' own, so two computers
+   * naming the same id never reach each other's shells, nor one a person here opened.
+   */
+  private openedBy(node: NodeId, ptyId: string): boolean {
+    return this.terminals.holderOf(ptyId)?.node === node
+  }
+
   private async assertOwned(
+    node: NodeId,
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
@@ -1114,11 +1174,14 @@ export class OwnerRoutes {
       throw new DomainRpcError('thread_not_found', 'Thread not found', {
         threadId: params.originThreadId
       })
+    // What a secondary id must belong to: the thread, or on a bot's row the bot's terminals (`botTerminalOwner`).
+    const owner = row.target === 'bot' ? botTerminalOwner(String(params.botId)) : threadId
     for (const [key, kind] of Object.entries(row.owned ?? {})) {
       const id = params[key]
       if (typeof id !== 'string' || kind === 'thread') continue
-      if (typeof threadId !== 'string') throw new NetError('bad_request')
-      if (!(await this.belongs(kind, id, threadId))) throw notFoundFor(kind, id, threadId)
+      if (typeof owner !== 'string') throw new NetError('bad_request')
+      if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
+      if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
     if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
   }

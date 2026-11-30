@@ -1,7 +1,9 @@
+import type { FileAsset } from '../../shared/types'
 import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { BotChatMessage, BotChatQuote, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
+import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
@@ -24,7 +26,8 @@ import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
-import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, remoteBotPicturesOf, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
 import { useBotBrowserStore } from './botBrowserStore'
@@ -182,6 +185,16 @@ interface BotsState {
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
   modelInfo: Record<string, BotsPersonalV2Result<'bots.model.get'>>
+  /**
+   * The usage of the provider each bot of another computer talks on, as its computer told it while a window here showed
+   * its chat (`bots.usage`); null when that computer is too old to tell. This computer's bots read their own.
+   */
+  talkUsage: Record<string, BotTalkUsage | null>
+  /**
+   * The revision of each such bot's model rows there, as its computer told it with the usage to a window at Full
+   * (`BotTalkRow.rows`): a change there (Talk, a work row, Images, a custom slot) reads `modelInfo` again.
+   */
+  modelRows: Record<string, string>
   /** Adds a line to the bot's chat for the owner alone. */
   addNote(botId: string, text: string, error?: boolean): void
   /** Reads the bot's slots and models again (`modelInfo`); the error's words when they could not be read, else null. */
@@ -353,6 +366,8 @@ const created = new Set<string>()
 const readSeq = new Map<string, number>()
 /** The bots of other computers whose chats this window shows, by how many views show each (`focusRemote`). */
 const focusedRemote = new Map<string, number>()
+/** How many `bots.model.get` reads each bot's `modelInfo` has asked: only the newest one's answer is kept. */
+const modelReads = new Map<string, number>()
 /** Bots deleted in this profile: a list that was on its way when one was deleted never brings it back. */
 const removed = new Set<string>()
 /**
@@ -420,7 +435,25 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+/**
+ * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
+ * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
+ */
+export async function readBotWebPicture(botId: string, messageId: string, src: string): Promise<FileAsset> {
+  const first = await bots().webPicture(botId, messageId, src, 0)
+  const whole = new Uint8Array(first.size)
+  let received = 0
+  for (let piece = first; ; piece = await bots().webPicture(botId, messageId, src, received)) {
+    const bytes = Uint8Array.from(atob(piece.dataB64), (char) => char.charCodeAt(0))
+    // A copy let go and fetched again between pieces may differ: start over on the next look rather than mix two.
+    if (piece.size !== first.size || piece.offset !== received || piece.mime !== first.mime || received + bytes.length > whole.length || !bytes.length && received < whole.length)
+      throw Object.assign(new Error('The picture changed while it was read.'), { code: 'conflict', details: { reason: 'web_unreachable' } })
+    whole.set(bytes, received)
+    received += bytes.length
+    if (received === whole.length) return { data: whole, mimeType: first.mime, size: first.size }
+  }
+}
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
  * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.
@@ -549,6 +582,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
       }),
       events.onReply?.((event) => noteBotReply(event)),
+      events.onUsage?.((event) => {
+        if (typeof event?.botId !== 'string') return
+        const rows = typeof event.rows === 'string' ? event.rows : undefined
+        set((state) => ({
+          talkUsage: { ...state.talkUsage, [event.botId]: event.usage ?? null },
+          ...(rows !== state.modelRows[event.botId] ? { modelRows: rows ? { ...state.modelRows, [event.botId]: rows } : withoutKey(state.modelRows, event.botId) } : {})
+        }))
+      }),
       events.onMessage?.((event) => { if (event?.botId && event.message) putMessages(event.botId, [event.message]) }),
       events.onActivity?.((event) => {
         if (!event?.botId) return
@@ -565,7 +606,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -582,10 +623,11 @@ export const useBotsStore = create<BotsState>((set, get) => {
       removed.clear()
       reactions.clear()
       resetRemoteBotFiles()
+      resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -722,6 +764,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (first) set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'loading' } }))
       // Pictures of a bot of another computer that could not be read are tried again as its chat is read again.
       forgetFailedRemoteFiles(botId)
+      againPictures(remoteBotPicturesOf(botId))
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
@@ -812,9 +855,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     async loadModelInfo(botId) {
       const owner = epoch
+      // A read asked for later wins: one that started before a change and answers after it is older than what is shown.
+      const asked = (modelReads.get(botId) ?? 0) + 1
+      modelReads.set(botId, asked)
       try {
         const info = await bots().model(botId)
-        if (owner === epoch) set((state) => ({ modelInfo: { ...state.modelInfo, [botId]: info } }))
+        if (owner === epoch && modelReads.get(botId) === asked) set((state) => ({ modelInfo: { ...state.modelInfo, [botId]: info } }))
         return null
       } catch (cause) {
         return errorText(cause)
@@ -1270,6 +1316,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
             chatLoad: withoutKey(state.chatLoad, botId),
             details: withoutKey(state.details, botId),
             modelInfo: withoutKey(state.modelInfo, botId),
+            talkUsage: withoutKey(state.talkUsage, botId),
+            modelRows: withoutKey(state.modelRows, botId),
             live: withoutKey(state.live, botId),
             pending: withoutKey(state.pending, botId),
             marks,

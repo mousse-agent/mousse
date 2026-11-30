@@ -22,14 +22,21 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
-import { qualifyId } from '../../../src/shared/threadRef'
+import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
+import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
+import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
+import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { BotRouter } from '../../../src/mms/bridge/routed/BotRouter'
 import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBotRegistry'
 import type { BotStore } from '../../../src/mms/bots/store/BotStore'
 import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors'
+import { keepUsage } from '../../../src/mms/protocol/usageReads'
+import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import { Fabric, codeOf, type Computer } from './harness'
+import { WebPictures } from '../../../src/mms/webPictures/WebPictures'
+import { WebPictureError } from '../../../src/mms/net-public/publicImageFetch'
 
 describe('a window’s calls about a bot of another computer', () => {
   const fabric = new Fabric()
@@ -393,6 +400,89 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
   }, 60_000)
 
+  it('shows a picture the bot’s words name by its full path there, read from its files folder by its place; one elsewhere, one gone and one this device may no longer use say why', async () => {
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    const made = png(60 * 1024, 3)
+    mkdirSync(join(folder, 'mocks', 'system instructions'), { recursive: true })
+    writeFileSync(join(folder, 'mocks', 'system instructions', 'panel.png'), made)
+    const inside = join(folder, 'mocks', 'system instructions', 'panel.png')
+    const gone = join(folder, 'mocks', 'gone.png')
+    const elsewhere = join(owner.home, 'Desktop', 'panel.png')
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `The mocks:\n\n![Panel](<${inside}>)\n![Gone](<${gone}>)\n![Desktop](<${elsewhere}>)` })
+    // The window has the bot's words as the bot wrote them: full paths of that computer.
+    const page = await viewer.dispatch('bots.chat.list', { botId: q })
+    const words = page.messages.find((row: { text: string }) => row.text.startsWith('The mocks:')).text as string
+    const [panel, missing, outside] = markdownImages(words).map((image) => botFileRef(localImagePath(image.src)!, parseQualifiedId(q)!.id))
+    expect([panel, missing, outside]).toEqual(['mocks/system instructions/panel.png', 'mocks/gone.png', undefined])
+
+    const before = fabric.crossed.length
+    const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: panel })
+    expect(readFileSync(copy.path).equals(made)).toBe(true)
+    expect(sent(before).every((method) => method === 'bots.chat.file')).toBe(true)
+    expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: missing })))).toBe('missing')
+
+    // Taking the bot out of this device's reach hides it, including files it has already read.
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    try {
+      const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
+      expect(pictureFailure(refusal)).toBe('missing')
+    } finally {
+      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    }
+  }, 60_000)
+
+  it('shows a picture from the web the bot’s words show, fetched and kept by the bot’s computer alone; this device gets nothing once taken off the bot', async () => {
+    const picture = png(50 * 1024, 5)
+    const fetched: string[] = []
+    // The web, scripted on the bot's computer; this computer must never fetch at all.
+    ;(owner.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
+      folder: join(owner.home, 'web-pictures-test'),
+      fetch: async (url) => {
+        fetched.push(url)
+        if (url.includes('inside.example')) throw new WebPictureError('blocked_address', 'private')
+        return { bytes: picture, mimeType: 'image/png' }
+      }
+    })
+    ;(viewer.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
+      folder: join(viewer.home, 'web-pictures-test'),
+      fetch: async () => { throw new Error('The viewing computer fetched from the web.') }
+    })
+    const tower = 'https://upload.example/Tower_(1889).png'
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Found it:
+
+![Tower](${tower})
+![Router](https://inside.example/a.png)` })
+    const page = await viewer.dispatch('bots.chat.list', { botId: q })
+    const message = page.messages.find((row: { text: string }) => row.text.startsWith('Found it:'))
+    const read = (src: string, offset?: number) => viewer.dispatch('bots.chat.webPicture', { botId: q, messageId: message.id, src, ...(offset ? { offset } : {}) })
+
+    const before = fabric.crossed.length
+    // In pages, joined here; only the one call crosses, and the web is asked once, there.
+    const first = await read(tower)
+    const bytes = [Buffer.from(first.dataB64, 'base64')]
+    let received = bytes[0]!.length
+    while (received < first.size) {
+      const piece = await read(tower, received)
+      bytes.push(Buffer.from(piece.dataB64, 'base64'))
+      received += bytes.at(-1)!.length
+    }
+    expect(Buffer.concat(bytes).equals(picture)).toBe(true)
+    expect(new Set(sent(before))).toEqual(new Set(['bots.chat.webPicture']))
+    expect(fetched).toEqual([tower])
+
+    // Why one could not be read crosses as a reason the window words; an address the words don't show is never fetched.
+    expect(pictureFailure(await refused(read('https://inside.example/a.png')))).toBe('blocked')
+    expect(pictureFailure(await refused(read('https://evil.example/leak?k=1')))).toBe('missing')
+    expect(fetched).toEqual([tower, 'https://inside.example/a.png'])
+
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    try {
+      expect(pictureFailure(await refused(read(tower)))).toBe('missing')
+    } finally {
+      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    }
+  }, 60_000)
+
   it('refuses an SVG by its name here, never sends one back, and refuses a way out of the bot’s files and a link out of them', async () => {
     const mine = join(viewer.home, 'outbox')
     mkdirSync(mine, { recursive: true })
@@ -470,5 +560,50 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(no.code).toBe('invalid_params')
     expect(sent(from)).toEqual([])
     expect(ownerChat()).not.toContain('hi')
+  }, 60_000)
+
+  it('tells a window that shows the chat what is left of the provider the bot talks on there, never this computer’s own reading, and each change', async () => {
+    const bots = owner.mms.personalBots!
+    // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
+    let talk = { instanceId: 'entry-a', model: 'model-a' }
+    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, light: null, medium: null, hard: null }))
+    const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
+      { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
+      { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }] }
+    ] as never)
+    const listed = vi.spyOn(owner.mms.providerAccess, 'usageSlots').mockReturnValue([{ id: 'entry-a', label: 'Router A', instanceId: 'entry-a' }, { id: 'entry-b', label: 'Router B', instanceId: 'entry-b' }])
+    const reading = (id: string, left: number, extra: Partial<ProviderUsage> = {}): ProviderUsage => ({ id, label: id, status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }], ...extra })
+    keepUsage(owner.mms, reading('entry-a', 64, {
+      plan: 'Max', source: 'via proxy at 127.0.0.1:8317', windows: [],
+      accounts: [{ id: 'acct-1', label: 'owner@example.com', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 64 }] }]
+    }))
+    // This computer's own reading of an entry of the same name is of its own sign-ins.
+    keepUsage(viewer.mms, reading('entry-a', 99))
+    const before = viewer.events.length
+    const told = () => viewer.events.slice(before).filter((event) => event.type === 'bots.usage').map((event) => event.data as { botId: string; usage: any })
+    // The rows changed there, as saving a pick says (the bot's stream may still be open there from before).
+    bots.events.emit('changed', { botId: keeper })
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      await vi.waitFor(() => expect(told().at(-1)).toMatchObject({
+        botId: q,
+        usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64, steps: [] }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
+      }), { timeout: 20_000 })
+      // Only what the header shows: no account, proxy, plan, nor this computer's own reading (99% left).
+      expect(JSON.stringify(told().map((event) => event.usage))).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|"left":99/)
+      // A new reading there reaches the window.
+      keepUsage(owner.mms, reading('entry-a', 12))
+      await vi.waitFor(() => expect(told().at(-1)?.usage.limits).toEqual([{ label: '5-hour', left: 12 }]), { timeout: 20_000 })
+      // The bot is moved to another entry there: the window hears that entry's usage.
+      keepUsage(owner.mms, reading('entry-b', 80))
+      talk = { instanceId: 'entry-b', model: 'model-b' }
+      bots.events.emit('changed', { botId: keeper })
+      await vi.waitFor(() => expect(told().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'zai', limits: [{ label: '5-hour', left: 80 }] }), { timeout: 20_000 })
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+      slots.mockRestore()
+      listing.mockRestore()
+      listed.mockRestore()
+    }
   }, 60_000)
 })

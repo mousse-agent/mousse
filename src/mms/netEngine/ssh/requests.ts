@@ -131,6 +131,18 @@ export class SshRequestStore {
     ).map(toRequest)
   }
 
+  /**
+   * Every open or done request for the profile `profile` reads `removed`: its endpoint's key was replaced, so no
+   * grant a request recorded serves any more, and a new request makes a new one. Answers how many.
+   */
+  retireProfile(profile: string): number {
+    return Number(
+      this.db
+        .prepare("UPDATE net_engine_ssh_requests SET state='removed' WHERE profile=? AND state IN ('open','done')")
+        .run(profile).changes
+    )
+  }
+
   /** Whether a grant's receipt names a request this store knows (host recovery leaves such grants alone). */
   knows(requestId: string): boolean {
     return !!this.get(requestId)

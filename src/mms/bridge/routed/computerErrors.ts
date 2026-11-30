@@ -1,5 +1,6 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
+import { notUsedMessage } from '../../../shared/bridge/computerErrors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
@@ -47,10 +48,16 @@ export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here'
   )
 }
 
+/** Paired one way: `computer` uses this one, and this one never calls it, until the other direction is turned on. */
+export function computerNotUsed(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_not_used', notUsedMessage(computer.name), { node: computer.node, name: computer.name })
+}
+
 /**
  * What a call to a computer whose status is not callable is refused with, before anything is sent: offline (since when
- * it was last seen), cut off for its version (which side is older), or no longer letting this computer in. Undefined for
- * a status a call goes on with (online, or connecting, which it waits for).
+ * it was last seen), cut off for its version (which side is older), no longer letting this computer in, or paired one
+ * way so this computer never calls it. Undefined for a status a call goes on with (online, or connecting, which it
+ * waits for).
  */
 export function statusRefusal(status: ComputerStatus, computer: ComputerRef): DomainRpcError | undefined {
   switch (status.kind) {
@@ -60,6 +67,8 @@ export function statusRefusal(status: ComputerStatus, computer: ComputerRef): Do
       return computerNeedsUpdate(computer, status.side)
     case 'denied':
       return computerForbidden(computer, 'blocked')
+    case 'not_used':
+      return computerNotUsed(computer)
     default:
       return undefined
   }
@@ -150,6 +159,27 @@ export function refusalError(
   details: (value: unknown) => unknown = (value) => value
 ): DomainRpcError {
   return new DomainRpcError(refusal.code, refusal.message, details(refusal.details))
+}
+
+/**
+ * Whether the link was lost because the computer stopped answering (the helper's `unresponsive`: a call waited and
+ * nothing at all came back in time), not because it closed or went offline. The call in flight gets no answer; the
+ * link is dialled again in the background.
+ */
+export function isUnresponsive(error: unknown): boolean {
+  return (
+    error instanceof NetError &&
+    error.code === 'peer_offline' &&
+    (error.details as { reason?: unknown } | undefined)?.reason === 'unresponsive'
+  )
+}
+
+/** A read that stopped getting answers (`isUnresponsive`): no answer, not offline. */
+export function stoppedAnswering(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_slow', `${computer.name} stopped answering.`, {
+    node: computer.node,
+    name: computer.name
+  })
 }
 
 /**

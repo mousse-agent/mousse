@@ -1,6 +1,8 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { botImageSource, fileNameOf, isImageAttachment, isImageFile } from './imageSources'
 import { linkBotPaths } from './botPaths'
+import { botFileRef } from '../../../shared/bots/personal/remoteFiles'
+import { parseQualifiedId } from '../../../shared/threadRef'
 
 /**
  * The pictures of a bot's reply, which the chat shows as a messenger does: above the reply's words, at a good size,
@@ -10,10 +12,15 @@ import { linkBotPaths } from './botPaths'
  */
 
 /**
- * One picture of a reply: a file of this computer, or a `data:` image. `key` is its path or its URL. `chip`: its path
- * also stays in the words as a chip (a path the reply names), so a picture that can't be read needs nothing more.
+ * One picture of a reply: a file of this computer, a `data:` image, or (`remote`) a file in the files folder of a bot of
+ * another computer, by its place there. `key` is its path, its URL, or `remote:<place>`. `chip`: its path also stays
+ * in the words as a chip (a path the reply names), so a picture that can't be read needs nothing more.
  */
-export type ReplyImage = { key: string; name: string; chip?: true } & ({ path: string; url?: undefined } | { url: string; path?: undefined })
+export type ReplyImage = { key: string; name: string; chip?: true } & (
+  | { path: string; url?: undefined; remote?: undefined }
+  | { url: string; path?: undefined; remote?: undefined }
+  | { remote: string; path?: undefined; url?: undefined }
+)
 
 /** A Markdown image, `![alt](src)` or `![alt](<src> "title")`. */
 const MARKDOWN_IMAGE = /!\[([^\]\n]*)\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+"[^"\n]*")?\s*\)/g
@@ -23,10 +30,14 @@ const FILE_LINK = /\]\(mousse-file:\/\/open\?path=([^)\s]+)\)/g
 /**
  * The reply's pictures, in the order they come (its words first, then its files; each once), and its words without
  * the Markdown images that now show above them. A path to a picture stays in the words as its chip; a web image
- * stays as its link (it never loads); fenced code is left as written. `remote`: the bot lives on another computer, so a
- * path in its words is a file there, never read here: only its files (their copies here) and `data:` images show.
+ * stays in the words, where it shows inline (fetched by the bot's computer, `BotMarkdownImage`); fenced code is left as written. `remote`: the bot `botId` lives on another
+ * computer, so a path in its words is a file there, never read here: a picture in its files folder there shows from
+ * that computer (`remote`, its place), one elsewhere stays in the words (it can't show here); its files (their copies
+ * here) and `data:` images show too.
  */
-export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'>, remote = false): { images: ReplyImage[]; text: string } {
+export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'>, remote = false, botId?: string): { images: ReplyImage[]; text: string } {
+  // The bot's own id there: its files folder is named by it.
+  const ownId = remote && botId ? parseQualifiedId(botId)?.id ?? botId : undefined
   const images: ReplyImage[] = []
   const add = (image: ReplyImage) => {
     const known = images.find((entry) => entry.key === image.key)
@@ -46,7 +57,12 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
     }
     const kept = line.replace(MARKDOWN_IMAGE, (whole, alt: string, bracketed?: string, bare?: string) => {
       const source = botImageSource(bracketed ?? bare)
-      if (source.kind === 'file' && remote) return whole
+      if (source.kind === 'file' && remote) {
+        const ref = ownId ? botFileRef(source.path, ownId) : undefined
+        if (!ref) return whole
+        add({ key: `remote:${ref}`, remote: ref, name: alt.trim() || fileNameOf(source.path) })
+        return ''
+      }
       if (source.kind === 'file') add({ key: source.path, path: source.path, name: alt.trim() || fileNameOf(source.path) })
       else if (source.kind === 'data') add({ key: source.url, url: source.url, name: alt.trim() || 'Picture' })
       else return whole
@@ -61,6 +77,8 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
     return kept.trim() || !line.trim() ? kept : null
   })
   for (const file of message.attachments ?? []) {
+    // A file it sent that its words show too shows once, where its words put it.
+    if (file.remote && images.some((image) => image.remote === file.remote)) continue
     if (file.path && isImageAttachment(file)) add({ key: file.path, path: file.path, name: file.name })
   }
   const text = lines.filter((line): line is string => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()

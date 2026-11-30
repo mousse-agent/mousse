@@ -17,7 +17,7 @@ it('puts every code block\'s copy button in that block\'s own header: only block
   try {
     // The copy button's placement is app CSS over Streamdown's Tailwind classes: compile them as the renderer build does.
     await viteBuild({ configFile: false, logLevel: 'silent', root: resolve('src/renderer'), plugins: [tailwindcss()], build: { outDir: join(directory, 'css'), emptyOutDir: true, cssCodeSplit: false, assetsInlineLimit: Number.MAX_SAFE_INTEGER, lib: { entry: resolve('tests/fixtures/code-block-copy/styles.ts'), formats: ['es'], fileName: 'styles' } } })
-    await build({ entryPoints: [resolve('tests/fixtures/code-block-copy/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
+    await build({ entryPoints: [resolve('tests/fixtures/code-block-copy/entry.tsx')], outfile: join(directory, 'entry.js'), bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'silent', loader: { '.svg': 'dataurl', '.png': 'dataurl', '.jpg': 'dataurl', '.webp': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl' }, define: { 'process.env.NODE_ENV': '"development"' } })
     await build({ entryPoints: [resolve('tests/fixtures/code-block-copy/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_CODE_BLOCK_COPY_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE

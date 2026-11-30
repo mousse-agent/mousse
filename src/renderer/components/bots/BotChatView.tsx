@@ -23,6 +23,8 @@ import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
 import { BotReactionBadge, BotReactionBar } from './BotReactions'
 import { replyImages } from './botReplyImages'
+import { remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
+import { webPictureUrl } from '../../lib/webPictures'
 import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
@@ -61,7 +63,7 @@ import { formatDurationLong, formatWorkedFor } from '../../utils/responseTimelin
 import { WithSentQuotes } from '../QuotePill'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
-import { BotImageFiles, BotOtherFiles, botFileImageUrl, useFailedFileImages } from './BotImages'
+import { BotImageFiles, BotOtherFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
 import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
 import { useBotChatFind } from './useBotChatFind'
@@ -423,7 +425,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.startsWith('remembered'))
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
   // Its pictures show above its words, as a messenger's image message; the words keep the rest.
-  const media = useMemo(() => replyImages(message, remote), [message, remote])
+  const media = useMemo(() => replyImages(message, remote, bot.id), [message, remote, bot.id])
   // A picture that can't be read is no picture: it shows as its file's chip only (in the words, or under them).
   const failed = useFailedFileImages(media.images.flatMap((image) => (image.path ? [image.path] : [])))
   const shownImages = failed.size ? media.images.filter((image) => !image.path || !failed.has(image.path)) : media.images
@@ -459,7 +461,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {from && <span className="bot-from-name">{senderName(from, sender)}</span>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" /></div>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} /></div>}
       {cards && <BotCards cards={cards} botId={bot.id} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>Wants to <strong>{openAsk.title}</strong></span></p>}
@@ -1198,7 +1200,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // Up in an empty composer brings back the owner's last message, as in a thread.
   const lastPrompt = () => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text
   // The preview steps through every picture of this chat that has loaded, read only when one opens.
-  const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote)
+  const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote, (path) => {
+    const ref = remoteBotPictureRef(bot.id, path)
+    const url = ref ? remoteBotPictureUrl(bot.id, ref) : undefined
+    return ref && url ? { id: `remote:${ref}`, url } : undefined
+  }, (messageId, src) => {
+    const url = webPictureUrl({ kind: 'bot', id: bot.id }, messageId, src)
+    return url ? { id: botWebPictureId(messageId, src), url } : undefined
+  })
   const composerField = useCallback(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea'), [])
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.
   const last = shown.at(-1)
@@ -1245,8 +1254,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // `@` tags the owner's other bots on this computer, the ones this bot can message (`bot_list`): the message carries
   // each tag, so the bot reads exactly which one the owner means.
   const ownBots = useBotsStore((s) => s.bots)
-  const mentionBots = useMemo<TaggableBot[]>(() => ownBots.filter((other) => other.id !== bot.id && !other.lives)
-    .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id])
+  const botNode = bot.lives?.node
+  // This window knows the local bot's peers. For a remote chat it only knows the bots on that chat's computer.
+  const mentionBots = useMemo<TaggableBot[]>(() => ownBots
+    .filter((other) => other.id !== bot.id && !other.lives?.offline && (!botNode || other.lives?.node === botNode))
+    .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id, botNode])
   // Voice chat talks to the bot through its chat's own send. While it runs, the face in the header listens, thinks and
   // speaks with it.
   const voiceChat = useMemo(() => ({
@@ -1256,7 +1268,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
-  return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
@@ -1388,16 +1400,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onInputChange={pasted.change}
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
+            mentionBots={mentionBots}
+            commandSuggestions={commandSuggestions}
             // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
             // threads, and a pasted secret goes as typed (keeping one is its own computer's).
-            {...(remote ? { commandSuggestions } : {
+            {...(!remote && {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
               onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id }),
-              pastedThreadRefusal: botThreadReferenceRefusal,
-              commandSuggestions,
-              mentionBots
+              pastedThreadRefusal: botThreadReferenceRefusal
             })}
             messageLimit={MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}

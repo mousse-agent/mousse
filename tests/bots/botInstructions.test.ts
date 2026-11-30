@@ -2,7 +2,7 @@
  * Bot Phase 1 §5.10 and bot-context.md §10: the system text every bot works under.
  */
 import { describe, expect, it } from 'vitest'
-import { BOT_BASE_INSTRUCTIONS, BOT_PROMPT_CHANGED_NOTE, BOT_RUN_INSTRUCTIONS, botInstructions } from '../../src/mms/bots/instructions'
+import { BOT_BASE_INSTRUCTIONS, BOT_PROMPT_CHANGED_NOTE, BOT_RUN_INSTRUCTIONS, botInstructions, botPowerNotes } from '../../src/mms/bots/instructions'
 import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
 import { bundledModelCatalog } from '../../src/mms/models/modelCatalog'
 
@@ -33,7 +33,8 @@ describe('BOT_BASE_INSTRUCTIONS', () => {
     expect(BOT_BASE_INSTRUCTIONS).toContain('by the exact name permission_ask returns in quotes (what their card says)')
     expect(BOT_BASE_INSTRUCTIONS).not.toContain('by its quoted name ("use your threads")')
     expect(BOT_BASE_INSTRUCTIONS).toContain('Never ask the owner whether you should ask')
-    expect(BOT_BASE_INSTRUCTIONS).toContain('"run commands" (permission_ask with the tool shell)')
+    // The ask for commands is a power note: it is left out while the owner has commands switched off.
+    expect(botPowerNotes()).toContain('"run commands" (permission_ask with the tool shell)')
     // Commands are no longer something that "comes later".
     expect(BOT_BASE_INSTRUCTIONS).not.toMatch(/shell commands/i)
   })
@@ -69,7 +70,7 @@ describe('BOT_BASE_INSTRUCTIONS', () => {
   it("starts with who the bot is, its owner's words in a block of their own, and where its files folder is", () => {
     const text = botInstructions({ name: 'Inbox helper', description: 'Go through my email every morning.', filesFolder: '/p/bots/files/b1' })
     expect(text.startsWith('Your name is Inbox helper. Your owner\'s words on what you do (where they say how to reply, they win over "How you talk" below):\n<owner_words>\nGo through my email every morning.\n</owner_words>\nYour files folder is /p/bots/files/b1.')).toBe(true)
-    expect(text.endsWith(BOT_BASE_INSTRUCTIONS)).toBe(true)
+    expect(text.endsWith(`${BOT_BASE_INSTRUCTIONS}\n\n${botPowerNotes()}`)).toBe(true)
   })
 
   it("keeps quotes, line breaks and a stray closing tag in the owner's words inside their block", () => {

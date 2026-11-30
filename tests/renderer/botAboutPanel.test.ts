@@ -7,7 +7,11 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { AT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
+import { AT, FAKE_MOUSSE_TEXT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
+import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { useComputerProjectsStore } from '../../src/renderer/lib/computerProjects'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { model, snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -220,6 +224,38 @@ describe('About this bot', () => {
       expect(host.querySelector('[role="alert"]')?.textContent).toBe('The model you picked is not available now. Pick another one.')
       // Back to what it was: no pick, so it runs on Talk's model (which is not available now either).
       expect(picker('Work')?.getAttribute('aria-label')).toBe("Inbox helper's Work model: Same as Talk")
+    })
+
+    it('a bot of another computer offers that computer\'s models as it lists them, saves there, and follows that computer\'s model changes', async () => {
+      // This computer's own Claude Code entry (same id) hides Haiku; the laptop's offers it.
+      useProviderSnapshotsStore.setState({
+        profileId: useAppStore.getState().profileId,
+        scopes: { device: { loading: false, snapshots: [snapshot({ models: { entries: [model('opus'), model('haiku', { hidden: true })], source: 'live' } })] } }
+      })
+      useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 1, live: true, models: 'rev-1' } } })
+      const remote = summary('n_laptop:b1', { name: 'Inbox helper', lives: { node: 'n_laptop', name: 'Laptop', level: 'full' } })
+      withRows(EMPTY)
+      try {
+        await show(remote)
+        await pick('Work', 'Haiku', 'Claude Code')
+        const haiku = { instanceId: 'claude', model: 'haiku' }
+        expect(fake.calls).toContainEqual(['setSlots', 'n_laptop:b1', { slots: { light: haiku, medium: haiku, hard: haiku } }])
+        await click(document.body)
+        // The laptop adds an entry: its model-list revision moves, and Runs on reads its models again.
+        const reads = vi.mocked(fake.client.model).mock.calls.length
+        vi.mocked(fake.client.model).mockImplementation(async () => ({
+          model: null, slots: EMPTY, models: [], computer: 'this_computer', computers: [],
+          providers: [...PROVIDERS, { id: 'openai', instanceId: 'openai', label: 'OpenAI', models: [{ id: 'gpt-6', label: 'GPT 6' }] }]
+        }) as never)
+        await act(async () => useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 2, live: true, models: 'rev-2' } } }))
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+        expect(vi.mocked(fake.client.model).mock.calls.length).toBe(reads + 1)
+        await click(picker('Talk'))
+        expect([...document.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('aria-label'))).toContain('OpenAI')
+      } finally {
+        useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
+        useComputerProjectsStore.setState({ lists: {} })
+      }
     })
   })
 
@@ -626,4 +662,66 @@ it('shows the asks-first coverage as visible permission text', async () => {
   const permission = button('Remove use your Trial mail tools')!.closest('.bot-about-permission')!
   expect(permission.textContent).toContain('Asks first')
   expect(permission.textContent).toContain(coverage)
+})
+
+describe("the bot's system instructions in About", () => {
+  /** About as the chat mounts it: the bot as the store holds it now, so a change the service reports shows. */
+  const Host = () => {
+    const current = useBotsStore((s) => s.bots.find((entry) => entry.id === 'b1'))
+    return current ? createElement(BotAboutPanel, { bot: current }) : null
+  }
+  /** The store as the app runs it: active for the profile, so the service's change events reach it. */
+  async function mount(current = bot) {
+    fake.bots = [current]
+    fake.details.b1 = { ...fake.details.b1!, summary: current }
+    await act(async () => useBotsStore.getState().activate('p1'))
+    // A bot of another computer is listed by its computer, not this one's list: the store holds it as given.
+    if (current.lives) useBotsStore.setState({ bots: [current] })
+    await act(async () => root.render(createElement(Host)))
+    await act(async () => {})
+  }
+  const line = () => [...host.querySelectorAll<HTMLButtonElement>('.bot-sysinstr-entry')][0]
+  const field = () => document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Inbox helper\'s system instructions"]')
+  const dialogButton = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>('.modal button')].find((element) => element.textContent === label)
+  const type = async (value: string) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+    await act(async () => {
+      setter.call(field(), value)
+      field()!.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  const waitClosed = () => vi.waitFor(() => expect(field()).toBeNull())
+
+  it("opens Mousse's text from the service, saves an edit, shows Edited, and Reset puts Mousse's text back", async () => {
+    await mount()
+    expect(line()?.textContent).toBe('System instructions')
+    await click(line())
+    expect(field()!.value).toBe(FAKE_MOUSSE_TEXT)
+    expect(dialogButton('Reset to default')!.disabled).toBe(true)
+    // Nothing changed yet: nothing to save; only whitespace is not saved either.
+    expect(dialogButton('Save')!.disabled).toBe(true)
+    await type('   \n')
+    expect(dialogButton('Save')!.disabled).toBe(true)
+    await type(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
+    await click(dialogButton('Save'))
+    expect(fake.calls.filter(([name]) => name === 'setSystemInstructions')).toEqual([['setSystemInstructions', 'b1', `${FAKE_MOUSSE_TEXT}\n- Always answer in French.`]])
+    await waitClosed()
+    // The service reports the bot changed: the line says Edited.
+    await act(async () => fake.emit.changed('b1'))
+    await vi.waitFor(() => expect(line()?.textContent).toBe('System instructionsEdited'))
+
+    await click(line())
+    expect(field()!.value).toBe(`${FAKE_MOUSSE_TEXT}\n- Always answer in French.`)
+    await click(dialogButton('Reset to default'))
+    expect(field()!.value).toBe(FAKE_MOUSSE_TEXT)
+    expect(fake.calls.at(-1)).toEqual(['setSystemInstructions', 'b1', null])
+    expect(dialogButton('Reset to default')!.disabled).toBe(true)
+  })
+
+  it("is greyed with why for a bot whose computer can't be reached, and asks that computer nothing", async () => {
+    await mount({ ...bot, lives: { node: 'n_studio', name: 'Studio Mac', offline: true as const } })
+    expect(line()!.disabled).toBe(true)
+    expect(line()!.getAttribute('aria-label')).toBe('System instructions: Studio Mac is offline')
+    expect(fake.calls.some(([name]) => name === 'systemInstructions')).toBe(false)
+  })
 })

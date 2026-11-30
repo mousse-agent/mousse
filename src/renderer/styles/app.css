@@ -3688,6 +3688,10 @@ html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
   background-color: var(--terminal-bg) !important;
 }
 
+/* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every
+   terminal draws characters as typed, so no gap opens after them. */
+.xterm { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
+
 .terminal-container-empty {
   background: rgba(var(--surface-base-rgb), 0.7);
 }
@@ -3744,9 +3748,6 @@ html[data-theme='high-contrast'] {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: var(--ui-dialog-dim);
-  backdrop-filter: var(--ui-dialog-blur);
-  -webkit-backdrop-filter: var(--ui-dialog-blur);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3754,23 +3755,19 @@ html[data-theme='high-contrast'] {
   z-index: 1000;
 }
 
-/* Dialogs are the surface (mousse-ui skill, section 4): lit, not boxed. No
+/* Dialogs are the surface (mousse-ui skill, section 4), the modal surface of modal-surface.css: lit, not boxed. No
    dividers: the header, body and footer share one inset (--modal-inset) and are
    told apart by position alone. The close glyph sits on the right edge of the row controls. */
 .modal {
   --modal-inset: 16px;
   --modal-footer-gap: 12px;
   --modal-fade: 18px;
-  background: var(--ui-raised);
-  border-radius: var(--ui-card-radius);
   width: 560px;
   max-width: 100%;
   max-height: min(80vh, 720px);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  color: var(--text-primary);
-  box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop);
 }
 
 /* The panel takes focus only as a fallback when it has no field or control to focus. */
@@ -6316,17 +6313,11 @@ button.chat-user-image { background: color-mix(in oklab, var(--color-an-foregrou
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(0, 0, 0, 0.45);
 }
 
 .subscription-usage-modal {
   width: min(440px, 100%);
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  /* Solid like every dialog: a glass fill lets the page behind show through with acrylic on. */
-  background: var(--ui-raised);
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.35);
 }
 
 .subscription-usage-header {

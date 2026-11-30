@@ -464,6 +464,30 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(peersOf(owner).directChoicesOf(shown.invitation)).toEqual([])
   })
 
+  it('applies only the Allow kept for the device a committed grant is for, never one kept under its number for another', async () => {
+    fabric.network.holdCommits = true
+    const owner = await computer(fabric, 'ip-reused-owner'),
+      caller = await computer(fabric, 'ip-reused-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
+    await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
+    const peers = peersOf(owner)
+    const live = peers.directChoicesOf(shown.invitation)[0]!
+    // An Allow kept from before (an endpoint whose grant numbers started again, say) under the same number, for
+    // another device, and found first.
+    const previous = 'ab'.repeat(32)
+    peers.dropDirectChoice(live.request)
+    peers.addDirectChoice({ request: 'r-previous', invitation: 'i-previous', identity: previous, name: 'Previous device', access: FULL })
+    peers.setDirectChoiceGrant('r-previous', live.grant!)
+    peers.addDirectChoice({ request: live.request, invitation: live.invitation, identity: live.identity, name: live.name, access: VIEW })
+    peers.setDirectChoiceGrant(live.request, live.grant!)
+    owner.fake!.directCommit(caller.fake!)
+    await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
+    expect(policyOf(owner, rowFor(owner, caller)?.localId)).toMatchObject(VIEW)
+    expect(peers.all().some((row) => row.endpoint === previous)).toBe(false)
+  })
+
   it('sends no Allow it could not keep on disk', async () => {
     const owner = await computer(fabric, 'ip-nowrite-owner'),
       caller = await computer(fabric, 'ip-nowrite-caller')

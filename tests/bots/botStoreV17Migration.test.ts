@@ -57,7 +57,7 @@ it('a bots.db a first build of v17 opened (no answered_from_json, no job device)
   db.statement("INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, request, asked_by, state, created_at, updated_at) VALUES('job-old', 'b', 'act-1', 't1', 'Fix it', 'Fix it', 'owner', 'running', ?, ?)").run(T, T)
   db.close()
   const store = open(home)
-  expect(store.db.userVersion()).toBe(17)
+  expect(store.db.userVersion()).toBe(BOTS_DB_VERSION)
   expect(columns(store, 'bot_actions')).toContain('answered_from_json')
   expect(columns(store, 'bot_jobs')).toContain('device_json')
   // A job that build opened has none saved: its turn's device holds (`BotEngine.jobDevice`).

@@ -12,7 +12,7 @@ import { estimateTokens } from './memory'
  */
 
 /** The item tools: always on, never grantable, as the memory tools are. */
-export const BOT_ITEM_TOOLS = ['item_save', 'item_list'] as const
+export const BOT_ITEM_TOOLS = ['item_save', 'item_list', 'asks_save'] as const
 export type BotItemTool = (typeof BOT_ITEM_TOOLS)[number]
 
 /**
@@ -38,6 +38,8 @@ export const BOT_ITEM_CLOSED: ReadonlySet<BotItemState> = new Set(['done', 'drop
 export type BotItemBy = 'chat' | 'run' | 'mousse' | 'digest' | 'promise'
 
 export interface BotItem {
+  /** The saved owner ask for this item, if any. */
+  ownerAsk?: string
   /** How the bot names it: `i12`. Never reused. */
   id: string
   /** What was asked or promised, one line. */

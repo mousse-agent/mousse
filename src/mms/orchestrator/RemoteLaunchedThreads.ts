@@ -10,7 +10,7 @@ import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
-import { computerFailureLine, isUnreachedCode } from '../../shared/bridge/computerErrors'
+import { computerFailureLine, isUnreachedCode, notUsedMessage } from '../../shared/bridge/computerErrors'
 
 /**
  * The thread tools on a thread of another of the user's computers (issue #1160): `thread_read`, `thread_wait`,
@@ -154,6 +154,9 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
     case 'computer_needs_update':
       // Cut off for its version until one of the two computers is updated; its message says which.
       return new RemoteThreadRefusal('computer_needs_update', `${message} ${what[0]!.toUpperCase()}${what.slice(1)} did not reach it.`, computer)
+    case 'computer_not_used':
+      // Paired one way: it uses this computer, and this one never calls it until the person turns the other direction on.
+      return new RemoteThreadRefusal('computer_not_used', `${notUsedMessage(computer)} ${what[0]!.toUpperCase()}${what.slice(1)} did not reach it.`, computer)
     case 'computer_forbidden': {
       // Why it refused (it blocked this device, turned sharing off), for a settle notice that says so.
       const reason = error instanceof DomainRpcError && isRecord(error.details) && typeof error.details.reason === 'string' ? error.details.reason : undefined
@@ -270,12 +273,15 @@ export class RemoteLaunchedThreads {
   }
 
   /**
-   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller.
-   * Anything else is that computer's to decide, by the access level it gives this one and its agent reach.
+   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller,
+   * or a computer paired one way that this one never calls (`not_used`). Anything else is that computer's to decide,
+   * by the access level it gives this one and its agent reach.
    */
-  private computerRefusal(callerThreadId: string, _node: string, _computer: string): { code: string; message: string } | undefined {
+  private computerRefusal(callerThreadId: string, node: string, computer: string): { code: string; message: string } | undefined {
     if (this.deps.localOnly(callerThreadId))
       return { code: 'private_thread', message: 'This is a private thread: it stays on this computer, so it cannot reach threads on other computers.' }
+    if (this.deps.port()?.computers()?.find((entry) => entry.node === node)?.status === 'not_used')
+      return { code: 'computer_not_used', message: notUsedMessage(computer) }
     return undefined
   }
 
@@ -296,7 +302,7 @@ export class RemoteLaunchedThreads {
       return { ok: false, code: 'ambiguous_computer', message: `Several of the user's computers are called "${wanted}"; name one by its id from computer_list.`, computers: byName.map(({ node, name }) => ({ id: node, name })) }
     const found = byNode ?? byName[0]
     if (!found) {
-      const names = computers.map((entry) => entry.name)
+      const names = computers.filter((entry) => entry.status !== 'not_used').map((entry) => entry.name)
       return { ok: false, code: 'unknown_computer', message: names.length ? `No computer is called "${wanted}". The user's other computers: ${names.join(', ')}.` : 'This computer is not connected to any other computer of the user.' }
     }
     const refused = this.computerRefusal(callerThreadId, found.node, found.name)

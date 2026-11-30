@@ -2,7 +2,7 @@ import { PROVIDER_TTS_MAX_CHARS, type ProviderSpeechResult } from '../../shared/
 import { playClipStream, type SpeakOptions } from './playback'
 import { createLevelMeter } from '../speech/audioLevels'
 import { spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechChunks } from './speechText'
+import { splitSpeechChunks, type SpeechPiece } from './speechText'
 
 export type { SpeakOptions } from './playback'
 
@@ -126,13 +126,13 @@ function providerVoice(providerId: string, modelId: string, voice: string | unde
 export function speakWithProviderStream(
   providerId: string,
   modelId: string,
-  sentences: AsyncIterable<string>,
+  pieces: AsyncIterable<SpeechPiece>,
   options: SpeakOptions
 ): Promise<void> {
   const synthesize = providerVoice(providerId, modelId, options.voice)
   return playClipStream(options, async (queueClip, signal) => {
-    for await (const sentence of sentences) {
-      for (const chunk of splitSpeechChunks(spokenShortFormsIfEnglish(sentence), PROVIDER_TTS_MAX_CHARS)) {
+    for await (const { text } of pieces) {
+      for (const chunk of splitSpeechChunks(spokenShortFormsIfEnglish(text), PROVIDER_TTS_MAX_CHARS)) {
         if (signal.aborted) return
         const clip = await synthesize(chunk)
         await queueClip((output) => playAudio(clip, { ...options, signal }, output, output.onStart))

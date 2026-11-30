@@ -53,7 +53,9 @@ import { PullRequestThreadError, PullRequestThreadService } from '../git/PullReq
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
 import { lifecycleForReply } from '../../shared/resourceLifecycle'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NativeLlmContext, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
-import { WORKSPACE_CHANGED_MESSAGE } from '../../shared/types'
+import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
+import { botTerminalOwner, type BotTerminalCreated } from '../../shared/bots/personal/terminal'
+import { isBotId } from '../bots/definitions/BotDefinitionStore'
 import { privateThreadOf } from '../automations/sharedAutomations'
 import { AGENT_JOB_LIMIT_RANGES, AGENT_JOB_LIMIT_SETTINGS, type AgentJobLimitKey } from '../../shared/agentJobLimits'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
@@ -184,7 +186,9 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, webImageAddress } from '../../shared/replyImages'
+import { replyWebImage } from '../webPictures/replyWebImage'
+import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
@@ -207,6 +211,12 @@ import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } fr
 import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
+
+/** A bot's id, as a bot's terminal names it: a name, never a path (it is the last part of the folder the shell opens). */
+function asBotTerminalBot(value: unknown): string {
+  if (!isBotId(value)) throw new DomainRpcError('invalid_params', "botId is not a bot's id.")
+  return value
+}
 
 /** A send's answer as a window is sent it: a queued message's images within the queue's preview budget. */
 function queueItemForClient<T>(sent: T): T {
@@ -2531,6 +2541,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       )
     }
   }
+  // Settings → Devices of another computer: answered there (`DevicesHost`). This computer's own page uses its own calls.
+  if (method.startsWith('devices.'))
+    throw new DomainRpcError('invalid_params', `${method} names another computer.`)
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.inventory', 'threads.focus',
@@ -3158,6 +3171,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
       const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      // A picture from the web the reply shows: fetched and kept by this service (`WebPictures`), never by a window, and
+      // only an address the reply's own text shows as a picture. The reply is read again once the piece is read, so a
+      // thread deleted or cleared meanwhile hands nothing over.
+      if (webImageAddress(src)) {
+        const shown = async () => {
+          const now = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+            ? await ctx.mms.threads.readMessage(threadId, messageId)
+            : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+          const address = now?.role === 'assistant' && ctx.mms.threads.getThread(threadId)
+            ? replyTexts(now).map((text) => replyWebImage(text, src)).find((found) => found !== null) ?? null
+            : null
+          if (!address) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+          return address
+        }
+        const address = await shown()
+        let kept
+        try {
+          kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
+        } catch (error) {
+          if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+          throw error
+        }
+        if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
+        const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        await shown()
+        return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+      }
       const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
       const reply = unloaded
         ? await ctx.mms.threads.readMessage(threadId, messageId)
@@ -4146,6 +4186,55 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const ptyId = asString(p.ptyId, 'ptyId', 256)
       const afterSequence = asAfterSequence(p.afterSequence)
       return ctx.mms.ptyManager.getOutputSince(ptyId, afterSequence)
+    }
+    // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, made if it is
+    // missing. The call names the bot and nothing about where or how the shell runs, so neither a window here nor another
+    // computer (behind its terminal switch: the routed row's check) can open one anywhere else. It is kept under the
+    // bot's owner key, never a thread's, and answers with the folder it runs in.
+    case 'pty.bot.create': {
+      const p = isObject(params) ? params : {}
+      const botId = asBotTerminalBot(p.botId)
+      const agentId = asString(p.agentId, 'agentId', 256)
+      if (!isProjectShellAgentId(agentId)) throw new DomainRpcError('invalid_params', "A bot's terminal is a project shell.")
+      // A window here opens one for a bot of this profile. Another computer's call names a bot of its own, which is not
+      // kept here: only the folder of that name is.
+      const routed = ctx.connection?.bridgeCaller
+      if (!routed && !ctx.mms.personalBots?.botName(botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.', { botId })
+      const folder = ctx.mms.botFilesFolder(botId)
+      mkdirSync(folder, { recursive: true })
+      const ptyId = ctx.mms.ptyManager.create(agentId, folder, undefined, { threadId: botTerminalOwner(botId) })
+      // A terminal another computer opened is that computer's from the moment it exists.
+      routed?.onTerminalCreated?.(ptyId)
+      return { ptyId, folder } satisfies BotTerminalCreated
+    }
+    // The rest act on one of the bot's terminals only: a thread's, or another bot's, is not found by this bot's name.
+    case 'pty.bot.isAlive':
+    case 'pty.bot.outputSince':
+    case 'pty.bot.write':
+    case 'pty.bot.resize':
+    case 'pty.bot.kill': {
+      const p = isObject(params) ? params : {}
+      const botId = asBotTerminalBot(p.botId)
+      const ptyId = asString(p.ptyId, 'ptyId', 256)
+      const found = ctx.mms.ptyManager.lookup(ptyId)
+      const mine = found.alive && found.threadId === botTerminalOwner(botId)
+      if (method === 'pty.bot.isAlive') return { alive: mine, ptyId }
+      if (!mine) throw new DomainRpcError('pty_not_found', 'That terminal has ended.', { ptyId })
+      if (method === 'pty.bot.outputSince') return ctx.mms.ptyManager.getOutputSince(ptyId, asAfterSequence(p.afterSequence))
+      if (method === 'pty.bot.write') {
+        if (typeof p.data !== 'string') throw new Error('data must be a string')
+        if (p.data.length > 256_000) throw new Error('data exceeds max size')
+        ctx.mms.ptyManager.write(ptyId, p.data)
+        return { ok: true }
+      }
+      if (method === 'pty.bot.resize') {
+        ctx.mms.ptyManager.resize(ptyId, asBoundedInt(p.cols ?? 80, 'cols', { min: 1, max: 512 }), asBoundedInt(p.rows ?? 24, 'rows', { min: 1, max: 256 }))
+        return { ok: true }
+      }
+      // Stopped by a person here (not by the device that opened it): the audit says so.
+      if (!ctx.connection?.bridgeCaller) ctx.mms.routedTerminals?.stoppedByOwner(ptyId)
+      await ctx.mms.ptyManager.killAndWait(ptyId)
+      return { ok: true }
     }
     case 'activity.get': {
       const p = isObject(params) ? params : {}

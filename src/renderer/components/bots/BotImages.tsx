@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Image as ImageIcon, Paperclip } from '../../lib/icons'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
@@ -7,8 +7,26 @@ import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
+import { remoteBotPictureRef, useRemoteBotPicture } from './remoteBotPictures'
+import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
+import { useWebPicture, webPictureLink } from '../../lib/webPictures'
+import { readBotWebPicture } from '../../stores/botsStore'
+import { webImageAddress } from '../../../shared/replyImages'
+import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
+import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
 
 export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileImageCache'
+
+/**
+ * The message a bot's words belong to, for the pictures from the web they show: `{ messageId }` for a posted message of
+ * the bot (its computer hands over what that message shows), `pending` for a reply still being written (its pictures
+ * wait for the posted message), null elsewhere (the owner's words: a web picture there stays a link).
+ */
+export type BotWebPictureSource = { messageId: string } | 'pending' | null
+export const BotWebPictureContext = createContext<BotWebPictureSource>(null)
+
+/** How the chat's preview names a picture from the web of a bot's message. */
+export const botWebPictureId = (messageId: string, src: string): string => `web:${messageId}:${webImageAddress(src) ?? src}`
 
 /**
  * Pictures in a bot's chat, as a messaging app shows them: a rounded thumbnail in a fixed box (so nothing moves
@@ -58,7 +76,7 @@ export function useFailedFileImages(paths: readonly string[]): ReadonlySet<strin
  * One thumbnail. `url` is the picture (a file's once read, or a `data:` image); without one the box shows empty
  * (still reading, or a file not sent yet) or, when the file can't be read, its name.
  */
-function Thumb({ id, url, name, failed, className }: { id: string; url?: string; name?: string; failed?: boolean; className?: string }) {
+function Thumb({ id, url, name, failed, className, broken: whenBroken }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode }) {
   const gallery = useImageGallery()
   const [open, setOpen] = useState(false)
   // Broken is that picture only: a file read again gives a new one.
@@ -66,8 +84,11 @@ function Thumb({ id, url, name, failed, className }: { id: string; url?: string;
   const broken = !!url && brokenUrl === url
   const label = name?.trim() || undefined
   const classes = `bot-image${className ? ` ${className}` : ''}`
+  // Bytes that turned out not to draw (a picture from the web cut short, say): its own way of saying so, when it has one.
+  if (broken && whenBroken) return <>{whenBroken}</>
   if (!url || broken) {
-    return <span className={`${classes} is-empty${failed || broken ? ' is-failed' : ''}`} title={label} role={failed || broken ? 'img' : undefined} aria-label={failed || broken ? `${label ?? 'Image'} (can't be shown)` : undefined}>
+    const shut = failed || broken
+    return <span className={`${classes} is-empty${shut ? ' is-failed' : ''}`} title={label} role="img" aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown)` : `${label ?? 'Image'} (loading)`}>
       {(failed || broken) && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span></>}
     </span>
   }
@@ -83,6 +104,26 @@ function Thumb({ id, url, name, failed, className }: { id: string; url?: string;
 function FileThumb({ path, name, className }: { path: string; name: string; className?: string }) {
   const image = useFileImage(path || undefined)
   return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} />
+}
+
+/** A picture in the files folder of a bot of another computer, inline, read from there; one that can't be says why. */
+function RemoteThumb({ botId, remote, name, computer }: { botId: string; remote: string; name: string; computer: string }) {
+  const state = useRemoteBotPicture(botId, remote)
+  if (state.step === 'failed') return <PictureNotShown label={name} title={name} why={pictureFailureLine(state.reason, computer)} />
+  return <Thumb id={`remote:${remote}`} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" />
+}
+
+/**
+ * A picture from the web a bot's message shows, inline: fetched and kept by the bot's computer (this one, or the one the
+ * bot lives on), never by this window. Loading is the empty box, shown is the picture, and one that can't be read says
+ * why beside its link, which opens in the browser.
+ */
+function WebThumb({ botId, messageId, src, name, computer }: { botId: string; messageId: string; src: string; name?: string; computer: string }) {
+  const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src))
+  const link = webPictureLink(src)
+  if (state.step === 'failed' && link) return <WebPictureNotShown label={name} href={link} why={webPictureFailureLine(state.reason, computer)} />
+  const broken = link ? <WebPictureNotShown label={name} href={link} why={webPictureFailureLine('not_picture', computer)} /> : undefined
+  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" broken={broken} />
 }
 
 type BotFiles = NonNullable<BotChatMessage['attachments']>
@@ -110,15 +151,28 @@ export function BotOtherFiles({ files }: { files: BotFiles }) {
 
 /**
  * An image in a message's text. A `data:` image (PNG, JPEG, GIF, WebP) or an image file of this computer shows as a
- * thumbnail; a web image is never loaded and shows as a link that opens in the browser; anything else is left out. A
- * bot of another computer names files there, never here: such an image shows as its name only.
+ * thumbnail; a picture from the web in a bot's message shows the same way, fetched by the bot's computer (`WebThumb`);
+ * one in the owner's words, and an `http:` one, show as a link that opens in the browser; anything else is left out. A
+ * bot of another computer names files there, never here: one in its files folder is read from there, any other shows
+ * its name and that it is not in the bot's folder.
  */
 export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
-  const remote = useBotFiles()?.remote
+  const host = useBotFiles()
+  const web = useContext(BotWebPictureContext)
   const source = botImageSource(src)
   if (source.kind === 'data') return <Thumb id={source.url} url={source.url} name={alt} className="is-inline" />
-  if (source.kind === 'file' && !remote) return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" />
-  if (source.kind === 'link') {
+  if (source.kind === 'web' && host && web) {
+    if (web === 'pending') return <Thumb id={`pending:${source.url}`} name={alt} className="is-inline" />
+    return <WebThumb botId={host.botId} messageId={web.messageId} src={source.url} name={alt} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} />
+  }
+  if (source.kind === 'file' && host?.remote) {
+    const name = alt?.trim() || fileNameOf(source.path)
+    const ref = remoteBotPictureRef(host.botId, source.path)
+    if (!ref) return <PictureNotShown label={name} title={source.path} why={pictureFailureLine('outside', host.computer ?? UNKNOWN_COMPUTER_NAME)} />
+    return <RemoteThumb botId={host.botId} remote={ref} name={name} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} />
+  }
+  if (source.kind === 'file') return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" />
+  if (source.kind === 'link' || source.kind === 'web') {
     const label = alt?.trim() || new URL(source.url).hostname
     return <a className="bot-image-link" href={source.url} title={source.url} onClick={(event) => { event.preventDefault(); routeLink(source.url) }}>
       <ImageIcon size={13} aria-hidden /><span>{label}</span>

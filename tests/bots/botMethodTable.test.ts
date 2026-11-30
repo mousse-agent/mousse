@@ -72,6 +72,8 @@ describe('the bot method table', () => {
       'bots.reminders.snooze': 'use',
       // A reaction is the owner's feeling about a message: it grants nothing.
       'bots.chat.react': 'use',
+      // A picture from the web a message shows: reading the chat.
+      'bots.chat.webPicture': 'use',
       'bots.actions.answer': 'use',
       // Continue sends only what the bot already sent: it grants nothing.
       'bots.chainHold.answer': 'use',
@@ -92,6 +94,9 @@ describe('the bot method table', () => {
       'bots.chat.clear': 'full',
       'bots.memory.wipe': 'full',
       'bots.reset': 'full',
+      // About → System instructions: setting the bot up, from a person's window only.
+      'bots.systemInstructions.get': 'full',
+      'bots.systemInstructions.set': 'full',
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',

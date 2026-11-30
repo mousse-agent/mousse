@@ -92,6 +92,21 @@ export function resolveCliPathForInstall(
 }
 
 /**
+ * The program the service runs as on Windows: `Mousse.exe` beside `mousse-cli.exe` when this is the console copy, else
+ * `execPath` itself. The service owns every socket the LAN reaches (`netEngine/helper/front.ts`), and Windows Defender
+ * Firewall keeps its rule per program path: one program, whether the app, the CLI or the login entry started it, means
+ * one ask on the first LAN opt-in and one rule that every later start and update keeps.
+ */
+export function windowsServiceExe(
+  execPath: string,
+  exists: (path: string) => boolean = existsSync
+): string {
+  if (basename(execPath).toLowerCase() !== 'mousse-cli.exe') return execPath
+  const app = join(dirname(execPath), 'Mousse.exe')
+  return exists(app) ? app : execPath
+}
+
+/**
  * How to re-invoke mousse-cli as a child process (service start, etc.).
  */
 export function resolveCliInvocation(scriptPath?: string): {
@@ -105,7 +120,8 @@ export function resolveCliInvocation(scriptPath?: string): {
     const defaultApp = Boolean((process as NodeJS.Process & { defaultApp?: boolean }).defaultApp)
     const appEntry = defaultApp ? process.argv[1] : undefined
     return {
-      command: process.execPath,
+      command:
+        process.platform === 'win32' ? windowsServiceExe(process.execPath) : process.execPath,
       // A daemon started from a display-less CLI has no display either.
       argsPrefix: appEntry
         ? [appEntry, '--cli', ...headlessSwitchesIn()]

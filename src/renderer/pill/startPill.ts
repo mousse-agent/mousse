@@ -28,7 +28,7 @@ export function startPill(listBots: () => Promise<BotSummary[]> = () => createPe
     usePillStore.getState().applySettings(settings)
     if (!sizing) {
       sizing = true
-      stops.push(startPillSizing((size) => window.mousse.pill.resize(size)))
+      stops.push(startPillSizing((size) => window.mousse.pill.resize(size), (cb) => window.mousse.pill.onFrame(cb)))
     }
   }
 

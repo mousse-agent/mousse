@@ -54,6 +54,7 @@ import { createManagedBrowserInstaller } from './browser/install'
 import { bundledBrowserWorkerModule } from './browser/workerModulePath'
 import { registerBrowserSetupMethods, type BrowserSetupDomainRegistration } from './browser/registerBrowserSetupMethods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
+import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
 
@@ -314,7 +315,8 @@ export class MousseMainService extends MmsProfileServices {
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
     this.domainCleanupSubscriptions.push(
-      registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay)
+      registerSpeechHostMethods(this.domains, async profileId => (await profile(profileId)).speechRelay),
+      registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers)
     )
     registerSpaceMethods(this.domains, async profileId => (await profile(profileId)).spaces.local)
     registerSpaceArchiveMethods(this.domains, async profileId => (await profile(profileId)).archives)

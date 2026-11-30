@@ -81,6 +81,7 @@ export function useLocalModelStates(api: LocalModelApi): [LocalStates, (status: 
   const apply = (status: LocalModelStatus): void => setStates((current) => ({ ...current, [status.modelId]: status.state }))
   useEffect(() => {
     let disposed = false
+    setStates({})
     const merge = (status: LocalModelStatus): void => {
       if (!disposed) setStates((current) => ({ ...current, [status.modelId]: status.state }))
     }

@@ -51,7 +51,10 @@ describe('a device row (§5.2)', () => {
     ['cut off for its version', { needsUpdate: { who: 'there', since: 1 }, state: 'offline', online: false }, 'Needs update', ['check', 'remove']],
     ['cut off, this computer is older', { needsUpdate: { who: 'here', since: 1 }, unreachable: 'out', online: false }, 'Needs update', ['check', 'remove']],
     ['cut off, it only uses this computer', { needsUpdate: { who: 'there', since: 1 }, direction: 'in', state: 'offline', online: false }, 'Needs update', ['remove']],
-    ['cut off while removing', { needsUpdate: { who: 'there', since: 1 }, state: 'removing', online: false }, 'Removing…', []]
+    ['cut off while removing', { needsUpdate: { who: 'there', since: 1 }, state: 'removing', online: false }, 'Removing…', []],
+    // Paired with this computer's old network key: only Remove, whatever else its row would say.
+    ['paired with the old key', { keyReplaced: true, state: 'offline', online: false }, 'Pair again', ['remove']],
+    ['paired with the old key, refused too', { keyReplaced: true, notAccepted: true, state: 'offline', online: false }, 'Pair again', ['remove']]
   ]
   it.each(rows)('%s', (_name, fields, line, actions) => {
     const view = engineRow(device({ node: 'n1', ...fields }))
@@ -92,6 +95,12 @@ describe('a direction of a pairing', () => {
     const cut = device({ node: 'n1', needsUpdate: { who: 'there', since: 1 }, state: 'offline', online: false })
     expect(engineSideRow(cut, 'out')).toMatchObject({ line: 'Needs update', warn: true, actions: ['check', 'remove'] })
     expect(engineSideRow(cut, 'in')).toMatchObject({ line: 'Needs update', warn: true, actions: ['remove'] })
+  })
+
+  it('says Pair again on both directions of a pairing made with the old network key, with only Remove', () => {
+    const old = device({ node: 'n1', keyReplaced: true, state: 'offline', online: false })
+    expect(engineSideRow(old, 'out')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
+    expect(engineSideRow(old, 'in')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
   })
 
   it('says on Can use when a level change is not applied yet, keeping Access and Remove', () => {
@@ -273,6 +282,36 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.loginStart')).toEqual([{ start }])
     await d.change({ loginStart: undefined })
     expect(host.textContent).not.toContain(question)
+  })
+
+  it('says once that this computer has a new network key, until Dismiss', async () => {
+    const notice = 'This computer has a new network key. Pair your other computers with it again.'
+    const d = daemon({ keyReplaced: { at: 1 } })
+    await mount()
+    expect(host.textContent).toContain(notice)
+    await click(button('Dismiss'))
+    expect(d.called('netEngine.keyNotice.dismiss')).toEqual([{}])
+    await d.change({ keyReplaced: undefined })
+    expect(host.textContent).not.toContain(notice)
+  })
+
+  it.each([
+    [{ relays: true }, 'Pair your other computers with it again and add your relays again.'],
+    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse Plus again.'],
+    [
+      { relays: true, plus: true },
+      'Pair your other computers with it again, add your relays again, and sign in to Mousse Plus again.'
+    ]
+  ])('names the relays and Mousse Plus sign-in the old key took with it (%o)', async (lost, steps) => {
+    daemon({ keyReplaced: { at: 1, ...lost } })
+    await mount()
+    expect(host.textContent).toContain(`This computer has a new network key. ${steps}`)
+  })
+
+  it('says why networking stopped when the network key can\'t be read or saved', async () => {
+    daemon({ helper: { state: 'failed', text: "This build can't read this computer's network key" } })
+    await mount()
+    expect(host.textContent).toContain("This build can't read this computer's network key")
   })
 
   it('shows "Let my other devices work here" while v1 is off, and turning it off goes to the daemon', async () => {
@@ -500,6 +539,29 @@ describe('Settings → Devices, new networking', () => {
     expect(await menuItems('Studio')).toEqual(['Check again', 'Remove…'])
     await click(button('Check again whether Studio was updated'))
     expect(d.called('netEngine.retry')).toEqual([{ node: 'n1' }])
+  })
+
+  it('leaves only Remove on a pairing made with the old network key: Pair again, no routes, no access, no offers', async () => {
+    const d = daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'offline',
+          online: false,
+          keyReplaced: true,
+          offered: ['tcp://10.0.0.9:47100'],
+          other: { offer: 'let' }
+        })
+      ]
+    })
+    await mount()
+    expect(rowText('n1')).toContain('Pair again')
+    expect(detailText()).toContain("This computer has a new network key, so Studio can't connect with the old pairing.")
+    expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeNull()
+    expect(detailText()).not.toContain('Access from this device')
+    expect(detailText()).not.toContain('offered new ways')
+    expect(await menuItems('Studio')).toEqual(['Remove…'])
+    expect(d.called('netEngine.retry')).toEqual([])
   })
 
   it('closes the Limits dialog of a device when it is found cut off for its version', async () => {

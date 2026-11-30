@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone } from '../../lib/icons'
+import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone, X } from '../../lib/icons'
 import type {
   NetEngineDevice,
   NetEngineRemoval,
@@ -107,6 +107,19 @@ function helperLine(status: NetEngineStatus): string | undefined {
 
 const NOT_IN_BUILD = "Networking isn't in this build."
 
+/** Shown once after this computer's lost network key was replaced, until dismissed. */
+/** The "new network key" notice, naming the relays and the Mousse Plus sign-in that went with the old key. */
+export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): string {
+  const again = [
+    'pair your other computers with it again',
+    ...(lost.relays ? ['add your relays again'] : []),
+    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+  ]
+  const last = again.pop()!
+  const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last
+  return `This computer has a new network key. ${steps.charAt(0).toUpperCase()}${steps.slice(1)}.`
+}
+
 /** "Agigo", "Agigo or Agiro", "Agigo, Agiro or Agira". */
 function orList(names: string[]): string {
   if (names.length < 2) return names[0] ?? ''
@@ -124,7 +137,7 @@ const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win3
  * other computers reach it. A pairing both ways is one device. The old networking's devices (paired before the
  * engine, and phones) sit in the same list and open the same Access panel.
  */
-export function EngineDevicesSection() {
+export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1 = legacy.status
@@ -442,11 +455,14 @@ export function EngineDevicesSection() {
     const removingNow = device.state === 'removing'
     // Cut off for its version (pair-with-IP design §5): disabled, keeping only Check again, its update and Remove.
     const cutOff = removingNow ? undefined : device.needsUpdate
-    const relay = cutOff ? undefined : device.relay
+    // Paired with this computer's old key: only Remove is left, and pairing again.
+    const retired = !removingNow && !!device.keyReplaced
+    const quietNow = !!cutOff || retired
+    const relay = quietNow ? undefined : device.relay
 
     // The menu: the missing direction first, then Retry, relays, and the ways to remove it.
     const menu: RowMenuItem[] = []
-    const other = sides.length === 1 && !cutOff ? otherWayItem(device, sides[0]!) : undefined
+    const other = sides.length === 1 && !quietNow ? otherWayItem(device, sides[0]!) : undefined
     if (other)
       menu.push({
         ...other,
@@ -474,14 +490,14 @@ export function EngineDevicesSection() {
           onSelect: () => void action('netEngine.relay.disallow', { node: device.node, destination })
         })
     const removable = views.filter(({ view }) => view.actions.includes('remove')).map(({ side }) => side)
-    if (removable.length && status?.identity)
+    if (removable.length && status?.identity && !retired)
       menu.push({
         label: 'Remove on all my hosts…',
         danger: true,
         action: 'engine-remove-everywhere',
         onSelect: () => setEverywhere(device)
       })
-    if (removable.length === 2 && removable.every((side) => oneDirection(device, side)))
+    if (!retired && removable.length === 2 && removable.every((side) => oneDirection(device, side)))
       for (const side of removable)
         menu.push({
           label: side === 'out' ? `Stop using ${device.name}…` : `Stop ${device.name} using this computer…`,
@@ -493,8 +509,8 @@ export function EngineDevicesSection() {
       menu.push({ label: 'Remove…', danger: true, action: 'engine-remove', onSelect: () => setRemoving({ device }) })
 
     // Notes that need this owner: an older Mousse, offered routes and relays, an ask for the other direction.
-    const asked = cutOff ? undefined : askedLine(device)
-    const notes = (cutOff ? [] : [
+    const asked = quietNow ? undefined : askedLine(device)
+    const notes = (quietNow ? [] : [
       device.olderApp && sides.includes('out') && (
         <SettingsRow
           key="older-out"
@@ -603,7 +619,7 @@ export function EngineDevicesSection() {
     )
     // The same notes as words for its row, so a device that needs this owner shows it unselected too.
     // Cut off, its status says Needs update and nothing else is asked of this owner.
-    const needs: PaneNeed[] = cutOff ? [] : [
+    const needs: PaneNeed[] = quietNow ? [] : [
       ...(device.offered?.length ? [{ word: 'New route', line: `${device.name} offered new ways to reach it` }] : []),
       ...(device.relay?.offered ?? []).map((destination) => ({
         word: 'New relay',
@@ -620,7 +636,7 @@ export function EngineDevicesSection() {
     ]
     const how = connected ? engineWhere(device) : undefined
     const inView = views.find(({ side }) => side === 'in')?.view
-    const showsAccess = !cutOff && !!inView?.actions.includes('access')
+    const showsAccess = !quietNow && !!inView?.actions.includes('access')
     // Its update when cut off: which computer to update, with Check again where this computer dials it. No SSH
     // update: an SSH install record names the old networking's device id, and nothing proves it is this pairing's
     // computer.
@@ -671,10 +687,25 @@ export function EngineDevicesSection() {
         <>
           {device.phoneBotsPending && <PhoneBotSetup key={device.node} node={device.node} />}
           {notes.length > 0 && <SettingsGroup className="prov-editor-section">{notes}</SettingsGroup>}
+          {retired && (
+            <SettingsGroup className="prov-editor-section">
+              <SettingsRow
+                title="Paired with the old network key"
+                description={first.detail}
+                control={
+                  <button type="button" className="settings-btn" disabled={busy} onClick={() => setRemoving({ device })}>
+                    Remove…
+                  </button>
+                }
+              />
+            </SettingsGroup>
+          )}
           {cutOff
             ? versionGroup(device.name, node, cutOffUpdate())
-            : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
-          {sides.includes('out') && !removingNow && !cutOff && (
+            : retired
+              ? versionGroup(device.name, node, undefined)
+              : versionGroup(device.name, node, updateView(device.name, node, undefined, sides.includes('out')))}
+          {sides.includes('out') && !removingNow && !quietNow && (
             <SettingsGroup title="Routes" description={relayNotes || undefined} className="prov-editor-section">
               <RoutesPanel device={device} busy={busy} action={action} onChanged={reloadAll} />
             </SettingsGroup>
@@ -807,6 +838,24 @@ export function EngineDevicesSection() {
 
   // What waits on this owner and belongs to no device in the list, above it.
   const notices = [
+    status?.keyReplaced && (
+      <SettingsRow
+        key="key-replaced"
+        title={keyReplacedNotice(status.keyReplaced)}
+        control={
+          <button
+            type="button"
+            className="settings-icon-btn"
+            disabled={busy}
+            title="Dismiss"
+            aria-label="Dismiss"
+            onClick={() => void action('netEngine.keyNotice.dismiss', {})}
+          >
+            <X size={14} />
+          </button>
+        }
+      />
+    ),
     status?.enabled && status.loginStart === 'ask' && (
       <SettingsRow
         key="login-start"
@@ -1020,14 +1069,18 @@ export function EngineDevicesSection() {
               </span>
             )}
           </span>
-          {(!notInBuild || switchOn) && (
+          {(computerMenu || !notInBuild || switchOn) && (
             <span className="engine-group-actions engine-toolbar-end">
-              <Switch
-                checked={switchOn}
-                label="Networking"
-                disabled={busy}
-                onChange={(next) => void toggleNetworking(next)}
-              />
+              {/* Applying settings for: this device, or another computer's Devices page. */}
+              {computerMenu}
+              {(!notInBuild || switchOn) && (
+                <Switch
+                  checked={switchOn}
+                  label="Networking"
+                  disabled={busy}
+                  onChange={(next) => void toggleNetworking(next)}
+                />
+              )}
             </span>
           )}
         </div>

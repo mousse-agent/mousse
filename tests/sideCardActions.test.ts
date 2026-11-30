@@ -324,8 +324,8 @@ describe('quick action editor dialog', () => {
     const html = dialog({
       id: 'x', label: 'X', kind: 'bash', payload: 'ls', createdAt: '2026-10-24T10:00:00Z', updatedAt: '2026-10-24T10:00:00Z'
     })
-    expect(html).toContain('class="modal-overlay"')
-    expect(html).toContain('class="modal"')
+    expect(html).toContain('class="modal-overlay ui-modal-overlay"')
+    expect(html).toContain('class="modal ui-modal-surface"')
     expect(html).toContain('modal-close')
     const body = html.slice(html.indexOf('class="modal-body"'), html.indexOf('class="modal-footer"'))
     const footer = html.slice(html.indexOf('class="modal-footer"'))

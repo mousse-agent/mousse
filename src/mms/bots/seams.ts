@@ -11,6 +11,8 @@ import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
+import type { BotMemoryStore } from './memory/BotMemoryStore'
+import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult } from './ownerAsks'
 
 /**
  * The seams between Bot Phase 1's work packages (docs/plans/bot-architecture.md §7.1). `BotEngine`
@@ -71,6 +73,20 @@ export interface BotRuntimeHold {
 
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
+  ownerAsks?: {
+    save(botId: string, from: string, texts: readonly string[], memory: BotMemoryStore): Array<{ ask: string; item: string; text?: string }>
+    reserve<T>(botId: string, from: string, caller: string, input: {
+      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string
+    }): OwnerAskLaunch<T> | undefined
+    settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
+      title?: string; project?: string; sent?: string
+    }): { jobId: string } | undefined
+    checkThread(botId: string, from: string, threadId: string): void
+    trackedThread(botId: string, threadId: string): string | undefined
+    remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped'): void
+    item(botId: string, from: string, input: { ask?: string; id?: string; source?: string }): string | undefined
+    attempt(botId: string, ask: string): string | undefined
+  }
   /**
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
    * tool arguments; `memoryLane` is the activation's memory rights (missing means run notes only); `role` is the calling thread's (a consult calls from a `context` thread).
@@ -108,6 +124,7 @@ export interface BotToolHost {
    */
   work: {
     start(botId: string, from: string, input: { title: string; brief: string; key: string; level?: BotWorkLevel; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted>
+    replay?(botId: string, workId: string): BotWorkStarted | undefined
     list(botId: string): BotWorkList
     stop(botId: string, workId: string): Promise<'stopped' | 'ended' | 'not_found'>
     /** `from`: the chat activation that passes it on (its owner's message is the note's source). */
@@ -190,7 +207,7 @@ export interface BotToolHost {
   wakes?: {
     wait?(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string }>
     /** A chat's same wake set again and again is held for the owner instead (`BotChainHeld`). */
-    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number }): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld>
+    add(botId: string, from: string, input: { brief: string; dueAt?: string; event?: BotWakeEvent; hours?: number; ask?: string }): Promise<{ wakeId: string; dueAt: string; label: string } | BotChainHeld>
   }
   /**
    * The ledger (docs/plans/bot-context.md §16): a job the turn `from` handed to one of the owner's threads, by sending it

@@ -22,7 +22,8 @@ import { BOT_RUN_REPORT_LINE, createBotContextProvider } from '../../src/mms/bot
 import { createBotProcessRegistry } from '../../src/mms/bots/supervisor/BotProcessRegistry'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
-import { botMemoryTools } from '../../src/mms/run/mcp/appTools/botMemory'
+import { botItemTools } from '../../src/mms/run/mcp/appTools/botItems'
+import { botMemoryTools, type BotMemoryToolHost } from '../../src/mms/run/mcp/appTools/botMemory'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
@@ -148,12 +149,13 @@ function world(): World {
   scheduler.setBotRunner({ findOccurrence: (input) => engine.findScheduledOccurrence(input), runOccurrence: (input) => engine.runScheduledOccurrence(input) })
   scheduler.setTickHook((now) => engine.maintain(now))
   const own = botTools(() => ({ host: engine.tools, activity }))
-  const remembered = botMemoryTools(() => ({
+  const memoryHost = (): BotMemoryToolHost => ({
     activationOf: (threadId) => engine.tools.activationOf(threadId),
     memory,
+    ownerAsks: engine.tools.ownerAsks,
     onAppResult: (at, tool, result) => activity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: engine.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-  }))
-  const tools = new Map([...own, ...remembered].map((tool) => [tool.name, tool]))
+  })
+  const tools = new Map([...own, ...botMemoryTools(memoryHost), ...botItemTools(memoryHost)].map((tool) => [tool.name, tool]))
   return {
     base, profile, clock, store, runs, outbox, engine, memory, threads, tools, alive, registry,
     tick: async (now) => {
@@ -354,14 +356,16 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
     await w.engine.service.chatSend({ botId, text: 'Find a risotto recipe.', clientRequestId: 'fresh-2' })
     let first = ''
     await dispatch(chatActivation(botId).id, async ({ call }) => {
-      first = JSON.parse((await call('work_start', { title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a risotto recipe.'] })).text).asks
+      first = JSON.parse((await call('work_start', { ask, title: 'Risotto', brief: 'Find a risotto recipe.' })).text).runId
     }, 'On it.')
     await dispatch(first, async ({ call }) => { await call('memory_save', { text: 'The recipe site needs a login.' }) }, 'Mushroom risotto, 40 minutes.')
     w.clock.now += 60_000
     await w.engine.service.chatSend({ botId, text: 'And a soup?', clientRequestId: 'fresh-3' })
     let work = ''
     await dispatch(chatActivation(botId).id, async ({ call }) => {
-      work = JSON.parse((await call('work_start', { title: 'Soup', brief: 'Find a soup recipe.' })).text).runId
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Find a soup recipe.'] })).text).asks
+      work = JSON.parse((await call('work_start', { ask, title: 'Soup', brief: 'Find a soup recipe.' })).text).runId
     }, 'Looking.')
     w.engine.tools.reminders.add(botId, chatActivation(botId)?.id ?? work, { dueAt: new Date(w.clock.now + HOUR).toISOString(), text: 'Soak the beans.' })
     await w.engine.service.chatSend({ botId, text: 'Thanks!', clientRequestId: 'fresh-4' })
@@ -475,7 +479,8 @@ describe('a saved preference reaches every turn', () => {
     w.clock.now += 60_000
     await w.engine.service.chatSend({ botId, text: 'Check the weather.', clientRequestId: 'p4' })
     await dispatch(chatActivation(botId).id, async ({ call }) => {
-      expect(JSON.parse((await call('work_start', { title: 'Weather', brief: 'Write a two-line weather note for London.' })).text)).toMatchObject({ status: 'started' })
+      const [{ ask }] = JSON.parse((await call('asks_save', { asks: ['Write a two-line weather note for London.'] })).text).asks
+      expect(JSON.parse((await call('work_start', { ask, title: 'Weather', brief: 'Write a two-line weather note for London.' })).text)).toMatchObject({ status: 'started' })
     }, 'On it.')
     await flush()
     const work = w.store.listActivations(botId).find((row) => row.lane === 'run' && row.trigger.kind === 'work')!

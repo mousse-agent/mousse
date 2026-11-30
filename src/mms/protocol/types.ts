@@ -167,8 +167,8 @@ export interface ProtocolEvent {
  * What a connection event can carry: bridge display, MCP sign-in, the live output of the Git action this socket started,
  * and the pictures of a bot's browser, or of a thread's browser without a window, this socket watches.
  */
-export type ProtocolConnectionEventType = 'bridge.hub.thread' | 'mcp.auth-url' | 'git.operation' | 'bots.browser.frame' | 'browser.view.frame'
-export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = ['bridge.hub.thread', 'mcp.auth-url', 'git.operation', 'bots.browser.frame', 'browser.view.frame']
+export type ProtocolConnectionEventType = 'bridge.hub.thread' | 'mcp.auth-url' | 'git.operation' | 'bots.browser.frame' | 'browser.view.frame' | 'speech.remote.progress'
+export const PROTOCOL_CONNECTION_EVENT_TYPES: readonly ProtocolConnectionEventType[] = ['bridge.hub.thread', 'mcp.auth-url', 'git.operation', 'bots.browser.frame', 'browser.view.frame', 'speech.remote.progress']
 
 /** Granted to every session: it may receive `git.operation` events for the Git actions it starts. */
 export const GIT_OPERATIONS_CAPABILITY = 'git.operations.v1'
@@ -425,6 +425,12 @@ export const PROTOCOL_METHODS = [
   'pty.lookup',
   'pty.scrollback',
   'pty.outputSince',
+  'pty.bot.create',
+  'pty.bot.write',
+  'pty.bot.resize',
+  'pty.bot.kill',
+  'pty.bot.isAlive',
+  'pty.bot.outputSince',
   'activity.get',
   'activity.snapshot',
   'stats.usage',
@@ -478,6 +484,12 @@ export const PROTOCOL_METHODS = [
   // and report through `providers.operation` events.
   'providers.snapshots',
   'providers.events',
+  // Settings → Devices of another computer (`node`): routed there, never answered here.
+  'devices.read',
+  'devices.policy',
+  'devices.block',
+  'devices.remove',
+  'devices.workOnThreads',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',
@@ -645,6 +657,7 @@ export type ProtocolEventType =
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'
+  | 'bots.usage'
   | 'run.event'
   | 'run.stop-requested'
   | 'run.steer-accepted'

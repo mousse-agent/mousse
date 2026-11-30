@@ -107,6 +107,11 @@ function stubBridge(): void {
 async function settle(rounds = 12): Promise<void> {
   for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
+/** Waits, in steps a frame long, until `done` holds or two seconds pass: a new chat's Send waits for the next frame before it makes the chat. */
+async function until(done: () => boolean): Promise<void> {
+  const end = Date.now() + 2000
+  while (!done() && Date.now() < end) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 16)) })
+}
 
 /** The chat of `shown`; a new chat (`newChat`) has no messages yet, and `draft` is where it is set to run. */
 async function render(shown: Thread, newChat?: { draft: Record<string, unknown> }): Promise<void> {
@@ -248,6 +253,7 @@ describe("a new chat in a project of the other computer", () => {
     expect(create).toHaveBeenCalledWith(undefined, PROJECT, { worktreeEnabled: true, node: STUDIO, prepare: true })
     await click(button('Send message'))
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await until(() => useAppStore.getState().activeThreadId !== draft.id)
     expect(create).toHaveBeenCalledTimes(1)
     expect(useAppStore.getState().activeThreadId).toBe(early.id)
   })
@@ -262,6 +268,7 @@ describe("a new chat in a project of the other computer", () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     await act(async () => useAppStore.getState().upsertThread({ ...early, startedAt: now } as Thread))
     await click(button('Send message'))
+    await until(() => useAppStore.getState().activeThreadId !== draft.id)
     expect(create).toHaveBeenCalledTimes(2)
     expect(useAppStore.getState().activeThreadId).toBe(atSend.id)
   })
@@ -277,6 +284,7 @@ describe("a new chat in a project of the other computer", () => {
     await act(async () => useAppStore.getState().setComposerWorkspaceDraft(draft.id, { projectId: PROJECT, node: STUDIO, worktreeEnabled: false } as never))
     await settle(4)
     await click(button('Send message'))
+    await until(() => useAppStore.getState().activeThreadId !== draft.id)
     expect(create).toHaveBeenCalledTimes(2)
     expect(create.mock.calls[1][2]).not.toHaveProperty('prepare')
     expect(useAppStore.getState().activeThreadId).toBe(atSend.id)

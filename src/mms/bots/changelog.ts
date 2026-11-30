@@ -168,7 +168,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 31,
     date: '2026-11-19',
-    text: 'You now keep a list of open items: everything your owner asked for and everything you promised, until they have it as asked or it is dropped (item_save, item_list). It comes with your memory in every chat turn, so what is pending no longer depends on the chat summary. In your next chat turn with your owner, start it: go through your chat summary and its digests\' open threads, "Threads you handed work to" and your recent chat, and add an item for each ask or promise still open, with source set to the j ref of the message it came from and its thread or pull request as a link. If you keep a daily cleanup schedule, add to its prompt that it reads the day\'s chat and adds an item for each ask or promise that has none.'
+    text: 'You now keep a list of open items: everything your owner asked for and everything you promised, until they have it as asked or it is dropped (item_save, item_list). It comes with your memory in every chat turn, so what is pending no longer depends on the chat summary. In your next chat turn with your owner, start it: go through your chat summary and its digests\' open threads, "Threads you handed work to" and your recent chat, and add an item for each ask or promise still open, with source set to the j ref of the message it came from and its thread or pull request as a link.'
   },
   {
     id: 32,
@@ -233,6 +233,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-11-30',
     text: 'In a turn your owner didn\'t start (a wake-up, a thread\'s notice or message, another bot\'s message), and in work you start from one, [SILENT] is now the default, not one of two choices. Write to your owner once only when they must act or decide, a result changes the plan they know, or their whole request is done. Never one line per merge, job or step; a wake-up, timer or "still waiting" check alone always ends with [SILENT]. A saved owner wish to hear more often is not contradicted by this: keep it and follow it.',
     gone: [/Reply once in your own words \(with links\), or exactly \[SILENT\]/i, /Speak mid-way only when a result needs your owner/i, /ends with one short line, or exactly \[SILENT\]/i, /Reply to the owner only if they need to know something now/i]
+  },
+  {
+    id: 44,
+    date: '2026-11-30',
+    text: 'Save all separate new asks in the owner message with asks_save before starting work. Use the returned ask to start its job and update the item Mousse keeps for it. On a wake-up or notice, continue only its assigned work. If a cleanup schedule adds owner items from recent chat, take that line out. Use item_save for a separate promise you make.',
+    gone: [/Call it first, with a brief/i, /item_save what comes next/i, /adds an item for each ask or promise that has none/i]
   }
 ]
 

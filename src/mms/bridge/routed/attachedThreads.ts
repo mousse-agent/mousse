@@ -6,7 +6,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BridgeHub } from '../hub'
 import type { ThreadDisplayUpdate } from '../remote/ThreadDisplayProjection'
-import { computerOffline, type ComputerRef } from './computerErrors'
+import { computerOffline, translateNetError, type ComputerRef } from './computerErrors'
 import type { RoutedClient } from './RoutedClient'
 import { RemoteThreadView, type ViewChange } from './threadView'
 
@@ -77,6 +77,13 @@ interface Attachment {
   served?: { questions: string[]; active: boolean }
   /** The attachment was let go of; an attach still on its way closes what it opens. */
   dropped?: boolean
+  /**
+   * The stream failed because the computer had no place for it (`rate_limited`): snapshots waiting for its first
+   * snapshot say busy at once instead of waiting `READY_MS` for one that is not coming. Cleared by the next attach.
+   */
+  busy?: boolean
+  /** Snapshots waiting for the stream's first snapshot, told when it fails busy. */
+  readyWaiters: Set<() => void>
   retries?: number
   /**
    * The stream is replaying what it has to catch up (the copy on disk, then what the owner has that the copy
@@ -215,7 +222,8 @@ export class AttachedThreads {
       revision: 0,
       lastUsed: Date.now(),
       replica: false,
-      installed: false
+      installed: false,
+      readyWaiters: new Set()
     }
     this.threads.set(key, attachment)
     return attachment
@@ -298,13 +306,18 @@ export class AttachedThreads {
     attachment.attaching = (async () => {
       // A stream let go of a moment ago is closed on the owner first, or the close would catch the new one.
       await this.closing.get(this.key(attachment.node, attachment.threadId))
+      attachment.busy = false
       const handle = await hub.attach(
         { nodeId: attachment.node, entityId: attachment.threadId },
         (value) => this.onUpdate(attachment, value),
-        () => {
+        (code) => {
           // The hub detached it after an error: it is attached again shortly, and by the next use. Windows are
           // given what it brought until then.
           attachment.handle = undefined
+          if (code === 'rate_limited') {
+            attachment.busy = true
+            for (const wake of [...attachment.readyWaiters]) wake()
+          }
           this.caughtUp(attachment)
           this.reattachSoon(attachment)
         },
@@ -706,7 +719,11 @@ export class AttachedThreads {
 
   private async waitReady(attachment: Attachment): Promise<void> {
     if (attachment.view.ready) return
+    const busy = (): unknown =>
+      translateNetError(new NetError('rate_limited'), this.options.computer(attachment.node), 'thread.snapshot')
+    if (attachment.busy) throw busy()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let wake: (() => void) | undefined
     try {
       await Promise.race([
         attachment.ready,
@@ -715,10 +732,14 @@ export class AttachedThreads {
             () => reject(new DomainRpcError('attach_timeout', 'The thread did not arrive in time.')),
             READY_MS
           )
+          // The computer had no place for the stream: busy now, not after READY_MS.
+          wake = () => reject(busy())
+          attachment.readyWaiters.add(wake)
         })
       ])
     } finally {
       if (timer) clearTimeout(timer)
+      if (wake) attachment.readyWaiters.delete(wake)
     }
   }
 

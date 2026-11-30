@@ -139,7 +139,7 @@ export type AgentRemoteThreadResult =
     }
   /** That computer did not confirm whether it made the thread; Mousse keeps trying under the same key. */
   | { status: 'uncertain'; computer: string; message: string }
-  | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }> }
+  | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }>; noEffect?: true }
 
 /**
  * The thread tools on a thread this computer's agents launched on another computer (issue #1160), named by its qualified
@@ -567,6 +567,8 @@ export interface AppToolHost extends DelegationToolsHost {
   automations?(): import('./automations').AutomationToolHost | undefined
   /** Computer use (Settings → Computer use), read at every listing and call; absent: its tools are never listed. */
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
+  /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
+  appletPreview?(): import('./applets').AppletPreviewer | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */

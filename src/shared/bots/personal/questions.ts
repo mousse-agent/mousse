@@ -21,6 +21,8 @@ export interface BotQuestionSpec {
   choices: BotQuestionChoice[]
   /** "Other…" is offered: the owner answers in their own words. */
   other: boolean
+  /** The saved owner ask a chat answer may continue. */
+  ownerAsk?: string
   /** One card for context (a few options as facts, a gallery), shown on the question's bubble above its answers. */
   card?: BotCard
   /**
@@ -294,10 +296,12 @@ export function questionSpecOf(args: Record<string, unknown>): BotQuestionSpec |
   if (args.other !== undefined && typeof args.other !== 'boolean') return { problem: 'other is true or false.' }
   if (args.wait !== undefined && typeof args.wait !== 'boolean') return { problem: 'wait is true or false.' }
   const other = args.other !== false
+  if (args.ask !== undefined && (typeof args.ask !== 'string' || !args.ask.trim())) return { problem: 'ask needs a saved ask ID.' }
+  const ownerAsk = typeof args.ask === 'string' ? args.ask.trim() : undefined
   // One card for context, checked as `show_card` checks it.
   const card = args.card === undefined ? undefined : cardOf(args.card)
   if (card && 'problem' in card) return { problem: `card: ${card.problem}` }
-  const carded = { ...(card ? { card } : {}), ...(args.wait === false ? { wait: false as const } : {}) }
+  const carded = { ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}), ...(args.wait === false ? { wait: false as const } : {}) }
   if (args.yesNo === true) {
     if (args.choices !== undefined) return { problem: 'Give choices or yesNo, not both.' }
     return { question, choices: [{ label: 'Yes' }, { label: 'No' }], other, ...carded }

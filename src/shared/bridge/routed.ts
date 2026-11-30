@@ -23,6 +23,11 @@ export type RoutedTarget =
   | 'project'
   /** The owner computer itself: its lists, picker options and registered folders. */
   | 'computer'
+  /**
+   * A bot of the caller's (`botId`), by id alone: the owner keeps no copy of it, only its files folder
+   * (`<profile>/bots/files/<botId>`), which the owner resolves itself. A bot's terminal opens there.
+   */
+  | 'bot'
 
 /** Where the owner runs a row. */
 export type RoutedVia =
@@ -41,7 +46,7 @@ export type RoutedOwnedId =
   | 'run'
   /** A workflow run of the thread. */
   | 'workflowRun'
-  /** A terminal of the thread. */
+  /** A terminal of the thread, or on a `bot` row one of the bot's (`botTerminalOwner`). */
   | 'pty'
   /** Another thread of this profile. */
   | 'thread'
@@ -467,6 +472,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId'],
     owned: { ptyId: 'pty' }
   }),
+  'pty.bot.isAlive': read('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
+  'pty.bot.outputSince': read('bot', ['botId', 'ptyId', 'afterSequence'], {
+    terminal: true,
+    required: ['botId', 'ptyId'],
+    owned: { ptyId: 'pty' }
+  }),
 
   // ---------------------------------------------------------------- chat
   // The owner always answers a send once the turn is admitted (`await: 'ack'`); a send never carries
@@ -814,6 +825,26 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['ptyId', 'seq'],
     owned: { ptyId: 'pty' }
   }),
+  // A bot's terminal (`shared/bots/personal/terminal.ts`): a shell in the bot's files folder here, which the owner
+  // resolves and makes itself. The caller names the bot and nothing else about where or how it runs: no folder,
+  // command, shell arguments or variables. The rest is a thread's terminal's, held to the bot's terminals instead of a
+  // thread's (`owned` checks the terminal is that bot's), behind the same terminal switch.
+  'pty.bot.create': write('bot', ['botId', 'agentId'], { terminal: true, required: ['botId', 'agentId'] }),
+  'pty.bot.kill': write('bot', ['botId', 'ptyId'], { terminal: true, required: ['botId', 'ptyId'], owned: { ptyId: 'pty' } }),
+  'pty.bot.write': write('bot', ['botId', 'ptyId', 'seq', 'data'], {
+    terminal: true,
+    sequenced: true,
+    durable: false,
+    required: ['botId', 'ptyId', 'seq', 'data'],
+    owned: { ptyId: 'pty' }
+  }),
+  'pty.bot.resize': write('bot', ['botId', 'ptyId', 'seq', 'cols', 'rows'], {
+    terminal: true,
+    sequenced: true,
+    durable: false,
+    required: ['botId', 'ptyId', 'seq'],
+    owned: { ptyId: 'pty' }
+  }),
 
   // ---------------------------------------------------------------- projects and the computer
   // A new thread records the computer that asked (`startedFrom`), as for a phone.
@@ -933,6 +964,25 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'sourceControl.projectSource': read('project', ['projectId'], { via: 'domain' }),
   'pullRequests.list': read('project', ['projectId', 'limit', 'force']),
   'pullRequests.resolve': read('project', ['projectId', 'reference'], { required: ['reference'] }),
+
+  // ---------------------------------------------------------------- Settings → Devices of the owner
+  // Its devices and what each may do there, without keys, addresses, routes, SSH records or invitations, and the
+  // caller's own level there. Each change is one owner operation with the row revision it saw and, for a change that
+  // ends the caller's own Full control there, `confirmed`. The owner decides who may (`DevicesHost`): Full control to
+  // change, any other row to view. Never an agent's (not in `ROUTED_AGENT_METHODS`).
+  'devices.read': read('computer', []),
+  'devices.policy': write('computer', ['device', 'change', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'change', 'revision']
+  }),
+  'devices.block': write('computer', ['device', 'blocked', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'blocked', 'revision']
+  }),
+  'devices.remove': write('computer', ['device', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['device', 'revision']
+  }),
+  'devices.workOnThreads': write('computer', ['enabled', 'revision', 'confirmed', 'clientRequestId'], {
+    required: ['enabled', 'revision']
+  }),
 
   // ---------------------------------------------------------------- automations
   // An automation is stored and run by the one computer that owns it; another computer lists, adds and edits it
@@ -1195,18 +1245,21 @@ export interface RoutedTransportRow {
 }
 export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRow>> = Object.freeze(
   {
-    /** A stream only the calling computer may read: `thread`, `lists`, `channel` or `terminal`. */
+    /**
+     * A stream only the calling computer may read: `thread`, `lists`, `channel` or `terminal`. A terminal is a thread's
+     * (`threadId`) or, from version 2, a bot's (`botId`).
+     */
     'stream.open': {
       capability: 'read',
-      version: 1,
-      keys: ['kind', 'threadId', 'ptyId'],
+      version: 2,
+      keys: ['kind', 'threadId', 'botId', 'ptyId'],
       required: ['kind']
     },
     /** Lets go of a stream this computer opened and no longer reads, to make room for another. */
     'stream.close': {
       capability: 'read',
-      version: 1,
-      keys: ['kind', 'threadId', 'ptyId'],
+      version: 2,
+      keys: ['kind', 'threadId', 'botId', 'ptyId'],
       required: ['kind']
     },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'] },
@@ -1414,7 +1467,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Update everywhere is started and followed on the computer whose window shows it; that computer updates the others itself.'
   },
   {
-    prefixes: ['net.', 'netEngine.', 'bridge.', 'profiles.', 'speech.host.'],
+    prefixes: ['net.', 'netEngine.', 'bridge.', 'profiles.', 'speech.host.', 'speech.remote.'],
     reason: 'Networking, devices, profiles and speech relay are managed on each computer itself.'
   },
   {

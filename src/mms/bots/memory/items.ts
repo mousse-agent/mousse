@@ -67,6 +67,10 @@ export interface BotItemSave {
   inConversation?: boolean
   /** Written by Mousse itself, not by a call of the bot. */
   by?: Extract<BotItemBy, 'mousse' | 'digest' | 'promise'>
+  /** Set only by owner ask registration (which owns the item identity). */
+  ownerAsk?: string
+  /** A tool saving its own promise does not use an owner message as the source. */
+  ownPromise?: boolean
 }
 
 export type BotItemSaveResult =
@@ -129,16 +133,16 @@ export function saveBotItem(store: BotMemoryStore, botId: string, input: BotItem
     let added = false
     if (input.id === undefined) {
       if (!text) return refuse('A new item needs its text: what was asked or promised, in one line.')
-      const same = all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
+      const same = input.ownerAsk ? undefined : all.find((entry) => !BOT_ITEM_CLOSED.has(entry.state) && sameText(entry.text, text))
       if (same) return { item: same, added: false, open: openItems(all).length }
       if (all.length >= MAX_BOT_ITEMS) return refuse('The list is full. Tell your owner.')
       const next = Math.max(store.getState<number>(botId, BOT_ITEM_NEXT_KEY) ?? 0, ...all.map((entry) => Number(entry.id.slice(1)) || 0)) + 1
       const state = input.state ?? 'todo'
-      source ??= defaultSource(store, botId, input)
+      if (!input.ownPromise) source ??= defaultSource(store, botId, input)
       item = {
         id: `i${next}`, text, state, ...(note ? { note } : {}), ...(source !== undefined ? { source } : {}),
         links: links.slice(0, MAX_BOT_ITEM_LINKS), by, createdAt: at, updatedAt: at,
-        ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), rev, ...conversation
+        ...(BOT_ITEM_CLOSED.has(state) ? { closedAt: at } : {}), ...(input.ownerAsk ? { ownerAsk: input.ownerAsk } : {}), rev, ...conversation
       }
       store.setState(botId, BOT_ITEM_NEXT_KEY, next)
       added = true
@@ -202,7 +206,7 @@ export function listBotItems(store: BotMemoryStore, botId: string, input: BotIte
  * With several candidates nothing is guessed: the bot links the thread itself.
  */
 export function linkHandoffs(store: BotMemoryStore, botId: string, activationId: string, jobs: readonly BotJob[]): void {
-  const handed = jobs.filter((job) => job.activationId === activationId && job.askedBy === 'owner' && job.state !== 'gone')
+  const handed = jobs.filter((job) => job.activationId === activationId && job.askedBy === 'owner' && job.state !== 'gone' && !job.ownerAsk)
   if (!handed.length) return
   store.write(() => {
     const source = defaultSource(store, botId, { lane: 'chat', activationId })
@@ -213,7 +217,7 @@ export function linkHandoffs(store: BotMemoryStore, botId: string, activationId:
       const link = threadLink(job.threadId)
       const near = all.filter((item) => item.activationId === activationId || (source !== undefined && item.source === source))
       // An item Mousse added for another thread of this turn is that thread's, not this one's.
-      const candidates = near.filter((item) => !(item.by === 'mousse' && itemThreads(item).length))
+      const candidates = near.filter((item) => !item.ownerAsk && !(item.by === 'mousse' && itemThreads(item).length))
       // Linked by Mousse outside the conversation: who wrote the item stays as it was, and the next turn is told.
       if (candidates.length === 1 && handed.length === 1) saveBotItem(store, botId, { id: candidates[0]!.id, links: [link], lane: 'run' })
       else if (!candidates.length) saveBotItem(store, botId, { text: oneLine(job.title).slice(0, MAX_BOT_ITEM_TEXT_CHARS) || 'Work handed to a thread', state: 'building', links: [link], ...(source !== undefined ? { source } : {}), lane: 'run', by: 'mousse' })

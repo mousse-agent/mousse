@@ -36,7 +36,7 @@ vi.mock('electron', async () => {
   class BrowserWindow extends EventEmitter {
     readonly #webContents = Object.assign(new EventEmitter(), {
       id: 123, setWindowOpenHandler: vi.fn(), isDestroyed: () => false,
-      send: vi.fn(), isLoadingMainFrame: () => false
+      send: vi.fn(), isLoadingMainFrame: () => false, getZoomFactor: () => 1
     })
     // As in Electron: a destroyed window's webContents cannot be read, also not in its own `closed`.
     get webContents() {
@@ -72,6 +72,8 @@ vi.mock('electron', async () => {
     // Linux window shaping reads bounds and state on attach.
     readonly getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 })
     readonly setShape = vi.fn()
+    readonly setIgnoreMouseEvents = vi.fn()
+    readonly setBounds = vi.fn()
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     removeMenu() {}
@@ -177,7 +179,7 @@ it('loads and shows only the real main window while MMS readiness remains withhe
   // The local speech models' threads need it; only this window gets it, never its webviews.
   expect(window.options.webPreferences.enableBlinkFeatures).toBe('SharedArrayBuffer')
   if (process.platform === 'win32') {
-    expect(window.options).toMatchObject({ backgroundMaterial: 'none' })
+    expect(window.options).toMatchObject({ backgroundMaterial: 'mica' })
     expect(window.options.backgroundColor).toMatch(/^#[0-9a-f]{6}$/)
   }
   expect(window.show).toHaveBeenCalled()

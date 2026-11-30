@@ -14,7 +14,7 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
@@ -33,6 +33,9 @@ import {
 } from '../../../shared/bots/personal/deviceAccess'
 import { lateAnsweringLine, plainChoices, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
+import { replyWebImage } from '../../webPictures/replyWebImage'
+import { WebPictureError } from '../../net-public/publicImageFetch'
+import type { WebPictures } from '../../webPictures/WebPictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -270,6 +273,8 @@ export class BotChatService {
     deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
     /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
     devices?(): Promise<BotDeviceChoice[] | undefined>
+    /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
+    webPictures?(): WebPictures
   }) {}
 
   private get store(): BotStore {
@@ -306,6 +311,16 @@ export class BotChatService {
       if (error instanceof BotEngineError) throw error
       throw new BotEngineError('invalid_params', error instanceof Error ? error.message : String(error))
     }
+  }
+
+  /** `bots.systemInstructions.get`: Mousse's own text of the bot's chat turns, as its next one gets it (`BotEngine.systemInstructions`). */
+  systemInstructionsGet(botId: string): BotSystemInstructions {
+    return this.engine.systemInstructions(botId)
+  }
+
+  /** `bots.systemInstructions.set`: the owner's edit of it, or `null` to go back to Mousse's text (`BotEngine.setSystemInstructions`). */
+  systemInstructionsSet(botId: string, text: string | null): BotSystemInstructions {
+    return this.engine.setSystemInstructions(botId, text)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */
@@ -999,6 +1014,38 @@ export class BotChatService {
     const applet = (row.attachments ?? []).find((file) => file.applet?.reference.appletId === appletId && file.applet.reference.revisionId === revisionId)?.applet
     if (!applet?.threadId) throw new BotEngineError('applet_not_found', 'This applet is no longer in the chat.')
     return applet.threadId
+  }
+
+  /**
+   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`),
+   * fetched and kept by this computer's service, for this computer's window and the owner's other devices alike. Only an
+   * address the named message of this bot shows as a picture is ever fetched: one of its own replies or reports, never
+   * the owner's words, nor another bot's message posted here (its text comes from that bot's computer). A window or
+   * another device names a picture of the chat, never an address of its own. The message is looked up again once the
+   * piece is read, so a chat cleared meanwhile hands nothing over.
+   */
+  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number): Promise<BotWebPicturePiece> {
+    const shownBy = () => {
+      this.engine.definitionOf(botId)
+      const row = this.store.message(messageId)
+      const own = row && row.botId === botId && row.author === 'bot' && (row.kind === 'text' || row.kind === 'run_report')
+      const address = own ? replyWebImage(row.text, src) : null
+      if (!address) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
+      return address
+    }
+    const address = shownBy()
+    const pictures = this.options.webPictures?.()
+    if (!pictures) throw new BotEngineError('web_picture_failed', 'Pictures from the web are not available here.', { reason: 'web_unreachable' })
+    let kept
+    try {
+      kept = await pictures.get({ kind: 'bot', id: botId }, address)
+    } catch (error) {
+      if (error instanceof WebPictureError) throw new BotEngineError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+      throw error
+    }
+    const piece = await pictures.readPiece(kept, offset, length)
+    shownBy()
+    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64') }
   }
 
   /**

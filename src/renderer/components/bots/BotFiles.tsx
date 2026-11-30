@@ -9,11 +9,12 @@ import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
-import { BotMarkdownImage, useFileImage } from './BotImages'
+import { BotMarkdownImage, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
 import { botPathLabel, joinCodeToPunctuation, linkBotPaths, pathName } from './botPaths'
 import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
+import { ensureQualified, parseQualifiedId } from '../../../shared/threadRef'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
@@ -22,8 +23,8 @@ import { readMathClass } from '../../markdown/math/math-markup'
 
 export { useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, remote, computer, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
@@ -103,10 +104,22 @@ export const BOT_IMAGES: MarkdownImages = { Image: BotMarkdownImage }
  * Kept for the module's life (see `Markdown`).
  */
 /**
- * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
- * plain text.
+ * The thread a link in a chat's message names, as this window names it. A bot of another computer names that
+ * computer's threads by their own ids there (`<bot's node>:<id>` here); a link it already qualified keeps its computer,
+ * this one's included, which the chip reads as this computer's thread. The owner's own message (`byOwner`) keeps its
+ * links as written: a plain id there names a thread of this computer.
  */
-export function BotLink({ href: written, children, ...props }: { href?: string; children?: ReactNode } & Record<string, unknown>) {
+export function chatThreadId(threadId: string, botId: string | undefined, remote: boolean, byOwner: boolean): string {
+  if (!remote || byOwner || !botId) return threadId
+  const node = parseQualifiedId(botId)?.node
+  return node ? ensureQualified(node, threadId) : threadId
+}
+
+/**
+ * A link in a bot's message: a file of this computer is its chip, a thread its chip too, a link the app refuses is
+ * plain text. `byOwner`: the owner wrote it, not the bot.
+ */
+export function BotLink({ href: written, children, byOwner = false, ...props }: { href?: string; children?: ReactNode; byOwner?: boolean } & Record<string, unknown>) {
   const host = useContext(BotFilesContext)
   const path = linkedPath(written)
   if (path) return <BotPathChip path={path} />
@@ -116,7 +129,7 @@ export function BotLink({ href: written, children, ...props }: { href?: string; 
   // A bot of another computer links no file here.
   if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
-  if (route.kind === 'thread') return <ThreadChip threadId={route.threadId} label={threadLinkLabel(href, children)} />
+  if (route.kind === 'thread') return <ThreadChip threadId={chatThreadId(route.threadId, host?.botId, host?.remote === true, byOwner)} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot') return <BotTag botId={route.botId}>{children}</BotTag>
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>
@@ -140,7 +153,7 @@ const ownerMarkdownComponents: Partial<Components> = {
   // A file of the message is its chip, under the name the owner sent it with (`ownerChipMarkdown`).
   a: ({ href, children, node: _node, ...props }) => {
     const path = linkedPath(href)
-    return path ? <BotPathChip path={path} label={Children.toArray(children).join('')} /> : <BotLink href={href} {...props}>{children}</BotLink>
+    return path ? <BotPathChip path={path} label={Children.toArray(children).join('')} /> : <BotLink href={href} {...props} byOwner>{children}</BotLink>
   }
 }
 
@@ -154,9 +167,13 @@ export const OwnerMarkdown = memo(function OwnerMarkdown({ text, files, classNam
 
 /** A bot message's text, drawn as a thread's reply is (headings, lists, tables, code), with its paths as chips. */
 // Memoized: a bubble that renders again for its corner alone (its time moving to a later message) leaves its words alone.
-export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming }: { text: string; className?: string; streaming?: boolean }) {
-  // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`).
-  return <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming, messageId }: { text: string; className?: string; streaming?: boolean; messageId?: string }) {
+  // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`). Its pictures from the
+  // web wait for the posted message, which names them (`messageId`): the bot's computer hands over only what a stored
+  // message shows.
+  const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
+  const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
+  return source ? <BotWebPictureContext.Provider value={source}>{markdown}</BotWebPictureContext.Provider> : markdown
 })
 
 /** The language a file's code block is highlighted as, from its name. */

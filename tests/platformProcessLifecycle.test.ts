@@ -26,6 +26,7 @@ import {
   waitUntilPidGone
 } from './fixtures/agent-platform/process-lifecycle/ownedTemp'
 import { spawnOwnedShell } from './fixtures/agent-platform/process-lifecycle/ownedShell'
+import { OwnedProcessUnavailableError } from '../src/mms/terminals/darwinProcess'
 
 const originalMousseHome = process.env.MOUSSE_HOME
 const tempRoots: string[] = []
@@ -491,6 +492,32 @@ describe('individual terminal termination', () => {
     expect(controller.snapshotRemaining()).toEqual([expect.objectContaining({ id: 'other', alive: true, signaled: false })])
     expect(() => controller.assertAdmits('create')).not.toThrow()
     other.recordExit(0, null); other.recordClose()
+  })
+
+  it('fails a terminal close at once when the process addon cannot be used, and keeps the shell owned', async () => {
+    const handle = new WorkerHandle('no-addon', 'agent-a', 'pty')
+    let usable = false
+    const locals: boolean[] = []
+    const manager = trackRunner(new PtyManager({ treeSignaler: {
+      capture() {
+        if (!usable) throw new OwnedProcessUnavailableError('Darwin owned-process artifact verification failed')
+        return { isAlive: () => handle.alive, signal: () => { handle.recordExit(null, 'SIGTERM'); handle.recordClose() } }
+      },
+      signal() { throw new Error('not used: capture is available') }
+    } }))
+    const ptyId = manager.adoptTransportForTests({ handle, pid: 66_666, signal: (force) => { locals.push(force) } })
+    const startedAt = Date.now()
+    await expect(manager.killAndWait(ptyId)).rejects.toMatchObject({
+      code: 'stop_unavailable', message: expect.stringContaining('artifact verification failed')
+    })
+    expect(Date.now() - startedAt).toBeLessThan(1_000)
+    // Nothing was signaled and the shell is still owned, so a later close can retry.
+    expect(locals).toEqual([])
+    expect(handle.alive).toBe(true)
+    expect(manager.getActiveCount()).toBe(1)
+    usable = true
+    await manager.killAndWait(ptyId)
+    expect(manager.getActiveCount()).toBe(0)
   })
 
   it('retains ownership when individual forced termination has no exit proof', async () => {

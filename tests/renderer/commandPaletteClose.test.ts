@@ -11,7 +11,8 @@ import { useAppStore } from '../../src/renderer/stores/appStore'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // jsdom replaces URL, so paths are resolved from this file's folder.
-const css = readFileSync(resolve(__dirname, '../../src/renderer/styles/thread-search.css'), 'utf8')
+// The palette's open and close are the shared modal surface's (modal-surface.css).
+const css = readFileSync(resolve(__dirname, '../../src/renderer/styles/modal-surface.css'), 'utf8')
   .replace(/\r\n/g, '\n')
   .replace(/\/\*[\s\S]*?\*\//g, '')
 
@@ -70,9 +71,9 @@ describe('closing the search palette', () => {
     expect(useAppStore.getState().paletteMode).toBe('messages')
 
     // The dialog's own scale ends first or at the same time; only the overlay's fade unmounts it.
-    animationEnd(dialog!, 'thread-search-out')
+    animationEnd(dialog!, 'ui-modal-out')
     expect(overlay()).not.toBeNull()
-    animationEnd(overlay()!, 'thread-search-dim-out')
+    animationEnd(overlay()!, 'ui-modal-dim-out')
     expect(overlay()).toBeNull()
   })
 
@@ -113,12 +114,12 @@ describe('closing the search palette', () => {
 
 describe('the close animation', () => {
   it('fades only the overlay, without its blur, and moves the dialog by transform only', () => {
-    const closing = rule('.thread-search-overlay.is-closing')
+    const closing = rule('html .ui-modal-overlay.is-closing')
     // A blurred full-window layer under a changing opacity is drawn again on every frame.
     expect(closing).toMatch(/(^|[^-])backdrop-filter:\s*none/)
     expect(closing).toMatch(/-webkit-backdrop-filter:\s*none/)
-    expect(keyframeProperties('thread-search-dim-out')).toEqual(['opacity'])
+    expect(keyframeProperties('ui-modal-dim-out')).toEqual(['opacity'])
     // One fade: the dialog fades with the overlay, so its own keyframes only scale it.
-    expect(keyframeProperties('thread-search-out')).toEqual(['transform'])
+    expect(keyframeProperties('ui-modal-out')).toEqual(['transform'])
   })
 })
