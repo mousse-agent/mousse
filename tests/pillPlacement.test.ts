@@ -71,3 +71,39 @@ describe('pill placement', () => {
     expect(pillLayoutKey([main, other])).not.toBe(pillLayoutKey([main, { ...other, scaleFactor: 1 }]))
   })
 })
+
+describe('pill placement at a fractional scale', () => {
+  // The pill's sizes as the page asks for them: the bead, the hovered capsule (odd widths), More above and below the
+  // bead, Quick chat's composer, a toast beside the bead.
+  const sizes = [
+    bead,
+    { layout: 'composer', width: 207, height: 56, beadSize: 56 },
+    { layout: 'composer', width: 241, height: 57, beadSize: 56 },
+    { layout: 'menu', width: 217, height: 237, beadSize: 56 },
+    { layout: 'composer', width: 361, height: 113, beadSize: 56 },
+    { layout: 'toast', width: 361, height: 141, beadSize: 56 }
+  ] as const
+
+  it.each([
+    [1.25, { x: 1045, y: 679 }],
+    [1.5, { x: 1045, y: 679 }],
+    [1.5, { x: 3, y: 701 }],
+    [1.75, { x: 777, y: 31 }]
+  ])('keeps the bead on the same device pixel through every size at %s', (scaleFactor, position) => {
+    const area = { x: 0, y: 0, width: 1280, height: 720, scaleFactor }
+    const beadPixels = new Set<string>()
+    for (const size of sizes) {
+      const { bounds, content } = placePill(position, size, [area])
+      // Each window edge is a whole device pixel, so nothing is left for the window system to round.
+      for (const edge of [bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height]) {
+        expect(Number.isInteger(Math.round(edge * scaleFactor * 1e6) / 1e6)).toBe(true)
+      }
+      // The window holds what the page asked for, and the bead.
+      expect(bounds.width).toBeGreaterThanOrEqual(size.width)
+      expect(bounds.height).toBeGreaterThanOrEqual(Math.min(size.height, area.height))
+      expect(content.beadX + size.beadSize).toBeLessThanOrEqual(bounds.width)
+      beadPixels.add(`${(bounds.x + content.beadX) * scaleFactor},${(bounds.y + content.beadY) * scaleFactor}`)
+    }
+    expect([...beadPixels]).toHaveLength(1)
+  })
+})
