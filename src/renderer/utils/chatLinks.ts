@@ -7,7 +7,8 @@ import { parseThreadLink } from '../../shared/threadLink'
 import { parseBotLink } from '../../shared/botLink'
 import { useChatsStore } from '../stores/chatsStore'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
-import { isQualifiedId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
 
@@ -170,18 +171,39 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
 }
 
 /**
- * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A thread this
- * window does not list, such as a deleted one, gets a short toast instead.
+ * Opens the thread a `mousse://thread/<id>` link names, in the app (out of Chats or a bot's chat). A link another
+ * computer wrote may name a thread of this one by this computer's node: it is that thread here. A thread this window
+ * does not list is read from its service first (`readUnlistedThread`): one it still has opens, one it no longer has
+ * (deleted) gets a short toast, and so does one it could not read (its computer out of reach or not sharing).
  */
-export function openLinkedThread(threadId: string): void {
-  const store = useAppStore.getState()
+export function openLinkedThread(linked: string): void {
+  const threadId = threadIdOfLink(linked)
   const missing = (): void => { showToast({ key: 'thread-link-missing', message: 'That thread is no longer here.' }) }
-  if (!store.threads.some((thread) => thread.id === threadId)) return missing()
-  // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
-  // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
-  // the workspace showed before (see trackThreadHistory).
-  useAppStore.setState({ lastThreadListView: 'projects' })
-  void selectThread(threadId).catch(missing)
+  const open = (): void => {
+    // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
+    // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
+    // the workspace showed before (see trackThreadHistory).
+    useAppStore.setState({ lastThreadListView: 'projects' })
+    void selectThread(threadId).catch(missing)
+  }
+  const listed = (): boolean => useAppStore.getState().threads.some((thread) => thread.id === threadId)
+  if (listed()) return open()
+  void readUnlistedThread(threadId).then(
+    (thread) => {
+      if (!thread) return missing()
+      if (!listed()) useAppStore.getState().upsertThread(thread)
+      open()
+    },
+    () => { showToast({ key: 'thread-link-missing', message: 'This thread can’t be reached now. Try again in a moment.' }) }
+  )
+}
+
+/** The id a thread link names, as this window names it: this computer's node is dropped. */
+function threadIdOfLink(linked: string): string {
+  const qualified = parseQualifiedId(linked)
+  if (!qualified) return linked
+  const self = useComputersStore.getState().devices.find((device) => device.self)?.node
+  return qualified.node === self ? qualified.id : linked
 }
 
 /** Opens a file in the Files panel; a relative path is read from the thread's folder. */
