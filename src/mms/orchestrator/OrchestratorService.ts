@@ -2454,6 +2454,21 @@ export class OrchestratorService extends EventEmitter {
     prepareThreadWorkspace(input, this.lifecycle)
   }
 
+  /**
+   * Removes the prepared worktree of a thread no message has started, once its preparation ends, while it stays
+   * untouched and unstarted (`releasePreparedWorkspace`). Its next message makes the worktree as before.
+   */
+  async releaseUnstartedPreparation(threadId: string): Promise<void> {
+    const store = this.threadStore
+    if (!store) return
+    const unstarted = () => {
+      const thread = store.getThread(threadId)
+      return Boolean(thread && !isThreadStarted(thread) && !this.lifecycle.signal.aborted && !this.isActiveTurnRunning(threadId))
+    }
+    if (!unstarted()) return
+    await this.lifecycle.run('workspace-expiry', () => releasePreparedWorkspace(store.getThreadDir(threadId), unstarted, this.lifecycle.signal), null)
+  }
+
   async sweepAbandonedPreparedWorkspaces(now = Date.now()): Promise<void> {
     const store = this.threadStore
     if (!store || this.sweepingPreparations || this.lifecycle.signal.aborted) return

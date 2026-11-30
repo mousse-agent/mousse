@@ -97,6 +97,7 @@ import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
+import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
@@ -387,6 +388,12 @@ export function OrchestratorChat() {
   // A chat that runs on another computer (a new one for it, or one of its threads) offers that
   // computer's models, not this one's.
   const remoteDraft = newChat && Boolean(workspace.node)
+  // A new chat there is made as soon as its first message has text, so that computer makes its worktree while it is typed.
+  const typing = input.trim().length > 0
+  useEffect(() => {
+    if (!remoteDraft || !typing) return
+    prepareRemoteChat(activeThreadId ?? '__blank__', workspace, (projectId, opts) => window.mousse.threads.create(undefined, projectId, opts))
+  }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
   // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
   // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
@@ -1953,13 +1960,16 @@ export function OrchestratorChat() {
         options?.onThread?.(thread.id)
         store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
       }
+      // A chat there made while this message was typed is the one it is sent to (`remoteChatPreparation.ts`).
+      const early = remoteDraft ? takeRemoteChat(activeThreadId ?? '__blank__', workspace, (id) => useAppStore.getState().threads.find((thread) => thread.id === id)) : undefined
+      const create = async (...args: Parameters<typeof actions.create>) => (await early) ?? actions.create(...args)
       const id = await prepareComposerThread({
         thread: activeThread ?? reuse,
         workspace,
         started: true,
         ...actions,
         // The pending row becomes the made thread's row, whatever the composer shows by the time it is made.
-        ...(row ? { create: async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await actions.create(...args), listIfMissing) } : {}),
+        create: row ? async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await create(...args), listIfMissing) : create,
         update: (thread) => {
           if (thread.id === reuse?.id) prepared = thread
           actions.update(thread)
