@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { botItems } from '../../src/mms/bots/memory/items'
+import { botItems, trackReplyPromises } from '../../src/mms/bots/memory/items'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
@@ -146,6 +146,12 @@ describe('personal bot owner asks', () => {
     expect(JSON.parse(replay.text)).toMatchObject({ threadId: 'thread-1', replayed: true })
     const update = await fromOwner('item_save', { ask: ask.ask, text: 'Reworded item', state: 'building' })
     expect(JSON.parse(update.text)).toMatchObject({ id: 'i1', open: 1 })
+    expect(await fromOwner('item_save', { text: 'Another way to word this owner ask' })).toMatchObject({ isError: true })
+    await finish(f, noticeTurn.payload, 'completed', { text: 'I’ll build the requested feature in a new thread.' })
+    const noticeReply = f.journal.find((row) => row.activationId === noticeTurn.payload.activationId && row.kind === 'bot_msg')
+    expect(noticeReply).toBeDefined()
+    memory.append(noticeReply!)
+    expect(trackReplyPromises(memory, botId, { activationId: noticeTurn.payload.activationId })).toBe(0)
     expect(started.size).toBe(1)
     expect(f.store.jobsOfOwnerAsk(botId, ask.ask)).toHaveLength(1)
     expect(botItems(memory, botId)).toMatchObject([{ id: 'i1', ownerAsk: ask.ask, links: ['mousse://thread/thread-1'] }])

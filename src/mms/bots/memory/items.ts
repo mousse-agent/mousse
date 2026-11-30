@@ -283,9 +283,11 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
   }
   // A dispatch's reply (`bm_<activation>_d<n>`), by its words as posted, also one that carries a permission card (`ask`):
   // not a question's bubble, a service line, or the cards a journal row carries after the words.
-  const rows = store.db.statement(`SELECT j.seq AS seq, j.at AS at, j.activation_id AS activationId, m.id AS id, m.text AS text FROM bot_journal j JOIN bot_messages m ON m.id = substr(j.source_key, 4)
+  const rows = store.db.statement(`SELECT j.seq AS seq, j.at AS at, j.activation_id AS activationId, m.id AS id, m.text AS text, a.provenance AS provenance
+    FROM bot_journal j JOIN bot_messages m ON m.id = substr(j.source_key, 4)
+    LEFT JOIN bot_activations a ON a.id = j.activation_id
     WHERE j.bot_id = ? AND j.seq > ? AND j.kind IN ('bot_msg', 'ask') AND j.who = 'bot' AND j.lane = 'chat' AND j.redacted_at IS NULL AND j.source_key GLOB 'bm:bm_*_d[0-9]*'
-    ORDER BY j.seq LIMIT ?`).all(botId, read, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; at: string; activationId: string | null; id: string; text: string }>
+    ORDER BY j.seq LIMIT ?`).all(botId, read, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; at: string; activationId: string | null; id: string; text: string; provenance: string | null }>
   // The glob also takes a question's bubble of a turn whose id has "_d<digit>" in it: only a reply's id ends in one.
   const replies = rows.filter((row) => /_d\d+$/.test(row.id))
   const last = rows.length < PROMISE_REPLIES_PER_PASS
@@ -296,6 +298,8 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
     // Read again inside the write: another pass may have read these replies meanwhile.
     if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
     for (const reply of replies) {
+      // Notices can update their assigned item. A promise in their reply cannot register another ask.
+      if (['wake', 'job', 'threadmsg', 'botmsg'].includes(reply.provenance ?? '')) continue
       const handed = reply.activationId ? input.namedBy?.(reply.activationId) ?? [] : []
       for (const promise of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)) {
         // Open items, and those closed since the reply; a closed item's note tracks nothing.

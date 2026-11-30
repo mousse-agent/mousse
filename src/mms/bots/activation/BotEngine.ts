@@ -9841,6 +9841,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const source = input.source ? parseJournalRef(input.source) : undefined
       if (source !== undefined && this.store.get("SELECT 1 FROM bot_journal WHERE bot_id = ? AND seq = ? AND kind = 'owner_msg'", botId, source))
         throw new Error('Use the saved ask for an item from an owner message.')
+      const activation = this.store.activation(from)
+      if (!input.id && !input.source && activation && ownerChatTurn(activation))
+        throw new Error('Use asks_save for an owner request. A promise in your reply is tracked after you send it.')
       return input.id
     }
   }

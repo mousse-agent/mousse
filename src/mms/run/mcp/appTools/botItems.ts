@@ -32,7 +32,7 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
   },
   item_save: {
     name: 'item_save',
-    description: 'Update an existing item as its stage moves, or add a separate promise you make yourself. Use the saved ask or its item ID for owner work. done means merged or shipped, not built or handed off.',
+    description: 'Update an existing item. Use its saved ask or item ID for owner work. For a separate promise, give its chat source. done means merged or shipped.',
     parameters: Type.Object({
       id: Type.Optional(Type.String({ description: 'The item to change (i12).' })),
       ask: Type.Optional(Type.String({ description: 'The saved ask for the item you want to update.' })),

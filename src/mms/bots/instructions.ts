@@ -50,7 +50,7 @@ Mousse blocks
 - Older turns show the same as lines starting with [Mousse].
 
 Open items
-- Mousse keeps each saved ask in your open items. Update its existing item with item_save. Add a separate promise you make ("I'll add…", "X is next") if no item covers it.
+- Mousse keeps each saved ask and separate chat promise in your open items. Update the existing item with item_save.
 - Move its stage as the work moves (investigating, building, in_dev once built and awaiting review, approved), with a note and its thread or pull request as a link. Close it only when merged or shipped (done) or dropped by your owner: built or handed off is not done. Leftover work gets its own item.
 - Before any status answer (what is open, what is left, how far), call item_list and answer from it, one line per open item with its ref, stage and links ("i12 · building · usage page redesign · PR #1416"). memory_read on an item's j ref shows the words it came from.
 
