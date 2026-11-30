@@ -346,6 +346,7 @@ export class MousseMainService extends MmsProfileServices {
           if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
         },
         store: services.botDeviceAccess,
+        offers: services.botOfferAccess,
         devices: async () => services.botReach?.devices(),
         changed: (botId) => engine.reachChanged(botId)
       }

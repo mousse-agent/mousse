@@ -3116,6 +3116,19 @@ export class BotStore {
     return num(this.get("SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND seq > ?", botId, afterSeq)?.n) ?? 0
   }
 
+  /** How many chat rows activation `activationId` left whose id starts with `prefix` (offers of one turn). */
+  countMessagesWithPrefix(activationId: string, prefix: string): number {
+    return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE activation_id = ? AND substr(id, 1, ?) = ?', activationId, prefix.length, prefix)?.n) ?? 0
+  }
+
+  /**
+   * How many chat rows of any bot whose id starts with `prefix` were kept at or after `since` (ISO): the offered
+   * messages this computer kept in the last hour.
+   */
+  countRowsSince(prefix: string, since: string): number {
+    return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE substr(id, 1, ?) = ? AND at >= ?', prefix.length, prefix, since)?.n) ?? 0
+  }
+
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */
   chatRowsAfter(botId: string, prefix: string, afterSeq: number): number {
     return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, ?) = ? AND seq > ?', botId, prefix.length, prefix, afterSeq)?.n) ?? 0

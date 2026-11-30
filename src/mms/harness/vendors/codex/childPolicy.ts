@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { realpathSync, statSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
+import type { CliLaunch } from '../../cliConfig'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
 import type { AskForApproval, SandboxMode, SandboxPolicy } from './protocol'
@@ -112,6 +113,52 @@ export function codexPackageOf(binary: string | undefined): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/** How a Codex app-server process starts (`codexProgram`). */
+export interface CodexProgram {
+  /** What to spawn: `target` itself, or a standalone release's executable on macOS. */
+  launch: CliLaunch
+  /** The folder of the Codex package it runs (`codexPackageOf`). */
+  codexPackage?: string
+}
+
+/**
+ * On macOS, starts a Codex installed by its standalone installer by its release's executable, so the path it runs
+ * itself again by inside its sandbox is inside the package a bot's profile reads (`codexPackage`, from the same
+ * resolved path). Codex runs its sandboxed helpers by the path it was started from, on macOS the link as given, and
+ * Seatbelt only follows a link the profile may read: started as the installer's `~/.local/bin/codex`, a link to
+ * `<CODEX_HOME>/packages/standalone/current/bin/codex` (itself a link to a release), a bot's helper was refused at
+ * `sandbox-exec` (exit 71) before its thread could load `AGENTS.md`. No link is made readable instead: Codex grants a
+ * read by the resolved path. Everything else starts as the entry gave it, with the package as before: Linux (Codex
+ * resolves its own path there) and Windows, an entry script node runs, npm's script links, a version manager's shim
+ * (mise's links lead to its own multi-call executable, which reads the name it was started by) and anything that
+ * doesn't resolve to a regular file in a standalone release. Nothing is opened to tell. The entry's configured path
+ * stays what it is.
+ */
+export function codexProgram(target: CliLaunch, platform: NodeJS.Platform = process.platform): CodexProgram {
+  const release = platform === 'darwin' && !target.args.length && target.command === target.path ? standaloneRelease(target.command) : undefined
+  if (!release || release === target.command) return { launch: target, codexPackage: codexPackageOf(target.path) }
+  return { launch: { path: release, command: release, args: [] }, codexPackage: dirname(dirname(release)) }
+}
+
+/**
+ * The resolved executable of `path` when it is a regular file at Codex's standalone installer's release layout,
+ * `<CODEX_HOME>/packages/standalone/releases/<release>/bin/codex` (any `CODEX_HOME`); otherwise undefined.
+ */
+function standaloneRelease(path: string): string | undefined {
+  let real: string
+  try {
+    real = realpathSync.native(path)
+    if (!statSync(real).isFile()) return undefined
+  } catch {
+    return undefined
+  }
+  const bin = dirname(real)
+  const releases = dirname(dirname(bin))
+  const standalone = dirname(releases)
+  const layout = [basename(real), basename(bin), basename(releases), basename(standalone), basename(dirname(standalone))]
+  return layout.join('/') === 'codex/bin/releases/standalone/packages' ? real : undefined
 }
 
 /**

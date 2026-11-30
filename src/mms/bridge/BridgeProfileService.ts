@@ -7,6 +7,7 @@ import { systemClock } from '../net/clock'
 import { NodeStreamAuthority } from '../net/sync/nodeAuthority'
 import {
   NetError,
+  isId,
   newId,
   type Roster,
   type PresenceMessage,
@@ -875,6 +876,7 @@ export class BridgeProfileService {
       localBots: () => services.personalBots?.service,
       marks: services.botMarks,
       onTransferred: () => void this.remoteBots.reconcile(),
+      blocked: (node) => rt.policy.isBlocked(node),
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
@@ -891,6 +893,9 @@ export class BridgeProfileService {
       enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots
+    // A device's name for a bot's words about it (an offer names the computer it is for); never its id.
+    const deviceName = (node: string): string | undefined => (isId('node', node) ? this.peers.name(node as NodeId, '') || undefined : undefined)
+    services.deviceName = deviceName
     // The windows list those bots beside this computer's own: a feed that arrived, a computer that went or came back,
     // a bot lost, each has them read the list again (`bots.remote.list`).
     const offBotRows = this.remoteBots.onChange(() =>
@@ -900,6 +905,7 @@ export class BridgeProfileService {
       offBotRows()
       if (services.botRouter === this.botRouter) services.botRouter = undefined
       if (services.otherComputersBots === otherBots) services.otherComputersBots = undefined
+      if (services.deviceName === deviceName) services.deviceName = undefined
       offBotPolicy()
       offBotConnections()
       offBotPeers()

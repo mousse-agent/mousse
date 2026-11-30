@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, sep } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -2604,6 +2604,50 @@ describe('a bot turn on Codex', () => {
     await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(asked).toEqual([])
+  })
+
+  it.each([
+    ['darwin', 'on macOS starts by its release\'s executable, inside the package its bot profile reads'],
+    ['linux', 'on Linux starts by the link as before (Codex resolves its own path there), with the same package read']
+  ] as const)('a Codex installed by its standalone installer (a link to a link) %s: %s; the entry keeps the link', async (platform) => {
+    // Codex's installer: ~/.local/bin/codex -> ~/.codex/packages/standalone/current/bin/codex, current -> releases/<v>.
+    // Codex starts its sandboxed helpers by the path it was started from, and Seatbelt follows no link the profile
+    // can't read, so on macOS the bot's thread failed to load AGENTS.md (sandbox-exec exit 71) when started by the link.
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'])
+    const standalone = join(home, '.codex', 'packages', 'standalone')
+    const release = join(standalone, 'releases', '0.172.0-aarch64-apple-darwin')
+    mkdirSync(join(release, 'bin'), { recursive: true })
+    writeFileSync(join(release, 'bin', 'codex'), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]))
+    chmodSync(join(release, 'bin', 'codex'), 0o755)
+    symlinkSync(release, join(standalone, 'current'), 'dir')
+    const link = join(home, '.local', 'bin', 'codex')
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
+    const realRelease = realpathSync.native(release)
+    const profile = {
+      filesystem: { ':minimal': 'read', [join(home, 'ref')]: 'read', [realRelease]: 'read', ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      network: { enabled: false }
+    }
+    const replay = transport([
+      ...handshake(),
+      ...setupRead(4),
+      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, model_provider: 'openai' } } }),
+      inn({ id: 5, result: threadResult() }),
+      out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
+      inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } }),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
+    writeFileSync(settingsPath(), JSON.stringify({ binaryPath: link, models: [{ id: 'gpt-x', label: 'GPT X' }] }))
+    const spawned: string[] = []
+    const replayed = replayCodexAppServer(replay)
+    const codex = createCodexProviderService(home, questions, { launch: (spec) => (spawned.push(spec.binary), replayed(spec)), platform }, { env, launch: () => ({ binaryPath: link }) })
+    services.push(codex)
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(spawned).toEqual([platform === 'darwin' ? join(realRelease, 'bin', 'codex') : link])
+    expect(JSON.parse(readFileSync(settingsPath(), 'utf8'))).toMatchObject({ binaryPath: link })
   })
 
   it('without "run commands": no command tool at all (read-only, every command feature off), and a command that still came is declined by the authority', async () => {

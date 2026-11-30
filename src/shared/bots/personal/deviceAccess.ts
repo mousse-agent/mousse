@@ -114,6 +114,12 @@ export interface BotDevicesView {
   access: BotDeviceAccess
   devices: BotDeviceChoice[]
   unreadable?: true
+  /**
+   * Whether the bot takes messages your bots on other computers offer while you chat with them from here, each of which
+   * you send yourself (issue #2490, `bots.devices.offers`). Make private turns it off. Absent from an older service, and
+   * from another computer: it is set on the bot's own computer alone.
+   */
+  offers?: boolean
 }
 
 /**
@@ -123,10 +129,19 @@ export interface BotDevicesView {
  */
 export const BOT_DEVICE_METHODS = ['bots.devices.get', 'bots.devices.set'] as const
 export type BotDeviceMethod = (typeof BOT_DEVICE_METHODS)[number]
+/**
+ * About's switch for offered messages (`BotDevicesView.offers`): this computer's window and command line only, as
+ * Devices', and never another device's, at any bot access (it has no remote row).
+ */
+export const BOT_OFFERS_SWITCH_METHOD = 'bots.devices.offers' as const
+/** Every method About's Devices row registers on this computer. */
+export type BotDeviceLocalMethod = BotDeviceMethod | typeof BOT_OFFERS_SWITCH_METHOD
 
 export interface BotDeviceApi {
   'bots.devices.get': { params: { botId: string }; result: BotDevicesView }
   'bots.devices.set': { params: { botId: string; access: BotDeviceAccess }; result: BotDevicesView }
+  /** Opens or closes the bot to offered messages (`BotDevicesView.offers`): this computer's window and command line only. */
+  'bots.devices.offers': { params: { botId: string; open: boolean }; result: BotDevicesView }
 }
 
 /** About's Devices row: what a device that is left out sees (its tooltip). */

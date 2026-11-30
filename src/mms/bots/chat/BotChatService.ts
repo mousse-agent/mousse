@@ -1,3 +1,5 @@
+import { BOT_OFFER_REFUSALS, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, offeredRowText, type BotOfferDelivered, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
+import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
 import { botScheduleProblem } from '../../scheduled/botJobs'
 import { BOT_SETUP_REFUSALS, customSlotName, MODEL_UNAVAILABLE_TEXT, type BotSetupRefusal } from '../setupRefusals'
@@ -63,6 +65,13 @@ export interface BotAutomationFacts {
   /** An open ask one of these runs raised; it is answered in the bot chat, or in place from Needs you (`askId`). */
   ask?: { text: string; activationId: string; askId?: string }
 }
+
+/**
+ * The receipts of offered messages sent here (`keepOffered`), one per offer, keyed by its row id: kept beside the bots'
+ * own state under a name no bot has, so clearing a chat and resetting or deleting a bot never remove one, and no bot's
+ * move takes one along. As creations' are (`BotStore.recordCreation`).
+ */
+const OFFER_RECEIPTS = 'mousse:offered'
 
 /** A custom slot or a schedule refused before anything is saved: its code, and its reason with the words for it. */
 const setupRefused = (code: string, reason: BotSetupRefusal, asked: Record<string, unknown>): BotEngineError =>
@@ -250,7 +259,7 @@ interface BotChatSendInput {
   clientRequestId: string
   replyTo?: string
   spoken?: true
-  from?: { limit: PermissionMode; node?: string }
+  from?: { limit: PermissionMode; node?: string; offers?: 1 }
 }
 
 export class BotChatService {
@@ -275,6 +284,8 @@ export class BotChatService {
     devices?(): Promise<BotDeviceChoice[] | undefined>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
+    /** Which bots take offered messages (issue #2490). Absent: none does. */
+    offerAccess?: Pick<BotOfferAccessStore, 'open'>
   }) {}
 
   private get store(): BotStore {
@@ -300,6 +311,76 @@ export class BotChatService {
     const alone = access && (access.mode === 'this_computer' || (access.mode === 'chosen' && access.nodes.length === 0))
     const key = this.engine.facePictureKey(summary.id)
     return { ...summary, ...(access ? { reach: alone ? 'this_computer' as const : 'chosen' as const } : {}), facePicture: key ? { key } : {} }
+  }
+
+  /**
+   * An offered message the owner sends to bot `to` here (issue #2490), once `BotRouter.offerSend` checked the offer
+   * against this computer's copy of the offering bot's chat. Kept in `to`'s chat as a message from that bot, marked as
+   * outside text (`external`), in one transaction that first checks: whether it was kept before (`rowId`, one per
+   * offer: kept for `to` it is `replayed`, kept for another bot it is `offer_sent`), that `to` is a bot here that
+   * takes offered messages (`offerAccess`; Make private closes it), and this computer's count of the last hour. It
+   * starts no turn and tells nobody: the owner just sent it, and the bot reads it when its owner next writes to it.
+   */
+  keepOffered(input: { rowId: string; to: string; fromName: string; computer: string; message: string }): { delivered: BotOfferDelivered; replayed?: true } {
+    if (!input.rowId.startsWith(OFFERED_ROW_PREFIX)) throw new BotEngineError('invalid_params', 'Not an offered message.')
+    const nameOf = (botId: string): string => this.botName(botId)
+    const refuse = (code: BotOfferRefusal, details?: Record<string, unknown>): never => {
+      throw new BotEngineError(code, BOT_OFFER_REFUSALS[code], details)
+    }
+    return this.store.db.transaction(() => {
+      const kept = this.offerKept(input.rowId)
+      if (kept) {
+        if (kept.to.botId !== input.to) refuse('offer_sent', { to: kept.to })
+        return { delivered: kept, replayed: true as const }
+      }
+      if (!this.engine.botIds().includes(input.to)) refuse('recipient_gone')
+      if (!this.options.offerAccess?.open(input.to)) refuse('recipient_closed')
+      const since = new Date(Date.parse(this.store.now()) - 60 * 60_000).toISOString()
+      if (this.store.countRowsSince(OFFERED_ROW_PREFIX, since) >= MAX_OFFERS_KEPT_PER_HOUR) refuse('too_many')
+      const posted = this.engine.chat.post({
+        id: input.rowId,
+        botId: input.to,
+        author: 'bot',
+        kind: 'notice',
+        text: offeredRowText({ fromName: input.fromName, computer: input.computer, message: input.message }),
+        // Another bot's words, which the owner passed on unchanged: the bot's memory keeps them as from outside.
+        external: true,
+        quiet: true,
+        lane: 'chat'
+      })
+      this.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', OFFER_RECEIPTS, input.rowId, JSON.stringify({ to: input.to, at: posted.at }))
+      return { delivered: { to: { botId: input.to, name: nameOf(input.to) }, at: posted.at } }
+    })
+  }
+
+  /**
+   * Where the offered message kept under `rowId` went (`keepOffered`): to which bot, and when; undefined when it was never
+   * sent here. Read from its receipt, not the chat row, so it stays sent when that chat is cleared or that bot deleted.
+   */
+  offerKept(rowId: string): BotOfferDelivered | undefined {
+    if (!rowId.startsWith(OFFERED_ROW_PREFIX)) return undefined
+    const row = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', OFFER_RECEIPTS, rowId)
+    if (!row) return undefined
+    const kept = JSON.parse(row.value as string) as { to: string; at: string }
+    return { to: { botId: kept.to, name: this.botName(kept.to) }, at: kept.at }
+  }
+
+  /** The bots here an offered message may be sent to now: each that takes them (`offerAccess`), by name. */
+  offerRecipients(): BotOfferRecipient[] {
+    const access = this.options.offerAccess
+    if (!access) return []
+    return this.engine.botIds()
+      .filter((botId) => access.open(botId))
+      .map((botId) => ({ botId, name: this.botName(botId) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  private botName(botId: string): string {
+    try {
+      return this.engine.definitionOf(botId).name
+    } catch {
+      return 'a bot'
+    }
   }
 
   /** `bots.facePicture.save`: the app's picture of the bot's face, written into its files folder as `face.png`. */
@@ -756,7 +837,8 @@ export class BotChatService {
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`
     // The owner wrote this: the turn it starts or continues may start, message and stop their threads, held to the
     // limit of the device it came from (`BotOwnerTurn`; absent: this computer's own window).
-    const owner: BotOwnerTurn = input.from ? { limit: input.from.limit, ...(input.from.node ? { node: input.from.node } : {}) } : {}
+    // A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`).
+    const owner: BotOwnerTurn = input.from ? { limit: input.from.limit, ...(input.from.node ? { node: input.from.node, ...(input.from.offers === 1 ? { offers: 1 as const } : {}) } : {}) } : {}
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined

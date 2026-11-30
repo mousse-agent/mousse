@@ -332,6 +332,8 @@ export const PROTOCOL_METHODS = [
   'bots.transfer',
   'bots.remote.applet',
   'bots.remote.appletState',
+  'bots.remote.offerSend',
+  'bots.remote.offerState',
   'bots.marks.list',
   'bots.marks.set',
   'threads.markSeen',
