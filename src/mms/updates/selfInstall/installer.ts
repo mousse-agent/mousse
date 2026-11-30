@@ -1,14 +1,51 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statfsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { RemoteUpdateError, RemoteUpdateStep } from '../../../shared/remoteUpdates'
 import { takeInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { downloadVerified, DownloadError, fetchText } from './download'
-import { prune, readJournal, STAGING_PREFIX, writeJournal, type SwitchKind, type UpdateJournal } from './linuxLayout'
+import { readReleaseRecord, writeReleaseRecord, type ReleaseRecord } from './integrity'
+import { prune, readJournal, STAGING_PREFIX, writeJournal, type SwitchKind, type SwitchRequest, type UpdateJournal } from './linuxLayout'
 import { checksumFor, checksumsName, refuseTarget, releaseFeed, type ReleaseFeed } from './releaseAssets'
 import type { InstallTarget } from './target'
+
+/**
+ * The folder the install lock is keyed by: the one the desktop app locks for its own updates (the folder of its
+ * executable), so the app and this service never update one install at once. Linux's layout has no desktop updater
+ * of its own; its root is the stable name.
+ */
+export function lockFolderOf(target: InstallTarget): string {
+  switch (target.platform) {
+    case 'linux':
+      return target.root
+    case 'darwin':
+      return join(target.app, 'Contents', 'MacOS')
+    case 'win32':
+      return target.shape === 'portable' ? dirname(target.exe) : target.installDir
+  }
+}
+
+let lockDirectoryCache: string | undefined
+
+/**
+ * Where lock files go, as the desktop app finds it (`app.getPath('temp')`): on macOS the user's temporary folder
+ * (`DARWIN_USER_TEMP_DIR`, whatever `TMPDIR` a login agent has), on Windows `TMP` before `TEMP`.
+ */
+export function lockDirectory(): string {
+  if (lockDirectoryCache) return lockDirectoryCache
+  let found = tmpdir()
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8', timeout: 5000 }).trim()
+      if (out.startsWith('/')) found = out
+    } catch {
+      // The fallback is TMPDIR, the same folder in a normal session.
+    }
+  } else if (process.platform === 'win32') found = process.env.TMP || process.env.TEMP || found
+  return (lockDirectoryCache = found)
+}
 
 export type Outcome = { ok: true } | { ok: false; error: RemoteUpdateError; detail: string }
 export type Report = { step?: (step: RemoteUpdateStep) => void; percent?: (percent: number) => void }
@@ -116,7 +153,10 @@ export abstract class BaseInstaller {
   abstract assetName(version: string): string
   /** Turns the verified file into the version folder's content, in `staging`. */
   protected abstract unpack(file: string, staging: string, version: string): Promise<void>
-  /** Checks a version folder (staged, or kept from before); throws why it can't be used. */
+  /**
+   * Checks a version folder (staged, or kept from before and checked by `verifyKept` first); throws why it can't be
+   * used. It may run the version's program (`--version`): only ever on bytes checked against their release.
+   */
   protected abstract validate(directory: string, version: string): Promise<void>
   /** Whether `root/<version>` holds a whole version. */
   abstract hasVersion(version: string): boolean
@@ -124,6 +164,24 @@ export abstract class BaseInstaller {
   abstract readonly switchesAtActivate: boolean
   /** Before the switch: keep the running version for Roll back. */
   protected async keepCurrent(_report: Report, _signal?: AbortSignal): Promise<void> {}
+  /** The digest of an unpacked version folder for its record, where the folder holds the release file unpacked. */
+  protected async treeOf(_directory: string): Promise<string | undefined> {
+    return undefined
+  }
+  /** Whether a kept folder still matches its record (`ReleaseRecord`); throws why not. */
+  protected abstract checkKept(directory: string, record: ReleaseRecord): Promise<void>
+
+  /**
+   * A kept version is used again only while it still is what was checked: its record names it, and its content
+   * still matches (`checkKept`). Throws why not; it is then downloaded and checked again.
+   */
+  async verifyKept(version: string): Promise<void> {
+    const directory = join(this.root, version)
+    const record = readReleaseRecord(directory)
+    if (!record || record.version !== version || record.asset !== this.assetName(version))
+      throw new Error(`Mousse ${version} in ${this.root} has no record of the release it came from.`)
+    await this.checkKept(directory, record)
+  }
 
   protected run(command: string, args: string[], options: RunOptions): Promise<string> {
     return (this.deps.run ?? runProgram)(command, args, options)
@@ -139,15 +197,30 @@ export abstract class BaseInstaller {
     return previous && previous !== this.current && this.hasVersion(previous) ? previous : undefined
   }
 
-  lock(purpose: 'download' | 'install'): (() => void) | null {
-    if (this.deps.lock) return this.deps.lock(purpose)
-    return takeInstallFolderLock({ folder: this.root, directory: tmpdir(), staleMs: LOCK_STALE_MS }, purpose)
+  /** The lock key of this install: the desktop app's own (`lockFolderOf`), in the folder it uses (`lockDirectory`). */
+  get lockFolder(): string {
+    return lockFolderOf(this.target)
   }
 
-  /** Downloads, verifies, stages and checks `version`, and keeps the running one for Roll back. */
-  async prepare(version: string, report: Report = {}, signal?: AbortSignal): Promise<Outcome> {
-    const refused = refuseTarget(this.current, version)
-    if (refused) return { ok: false, error: 'version_unavailable', detail: refused }
+  lock(purpose: 'download' | 'install'): (() => void) | null {
+    if (this.deps.lock) return this.deps.lock(purpose)
+    return takeInstallFolderLock({ folder: this.lockFolder, directory: lockDirectory(), staleMs: LOCK_STALE_MS }, purpose)
+  }
+
+  /**
+   * Downloads, verifies, stages and checks `version`, and keeps the running one for Roll back. `rollback` asks for
+   * the version kept from before (`rollbackVersion`), the only older one ever taken: used as kept while it still
+   * matches its record, else downloaded and checked like any update.
+   */
+  async prepare(version: string, report: Report = {}, signal?: AbortSignal, options: { rollback?: boolean } = {}): Promise<Outcome> {
+    if (options.rollback) {
+      const kept = this.rollbackVersion()
+      if (version !== kept)
+        return { ok: false, error: 'version_unavailable', detail: kept ? `Only ${kept}, the version kept from before, can be rolled back to.` : 'No version is kept from before.' }
+    } else {
+      const refused = refuseTarget(this.current, version)
+      if (refused) return { ok: false, error: 'version_unavailable', detail: refused }
+    }
     try {
       mkdirSync(this.root, { recursive: true })
     } catch (error) {
@@ -158,17 +231,20 @@ export abstract class BaseInstaller {
     let staging: string | undefined
     try {
       const target = join(this.root, version)
-      // Staged already (an update cancelled before the switch, or a version rolled back from).
+      // Kept already (an update cancelled before the switch, or the version kept for Roll back): used as it is only
+      // while it still matches the release it came from, and checked before anything of it runs.
       if (this.hasVersion(version)) {
-        report.step?.('testing')
+        report.step?.('verifying')
         try {
+          await this.verifyKept(version)
+          report.step?.('testing')
           await this.validate(target, version)
           await this.keepCurrent(report, signal)
           return { ok: true }
         } catch {
-          rmSync(target, { recursive: true, force: true })
+          // Downloaded again below; the folder is replaced only once the new one is checked.
         }
-      } else if (existsSync(target)) rmSync(target, { recursive: true, force: true })
+      }
       report.step?.('checking')
       const asset = this.assetName(version)
       const sha256 = await this.checksum(version, asset, signal)
@@ -192,6 +268,8 @@ export abstract class BaseInstaller {
       report.step?.('unpacking')
       try {
         await this.unpack(file, staging, version)
+        const tree = await this.treeOf(staging)
+        writeReleaseRecord(staging, { version, asset, sha256, ...(tree ? { tree } : {}) })
       } catch (error) {
         return { ok: false, error: 'install_failed', detail: `The release file could not be unpacked: ${messageOf(error)}` }
       }
@@ -201,8 +279,12 @@ export abstract class BaseInstaller {
       } catch (error) {
         return { ok: false, error: 'install_failed', detail: `Mousse ${version} can't be used on this computer: ${messageOf(error)}` }
       }
+      // A folder of the same version that did not check out goes only now, once its replacement is whole.
+      const old = existsSync(target) ? join(this.root, `${STAGING_PREFIX}old-${randomBytes(4).toString('hex')}`) : undefined
+      if (old) renameSync(target, old)
       renameSync(staging, target)
       staging = undefined
+      if (old) rmSync(old, { recursive: true, force: true })
       try {
         await this.keepCurrent(report, signal)
       } catch (error) {
@@ -234,14 +316,15 @@ export abstract class BaseInstaller {
    * Journals the switch to `version` (prepared, or the one kept for Roll back) and holds the install lock until the
    * handoff takes it over (`release` when nothing will). Throws when it cannot.
    */
-  activate(version: string, kind: SwitchKind): { from: string; release: () => void } {
+  activate(version: string, kind: SwitchKind, request?: SwitchRequest): { from: string; release: () => void } {
     const release = this.lock('install')
     if (!release) throw new Error('Another update of this install is under way.')
     try {
       if (!this.hasVersion(version)) throw new Error(`Mousse ${version} is not kept in ${this.root}.`)
       const from = this.current
       const journal = this.journal()
-      writeJournal(this.root, { ...journal, pending: { kind, from, to: version, at: Date.now() } })
+      if (journal.pending) throw new Error(`A switch ${journal.pending.from} → ${journal.pending.to} is not settled yet; run mousse-cli update status.`)
+      writeJournal(this.root, { ...journal, pending: { kind, from, to: version, at: Date.now(), ...(request ? { request } : {}) } })
       this.afterJournal(version)
       return { from, release }
     } catch (error) {
@@ -264,19 +347,22 @@ export function versionFolders(root: string): string[] {
 }
 
 /**
- * The switch ended: `running` is the version that came up ready. A switch to it is recorded as done and the version
- * it replaced is kept for Roll back; a switch that came back on `from` is recorded as rolled back with `reason`.
- * Versions other than the running one and the one kept are removed.
+ * The switch ended: `running` is the version confirmed to start now (it came up ready, or what starts was checked
+ * to be it). A switch to it is recorded as done and the version it replaced is kept for Roll back; a switch that came
+ * back on `from` is recorded as rolled back with `reason`. Versions other than the running one, the one kept and
+ * `alsoKeep` (what a launcher still names) are removed. Never called before `running` is confirmed: until then the
+ * switch stays pending and both versions stay (`keepUnsettled`).
  */
-export function settleSwitch(root: string, running: string, reason?: string): UpdateJournal {
+export function settleSwitch(root: string, running: string, reason?: string, alsoKeep: ReadonlyArray<string | undefined> = []): UpdateJournal {
   const journal = readJournal(root)
   const pending = journal.pending
   if (!pending) return journal
   const next: UpdateJournal = { ...journal }
   delete next.pending
+  const request = pending.request ? { request: pending.request } : {}
   if (running === pending.to) {
     next.previous = pending.from
-    next.last = { kind: pending.kind, from: pending.from, to: pending.to, result: 'updated', at: Date.now() }
+    next.last = { kind: pending.kind, from: pending.from, to: pending.to, result: 'updated', at: Date.now(), ...request }
   } else {
     next.last = {
       kind: pending.kind,
@@ -284,10 +370,25 @@ export function settleSwitch(root: string, running: string, reason?: string): Up
       to: pending.to,
       result: running === pending.from ? 'rolled_back' : 'failed',
       ...(reason ? { reason } : {}),
-      at: Date.now()
+      at: Date.now(),
+      ...request
     }
   }
   writeJournal(root, next)
-  prune({ root }, [running, next.previous])
+  prune({ root }, [running, next.previous, ...alsoKeep])
   return next
+}
+
+/**
+ * The switch failed and what starts now could not be confirmed back on `from` (a launcher that could not be
+ * rewritten, a swap that could not be undone, a service that did not come back): the switch stays pending with the
+ * reason, both versions stay, and the next check (the service's start, `settleInterruptedSwitch`) settles it once
+ * it can tell.
+ */
+export function keepUnsettled(root: string, reason: string): void {
+  const journal = readJournal(root)
+  if (!journal.pending) return
+  const pending = { ...journal.pending, failure: reason }
+  delete pending.handoff
+  writeJournal(root, { ...journal, pending })
 }

@@ -160,6 +160,36 @@ export class RemoteUpdates {
     return { go: true }
   }
 
+  /** The computer that asked for request `id`, while it is the request. */
+  requester(id: string): string | undefined {
+    const job = this.job
+    return job?.id === id ? job.node : undefined
+  }
+
+  /**
+   * After a restart: a request this service's own installer took, whose restart failed and put the previous version
+   * back (the journal kept its id and the computer that asked). The asking computer then reads the reason with
+   * `update.status` of the same request, as if the service had never stopped. Only into an empty hub, and only while
+   * the request would still be alive.
+   */
+  restoreFailed(input: { id: string; node: string; version: string; detail: string; at: number; rollback?: boolean }): boolean {
+    if (this.job || this.now() > input.at + this.limits.requestTtlMs) return false
+    this.job = {
+      id: input.id,
+      version: input.version,
+      from: '',
+      node: input.node,
+      ...(input.rollback ? { rollback: true as const } : {}),
+      phase: 'failed',
+      error: 'install_failed',
+      ...(cleanDetail(input.detail) ? { detail: cleanDetail(input.detail) } : {}),
+      expiresAt: input.at + this.limits.requestTtlMs,
+      stillAllowed: () => false
+    }
+    this.changed()
+    return true
+  }
+
   /** Cancel on this computer (the countdown's Cancel), or the app could not install (`detail` says why). */
   cancelHere(id: string, error: RemoteUpdateError = 'cancelled', detail?: string): void {
     const job = this.live()

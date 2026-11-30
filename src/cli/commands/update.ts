@@ -1,3 +1,4 @@
+import { appendFileSync, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
@@ -9,12 +10,12 @@ import { isReleaseVersion, remoteUpdateLimits, type RemoteUpdateStatus } from '.
 import { mousseVersion } from '../../mms/appVersion'
 import { detectSelfInstall } from '../../mms/updates/selfInstall'
 import { fetchText } from '../../mms/updates/selfInstall/download'
-import { messageOf, type BaseInstaller } from '../../mms/updates/selfInstall/installer'
+import { messageOf, settleSwitch, type BaseInstaller } from '../../mms/updates/selfInstall/installer'
 import { readJournal, type SwitchKind } from '../../mms/updates/selfInstall/linuxLayout'
 import { newestRelease, refuseTarget, releaseFeed } from '../../mms/updates/selfInstall/releaseAssets'
-import { detectSupervisor, readyService, runHandoff, waitForVersion } from '../../mms/updates/selfInstall/handoff'
+import { detectSupervisor, pointerVersion, pointsAt, readyService, runHandoff, spawnHandoff, switchTo, waitForVersion } from '../../mms/updates/selfInstall/handoff'
 import { SELF_UPDATE_METHODS, type SelfUpdateInfo } from '../../mms/updates/selfInstall/rpc'
-import { describeSupervisor, parseSupervisor, parseTarget } from '../../mms/updates/selfInstall/target'
+import { describeSupervisor, parseSupervisor, parseTarget, type Supervisor } from '../../mms/updates/selfInstall/target'
 
 type Mode = ParsedArgs['globals']['mode']
 /** How often the command reads the request's progress. */
@@ -86,7 +87,7 @@ async function status(home: string, mode: Mode): Promise<void> {
   const service = readyService(home)
   const installer = 'installer' in found ? found.installer : undefined
   const journal = installer ? readJournal(installer.root) : undefined
-  const supervisor = service ? await detectSupervisor(home) : undefined
+  const supervisor = service ? await detectSupervisor(home, installer?.target) : undefined
   const out = {
     version,
     channel: channelForVersion(version),
@@ -103,7 +104,9 @@ async function status(home: string, mode: Mode): Promise<void> {
       `Mousse ${version} (${out.channel})`,
       installer ? `Installs its own updates: ${describe(installer)}` : `Does not install its own updates: ${out.reason}`,
       `Roll back to: ${out.previous ?? 'nothing kept'}`,
-      ...(out.pending ? [`Switch under way: ${out.pending.from} → ${out.pending.to}`] : []),
+      ...(out.pending
+        ? [`Switch under way: ${out.pending.from} → ${out.pending.to}${out.pending.failure ? ` (failed, not yet confirmed back: ${out.pending.failure})` : ''}`]
+        : []),
       ...(out.last
         ? [`Last ${out.last.kind}: ${out.last.from} → ${out.last.to}: ${RESULT_TEXT[out.last.result]}${out.last.reason ? ` (${out.last.reason})` : ''}`]
         : []),
@@ -169,35 +172,70 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
   if ('reason' in found) exitWithError(found.reason, mode)
   // No service runs: install here; it starts on the new version next time.
   const { installer } = found
-  let last = ''
-  const result = await installer.prepare(target, {
-    step: (step) => {
-      if (step !== last) say(mode, `${STEP_TEXT[step] ?? step}…`)
-      last = step
-    }
-  })
+  const result = await installer.prepare(target, { step: stepPrinter(mode) })
   if (!result.ok) exitWithError(`Failed: ${result.detail}`, mode)
-  const switched = installer.activate(target, 'update')
+  const done = await switchOutside(home, installer, target, 'update', { kind: 'none' }, mode)
+  writeOutput(mode, { version: target, from: installer.current, updated: done, service: 'not running' }, () =>
+    done
+      ? `Installed ${target} (was ${installer.current}). The service is not running; it starts on ${target}.`
+      : `Installing ${target} continues outside this command; mousse-cli update status shows how it ended.`
+  )
+}
+
+/** Prints each step once, in text mode. */
+function stepPrinter(mode: Mode): (step: string) => void {
+  let last = ''
+  return (step) => {
+    if (step !== last) say(mode, `${STEP_TEXT[step] ?? step}…`)
+    last = step
+  }
+}
+
+/**
+ * Journals the switch and hands it to the handoff outside this command (`spawnHandoff`), as the service does. On
+ * Windows this command's own program is among the files replaced (the portable file, the installed folder), so it
+ * ends here and the handoff waits for it to; elsewhere it waits for the switch to settle and says how it ended.
+ * Returns true once it settled as done; exits with the reason when it did not; false on Windows.
+ */
+async function switchOutside(home: string, installer: BaseInstaller, target: string, kind: SwitchKind, supervisor: Supervisor, mode: Mode): Promise<boolean> {
+  const started = Date.now()
+  const limits = remoteUpdateLimits()
+  const switched = installer.activate(target, kind)
   try {
-    const done = await runHandoff({
+    await spawnHandoff({
       home,
       target: installer.target,
       from: switched.from,
       to: target,
-      kind: 'update',
-      supervisor: { kind: 'none' },
-      timeoutMs: remoteUpdateLimits().restartMs,
+      kind,
+      supervisor,
+      timeoutMs: limits.restartMs,
       lockHolder: process.pid,
-      switched: installer.switchesAtActivate,
-      log: () => undefined
+      ...(process.platform === 'win32' ? { waitPids: [process.pid, process.ppid] } : {})
     })
-    if (!done.ok) exitWithError(`Failed: ${done.reason}`, mode)
-  } finally {
+  } catch (error) {
+    // Nothing started: what starts is put back and the switch settles.
+    if (installer.switchesAtActivate) await switchTo(installer.target, switched.from, process.env).catch(() => undefined)
+    if (!installer.switchesAtActivate || (await pointsAt(installer.target, switched.from)))
+      settleSwitch(installer.root, switched.from, `The handoff could not start: ${messageOf(error)}`, [pointerVersion(installer.target)])
     switched.release()
+    exitWithError(`Failed: the handoff could not start: ${messageOf(error)}`, mode)
   }
-  writeOutput(mode, { version: target, from: switched.from, updated: true, service: 'not running' }, () =>
-    `Installed ${target} (was ${switched.from}). The service is not running; it starts on ${target}.`
-  )
+  // The handoff takes the install lock over from this command; it is never let go here.
+  if (process.platform === 'win32') return false
+  say(mode, `${STEP_TEXT.restarting}…`)
+  const deadline = started + 2 * limits.restartMs + 120_000
+  for (;;) {
+    const journal = readJournal(installer.root)
+    const last = journal.last
+    if (!journal.pending && last && last.to === target && last.at >= started - 1000) {
+      if (last.result === 'updated') return true
+      exitWithError(`Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/u, '.')} ${last.from} runs again.`, mode)
+    }
+    if (journal.pending?.failure) exitWithError(`Failed: ${journal.pending.failure} Both versions are kept; run mousse-cli update status.`, mode)
+    if (Date.now() > deadline) exitWithError('The switch did not settle in time; run mousse-cli update status.', mode)
+    await sleep(POLL_MS * 5)
+  }
 }
 
 async function installThroughService(home: string, target: string, yes: boolean, mode: Mode): Promise<void> {
@@ -252,6 +290,9 @@ async function installThroughService(home: string, target: string, yes: boolean,
   } finally {
     await client.close().catch(() => undefined)
   }
+  // On Windows this command's program is among the files the handoff replaces: it ends now, so it doesn't hold them.
+  if (process.platform === 'win32')
+    return writeOutput(mode, { version: target, restarting: true }, () => `The service restarts on ${target} outside this command; mousse-cli update status shows how it ended.`)
   const settled = () => (root ? readJournal(root).last : undefined)
   // Until the new version is ready, or the handoff put the previous one back.
   const pid = await waitForVersion(home, target, 2 * limits.restartMs + 60_000, {
@@ -280,33 +321,20 @@ async function rollback(home: string, yes: boolean, mode: Mode): Promise<void> {
   const { installer } = found
   const target = installer.rollbackVersion()
   if (!target) exitWithError(`No previous version is kept in ${installer.root}.`, mode)
-  if (installer.target.platform === 'win32' && installer.target.shape === 'installed')
-    exitWithError('An installed Windows app is rolled back from another computer (Settings → Devices → Roll back), which runs its kept setup program.', mode)
-  const supervisor = await detectSupervisor(home)
+  const supervisor = await detectSupervisor(home, installer.target)
   if (supervisor.kind !== 'none') {
     const turns = await runningTurns(home)
     if (!(await confirmTurns(turns, yes, mode))) exitWithError('Cancelled; nothing changed.', mode)
   }
   say(mode, `Rolling back ${installer.current} → ${target}…`)
-  const switched = installer.activate(target, 'rollback')
-  try {
-    const result = await runHandoff({
-      home,
-      target: installer.target,
-      from: switched.from,
-      to: target,
-      kind: 'rollback',
-      supervisor,
-      timeoutMs: remoteUpdateLimits().restartMs,
-      lockHolder: process.pid,
-      switched: installer.switchesAtActivate,
-      log: (line) => say(mode, line)
-    })
-    if (!result.ok) exitWithError(`Failed: ${result.reason}`, mode)
-  } finally {
-    switched.release()
-  }
-  writeOutput(mode, { version: target, from: switched.from, rolledBack: true, supervisor: supervisor.kind }, () => `Rolled back to ${target}.`)
+  // The kept version is used only while it still matches its release; otherwise it is downloaded and checked again.
+  const prepared = await installer.prepare(target, { step: stepPrinter(mode) }, undefined, { rollback: true })
+  if (!prepared.ok) exitWithError(`Failed: ${prepared.detail}`, mode)
+  say(mode, `Switching to ${target} (${describeSupervisor(supervisor)}).`)
+  const done = await switchOutside(home, installer, target, 'rollback', supervisor, mode)
+  writeOutput(mode, { version: target, from: installer.current, rolledBack: done, supervisor: supervisor.kind }, () =>
+    done ? `Rolled back to ${target}.` : `Rolling back to ${target} continues outside this command; mousse-cli update status shows how it ended.`
+  )
 }
 
 async function runningTurns(home: string): Promise<number> {
@@ -330,12 +358,30 @@ async function handoff(home: string, args: ParsedArgs): Promise<void> {
     if (typeof value !== 'string' || !value) throw new Error(`--${name} is required`)
     return value
   }
-  const target = parseTarget(flag('target'))
-  const supervisor = parseSupervisor(flag('supervisor'))
-  const from = flag('from')
-  const to = flag('to')
-  const kind = flag('kind') as SwitchKind
-  const lockHolder = Number(flag('lock-holder'))
+  // On Windows the handoff reads its input from a file: JSON on a command line does not survive PowerShell's quoting.
+  const inputFile = args.flags.get('input')
+  const raw: Record<string, unknown> =
+    typeof inputFile === 'string' && inputFile
+      ? (JSON.parse(readFileSync(inputFile, 'utf8')) as Record<string, unknown>)
+      : {
+          home,
+          target: flag('target'),
+          supervisor: flag('supervisor'),
+          from: flag('from'),
+          to: flag('to'),
+          kind: flag('kind'),
+          lockHolder: Number(flag('lock-holder')),
+          waitPids: typeof args.flags.get('wait-pids') === 'string' ? String(args.flags.get('wait-pids')).split(',').map(Number) : []
+        }
+  const target = parseTarget(typeof raw.target === 'string' ? raw.target : JSON.stringify(raw.target))
+  const supervisor = parseSupervisor(typeof raw.supervisor === 'string' ? raw.supervisor : JSON.stringify(raw.supervisor))
+  const from = raw.from
+  const to = raw.to
+  const kind = raw.kind as SwitchKind
+  const lockHolder = Number(raw.lockHolder)
+  const waitPids = Array.isArray(raw.waitPids) ? raw.waitPids.map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 0).slice(0, 8) : []
+  const handoffHome = typeof raw.home === 'string' && raw.home ? raw.home : home
+  const logFile = typeof raw.log === 'string' && raw.log ? raw.log : undefined
   if (!isReleaseVersion(from) || !isReleaseVersion(to)) throw new Error('--from and --to must be versions')
   if (kind !== 'update' && kind !== 'rollback') throw new Error('--kind must be update or rollback')
   if (!Number.isSafeInteger(lockHolder) || lockHolder <= 0) throw new Error('--lock-holder must be a process id')
@@ -345,7 +391,7 @@ async function handoff(home: string, args: ParsedArgs): Promise<void> {
   await import('../../mms/protocol/client')
   const stamp = () => new Date().toISOString()
   const result = await runHandoff({
-    home,
+    home: handoffHome,
     target,
     from,
     to,
@@ -353,8 +399,9 @@ async function handoff(home: string, args: ParsedArgs): Promise<void> {
     supervisor,
     timeoutMs: remoteUpdateLimits().restartMs,
     lockHolder,
+    waitPids,
     switched: target.platform === 'linux',
-    log: (line) => process.stdout.write(`${stamp()} ${line}\n`)
+    log: (line) => (logFile ? appendFileSync(logFile, `${stamp()} ${line}\n`) : process.stdout.write(`${stamp()} ${line}\n`))
   })
   process.exitCode = result.ok ? 0 : 1
 }

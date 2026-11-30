@@ -1,22 +1,27 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir, userInfo } from 'node:os'
-import { dirname, join } from 'node:path'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir, userInfo } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { resolveRuntimeStatus } from '../../../cli/mmsRuntime'
 import { stopRunningDaemon } from '../../../cli/daemonShutdown'
 import { installFolderLockPath, takeOverInstallFolderLock } from '../../../main/updates/installFolderLock'
 import { runCommand } from '../../startup/run'
-import { MACOS_LABEL } from '../../startup/macos'
 import { WINDOWS_TASK_NAME } from '../../startup/windows'
-import { childEnvironment, messageOf, settleSwitch } from './installer'
+import { fileSha256, readReleaseRecord } from './integrity'
+import { childEnvironment, keepUnsettled, lockDirectory, lockFolderOf, messageOf, runProgram, settleSwitch } from './installer'
 import { cliArguments } from './linuxInstaller'
-import { readJournal, switchLauncher, writeJournal, type SwitchKind } from './linuxLayout'
-import { swapBundle } from './macInstaller'
+import { launcherTarget, readJournal, switchLauncher, writeJournal, type SwitchKind } from './linuxLayout'
+import { MacSignature, swapBundle } from './macInstaller'
 import { describeSupervisor, type InstallTarget, type Supervisor } from './target'
-import { installedHandoffScript, swapPortable, winSetupAssetName } from './winInstaller'
+import { INSTALLED_HANDOFF, installedHandoffScript, psQuote, swapPortable, winArg, WinInstalledInstaller, winSetupAssetName } from './winInstaller'
 
 const POLL_MS = 500
 const STOP_TIMEOUT_MS = 90_000
+/** How long the handoff waits for the commands that started it (they hold a Windows program's file) to end. */
+const CALLERS_WAIT_MS = 60_000
+/** The scheduled task a Windows handoff runs in, outside the service and the task that started it. */
+export const WINDOWS_HANDOFF_TASK = 'MousseUpdateHandoff'
+const LAUNCHD_LABEL = /^[A-Za-z0-9._-]{1,200}$/u
 
 // ---------------------------------------------------------------------------- the service now
 
@@ -54,6 +59,12 @@ export function processAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+/** Waits up to `timeoutMs` for every one of `pids` to end. */
+export async function waitForExit(pids: readonly number[], timeoutMs = CALLERS_WAIT_MS, sleep = defaultSleep): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (pids.some((pid) => pid !== process.pid && processAlive(pid)) && Date.now() < deadline) await sleep(POLL_MS)
 }
 
 function defaultSleep(ms: number): Promise<void> {
@@ -100,21 +111,80 @@ export function serviceArguments(argv: readonly string[] = process.argv): string
   return at === -1 ? ['service', 'run'] : argv.slice(at).filter((arg) => arg !== '--cli' && !arg.startsWith('--ozone-platform') && arg !== '--disable-gpu' && !arg.startsWith('--password-store'))
 }
 
+function samePath(a: string, b: string): boolean {
+  const norm = (p: string) => (process.platform === 'win32' ? resolve(p).toLowerCase() : resolve(p))
+  return norm(a) === norm(b)
+}
+
+/**
+ * The launchd job `label` of this user, when it starts this install's CLI (`Contents/Resources/mousse-cli` of
+ * `target.app`) and runs `pid` now: only then does `launchctl kickstart` start this service again.
+ */
+export async function launchdJobRuns(label: string, target: Extract<InstallTarget, { platform: 'darwin' }>, pid?: number): Promise<boolean> {
+  if (!LAUNCHD_LABEL.test(label)) return false
+  const printed = await runCommand('launchctl', ['print', `gui/${userInfo().uid}/${label}`]).catch(() => undefined)
+  if (printed?.code !== 0) return false
+  return launchdPrintMatches(printed.stdout, join(target.app, 'Contents', 'Resources', 'mousse-cli'), pid)
+}
+
+/** Whether `launchctl print` shows a job whose program is `cli` (and, when given, whose pid is `pid`). */
+export function launchdPrintMatches(printed: string, cli: string, pid?: number): boolean {
+  const program = /^\s*program = (.+)$/mu.exec(printed)?.[1]?.trim()
+  const firstArgument = /^\s*arguments = \{\s*\n\s*(.+)$/mu.exec(printed)?.[1]?.trim()
+  if (program !== cli && firstArgument !== cli) return false
+  return pid === undefined || new RegExp(`^\\s*pid = ${pid}$`, 'mu').test(printed)
+}
+
+/** What the `MousseMMS` scheduled task runs, and the home this user's environment gives a program it starts. */
+export async function windowsTask(name = WINDOWS_TASK_NAME): Promise<{ execute: string; arguments: string; userHome?: string } | undefined> {
+  const script = [
+    `$a = Get-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction Stop | Select-Object -ExpandProperty Actions | Select-Object -First 1`,
+    "$h = [Environment]::GetEnvironmentVariable('MOUSSE_HOME', 'User')",
+    "ConvertTo-Json -Compress @{ execute = [string]$a.Execute; arguments = [string]$a.Arguments; userHome = $h }"
+  ].join('; ')
+  const out = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]).catch(() => undefined)
+  if (out?.code !== 0) return undefined
+  try {
+    const value = JSON.parse(out.stdout.trim()) as { execute?: unknown; arguments?: unknown; userHome?: unknown }
+    if (typeof value.execute !== 'string' || !value.execute) return undefined
+    return { execute: value.execute, arguments: typeof value.arguments === 'string' ? value.arguments : '', ...(typeof value.userHome === 'string' && value.userHome ? { userHome: value.userHome } : {}) }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Whether the scheduled task starts this install's service for `home`: its program is the portable file itself, or
+ * one of the installed app's programs in its folder; and its home (`--home`, else this user's `MOUSSE_HOME`, else
+ * `~/.mousse`) is `home`. Any other task is someone else's and is never run.
+ */
+export function taskStartsThis(task: { execute: string; arguments: string; userHome?: string }, target: InstallTarget, home: string, userHome = homedir()): boolean {
+  if (target.platform !== 'win32') return false
+  const program = task.execute.replace(/^"(.*)"$/u, '$1')
+  const ours =
+    target.shape === 'portable'
+      ? samePath(program, target.exe)
+      : samePath(dirname(program), target.installDir) && ['mousse-cli.cmd', 'mousse-cli.exe', 'mousse.exe'].includes(basename(program).toLowerCase())
+  if (!ours) return false
+  const flag = /(?:^|\s)--home(?:=|\s+)(?:"([^"]*)"|(\S+))/u.exec(task.arguments)
+  const taskHome = flag ? (flag[1] ?? flag[2])! : (task.userHome ?? join(userHome, '.mousse'))
+  return samePath(taskHome, home)
+}
+
 /** This service's supervisor, as it knows it from inside; started again by hand, it keeps its arguments and `home`. */
-export async function ownSupervisor(home: string, env: NodeJS.ProcessEnv = process.env): Promise<Supervisor> {
+export async function ownSupervisor(home: string, target: InstallTarget, env: NodeJS.ProcessEnv = process.env): Promise<Supervisor> {
   if (process.platform === 'linux' && env.INVOCATION_ID) {
     const unit = await systemdUnitByMainPid(process.pid)
     if (unit) return { kind: 'systemd', unit }
   }
-  if (process.platform === 'darwin' && env.XPC_SERVICE_NAME === MACOS_LABEL) return { kind: 'launchd', label: MACOS_LABEL }
-  if (process.platform === 'win32' && (await windowsTaskExists())) return { kind: 'task', name: WINDOWS_TASK_NAME }
+  const label = env.XPC_SERVICE_NAME
+  if (process.platform === 'darwin' && target.platform === 'darwin' && label && (await launchdJobRuns(label, target))) return { kind: 'launchd', label }
+  if (process.platform === 'win32') {
+    const task = await windowsTask()
+    if (task && taskStartsThis(task, target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
+  }
   const args = serviceArguments()
   return { kind: 'process', args: args.includes('--home') || args.some((arg) => arg.startsWith('--home=')) ? args : [...args, '--home', home] }
-}
-
-async function windowsTaskExists(): Promise<boolean> {
-  const result = await runCommand('schtasks', ['/Query', '/TN', WINDOWS_TASK_NAME]).catch(() => undefined)
-  return result?.code === 0
 }
 
 /**
@@ -122,7 +192,7 @@ async function windowsTaskExists(): Promise<boolean> {
  * starts again for the same home, named explicitly: its own command line can't be read from outside, since Chromium
  * rewrites what `/proc/<pid>/cmdline` shows.
  */
-export async function detectSupervisor(home: string): Promise<Supervisor> {
+export async function detectSupervisor(home: string, target?: InstallTarget): Promise<Supervisor> {
   const status = resolveRuntimeStatus(home)
   const pid = status.record?.pid ?? status.owner?.record?.pid
   if (!status.running || !pid) return { kind: 'none' }
@@ -131,18 +201,66 @@ export async function detectSupervisor(home: string): Promise<Supervisor> {
     const unit = await systemdUnitByMainPid(pid)
     return unit ? { kind: 'systemd', unit } : again
   }
-  if (process.platform === 'darwin') {
-    const printed = await runCommand('launchctl', ['print', `gui/${userInfo().uid}/${MACOS_LABEL}`]).catch(() => undefined)
-    if (printed?.code === 0 && new RegExp(`^\\s*pid = ${pid}$`, 'mu').test(printed.stdout)) return { kind: 'launchd', label: MACOS_LABEL }
+  if (process.platform === 'darwin' && target?.platform === 'darwin') {
+    const listed = await runCommand('launchctl', ['list']).catch(() => undefined)
+    const label = listed?.stdout
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/u))
+      .find((row) => Number(row[0]) === pid)?.[2]
+    if (label && (await launchdJobRuns(label, target, pid))) return { kind: 'launchd', label }
   }
-  if (process.platform === 'win32' && (await windowsTaskExists())) return { kind: 'task', name: WINDOWS_TASK_NAME }
+  if (process.platform === 'win32' && target) {
+    const task = await windowsTask()
+    if (task && taskStartsThis(task, target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
+  }
   return again
+}
+
+// ---------------------------------------------------------------------------- what starts
+
+/**
+ * Whether what starts the service of `target` now is `version`: the Linux launcher names it; the Mac bundle at its
+ * path is the kept bundle of `version` (the same sealed resources); the portable file is the kept copy byte for byte.
+ * An installed Windows app is confirmed by its handoff script (`Confirm`).
+ */
+export async function pointsAt(target: InstallTarget, version: string): Promise<boolean> {
+  try {
+    switch (target.platform) {
+      case 'linux': {
+        const text = readFileSync(target.launcher, 'utf8')
+        const named = launcherTarget(text)
+        return !!named && samePath(named.directory, join(target.root, version))
+      }
+      case 'darwin': {
+        const seal = (app: string) => readFileSync(join(app, 'Contents', '_CodeSignature', 'CodeResources'))
+        return seal(target.app).equals(seal(join(target.root, version, 'Mousse.app')))
+      }
+      case 'win32': {
+        if (target.shape !== 'portable') return false
+        const record = readReleaseRecord(join(target.root, version))
+        return !!record && record.version === version && (await fileSha256(target.exe)) === record.sha256
+      }
+    }
+  } catch {
+    return false
+  }
+}
+
+/** What a launcher (Linux) names now: never pruned while it does. */
+export function pointerVersion(target: InstallTarget): string | undefined {
+  if (target.platform !== 'linux') return undefined
+  try {
+    const named = launcherTarget(readFileSync(target.launcher, 'utf8'))
+    return named ? basename(named.directory) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 // ---------------------------------------------------------------------------- stop, switch, start
 
 /** The program that starts the service of `target` (a launcher, the bundle's CLI, the portable or installed program). */
-export function serviceProgram(target: InstallTarget, env: NodeJS.ProcessEnv): { command: string; prefix: string[] } {
+export function serviceProgram(target: InstallTarget): { command: string; prefix: string[] } {
   switch (target.platform) {
     case 'linux':
       // The launcher adds `--cli` for the full package and the display switches itself.
@@ -150,11 +268,8 @@ export function serviceProgram(target: InstallTarget, env: NodeJS.ProcessEnv): {
     case 'darwin':
       return { command: join(target.app, 'Contents', 'Resources', 'mousse-cli'), prefix: [] }
     case 'win32':
-      return target.shape === 'portable'
-        ? { command: target.exe, prefix: [] }
-        : { command: join(target.installDir, 'Mousse.exe'), prefix: ['--cli'] }
+      return target.shape === 'portable' ? { command: target.exe, prefix: [] } : { command: join(target.installDir, 'Mousse.exe'), prefix: ['--cli'] }
   }
-  void env
 }
 
 /**
@@ -165,7 +280,9 @@ export function startDetached(command: string, args: string[], options: { env: N
   mkdirSync(dirname(options.log), { recursive: true })
   const fd = openSync(options.log, 'a')
   return new Promise<number>((resolve, reject) => {
-    const spawnOptions: SpawnOptions = { detached: true, stdio: ['ignore', fd, fd], env: options.env, windowsHide: true }
+    // Its own session elsewhere, so the service's stop does not end it. On Windows a child outlives its parent anyway,
+    // and a detached one would have no console, so every console program it starts would open a visible window.
+    const spawnOptions: SpawnOptions = { detached: process.platform !== 'win32', stdio: ['ignore', fd, fd], env: options.env, windowsHide: true }
     const child = spawn(command, args, spawnOptions)
     child.once('error', (error) => reject(new Error(`${command} could not start: ${error.message}`)))
     child.once('spawn', () => {
@@ -205,7 +322,7 @@ export async function startService(home: string, target: InstallTarget, supervis
       return
     }
     case 'process': {
-      const program = serviceProgram(target, env)
+      const program = serviceProgram(target)
       await startDetached(program.command, [...program.prefix, ...supervisor.args], {
         env: { ...childEnvironment(env), MOUSSE_HOME: home },
         log: join(home, 'logs', 'daemon.log')
@@ -214,18 +331,33 @@ export async function startService(home: string, target: InstallTarget, supervis
   }
 }
 
-/** Makes `version` the one that starts (the service must be stopped, except on Linux, where only a launcher changes). */
-export async function switchTo(target: InstallTarget, version: string, env: NodeJS.ProcessEnv): Promise<void> {
+/** A switch made by `switchTo`: `commit` once the version came up; `undo` puts back exactly what was there. */
+export interface Switched {
+  commit(): void
+  undo?: () => Promise<void>
+}
+
+/**
+ * Makes `version` the one that starts (the service must be stopped, except on Linux, where only a launcher changes):
+ * the launcher rewritten in one rename; the Mac bundle exchanged in one call with a checked clone of the kept one; the
+ * portable file replaced in one rename by its checked kept copy.
+ */
+export async function switchTo(target: InstallTarget, version: string, env: NodeJS.ProcessEnv): Promise<Switched> {
   switch (target.platform) {
-    case 'linux':
-      switchLauncher({ root: target.root, launcher: target.launcher }, version)
-      return
-    case 'darwin':
-      await swapBundle(target, version, env)
-      return
+    case 'linux': {
+      const before = switchLauncher({ root: target.root, launcher: target.launcher }, version)
+      return { commit: () => undefined, ...(before ? { undo: async () => void switchLauncher({ root: target.root, launcher: target.launcher }, before) } : {}) }
+    }
+    case 'darwin': {
+      const signature = new MacSignature(target.app, runProgram, env)
+      return swapBundle(target, version, { env, check: (bundle) => signature.check(bundle) })
+    }
     case 'win32':
-      if (target.shape === 'portable') await swapPortable(target, version)
-      else throw new Error('An installed Windows app switches through its setup program (installedHandoffScript).')
+      if (target.shape === 'portable') {
+        await swapPortable(target, version)
+        return { commit: () => undefined }
+      }
+      throw new Error('An installed Windows app switches through its setup program (installedHandoffScript).')
   }
 }
 
@@ -239,7 +371,7 @@ export function handoffProgram(target: InstallTarget, from: string, env: NodeJS.
     case 'darwin':
       return { command: join(target.root, from, 'Mousse.app', 'Contents', 'Resources', 'mousse-cli'), prefix: [] }
     case 'win32':
-      if (target.shape === 'portable') return { command: join(target.root, from, target.exe.split(/[\\/]/u).pop()!), prefix: [] }
+      if (target.shape === 'portable') return { command: join(target.root, from, basename(target.exe)), prefix: [] }
       throw new Error('An installed Windows app hands off to a PowerShell script.')
   }
 }
@@ -252,42 +384,78 @@ export interface HandoffInput {
   kind: SwitchKind
   supervisor: Supervisor
   timeoutMs: number
-  /** The process that holds the install lock now (the service that asked); the handoff takes it over. */
+  /** The process that holds the install lock now (the service or the command that asked); the handoff takes it over. */
   lockHolder: number
+  /** Commands that started the switch and hold a Windows program's file: waited for before anything is replaced. */
+  waitPids?: number[]
   env?: NodeJS.ProcessEnv
 }
 
+/** What the handoff reads when it starts from a file (`update handoff --input`), as on Windows. */
+export function handoffInputFile(target: InstallTarget): string {
+  return join(target.root, 'handoff-input.json')
+}
+
+/** The environment a handoff started outside this process needs from this one. */
+function passedEnvironment(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, value] of Object.entries(env))
+    if (value && (key === 'ELECTRON_DISABLE_SANDBOX' || /^MOUSSE_(NET_)?UPDATE_/u.test(key))) out[key] = value
+  return out
+}
+
 /**
- * Starts the handoff outside this service, so it outlives the service's stop: under systemd a transient user unit
- * (`systemd-run`), elsewhere a detached process (its own session on macOS, so the login agent's stop does not end it),
- * and for an installed Windows app a PowerShell script beside the kept setup programs.
+ * Starts the handoff outside the process that asked, so it outlives the service's stop and the command's exit:
+ * under systemd a transient user unit (`systemd-run`); on Windows a scheduled task of this user
+ * (`MousseUpdateHandoff`: outside the service's process tree and the task that started it) running a PowerShell
+ * script in `root`; elsewhere a detached process of its own session.
  */
 export async function spawnHandoff(input: HandoffInput): Promise<void> {
   const env = input.env ?? process.env
   const childEnv: NodeJS.ProcessEnv = { ...childEnvironment(env), MOUSSE_HOME: input.home }
   const log = join(input.home, 'logs', 'update-handoff.log')
   const { target } = input
-  if (target.platform === 'win32' && target.shape === 'installed') {
-    const script = join(target.root, `handoff-${Date.now().toString(36)}.ps1`)
-    rmSync(join(target.root, 'handoff-result.json'), { force: true })
-    writeFileSync(
-      script,
-      installedHandoffScript({
-        home: input.home,
-        root: target.root,
-        installDir: target.installDir,
-        from: input.from,
-        to: input.to,
-        kind: input.kind,
-        setupTo: join(target.root, input.to, winSetupAssetName(input.to, target.arch)),
-        setupFrom: join(target.root, input.from, winSetupAssetName(input.from, target.arch)),
-        supervisor: input.supervisor,
-        timeoutMs: input.timeoutMs,
-        lockPath: installFolderLockPath(tmpdir(), target.root),
-        lockHolder: input.lockHolder
-      })
-    )
-    await startDetached('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], { env: childEnv, log })
+  if (target.platform === 'win32') {
+    const script = join(target.root, INSTALLED_HANDOFF.script)
+    if (target.shape === 'installed') {
+      const setups = new WinInstalledInstaller(target, input.from)
+      writeFileSync(
+        script,
+        installedHandoffScript({
+          home: input.home,
+          root: target.root,
+          installDir: target.installDir,
+          from: input.from,
+          to: input.to,
+          kind: input.kind,
+          setupTo: join(target.root, input.to, winSetupAssetName(input.to, target.arch)),
+          setupToSha256: setups.setupSha256(input.to),
+          setupFrom: join(target.root, input.from, winSetupAssetName(input.from, target.arch)),
+          setupFromSha256: setups.setupSha256(input.from),
+          supervisor: input.supervisor,
+          timeoutMs: input.timeoutMs,
+          lockPath: installFolderLockPath(lockDirectory(), lockFolderOf(target)),
+          lockHolder: input.lockHolder,
+          ...(input.waitPids ? { waitPids: input.waitPids } : {}),
+          env: passedEnvironment(env)
+        })
+      )
+    } else {
+      const program = handoffProgram(target, input.from, env)
+      writeFileSync(handoffInputFile(target), JSON.stringify({ ...input, env: undefined, log }))
+      writeFileSync(
+        script,
+        [
+          '# mousse: update handoff (portable)',
+          ...Object.entries(passedEnvironment(env)).map(([key, value]) => `$env:${key} = ${psQuote(value)}`),
+          `$env:MOUSSE_HOME = ${psQuote(input.home)}`,
+          `$p = Start-Process -FilePath ${psQuote(program.command)} -ArgumentList ${psQuote(['update', 'handoff', '--input', handoffInputFile(target)].map(winArg).join(' '))} -Wait -PassThru -WindowStyle Hidden`,
+          'exit $p.ExitCode',
+          ''
+        ].join('\r\n')
+      )
+    }
+    await launchOutside(script, childEnv, log)
     return
   }
   const program = handoffProgram(target, input.from, env)
@@ -308,7 +476,8 @@ export async function spawnHandoff(input: HandoffInput): Promise<void> {
     '--supervisor',
     JSON.stringify(input.supervisor),
     '--lock-holder',
-    String(input.lockHolder)
+    String(input.lockHolder),
+    ...(input.waitPids?.length ? ['--wait-pids', input.waitPids.join(',')] : [])
   ]
   if (input.supervisor.kind === 'systemd') {
     const unit = `mousse-update-${Date.now().toString(36)}`
@@ -325,57 +494,82 @@ export async function spawnHandoff(input: HandoffInput): Promise<void> {
 }
 
 /**
- * The handoff. It takes the install lock over from the process that asked (so nothing else switches meanwhile), stops
- * the service cleanly, switches to `to` (Linux switched its launcher already), starts the service the way it ran and
- * waits for it to report ready on `to`. When it does not within `timeoutMs`, it puts `from` back the same way. The
- * journal records the result, and the lock is let go last.
+ * Runs `script` from a scheduled task of this user, so it is no child of this process, of the service or of the
+ * task that started the service (ending either does not end it). When Task Scheduler refuses, a detached process.
+ */
+async function launchOutside(script: string, env: NodeJS.ProcessEnv, log: string): Promise<void> {
+  const command = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${script}"`
+  if (command.length <= 261) {
+    const created = await runCommand('schtasks', ['/Create', '/F', '/SC', 'ONCE', '/ST', '00:00', '/TN', WINDOWS_HANDOFF_TASK, '/TR', command]).catch(() => undefined)
+    if (created?.code === 0) {
+      const ran = await runCommand('schtasks', ['/Run', '/TN', WINDOWS_HANDOFF_TASK]).catch(() => undefined)
+      if (ran?.code === 0) return
+    }
+  }
+  await startDetached('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], { env, log })
+}
+
+/**
+ * The handoff. It takes the install lock over from the process that asked (so nothing else switches meanwhile),
+ * waits for the commands that asked to end, stops the service cleanly, switches to `to` (Linux switched its launcher
+ * already), starts the service the way it ran and waits for it to report ready on `to`. When it does not within
+ * `timeoutMs`, it puts `from` back the same way (the bundle swapped out is swapped back). The switch is settled only
+ * once what starts is confirmed (`pointsAt`); otherwise it stays pending with the reason and both versions stay.
  */
 export async function runHandoff(input: HandoffInput & { switched: boolean; log?: (line: string) => void }): Promise<{ ok: true } | { ok: false; reason: string }> {
   const env = input.env ?? process.env
   const log = input.log ?? ((line: string) => console.log(line))
-  const root = input.target.root
-  const release = takeOverInstallFolderLock({ folder: root, directory: tmpdir() }, input.lockHolder)
+  const { target } = input
+  const root = target.root
+  const release = takeOverInstallFolderLock({ folder: lockFolderOf(target), directory: lockDirectory() }, input.lockHolder)
   if (!release) return { ok: false, reason: 'Another update of this install is under way.' }
+  const settle = (running: string, reason?: string) => settleSwitch(root, running, reason, [pointerVersion(target)])
   try {
     // The service that comes back settles a switch only once no handoff runs for it (`settleInterruptedSwitch`).
     const journal = readJournal(root)
     if (journal.pending?.from === input.from && journal.pending.to === input.to)
       writeJournal(root, { ...journal, pending: { ...journal.pending, handoff: process.pid } })
+    if (input.waitPids?.length) await waitForExit(input.waitPids)
     const running = input.supervisor.kind !== 'none'
+    let switched: Switched | undefined
     let reason: string
     try {
       log(`Switching to ${input.to} (${describeSupervisor(input.supervisor)}).`)
       if (running) await stopService(input.home)
-      if (!input.switched) await switchTo(input.target, input.to, env)
-      await startService(input.home, input.target, input.supervisor, env)
-      if (!running) {
-        settleSwitch(root, input.to)
-        return { ok: true }
-      }
-      const pid = await waitForVersion(input.home, input.to, input.timeoutMs)
-      if (pid !== undefined) {
-        settleSwitch(root, input.to)
-        log(`Mousse ${input.to} is ready (pid ${pid}).`)
+      if (!input.switched) switched = await switchTo(target, input.to, env)
+      await startService(input.home, target, input.supervisor, env)
+      const pid = running ? await waitForVersion(input.home, input.to, input.timeoutMs) : undefined
+      if (running ? pid !== undefined : await pointsAt(target, input.to)) {
+        switched?.commit()
+        settle(input.to)
+        log(running ? `Mousse ${input.to} is ready (pid ${pid}).` : `Mousse ${input.to} is installed; the service starts on it next time.`)
         return { ok: true }
       }
       const seen = readyService(input.home)
-      reason = seen
-        ? `Mousse ${input.to} did not start; the service reported ${seen.version ?? 'no version'}.`
-        : `Mousse ${input.to} did not report ready within ${Math.round(input.timeoutMs / 1000)} s.`
+      reason = !running
+        ? `What starts is not Mousse ${input.to} after the switch.`
+        : seen
+          ? `Mousse ${input.to} did not start; the service reported ${seen.version ?? 'no version'}.`
+          : `Mousse ${input.to} did not report ready within ${Math.round(input.timeoutMs / 1000)} s.`
     } catch (error) {
       reason = `The switch failed: ${messageOf(error)}`
     }
     log(`${reason} Putting ${input.from} back.`)
     try {
       if (running) await stopService(input.home).catch(() => undefined)
-      await switchTo(input.target, input.from, env)
-      await startService(input.home, input.target, input.supervisor, env)
+      if (switched?.undo) await switched.undo()
+      else if (!(await pointsAt(target, input.from))) await switchTo(target, input.from, env).then((back) => back.commit())
+      await startService(input.home, target, input.supervisor, env)
       if (running && (await waitForVersion(input.home, input.from, input.timeoutMs)) === undefined)
         reason += ` ${input.from} did not come back either; check the service log.`
     } catch (error) {
       reason += ` Putting ${input.from} back failed too: ${messageOf(error)}`
     }
-    settleSwitch(root, input.from, reason)
+    if (await pointsAt(target, input.from)) settle(input.from, reason)
+    else {
+      keepUnsettled(root, reason)
+      reason += ' Both versions are kept until what starts is confirmed.'
+    }
     log(reason)
     return { ok: false, reason }
   } finally {
@@ -385,7 +579,7 @@ export async function runHandoff(input: HandoffInput & { switched: boolean; log?
 
 /** What an installed Windows app's handoff script reported, when it finished. */
 export function readHandoffResult(root: string): { from: string; to: string; result: string; reason?: string } | undefined {
-  const path = join(root, 'handoff-result.json')
+  const path = join(root, INSTALLED_HANDOFF.result)
   if (!existsSync(path)) return undefined
   try {
     const value = JSON.parse(readFileSync(path, 'utf8').replace(/^﻿/u, '')) as Record<string, unknown>
@@ -394,4 +588,9 @@ export function readHandoffResult(root: string): { from: string; to: string; res
   } catch {
     return undefined
   }
+}
+
+/** Whether an installed Windows app's handoff is still armed (its state file is there): it settles the switch itself. */
+export function installedHandoffUnderway(root: string): boolean {
+  return existsSync(join(root, INSTALLED_HANDOFF.state))
 }

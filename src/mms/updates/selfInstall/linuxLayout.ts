@@ -1,6 +1,7 @@
 import { closeSync, constants, fsyncSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { isReleaseVersion } from '../../../shared/remoteUpdates'
+import { parseExecStart, systemdWord } from '../../startup/linuxSystemd'
 import type { Flavor, LinuxArch } from './releaseAssets'
 
 /**
@@ -31,7 +32,7 @@ export type LinuxDetection = { ok: true; install: LinuxInstall } | { ok: false; 
 export const MARKER = '# mousse-managed'
 export const JOURNAL_FILE = '.mousse-update.json'
 export const STAGING_PREFIX = '.staging-'
-const EXEC_LINE = /^exec "(\/[^"]+)\/squashfs-root\/(mousse-cli|mousse)"(.*)$/mu
+const EXEC_LINE = /^exec "(\/(?:[^"\\$`]|\\["\\$`])+)\/squashfs-root\/(mousse-cli|mousse)"(.*)$/mu
 const LAUNCHER_MAX = 8192
 
 /** Where a person learns how to set the layout up once. */
@@ -54,25 +55,30 @@ function real(path: string): string {
   }
 }
 
-/** The program a systemd unit starts: the first word of `ExecStart=`. */
+/** The program a systemd unit starts: the first word of `ExecStart=`, read as systemd reads it (quotes, escapes). */
 export function unitExecutable(unit: string): string | undefined {
   const line = unit.split('\n').find((row) => row.startsWith('ExecStart='))
-  const path = line?.slice('ExecStart='.length).trim().split(/\s+/u)[0]?.replace(/^[-@:+!]+/u, '')
-  return path?.startsWith('/') ? path : undefined
+  const program = line ? parseExecStart(line.slice('ExecStart='.length).trim())?.program : undefined
+  return program?.startsWith('/') ? program : undefined
+}
+
+/** `text` inside a shell's double quotes: `"`, `\`, `$` and `` ` `` escaped. */
+function shellDoubleQuoted(text: string): string {
+  return text.replace(/["\\$`]/gu, '\\$&')
 }
 
 /** The version folder a launcher's `exec` line names, and the program in it; undefined when it is not ours. */
 export function launcherTarget(text: string): { directory: string; exe: 'mousse-cli' | 'mousse' } | undefined {
   if (!text.startsWith('#!') || !text.split('\n').some((line) => line.startsWith(`${MARKER} `))) return undefined
   const match = EXEC_LINE.exec(text)
-  return match ? { directory: match[1]!, exe: match[2] as 'mousse-cli' | 'mousse' } : undefined
+  return match ? { directory: match[1]!.replace(/\\(["\\$`])/gu, '$1'), exe: match[2] as 'mousse-cli' | 'mousse' } : undefined
 }
 
 /** The same launcher, pointing at `directory`; every other byte is kept, so a launcher Add over SSH wrote stays its own. */
 export function retargetLauncher(text: string, directory: string): string {
-  if (!/^\/[A-Za-z0-9._/@+-]+$/u.test(directory)) throw new Error(`Refused an unusual install path: ${directory}`)
+  if (!directory.startsWith('/') || /[\u0000-\u001f\u007f]/u.test(directory)) throw new Error(`Refused an unusual install path: ${JSON.stringify(directory)}`)
   if (!launcherTarget(text)) throw new Error('The launcher is not one Mousse manages.')
-  return text.replace(EXEC_LINE, (_line, _dir: string, exe: string, rest: string) => `exec "${directory}/squashfs-root/${exe}"${rest}`)
+  return text.replace(EXEC_LINE, (_line, _dir: string, exe: string, rest: string) => `exec "${shellDoubleQuoted(directory)}/squashfs-root/${exe}"${rest}`)
 }
 
 /**
@@ -184,8 +190,12 @@ export function pointUnitAtLauncher(install: Pick<LinuxInstall, 'root' | 'launch
   if (!text || !program || program === install.launcher) return false
   const prefix = `${install.root}/`
   if (!program.startsWith(prefix) || !/^[^/]+\/squashfs-root\/(?:mousse-cli|mousse)$/u.test(program.slice(prefix.length))) return false
-  // The launcher adds `--cli` for the full package itself.
-  const next = text.replace(/^ExecStart=\S+(?: --cli)?/mu, () => `ExecStart=${install.launcher}`)
+  const next = text.replace(/^ExecStart=(.*)$/mu, (line: string, value: string) => {
+    const parsed = parseExecStart(value.trim())
+    if (!parsed) return line
+    // The launcher adds `--cli` for the full package itself.
+    return `ExecStart=${parsed.prefix}${systemdWord(install.launcher)}${parsed.rest.replace(/^ --cli(?=\s|$)/u, '')}`
+  })
   if (next === text) return false
   replaceFile(install.unit, next, 0o644)
   return true
@@ -208,13 +218,31 @@ export function launcherVersion(install: LinuxInstall): string | undefined {
 
 export type SwitchKind = 'update' | 'rollback'
 
+/** The update request a switch carries out (`update.status` of it is answered after the restart too). */
+export interface SwitchRequest {
+  id: string
+  node: string
+}
+
 export interface UpdateJournal {
   /** The version kept for Roll back. */
   previous?: string
-  /** A switch whose new version has not yet been seen ready; `handoff` is the pid of the process restarting it. */
-  pending?: { kind: SwitchKind; from: string; to: string; at: number; handoff?: number }
+  /**
+   * A switch not yet confirmed either way: `handoff` is the pid of the process restarting it; `failure` is why it
+   * failed while what starts could not yet be confirmed back on `from` (both versions stay until it is).
+   */
+  pending?: { kind: SwitchKind; from: string; to: string; at: number; handoff?: number; request?: SwitchRequest; failure?: string }
   /** How the last switch ended. */
-  last?: { kind: SwitchKind; from: string; to: string; result: 'updated' | 'rolled_back' | 'failed'; reason?: string; at: number }
+  last?: { kind: SwitchKind; from: string; to: string; result: 'updated' | 'rolled_back' | 'failed'; reason?: string; at: number; request?: SwitchRequest }
+}
+
+const REQUEST_ID = /^[0-9A-Za-z-]{1,64}$/u
+
+function parseRequest(value: unknown): SwitchRequest | undefined {
+  const r = value as Partial<SwitchRequest> | undefined
+  return r && typeof r.id === 'string' && REQUEST_ID.test(r.id) && typeof r.node === 'string' && r.node.length > 0 && r.node.length <= 200
+    ? { id: r.id, node: r.node }
+    : undefined
 }
 
 export function journalPath(root: string): string {
@@ -234,7 +262,9 @@ export function readJournal(root: string): UpdateJournal {
         from: p.from,
         to: p.to,
         at: Number(p.at) || 0,
-        ...(Number.isSafeInteger(p.handoff) && (p.handoff as number) > 0 ? { handoff: p.handoff } : {})
+        ...(Number.isSafeInteger(p.handoff) && (p.handoff as number) > 0 ? { handoff: p.handoff } : {}),
+        ...(parseRequest(p.request) ? { request: parseRequest(p.request) } : {}),
+        ...(typeof p.failure === 'string' && p.failure ? { failure: p.failure.slice(0, 500) } : {})
       }
     const l = value.last
     if (l && isReleaseVersion(l.from) && isReleaseVersion(l.to) && ['updated', 'rolled_back', 'failed'].includes(l.result))
@@ -244,7 +274,8 @@ export function readJournal(root: string): UpdateJournal {
         to: l.to,
         result: l.result,
         ...(typeof l.reason === 'string' ? { reason: l.reason.slice(0, 500) } : {}),
-        at: Number(l.at) || 0
+        at: Number(l.at) || 0,
+        ...(parseRequest(l.request) ? { request: parseRequest(l.request) } : {})
       }
     return out
   } catch {

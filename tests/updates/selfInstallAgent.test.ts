@@ -2,11 +2,12 @@
  * A Mousse with no desktop app installs update requests itself: from another computer, Update everywhere or the
  * command line, through the same hub as the desktop app, which takes over whenever it registers.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { settleInterruptedSwitch } from '../../src/mms/updates/selfInstall'
+import { restoreFailedRequest, settleInterruptedSwitch } from '../../src/mms/updates/selfInstall'
+import { runHandoff } from '../../src/mms/updates/selfInstall/handoff'
 import { RemoteUpdates, type UpdateRequester } from '../../src/mms/updates/remoteUpdates'
 import { HeadlessUpdateAgent, SELF_INSTALLER } from '../../src/mms/updates/selfInstall/headlessAgent'
 import type { BaseInstaller, Outcome } from '../../src/mms/updates/selfInstall/installer'
@@ -59,7 +60,8 @@ describe('the service as its own installer', () => {
     expect(hub.status('laptop', job).phase).toBe('ready')
     hub.install('laptop', job, 0)
     await flush()
-    expect(installer.activate).toHaveBeenCalledWith('0.2.0', 'update')
+    // The request and the computer that asked go into the journal, so its failure can be answered after the restart.
+    expect(installer.activate).toHaveBeenCalledWith('0.2.0', 'update', { id: job, node: 'laptop' })
     expect(handoffs).toHaveBeenCalledWith({ from: '0.1.0', to: '0.2.0', kind: 'update' })
     expect(hub.status('laptop', job)).toMatchObject({ phase: 'installing', step: 'restarting' })
     expect(steps).toEqual(['checking', 'downloading', 'installing', 'restarting'])
@@ -106,24 +108,22 @@ describe('the service as its own installer', () => {
     expect(hub.status('laptop', job)).toMatchObject({ phase: 'failed', error: 'install_failed', detail: expect.stringContaining('no user bus') })
   })
 
-  it('rolls back only to the version this computer kept, and only through its own installer', async () => {
-    const { hub, agent, installer, handoffs, asker } = setup()
+  it('rolls back only through its own installer, which checks the kept version first', async () => {
+    const { hub, agent, installer, handoffs, asker, finishPrepare } = setup()
     // No installer of its own (a desktop app that has no kept version): a Roll back request is refused.
     hub.attach('gui-connection')
     expect(hub.prepare(asker, '0.0.9', undefined, { rollback: true })).toMatchObject({ phase: 'failed', error: 'version_unavailable' })
     hub.detach('gui-connection')
     agent.start()
-    // Any older version but the kept one is refused, so no computer can downgrade another.
-    const other = hub.prepare(asker, '0.0.5', undefined, { rollback: true })
-    await flush()
-    expect(hub.status('laptop', other.job)).toMatchObject({ phase: 'failed', error: 'version_unavailable', detail: expect.stringContaining('0.0.9') })
     const { job } = hub.prepare(asker, '0.0.9', undefined, { rollback: true })
     await flush()
-    expect(hub.status('laptop', job).phase).toBe('ready')
-    expect(installer.prepare).not.toHaveBeenCalled()
+    // The installer decides (only its kept version; checked, or downloaded again): see "the kept version" tests.
+    expect(installer.prepare).toHaveBeenCalledWith('0.0.9', expect.anything(), expect.anything(), { rollback: true })
+    finishPrepare()
+    await flush()
     hub.install('laptop', job, 0)
     await flush()
-    expect(installer.activate).toHaveBeenCalledWith('0.0.9', 'rollback')
+    expect(installer.activate).toHaveBeenCalledWith('0.0.9', 'rollback', { id: job, node: 'laptop' })
     expect(handoffs).toHaveBeenCalledWith({ from: '0.1.0', to: '0.0.9', kind: 'rollback' })
   })
 
@@ -140,27 +140,146 @@ describe('the service as its own installer', () => {
   })
 })
 
-describe('a switch left in the journal', () => {
-  it('is settled by the service only once no handoff runs for it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'mousse-journal-'))
+describe('a failed restart, answered after the service comes back', () => {
+  it('answers the request that asked with the reason, to that computer only and while the request would live', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mousse-restore-'))
     try {
-      const installer = { current: '0.2.0', root, switchesAtActivate: false, lock: () => () => undefined } as unknown as BaseInstaller
+      let now = 1_000_000
+      const hub = new RemoteUpdates({ limits: LIMITS, now: () => now })
+      const installer = { root } as unknown as BaseInstaller
+      writeJournal(root, {
+        last: { kind: 'update', from: '0.1.0', to: '0.2.0', result: 'rolled_back', reason: 'Mousse 0.2.0 did not report ready within 180 s.', at: now, request: { id: 'job-1', node: 'laptop' } }
+      })
+      expect(restoreFailedRequest(installer, hub)).toBe(true)
+      // What Update everywhere and the Devices dialog of the asking computer read with `update.status`.
+      expect(parseRemoteUpdateStatus(hub.status('laptop', 'job-1'))).toMatchObject({ phase: 'failed', error: 'install_failed', detail: 'Mousse 0.2.0 did not report ready within 180 s.' })
+      expect(hub.status('desk', 'job-1')).toMatchObject({ error: 'unknown_job' })
+      // A new request may start right away.
+      hub.attachFallback('self')
+      expect(hub.prepare({ node: 'desk', name: 'Desk', stillAllowed: () => true }, '0.3.0').phase).not.toBe('failed')
+      // Too old: nothing is restored.
+      const later = new RemoteUpdates({ limits: LIMITS, now: () => now })
+      now += LIMITS.requestTtlMs + 1
+      expect(restoreFailedRequest(installer, later)).toBe(false)
+      // A switch that went through restores nothing.
+      writeJournal(root, { last: { kind: 'update', from: '0.1.0', to: '0.2.0', result: 'updated', at: now, request: { id: 'job-2', node: 'laptop' } } })
+      expect(restoreFailedRequest(installer, new RemoteUpdates({ limits: LIMITS, now: () => now }))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+/** A Mac-shaped install in a temporary folder: what starts is the bundle at `app`, compared with the kept ones. */
+function macShaped() {
+  const dir = mkdtempSync(join(tmpdir(), 'mousse-settle-'))
+  const root = join(dir, '.mousse-versions')
+  const app = join(dir, 'Mousse.app')
+  const bundle = (path: string, seal: string) => {
+    mkdirSync(join(path, 'Contents', '_CodeSignature'), { recursive: true })
+    writeFileSync(join(path, 'Contents', 'Info.plist'), seal)
+    writeFileSync(join(path, 'Contents', '_CodeSignature', 'CodeResources'), seal)
+  }
+  bundle(join(root, '0.1.0', 'Mousse.app'), 'seal 0.1.0')
+  bundle(join(root, '0.2.0', 'Mousse.app'), 'seal 0.2.0')
+  const target = { platform: 'darwin' as const, root, app, arch: 'arm64' as const }
+  const installer = (current: string) =>
+    ({ current, root, target, lockFolder: join(app, 'Contents', 'MacOS'), switchesAtActivate: false, lock: () => () => undefined }) as unknown as BaseInstaller
+  return { dir, root, app, target, installer, bundle }
+}
+
+describe('a switch left in the journal', () => {
+  it('is settled by the service only once no handoff runs for it, and only once what starts is confirmed', async () => {
+    const { dir, root, app, installer, bundle } = macShaped()
+    try {
+      bundle(app, 'seal 0.2.0')
       const pending = { kind: 'update' as const, from: '0.1.0', to: '0.2.0', at: 0 }
       // Its handoff (here: this test's parent process) still runs: it settles the switch itself, with the reason.
       writeJournal(root, { pending: { ...pending, handoff: process.ppid } })
-      await settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer('0.2.0'), 1_000, 10_000)
       expect(readJournal(root).pending).toBeDefined()
       // Too recent to be left over.
       writeJournal(root, { pending: { ...pending, at: 9_500 } })
-      await settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer('0.2.0'), 1_000, 10_000)
       expect(readJournal(root).pending).toBeDefined()
-      // Long gone, and the version it switched to runs: done, and the one before is kept for Roll back.
+      // What starts is not confirmed as the version that runs (the bundle is neither kept one): nothing settles,
+      // nothing is removed.
+      bundle(app, 'seal of something else')
       writeJournal(root, { pending })
-      await settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer('0.2.0'), 1_000, 10_000)
+      expect(readJournal(root).pending).toBeDefined()
+      expect(existsSync(join(root, '0.1.0'))).toBe(true)
+      // Long gone, the version it switched to runs and is what starts: done, the one before kept for Roll back.
+      bundle(app, 'seal 0.2.0')
+      await settleInterruptedSwitch(installer('0.2.0'), 1_000, 10_000)
       expect(readJournal(root)).toMatchObject({ previous: '0.1.0', last: { result: 'updated', from: '0.1.0', to: '0.2.0' } })
       expect(readJournal(root).pending).toBeUndefined()
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a handoff whose switch fails', () => {
+  it('settles on the previous version once what starts is confirmed back on it', async () => {
+    const { dir, root, app, target, bundle } = macShaped()
+    try {
+      bundle(app, 'seal 0.1.0')
+      writeJournal(root, { previous: '0.0.9', pending: { kind: 'update', from: '0.1.0', to: '0.2.0', at: Date.now() } })
+      // No atomic swap where this test runs (or a failing one): the switch fails before the bundle changes.
+      const result = await runHandoff({ home: dir, target, from: '0.1.0', to: '0.2.0', kind: 'update', supervisor: { kind: 'none' }, timeoutMs: 1_000, lockHolder: 1, switched: false, log: () => undefined })
+      expect(result.ok).toBe(false)
+      expect(readJournal(root)).toMatchObject({ previous: '0.0.9', last: { result: 'rolled_back', from: '0.1.0', to: '0.2.0' } })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the switch pending and both versions when what starts can not be confirmed back', async () => {
+    const { dir, root, app, target, bundle } = macShaped()
+    try {
+      bundle(app, 'a bundle that is neither version')
+      writeJournal(root, { pending: { kind: 'update', from: '0.1.0', to: '0.2.0', at: Date.now() } })
+      const result = await runHandoff({ home: dir, target, from: '0.1.0', to: '0.2.0', kind: 'update', supervisor: { kind: 'none' }, timeoutMs: 1_000, lockHolder: 1, switched: false, log: () => undefined })
+      expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('Both versions are kept') })
+      expect(readJournal(root).pending).toMatchObject({ from: '0.1.0', to: '0.2.0', failure: expect.any(String) })
+      expect(existsSync(join(root, '0.1.0', 'Mousse.app'))).toBe(true)
+      expect(existsSync(join(root, '0.2.0', 'Mousse.app'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.runIf(process.platform !== 'win32')('keeps the candidate a launcher still names when it can not be rewritten back', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-launcher-'))
+    try {
+      const root = join(dir, 'app')
+      for (const version of ['0.0.9', '0.1.0', '0.2.0']) {
+        mkdirSync(join(root, version, 'squashfs-root'), { recursive: true })
+        writeFileSync(join(root, version, 'squashfs-root', 'mousse'), '')
+      }
+      const launcher = join(dir, 'mousse-cli')
+      writeFileSync(launcher, `#!/bin/sh\n# mousse-managed manual\nexec "${root}/0.2.0/squashfs-root/mousse" --cli "$@"\n`)
+      const target = { platform: 'linux' as const, root, launcher, exe: 'mousse' as const, flavor: 'full' as const, arch: 'x64' as const }
+      const installer = { current: '0.1.0', root, target, lockFolder: root, switchesAtActivate: true, lock: () => () => undefined } as unknown as BaseInstaller
+      writeJournal(root, { previous: '0.0.9', pending: { kind: 'update', from: '0.1.0', to: '0.2.0', at: 0 } })
+      // The launcher can't be rewritten (here: it is a folder now, as a full disk or a changed file would refuse it).
+      const named = readFileSync(launcher, 'utf8')
+      rmSync(launcher)
+      mkdirSync(launcher)
+      await settleInterruptedSwitch(installer, 1_000, 10_000)
+      expect(readJournal(root).pending).toBeDefined()
+      expect(existsSync(join(root, '0.2.0'))).toBe(true)
+      // Once it can be, the service puts its own version back and settles; the candidate goes, the kept one stays.
+      rmSync(launcher, { recursive: true })
+      writeFileSync(launcher, named)
+      await settleInterruptedSwitch(installer, 1_000, 10_000)
+      expect(launcherTarget(readFileSync(launcher, 'utf8'))?.directory).toBe(join(root, '0.1.0'))
+      expect(readJournal(root)).toMatchObject({ previous: '0.0.9', last: { result: 'rolled_back' } })
+      expect(existsSync(join(root, '0.2.0'))).toBe(false)
+      expect(existsSync(join(root, '0.0.9'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
@@ -174,15 +293,24 @@ describe('the launcher, the pointer an update switches', () => {
     expect(next).toBe(launcherContent('m1', '/home/u/.local/share/mousse/cli/0.2.0'))
   })
 
-  it('keeps --cli for the full package, and refuses a file that is not a Mousse launcher or an unusual path', () => {
+  it('keeps --cli for the full package, takes any home path quoted for the shell, and refuses a file that is not a Mousse launcher', () => {
     const full = '#!/bin/sh\n# mousse-managed manual\nexec "/opt/mousse/0.1.0/squashfs-root/mousse" --cli "$@"\n'
     expect(retargetLauncher(full, '/opt/mousse/0.2.0')).toContain('exec "/opt/mousse/0.2.0/squashfs-root/mousse" --cli "$@"')
     expect(launcherTarget('#!/bin/sh\nexec "/opt/mousse/0.1.0/squashfs-root/mousse-cli" "$@"\n')).toBeUndefined()
-    expect(() => retargetLauncher(full, '/opt/mousse/0.2.0"; rm -rf ~; "')).toThrow(/unusual/)
+    // A home with spaces, quotes or `$` stays one literal word inside the shell's double quotes.
+    for (const odd of ['/home/Ada Lovelace/.local/share/mousse/app/0.2.0', '/home/o"neil/$HOME/`x`/0.2.0']) {
+      const next = retargetLauncher(full, odd)
+      expect(launcherTarget(next)).toEqual({ directory: odd, exe: 'mousse' })
+      expect(next).toContain('--cli "$@"')
+    }
+    expect(retargetLauncher(full, '/opt/a"b')).toContain('exec "/opt/a\\"b/squashfs-root/mousse"')
+    expect(() => retargetLauncher(full, '/opt/a\nb')).toThrow(/unusual/)
   })
 
-  it('reads the program a systemd unit starts', () => {
+  it('reads the program a systemd unit starts, quoted or not', () => {
     expect(unitExecutable('[Service]\nExecStart=/home/u/.local/bin/mousse-cli service run --disable-gpu\n')).toBe('/home/u/.local/bin/mousse-cli')
+    expect(unitExecutable('[Service]\nExecStart="/home/Ada Lovelace/.local/bin/mousse-cli" service run\n')).toBe('/home/Ada Lovelace/.local/bin/mousse-cli')
+    expect(unitExecutable('[Service]\nExecStart=-/home/a\\x20b/100%%/mousse service run\n')).toBe('/home/a b/100%/mousse')
     expect(unitExecutable('[Service]\nExecStart=relative service run\n')).toBeUndefined()
   })
 })

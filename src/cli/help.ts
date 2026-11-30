@@ -238,10 +238,12 @@ export const UPDATE_HELP = `Usage:
   mousse-cli update rollback           Switch back to the version kept from before and restart
                                        the service; --yes restarts with turns running
 
-Updates itself on Linux when Mousse runs from a versioned install with a Mousse launcher
-(see "Updating Mousse without its desktop app" in docs/releases.md). Releases come from the
+Updates itself on Linux (a versioned install with a Mousse launcher), on macOS (a signed
+Mousse.app this user can write) and on Windows (the portable CLI, or the app installed for this
+user); see "Updating Mousse without its desktop app" in docs/releases.md. Releases come from the
 project's GitHub releases over HTTPS and are installed only when their SHA-256 matches the
-release's SHA256SUMS. Other computers update this one through Update everywhere the same way.
+release's SHA256SUMS. On Windows the command ends once the switch is handed off; update status
+shows how it ended. Other computers update this one through Update everywhere the same way.
 `
 
 export const CONTROL_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.

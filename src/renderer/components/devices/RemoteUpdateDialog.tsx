@@ -155,10 +155,21 @@ export function RemoteUpdateDialog({
     }
     const timer = setInterval(() => {
       if (Date.now() - returning > limits.current.returnMs) setView({ step: 'late' })
-      else void window.mousse.platformRequest.request('net.update.there', { node, step: 'refresh' }).catch(() => undefined)
+      else {
+        void window.mousse.platformRequest.request('net.update.there', { node, step: 'refresh' }).catch(() => undefined)
+        // A computer whose restart failed comes back on its previous version and answers the request with why.
+        if (job.current)
+          void ask({ node, step: 'status', job: job.current }).then(
+            (status) => {
+              if (alive.current && status.phase === 'failed' && status.error !== 'unknown_job')
+                setView({ step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) })
+            },
+            () => undefined
+          )
+      }
     }, Math.max(limits.current.pollMs, 5_000))
     return () => clearInterval(timer)
-  }, [returning, runs, version, node])
+  }, [returning, runs, version, node, name])
 
   const close = () => {
     // Nothing installed yet: the other computer drops the download request.

@@ -1,7 +1,7 @@
 import { remoteUpdateLimits, type RemoteUpdateJob, type RemoteUpdateLimits } from '../../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../remoteUpdates'
-import { switchTo } from './handoff'
-import { messageOf, settleSwitch, type BaseInstaller, type Outcome } from './installer'
+import { pointerVersion, pointsAt, switchTo } from './handoff'
+import { keepUnsettled, messageOf, settleSwitch, type BaseInstaller, type Outcome } from './installer'
 import type { SwitchKind } from './linuxLayout'
 
 /** The hub's name for this service's own installer. */
@@ -73,13 +73,17 @@ export class HeadlessUpdateAgent {
     this.preparing = { id: job.id, abort }
     const { hub, installer } = this.deps
     try {
-      const result: Outcome = job.rollback ? await this.prepareRollback(job.version) : await installer.prepare(
+      // Roll back asked from another computer: only to the version this computer kept from before, which it names
+      // itself (`update.rollback` in its report); any other older version is refused, so no computer can downgrade
+      // another. The kept version is used only while it still matches its release, else it is downloaded again.
+      const result: Outcome = await installer.prepare(
         job.version,
         {
           step: (step) => hub.progress(SELF_INSTALLER, job.id, { phase: 'preparing', step }),
           percent: (percent) => hub.progress(SELF_INSTALLER, job.id, { phase: 'preparing', percent, step: 'downloading' })
         },
-        abort.signal
+        abort.signal,
+        { rollback: job.rollback === true }
       )
       if (abort.signal.aborted) return
       hub.progress(SELF_INSTALLER, job.id, result.ok ? { phase: 'ready' } : { phase: 'failed', error: result.error, detail: result.detail })
@@ -88,17 +92,6 @@ export class HeadlessUpdateAgent {
     } finally {
       if (this.preparing?.id === job.id) this.preparing = null
     }
-  }
-
-  /**
-   * Roll back asked from another computer: only to the version this computer kept from before, which it names itself
-   * (`update.rollback` in its report); any other older version is refused, so no computer can downgrade another.
-   */
-  private async prepareRollback(version: string): Promise<Outcome> {
-    const kept = this.deps.installer.rollbackVersion()
-    if (version !== kept)
-      return { ok: false, error: 'version_unavailable', detail: kept ? `Only ${kept}, the version kept from before, can be rolled back to.` : 'No version is kept from before.' }
-    return { ok: true }
   }
 
   private begin(id: string): void {
@@ -125,19 +118,22 @@ export class HeadlessUpdateAgent {
     let switched: { from: string; release: () => void } | undefined
     const kind: SwitchKind = job.rollback ? 'rollback' : 'update'
     try {
-      switched = installer.activate(job.version, kind)
+      const node = hub.requester(job.id)
+      switched = installer.activate(job.version, kind, node ? { id: job.id, node } : undefined)
       hub.installStep(SELF_INSTALLER, job.id, 'restarting')
       // The service stops during the handoff, which takes the install lock over from this process.
       await this.deps.handoff({ from: switched.from, to: job.version, kind })
     } catch (error) {
       if (switched) {
-        // Nothing restarts: what starts goes back to the version that runs.
+        // Nothing restarts: what starts goes back to the version that runs, and the switch settles once it is confirmed.
+        const reason = `The restart could not start: ${messageOf(error)}`
         try {
-          if (installer.switchesAtActivate) await switchTo(installer.target, switched.from, process.env)
-          settleSwitch(installer.root, switched.from, `The restart could not start: ${messageOf(error)}`)
+          if (installer.switchesAtActivate && !(await pointsAt(installer.target, switched.from))) await switchTo(installer.target, switched.from, process.env)
         } catch {
-          // Reported below; the journal keeps the switch for the next start to settle.
+          // Confirmed below.
         }
+        if (!installer.switchesAtActivate || (await pointsAt(installer.target, switched.from))) settleSwitch(installer.root, switched.from, reason, [pointerVersion(installer.target)])
+        else keepUnsettled(installer.root, reason)
         switched.release()
       }
       this.installing = false

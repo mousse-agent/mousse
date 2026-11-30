@@ -2,6 +2,7 @@ import { chmodSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { HEADLESS_DISPLAY_SWITCHES } from '../../../shared/headlessSwitches'
 import { BaseInstaller, childEnvironment, reportedVersion, type InstallerDeps } from './installer'
+import { treeDigest, type ReleaseRecord } from './integrity'
 import { installedVersions, pointUnitAtLauncher, switchLauncher, versionExecutable, type LinuxInstall } from './linuxLayout'
 import { linuxAssetName } from './releaseAssets'
 
@@ -50,6 +51,16 @@ export class LinuxInstaller extends BaseInstaller {
     chmodSync(file, 0o700)
     await this.run(file, ['--appimage-extract'], { cwd: staging, env: childEnvironment(this.env), timeoutMs: UNPACK_TIMEOUT_MS })
     rmSync(file, { force: true })
+  }
+
+  /** The unpacked tree, digested right after the checked file was unpacked. */
+  protected async treeOf(directory: string): Promise<string> {
+    return treeDigest(join(directory, 'squashfs-root'), [])
+  }
+
+  protected async checkKept(directory: string, record: ReleaseRecord): Promise<void> {
+    if (!record.tree) throw new Error('Its record has no digest of the unpacked folder.')
+    if ((await treeDigest(join(directory, 'squashfs-root'), [])) !== record.tree) throw new Error(`${directory} changed since it was unpacked.`)
   }
 
   protected async validate(directory: string, version: string): Promise<void> {
