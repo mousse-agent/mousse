@@ -302,6 +302,27 @@ describe('Let a device in → Link', () => {
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r2', yes: true, access: accessPreset('view').fields }])
   })
 
+  it('says a link answered elsewhere was used, not revoked, and shows its device let in once its row is here', async () => {
+    const d = daemon()
+    const again = await letIn(d)
+    await again()
+    const identity = '04d2fd75c12696aaad544ec464e3d7b2'
+    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Laptop', device: '04d2fd75c1269', identity }] })
+    await again()
+    expect(text()).toContain('Let Laptop use this computer?')
+    // Allowed from Active invites: the request and the link leave the status before the device's row is written.
+    await d.changed({ approvals: [], invites: [] })
+    await again()
+    expect(text()).toContain('This link was used.')
+    expect(text()).not.toContain('revoked')
+    expect(d.called('netEngine.approve')).toEqual([])
+    const row = { node: 'n1', name: 'Laptop', shortId: identity.slice(0, 8), direction: 'in', state: 'connected' }
+    await d.changed({ devices: [row as unknown as NetEngineStatus['devices'][number]] })
+    await again()
+    expect(text()).toContain('Laptop can use this computer.')
+    expect(linkCalls(d)).toHaveLength(1)
+  })
+
   it('tells main which invitation the dialog shows, and that it stopped showing it', async () => {
     const d = daemon()
     const inviteShown = (window as unknown as { mousse: { netEngine: { inviteShown: ReturnType<typeof vi.fn> } } }).mousse

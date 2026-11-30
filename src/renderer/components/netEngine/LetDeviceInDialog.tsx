@@ -414,9 +414,11 @@ function LinkStep({
   // A new link, not the one shown before (that one expired, or was refused).
   const [fresh, setFresh] = useState(false)
   // The link shown ended by itself (expired) or from elsewhere (revoked): no new one until New link.
-  const [ended, setEnded] = useState<'expired' | 'revoked' | 'ended' | undefined>(() =>
+  const [ended, setEnded] = useState<'expired' | 'revoked' | 'used' | 'ended' | undefined>(() =>
     take.ended?.(`link:${way ?? 'any'}`) ? 'ended' : undefined
   )
+  // The devices that asked on the shown link: one answered elsewhere (Active invites, another window) used it.
+  const [asked, setAsked] = useState<NetEngineApproval[]>([])
 
   useEffect(() => {
     if (!ready || invite || allowed || ended) return
@@ -473,14 +475,40 @@ function LinkStep({
     !approval &&
     !allowed &&
     ((expiresAt !== undefined && now >= expiresAt) || (seen === invite.invitation && !listed))
+  const askedNow = pending.map((item) => item.request).join(' ')
+  useEffect(() => {
+    if (pending.length)
+      setAsked((all) => [...all.filter((item) => !pending.some((next) => next.request === item.request)), ...pending])
+    // Read when the requests on the link change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askedNow])
   useEffect(() => {
     if (!gone || !invite) return
-    // Ended without anyone choosing it: say so, and make another only on New link.
-    setEnded(expiresAt !== undefined && Date.now() >= expiresAt ? 'expired' : 'revoked')
+    // Ended with a device asking on it: answered elsewhere, so it was used. Otherwise ended without anyone choosing
+    // it. Say so, and make another only on New link.
+    setEnded(
+      expiresAt !== undefined && Date.now() >= expiresAt ? 'expired' : asked.length ? 'used' : 'revoked'
+    )
     setInvite(undefined)
-  }, [gone, invite, expiresAt])
+  }, [gone, invite, expiresAt, asked.length])
+  // Allowed elsewhere: once its row is here, it shows as let in, as an Allow here does.
+  const letInElsewhere =
+    ended === 'used' && !allowed
+      ? asked.find((item) =>
+          status.devices.some(
+            (device) =>
+              device.deviceKind !== 'phone' &&
+              device.direction !== 'out' &&
+              (item.identity && device.shortId ? item.identity.startsWith(device.shortId) : device.name === item.name)
+          )
+        )
+      : undefined
+  useEffect(() => {
+    if (letInElsewhere) setAllowed({ name: letInElsewhere.name })
+  }, [letInElsewhere])
   const newLink = () => {
     setEnded(undefined)
+    setAsked([])
     setFresh(true)
   }
 
@@ -490,6 +518,7 @@ function LinkStep({
       if (yes) setAllowed({ name: item.name })
       else {
         // Refused: the helper ended that link; the next device gets a new one.
+        setAsked([])
         setFresh(true)
         setInvite(undefined)
       }
@@ -529,7 +558,9 @@ function LinkStep({
             ? 'This link expired.'
             : ended === 'revoked'
               ? 'This link was revoked.'
-              : 'This link no longer works.'}
+              : ended === 'used'
+                ? 'This link was used.'
+                : 'This link no longer works.'}
         </p>
         <button type="button" className="settings-btn" disabled={busy} onClick={newLink}>
           New link
