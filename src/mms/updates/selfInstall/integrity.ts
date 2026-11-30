@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
-import { createReadStream, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { isReleaseVersion } from '../../../shared/remoteUpdates'
 import { replaceFile } from './linuxLayout'
@@ -37,10 +39,10 @@ export function readReleaseRecord(directory: string): ReleaseRecord | undefined 
   }
 }
 
-export function fileSha256(path: string): Promise<string> {
+export function fileSha256(path: string, from: Pick<typeof import('node:fs'), 'createReadStream'> = fs): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = createHash('sha256')
-    createReadStream(path)
+    from.createReadStream(path)
       .on('error', reject)
       .on('data', (chunk) => hash.update(chunk))
       .on('end', () => resolve(hash.digest('hex')))
@@ -53,6 +55,24 @@ export function fileSha256(path: string): Promise<string> {
  * left out (the record itself).
  */
 export async function treeDigest(directory: string, skip: readonly string[] = [RECORD_FILE]): Promise<string> {
+  return digest(directory, skip)
+}
+
+/**
+ * The file system without Electron's archive support (`original-fs`): an `.asar` archive is one file here, hashed
+ * byte for byte, where Electron's own `fs` would show it as a folder of what it holds.
+ */
+function plainFs(): typeof import('node:fs') {
+  if (!process.versions.electron) return fs
+  try {
+    return createRequire(typeof __filename === 'string' ? __filename : import.meta.url)('original-fs') as typeof import('node:fs')
+  } catch {
+    return fs
+  }
+}
+
+async function digest(directory: string, skip: readonly string[]): Promise<string> {
+  const { lstatSync, readdirSync, readlinkSync } = plainFs()
   const outer = createHash('sha256')
   const walk = async (relative: string): Promise<void> => {
     const names = readdirSync(join(directory, relative)).sort()
