@@ -276,7 +276,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
                   <span>{formatVersion(group.version) ?? 'Version not known'}</span>
                   {group.current && <span className="downloads-version-current">Up to date</span>}
                 </div>
-                <ul className="downloads-version-computers">
+                <ul className="downloads-version-computers" aria-label={`${formatVersion(group.version) ?? 'Version not known'}${group.current ? ', up to date' : ''}`}>
                   {group.rows.map((row) => row.node === SELF_NODE && own
                     ? <DownloadRow key={own.id} entry={own} name="This computer" reason={row.state === 'blocked' ? row.how : undefined} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
                     : <ComputerRow key={row.node} row={row} />)}
