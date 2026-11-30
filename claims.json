@@ -210,19 +210,6 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
-      "task": "perf/ownership-pass-yield-within-tree",
-      "session": "Animatrix-80b81f",
-      "machine": "Animatrix",
-      "branch": "perf/ownership-pass-yield-within-tree",
-      "paths": [
-        "src/mms/lifecycle/ResourceInventory.ts",
-        "src/mms/lifecycle/LifecycleClaims.ts",
-        "tests/lifecycleClaimsYield.test.ts"
-      ],
-      "claimedAt": "2026-11-30T13:55:23.265Z",
-      "expiresAt": "2026-11-30T15:55:23.265Z"
-    },
-    {
       "task": "provider-cli-rollback",
       "session": "Animatrix-14ab96",
       "machine": "Animatrix",
