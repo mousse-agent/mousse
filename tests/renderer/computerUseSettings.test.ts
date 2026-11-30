@@ -65,9 +65,9 @@ describe('Settings → Computer use', () => {
   ] as const)('turns "Agents can use this computer" on when the driver Install put there %s', async (_name, afterInstall, turnsOn) => {
     bridge(missing, afterInstall)
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false, remoteSubagents: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false } })
     await click(button('Install'))
-    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true, remoteSubagents: true }) })
+    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true }) })
     else expect(onUpdate).not.toHaveBeenCalled()
   })
 
@@ -82,9 +82,9 @@ describe('Settings → Computer use', () => {
   it('saves a chosen driver file, and Automatic clears it, keeping the rest of the setting', async () => {
     bridge(found, found, '/opt/cua-driver')
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, remoteSubagents: true } })
+    const onUpdate = await show(base)
     await click(button('Choose…'))
-    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', remoteSubagents: true, computerUse: true }) })
+    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', computerUse: true }) })
     const onClear = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
     await click(button('Automatic'))
     expect(onClear).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '' }) })
@@ -93,10 +93,10 @@ describe('Settings → Computer use', () => {
   it('switches agents off, keeping the rest of the setting', async () => {
     bridge(found, found)
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, answerApprovals: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
     const toggle = host.querySelector<HTMLElement>('[role="switch"]#computer-agents')
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
     await click(toggle!)
-    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, answerApprovals: true }) })
+    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, computerDriver: '/opt/cua-driver' }) })
   })
 })
