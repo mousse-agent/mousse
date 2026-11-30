@@ -469,7 +469,6 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           localApi={readAloudLocalApi}
           comparison={READ_ALOUD_COMPARISON}
           localGroupLabel={`On ${computer.name}`}
-          targetLabel={computer.name}
         />
         {voices.length > 0 && (
           <SettingsRow
@@ -553,7 +552,6 @@ export function RemoteSpeechSettings({ computer }: { computer: SpeechComputer })
           localApi={dictationLocalApi}
           comparison={DICTATION_COMPARISON}
           localGroupLabel={`On ${computer.name}`}
-          targetLabel={computer.name}
         />
         {dictationSelection && (
           <SettingsRow

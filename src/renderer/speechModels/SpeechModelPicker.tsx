@@ -253,8 +253,7 @@ export function useLocalModelActions(
   model: LocalModelManifest,
   api: LocalModelApi,
   onStatus: (status: LocalModelStatus) => void,
-  onDeleted?: (modelId: string) => void,
-  targetLabel = 'this computer'
+  onDeleted?: (modelId: string) => void
 ): { download: () => void; cancel: () => void; remove: () => void; deleting: boolean; size: string } {
   const [deleting, setDeleting] = useState(false)
   const totalBytes = localModelBytes(model)
