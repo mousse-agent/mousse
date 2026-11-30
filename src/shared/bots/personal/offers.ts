@@ -128,6 +128,43 @@ export function offerShownState(card: Pick<BotOfferCard, 'state'>, at: string, n
   return state === 'queued' && offerExpired(at, now) ? 'unknown' : state
 }
 
+/**
+ * An offer as the chat turn of the bot that made it is told of it (its situation, issue #2490): what the device it was
+ * for said, by `offerShownState`. Only `delivered` says it arrived, with the bot that device named.
+ */
+export interface BotRecentOffer {
+  offerId: string
+  message: string
+  computer: string
+  state: BotOfferStored | 'unknown'
+  sentTo?: string
+}
+
+/** How many of its recent offers a chat turn is told of, and for how long after each was made or last changed. */
+export const RECENT_OFFERS_LISTED = 3
+export const RECENT_OFFERS_WINDOW_MS = 2 * OFFER_TTL_MS
+
+/** The line of a chat turn whose owner's message came with "Allow for this chat" on (`BotOwnerTurn.run`). */
+export const OFFER_ALLOWED_LINE = 'When your owner wrote this message, they had allowed this chat to send to selected bots on their computer. Only that computer knows which bots they picked.'
+
+/** The heading over a chat turn's recent offers, and what a later turn says once none is listed. */
+export const RECENT_OFFERS_HEADING = 'Messages you offered recently (newest first):'
+export const RECENT_OFFERS_NONE = 'Messages you offered recently: none now.'
+
+/** One recent offer's line: `excerpt` (one line, short, screened by the caller) and what its computer said. */
+export function recentOfferLine(excerpt: string, offer: Pick<BotRecentOffer, 'computer' | 'state' | 'sentTo'>): string {
+  const quoted = `"${excerpt}"`
+  const computer = plainOfferName(offer.computer, 'your other computer')
+  switch (offer.state) {
+    case 'delivered': return offer.sentTo ? `${quoted} — ${computer} confirmed delivery to ${plainOfferName(offer.sentTo)}.` : `${quoted} — ${computer} confirmed delivery. It didn't name the bot.`
+    case 'busy': return `${quoted} — ${computer} reached its hourly limit. The offer was left for Send.`
+    case 'expired': return `${quoted} — ${computer} reported that the offer expired.`
+    case 'unsupported': return `${quoted} — This version of Mousse on ${computer} doesn't report delivery.`
+    case 'unknown': return `${quoted} — A day passed without word from ${computer}. Delivery is unknown.`
+    default: return `${quoted} — No word yet from ${computer}.`
+  }
+}
+
 /** Why `message` can't be offered, in words for the bot, or undefined when it can. */
 export function offerMessageProblem(message: string): string | undefined {
   if (!message.trim()) return 'bot_offer needs a message.'

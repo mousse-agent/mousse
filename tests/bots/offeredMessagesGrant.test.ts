@@ -456,6 +456,23 @@ describe('Allow for this chat', () => {
     await expect(router.dispatch(w1, 'bots.devices.set', { botId: q, access: { mode: 'this_computer' }, offers: true })).rejects.toMatchObject({ code: 'invalid_params' })
   })
 
+  it('a turn from the PC is told whether its message came with the chat allowed, and what became of its offers there', async () => {
+    await allow(w1, [alpha])
+    const turn = await ownerFrom(w1, 'Tell Alpha.')
+    expect(mac.f.bots.offerSituation(loki, turn.activation.id)).toEqual({ allowed: true, offers: [] })
+    const { row, card } = await offers_(turn, 'Build 413 fails.', 'Alpha')
+    expect(mac.f.bots.offerSituation(loki, turn.activation.id).offers).toEqual([{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'queued' }])
+    streamBrings([row])
+    await settled()
+    await finish(mac.f, turn.payload, 'completed', { text: 'ok' })
+    // The next message, from another window: no word of the chat being allowed, and the offer as the PC said.
+    await router.focus(w2, q, true)
+    const next = await ownerFrom(w2, 'Did Alpha get it?')
+    expect(mac.f.bots.offerSituation(loki, next.activation.id)).toEqual({ offers: [{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'delivered', sentTo: 'Alpha' }] })
+    // A turn that is not the owner's message from a device that takes offers is told nothing.
+    expect(mac.f.bots.offerSituation(loki, 'act_00000000-0000-0000-0000-000000000000')).toEqual({ offers: [] })
+  })
+
   it('a PC that does not report (stage 1) has its offers marked unsupported on the Mac, and reads them in the shape it knows', async () => {
     versions = { 'bots.chat.send': 3 }
     const turn = await ownerFrom(w1, 'Tell Alpha.')

@@ -19,6 +19,14 @@ import {
   digestOpenThreads, digestPrompt, firstLine, foldChatSummary, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
 } from './chatSummary'
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
+import {
+  OFFER_ALLOWED_LINE,
+  RECENT_OFFERS_HEADING,
+  RECENT_OFFERS_LISTED,
+  RECENT_OFFERS_NONE,
+  recentOfferLine,
+  type BotRecentOffer
+} from '../../../shared/bots/personal/offers'
 import { BOT_CHANGELOG, BOT_CHANGELOG_PACK_ENTRIES, changelogBlock, type BotChangelogEntry } from '../changelog'
 import { createHash } from 'node:crypto'
 import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
@@ -36,6 +44,15 @@ import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
  * No model call is on this path: the chat summary is a deterministic fold of dropped rows, plus the digests a model
  * wrote in the background (`options.digest`), adopted only when a chat epoch starts.
  */
+
+/**
+ * An offered message as the turn of the bot that made it is told of it: its first line, screened as any text in the
+ * pack, at most 50 characters, with no double quote to end the quote around it.
+ */
+function offerExcerpt(message: string): string {
+  const screened = guardPackText(firstLine(message), 'bot', '[held back]')
+  return cut(screened.ok ? screened.text : '[held back]', 50).replaceAll('"', "'")
+}
 
 /** What the pack says about the present, from outside the memory tables. Plain words only. */
 export interface BotSituation {
@@ -59,6 +76,10 @@ export interface BotSituation {
   questions?: string[]
   /** The owner's custom slots (`/model <name> …`): work whose job matches one runs on its model. */
   slots?: Array<{ name: string; description?: string }>
+  /** This turn's owner message came with "Allow for this chat" on (issue #2490): told with that message alone. */
+  offerAllowed?: true
+  /** The bot's recent offers for the computer this turn's message came from, newest change first, as it said. */
+  offers?: BotRecentOffer[]
 }
 
 /**
@@ -110,7 +131,8 @@ const SITUATION_GONE: Readonly<Record<string, string>> = {
   blocked: 'Work blocked on its model: none now.',
   reminders: 'Reminders: none now.',
   slots: "Your owner's slots for work: none now.",
-  files: 'Files: none now.'
+  files: 'Files: none now.',
+  offers: RECENT_OFFERS_NONE
 }
 
 /** The facts grouped by key, in order, and the signature of each group (`BotChatEpoch.situation`). */
@@ -138,7 +160,7 @@ export interface BotContextPackOptions {
   journal: Pick<BotJournal, 'syncThread'>
   /** The owner's time zone (settings); absent: the daemon's. */
   timeZone?: () => string | undefined
-  situation?: (botId: string) => BotSituation
+  situation?: (botId: string, activationId?: string) => BotSituation
   /**
    * Whether the chat turn `activationId` holds the one ask for what to call the owner (docs/plans/what-bots-call-you.md):
    * the profile service decides, and a turn that holds it is told to ask (`OWNER_NAME_INVITATION_LINE`).
@@ -419,9 +441,9 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
    * The situation's facts in order, each under a key, with what decides whether it changed (`same`: the fact without its
    * relative times, so "started 3 minutes ago" turning into "4 minutes ago" is no change). `always`: sent on every turn.
    */
-  const situationFacts = (botId: string, chat: boolean, extra: string[]): SituationFact[] => {
+  const situationFacts = (botId: string, chat: boolean, extra: string[], activationId?: string): SituationFact[] => {
     const now = store.clock()
-    const facts = options.situation?.(botId) ?? {}
+    const facts = options.situation?.(botId, activationId) ?? {}
     const tz = zone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     const lines: SituationFact[] = [{ key: 'now', text: `Now: ${timeLabel(now, tz)} (${tz}).`, always: true }]
     const line = (key: string, text: string, same?: string) => lines.push({ key, text, ...(same === undefined ? {} : { same }) })
@@ -452,21 +474,31 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // The custom slots' line and `extra` (the reactions) are bounded on their own: a full situation never pushes them out.
     const kept = withinBudget(lines.map((fact) => fact.text), BOT_CHAT_PACK_BUDGET.situation).length
     const slots: SituationFact[] = chat && facts.slots?.length ? [{ key: 'slots', text: customSlotsLine(facts.slots) }] : []
+    // Offered messages (issue #2490), bounded on their own too: whether this turn's message came with the chat allowed
+    // (said of that message, so a later turn without it needs no word), and what became of the recent offers.
+    const offered: SituationFact[] = chat ? [
+      ...(facts.offerAllowed ? [{ key: 'offer_allowed', text: OFFER_ALLOWED_LINE, always: true as const }] : []),
+      ...(facts.offers?.length ? [{
+        key: 'offers',
+        text: [RECENT_OFFERS_HEADING, ...facts.offers.slice(0, RECENT_OFFERS_LISTED).map((offer) => `- ${recentOfferLine(offerExcerpt(offer.message), offer)}`)].join('\n'),
+        same: facts.offers.slice(0, RECENT_OFFERS_LISTED).map((offer) => `${offer.offerId}:${offer.state}:${offer.sentTo ?? ''}`).join('|')
+      }] : [])
+    ] : []
     const index = availableHistoryLines({
       folder: options.filesFolder?.(botId), history: store.messageHistory(botId), budget: chat ? 300 : 200, timeZone: tz, now
     }).map((text): SituationFact => text.startsWith('History:')
       // How many messages there are changes on every turn and matters to none: only where history starts does.
       ? { key: 'history', text, same: text.replace(/^History: [\d,.\s]+ messages/, 'History:') }
       : { key: 'files', text })
-    return [...lines.slice(0, kept), ...slots, ...extra.map((text): SituationFact => ({ key: 'extra', text, always: true })), ...index]
+    return [...lines.slice(0, kept), ...slots, ...offered, ...extra.map((text): SituationFact => ({ key: 'extra', text, always: true })), ...index]
   }
 
   /**
    * A running epoch's situation: only the facts that changed since the conversation last read them (`held`, by key),
    * with the time; a fact that is gone says so. Returns the text and what the conversation holds after it.
    */
-  const situationUpdate = (botId: string, extra: string[], held: Record<string, string>): { text: string; held: Record<string, string> } => {
-    const { groups, next } = heldFacts(situationFacts(botId, true, extra))
+  const situationUpdate = (botId: string, extra: string[], held: Record<string, string>, activationId?: string): { text: string; held: Record<string, string> } => {
+    const { groups, next } = heldFacts(situationFacts(botId, true, extra, activationId))
     const shown = groups.filter((group) => group.always || held[group.key] !== next[group.key]).map((group) => group.text)
     const gone = Object.keys(held).filter((key) => next[key] === undefined && SITUATION_GONE[key]).map((key) => SITUATION_GONE[key]!)
     return { text: `${SITUATION_UPDATE_HEADING}\n${[...shown, ...gone].join('\n')}`, held: next }
@@ -565,7 +597,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const window = rows.length ? `Recent chat (oldest first):\n${rows.map(windowLine).join('\n')}` : 'Recent chat: (nothing yet)'
     const { extra, told } = carried(botId, activationId, !rows.length && !chat && !store.active(botId).length)
     const protocol = epoch ? `${BOT_MEMORY_PROTOCOL}\n${BOT_EPOCH_PROTOCOL_LINE}` : BOT_MEMORY_PROTOCOL
-    const facts = situationFacts(botId, true, extra)
+    const facts = situationFacts(botId, true, extra, activationId)
     held?.(heldFacts(facts).next)
     const present = `Situation:\n${facts.map((fact) => fact.text).join('\n')}`
     return [wrap([protocol, core, runNotes, chat?.text ?? '', window, ledger(botId).text, itemsBase(botId), present]), told].filter(Boolean).join('\n\n')
@@ -605,7 +637,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const { extra, told } = carried(botId, activationId, false)
     // The situation the conversation already holds is not sent again: a turn reads only what changed (an epoch from
     // before this was kept holds none, so its next turn reads it all once).
-    const present = situationUpdate(botId, extra, epoch.situation ?? {})
+    const present = situationUpdate(botId, extra, epoch.situation ?? {}, activationId)
     const text = [wrap([...blocks, present.text]), told].filter(Boolean).join('\n\n')
     return {
       text,

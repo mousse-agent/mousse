@@ -1109,7 +1109,7 @@ export class MmsProfileServices {
         context: {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           filesFolder: (botId) => botFilesFolder(homeDir, botId),
-          situation: (botId) => this.botSituation(botId),
+          situation: (botId, activationId) => this.botSituation(botId, activationId),
           // The one chat ask (docs/plans/what-bots-call-you.md): only a greeting or a reply to the owner can hold it.
           ownerInvitation: botInvitationClaim(store, this.ownerAddress),
           scheduleCreatedAt: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId)?.createdAt,
@@ -2830,7 +2830,7 @@ export class MmsProfileServices {
   }
 
   /** What a bot's context pack says about the present (bot-context.md §5.1): the owner's name, open asks and schedules. */
-  private botSituation(botId: string): BotSituation {
+  private botSituation(botId: string, activationId?: string): BotSituation {
     const engine = this.personalBots
     const store = this.botStore
     if (!engine || !store) return {}
@@ -2850,10 +2850,14 @@ export class MmsProfileServices {
     const questions = engine.questionLines(botId)
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
+    // Offered messages (issue #2490): whether this turn's message came with the chat allowed, and what became of the
+    // bot's recent offers for the computer it came from.
+    const offered = activationId ? engine.offerSituation(botId, activationId) : { offers: [] }
     return {
       ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
       work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
-      ...(slots.length ? { slots } : {})
+      ...(slots.length ? { slots } : {}),
+      ...(offered.allowed ? { offerAllowed: true as const } : {}), ...(offered.offers.length ? { offers: offered.offers } : {})
     }
   }
 

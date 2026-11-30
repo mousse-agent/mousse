@@ -244,6 +244,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 45,
     date: '2026-11-30',
     text: "Your owner's name now comes only from your situation. If none is set, use no name, even if you used one before."
+  },
+  {
+    id: 46,
+    date: '2026-12-01',
+    text: 'A message you offer a bot on another computer (bot_offer) can now be sent without a click, when your owner allowed this chat for that bot. Your situation lists what became of your recent offers: say one arrived only when it says that computer confirmed delivery. Older results saying you get no answer are out of date.',
+    gone: [/You get no answer: don't wait for one/i, /They pick the bot there and send it, or not/i]
   }
 ]
 

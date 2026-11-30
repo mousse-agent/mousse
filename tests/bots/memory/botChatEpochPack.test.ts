@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BOT_REPORT_MAX_CHARS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, type BotJob } from '../../../src/shared/bots/personal/jobs'
+import { OFFER_ALLOWED_LINE, RECENT_OFFERS_HEADING, RECENT_OFFERS_NONE, recentOfferLine, type BotRecentOffer } from '../../../src/shared/bots/personal/offers'
 
 /**
  * Chat epochs (docs/plans/bot-context.md §14), at the pack: a new epoch's base folds the window to its tail in one step,
@@ -76,6 +77,44 @@ describe('the ledger in the chat (docs/plans/bot-context.md §16)', () => {
     const second = await turn('a2')
     expect(second.text).toMatch(new RegExp(`cut at ${BOT_REPORT_MAX_CHARS.toLocaleString('en-US')} characters: memory_read j\\d+ shows it all`))
     expect(second.text).not.toContain('z'.repeat(BOT_REPORT_MAX_CHARS))
+  })
+})
+
+describe('offered messages in the situation (issue #2490)', () => {
+  it('says a message came with the chat allowed for that turn alone, and what became of recent offers only when it changes', async () => {
+    const offers: BotRecentOffer[] = [{ offerId: 'o1', message: 'Build 412 fails "now".\nThe log is in the build folder.', computer: 'ANIMATRIX', state: 'queued' }]
+    const allowed = new Set(['a1'])
+    const { turn, settle } = setup(undefined, {
+      situation: (_botId, activationId) => ({ ...(activationId && allowed.has(activationId) ? { offerAllowed: true as const } : {}), ...(offers.length ? { offers: [...offers] } : {}) })
+    })
+    const first = await turn('a1')
+    expect(first.text).toContain(OFFER_ALLOWED_LINE)
+    // One short line of the words, with no double quote to end the quote.
+    expect(first.text).toContain(`${RECENT_OFFERS_HEADING}\n- "Build 412 fails 'now'." — No word yet from ANIMATRIX.`)
+    await settle('a1')
+    // The next message came without it: no word of it. The offers did not change: not sent again.
+    const second = await turn('a2')
+    expect(second.text).toContain(SITUATION_UPDATE_HEADING)
+    expect(second.text).not.toContain(OFFER_ALLOWED_LINE)
+    expect(second.text).not.toContain(RECENT_OFFERS_HEADING)
+    await settle('a2')
+    offers[0] = { ...offers[0]!, state: 'delivered', sentTo: 'Alpha' }
+    expect((await turn('a3')).text).toContain(`- "Build 412 fails 'now'." — ANIMATRIX confirmed delivery to Alpha.`)
+    await settle('a3')
+    offers.length = 0
+    expect((await turn('a4')).text).toContain(RECENT_OFFERS_NONE)
+  })
+
+  it.each([
+    [{ state: 'queued' }, 'No word yet from ANIMATRIX.'],
+    [{ state: 'delivered', sentTo: 'Alpha' }, 'ANIMATRIX confirmed delivery to Alpha.'],
+    [{ state: 'delivered' }, "ANIMATRIX confirmed delivery. It didn't name the bot."],
+    [{ state: 'busy' }, 'ANIMATRIX reached its hourly limit. The offer was left for Send.'],
+    [{ state: 'expired' }, 'ANIMATRIX reported that the offer expired.'],
+    [{ state: 'unsupported' }, "This version of Mousse on ANIMATRIX doesn't report delivery."],
+    [{ state: 'unknown' }, 'A day passed without word from ANIMATRIX. Delivery is unknown.']
+  ] as const)('says only "confirmed delivery" when its computer said so: %o', (offer, words) => {
+    expect(recentOfferLine('Hi', { computer: 'ANIMATRIX', ...offer })).toBe(`"Hi" — ${words}`)
   })
 })
 

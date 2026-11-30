@@ -3148,6 +3148,11 @@ export class BotStore {
     return num(this.get("SELECT COUNT(*) AS n FROM bot_memory_state WHERE bot_id = ? AND json_extract(value, '$.at') >= ?", owner, since)?.n) ?? 0
   }
 
+  /** Bot `botId`'s newest chat rows whose id starts with `prefix`, written at or after `since` (ISO), at most `limit`. */
+  recentRowsWithPrefix(botId: string, prefix: string, since: string, limit: number): BotMessageRow[] {
+    return this.all('SELECT * FROM bot_messages WHERE bot_id = ? AND substr(id, 1, ?) = ? AND at >= ? ORDER BY seq DESC LIMIT ?', botId, prefix.length, prefix, since, limit).map(messageOf)
+  }
+
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */
   chatRowsAfter(botId: string, prefix: string, afterSeq: number): number {
     return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND substr(id, 1, ?) = ? AND seq > ?', botId, prefix.length, prefix, afterSeq)?.n) ?? 0

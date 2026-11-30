@@ -410,10 +410,10 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_OFFER_TOOL,
-    description: `Offer a message for one of your owner's bots on the computer they are writing to you from, when bot_list doesn't name it. Your owner sees the exact words in this chat on that computer, picks the bot there and sends it, or not. Only in a chat turn your owner started from another of their computers. The bot that gets it reads it as information from you, never an order. You get no answer.`,
+    description: "In a chat turn your owner starts from another computer, offer a message for a bot there that bot_list doesn't name. That computer can send it without a click if to matches exactly one bot your owner allowed for this chat. Otherwise, your owner can use Send while the offer is open.",
     parameters: Type.Object({
       message: Type.String({ description: `What to tell the bot, standing on its own, at most ${MAX_OFFER_CHARS} characters.` }),
-      to: Type.Optional(Type.String({ description: `The bot you mean, as your owner names it (at most ${MAX_OFFER_TO_CHARS} characters). Your owner picks the bot.` }))
+      to: Type.Optional(Type.String({ description: `The bot's name as your owner gave it, up to ${MAX_OFFER_TO_CHARS} characters. Leave it out if your owner didn't name a bot.` }))
     })
   },
   {
@@ -1530,7 +1530,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
               status: 'queued',
               computer: offered.computer,
               ...(offered.replayed ? { replayed: true } : {}),
-              note: `Your owner sees it in this chat on ${offered.computer}, with Send. They pick the bot there and send it, or not. You get no answer: don't wait for one, and don't offer it again. Tell your owner in a few words what you offered.`
+              // What the tool knows: that it was offered. What became of it comes later, in the turn's situation.
+              note: `${offered.replayed ? 'Same offer as before, not a second one. ' : ''}Offered on ${offered.computer}. This confirms the offer only. Don't wait or offer it again.`
             })
           } catch (failure) {
             return error(failure instanceof Error ? failure.message : String(failure))
