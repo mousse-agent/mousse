@@ -243,6 +243,17 @@
       "expiresAt": "2026-11-29T19:58:43.719Z"
     },
     {
+      "task": "wallpaper-placement",
+      "session": "Animatrix-c6eeb5",
+      "machine": "Animatrix",
+      "branch": "wallpaper-placement",
+      "paths": [
+        "src/renderer/components/ChatWallpaper.tsx"
+      ],
+      "claimedAt": "2026-11-30T18:32:21.982Z",
+      "expiresAt": "2026-11-30T20:32:21.982Z"
+    },
+    {
       "task": "what-bots-call-you",
       "session": "Animatrix-84197f",
       "machine": "Animatrix",
