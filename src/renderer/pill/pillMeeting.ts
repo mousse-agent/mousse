@@ -235,13 +235,23 @@ function onSnapshot(snapshot: MeetingRecorderSnapshot): void {
   }
 }
 
-/** Back to rest, offering notes from what was recorded. The transcript so far is kept by the daemon. */
+/**
+ * Back to rest. The transcript so far is kept by the daemon; notes are offered from it only when it has words, as at
+ * start. With nothing heard, the pill says why the recording stopped.
+ */
 function endInterrupted(record: MeetingRecord, error: string | undefined): void {
   recorder = null
-  generation += 1
-  set({ ...IDLE, notice: { kind: 'interrupted', profileId: profileId ?? '', meetingId: record.id, text: error } })
+  const mine = ++generation
+  const owner = profileId ?? ''
+  set({ ...IDLE, notice: null })
   usePillStore.getState().setSigns({ recording: false })
   if (usePillStore.getState().mode === 'meeting') usePillStore.getState().setMode('rest')
+  const stoppedEmpty = error ?? 'The meeting recording stopped before anything was heard.'
+  // When the transcript cannot be read, the offer stands: Make notes says why if it fails.
+  void hasWords(owner, record.id).catch(() => true).then((words) => {
+    if (mine !== generation || get().phase) return
+    set({ notice: words ? { kind: 'interrupted', profileId: owner, meetingId: record.id, text: error } : { kind: 'error', text: stoppedEmpty } })
+  })
 }
 
 export function pauseMeeting(): void {
