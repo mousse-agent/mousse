@@ -80,6 +80,25 @@
       "expiresAt": "2026-11-29T12:23:32.600Z"
     },
     {
+      "task": "computers-projects-store",
+      "session": "Animatrix-3d1a68",
+      "machine": "Animatrix",
+      "branch": "computers-projects-store",
+      "paths": [
+        "src/renderer/lib/computers.ts",
+        "src/renderer/lib/computerProjects.ts",
+        "src/renderer/lib/addToMachine.ts",
+        "src/renderer/components/AddToMachineDialog.tsx",
+        "src/renderer/components/CloneFolderField.tsx",
+        "src/renderer/components/sideCard",
+        "src/renderer/components/ComposerWorkspaceToolbar.tsx",
+        "src/mms/bridge/routed/mergedLists.ts",
+        "src/mms/sourceControl/cloneHere.ts"
+      ],
+      "claimedAt": "2026-11-30T01:27:20.833Z",
+      "expiresAt": "2026-11-30T03:27:20.833Z"
+    },
+    {
       "task": "fix-remote-thread-images",
       "session": "Aeonix-d64d4d",
       "machine": "Aeonix",
