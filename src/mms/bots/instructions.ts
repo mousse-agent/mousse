@@ -310,24 +310,6 @@ export function botMousseText(systemText?: BotSystemText): string {
   return systemText?.chat?.text ?? BOT_CHAT_MOUSSE_TEXT
 }
 
-/** The heading that starts the generated "what your owner allows" block (`botAllowedText`). */
-const BOT_ALLOWED_HEADING = 'What your owner allows now ('
-
-/** The "Run commands" line when the owner allows them, and what it becomes where they can't run (`botShellWithheld`). */
-const BOT_SHELL_YES = /^- Run commands: yes.*$/m
-export const BOT_SHELL_WITHHELD_LINE = "- Run commands: allowed, but not available on this computer (it has no sandbox for a bot's commands), so asking won't help"
-
-/**
- * A bot's system text for a runtime that withholds commands although the owner allows them (a Claude Code instance
- * locked for bots, with no proven sandbox here): its "Run commands" line says so, instead of "yes". Only inside the
- * generated allowed block, which comes after the owner's words and their edit: a line of theirs is never rewritten.
- */
-export function botShellWithheld(text: string): string {
-  const at = text.lastIndexOf(BOT_ALLOWED_HEADING)
-  if (at < 0) return text
-  return text.slice(0, at) + text.slice(at).replace(BOT_SHELL_YES, BOT_SHELL_WITHHELD_LINE)
-}
-
 /**
  * A subagent's one line on what it runs without, though its work holds it: its provider entry would hold that less
  * tightly than the work's (`subagentHold`). It says so in its result.

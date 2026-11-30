@@ -17,20 +17,23 @@ import type {
 } from '../../adapter'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 import { AppError } from '../../../../shared/errors'
-import type { ClaudeLockedTurn } from '../../claude/locked'
+import { claudeCommands, type ClaudeCommands, type ClaudeLockedTurn } from '../../claude/locked'
 import { systemTempDirs } from '../../../bots/grants/compile'
-import { botShellWithheld } from '../../../bots/instructions'
 import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
+import type { BotAuthority } from '../../../../shared/bots/personal/authority'
+import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
+import { wallMessage } from '../../../../shared/bots/personal/walls'
+import { CLAUDE_NO_SANDBOX_EVIDENCE, CLAUDE_SANDBOX_PROVIDER, claudeSandboxStartFailure } from '../../../bots/sandbox/claudeSupport'
+import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
 
 /**
  * A locked instance (PR 6 §3): it runs bot turns only, each under the locked profile. `admit` is read
  * as each turn starts: refused under an organisation's policy or without gate-and-ledger evidence for
- * the CLI version in use; otherwise whether a `shell` grant may run here now (the sandbox is
- * available and has evidence for this version on this platform). `onProcess` gets each Claude Code
- * process.
+ * the CLI version in use; otherwise whether Claude Code's sandbox has evidence for this version on this platform
+ * (`sandboxEvidence`), without which a held turn's commands are unavailable. `onProcess` gets each Claude Code process.
  */
 export interface ClaudeLockedProfile {
-  admit(): Promise<{ ok: true; shellContained: boolean } | { ok: false; reason: string }>
+  admit(): Promise<{ ok: true; sandboxEvidence: boolean } | { ok: false; reason: string }>
   /** An organisation policy arrived while the turn runs (`ClaudeLockedTurn.policyAppeared`). */
   policyAppeared?(): boolean
   onProcess?(pid: number, threadId: string): void
@@ -82,14 +85,36 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     private readonly integrations: () => ClaudeIntegrationSource | null = () => null,
     /** Set for a locked instance, which runs bot turns only. */
     private readonly locked?: ClaudeLockedProfile,
-    /**
-     * On the owner's own entry: whether Claude Code's sandbox can run here now (`claudeSandboxFact`).
-     * Read as each bot turn starts. Absent: it cannot, and a `shell` grant runs outside it.
-     */
-    private readonly ownerSandbox?: () => boolean,
+    /** Mousse's proxy for a held turn's commands with the network open (`sharedBotConnectProxy`). */
+    private readonly sandboxProxy: () => Promise<{ port: number }> = () => sharedBotConnectProxy(),
     /** The user's choice to keep this entry's prompt cache for an hour; undefined: the automatic default. */
     private readonly promptCacheChoice: () => boolean | undefined = () => undefined
   ) {}
+
+  /**
+   * How a bot turn's Bash runs (`claudeCommands`), from its sandbox policy alone (`authority.sandbox.policy`): open,
+   * held, or unavailable. A held turn whose sandbox can't be given here (a locked entry with no sandbox evidence for
+   * its Claude Code, Mousse's proxy not starting for an open network) is unavailable, and the engine is told
+   * (`startFailed`: the owner's card). A turn without "Run commands" starts nothing for them.
+   */
+  private async commandsOf(bot: BotAuthority, sandboxEvidence: boolean): Promise<ClaudeCommands> {
+    const { policy, computer } = bot.sandbox
+    if (policy.kind !== 'held') return claudeCommands(policy, computer)!
+    if (!bot.tools.has('shell')) return { kind: 'unavailable', refusal: wallMessage({ kind: 'tool', tool: 'Bash' }) }
+    const failed = (unavailable: BotSandboxUnavailable): ClaudeCommands => {
+      bot.sandbox.startFailed?.(unavailable)
+      return { kind: 'unavailable', refusal: botSandboxRefusal(unavailable, computer) }
+    }
+    if (!sandboxEvidence) return failed({ reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_NO_SANDBOX_EVIDENCE })
+    // The sandbox is built over the bot's folders: a bot with none has nothing for its commands to run in.
+    if (!bot.workspace) return { kind: 'unavailable', refusal: wallMessage({ kind: 'policy_unenforceable', tool: 'Bash', missing: ['containment'] }) }
+    if (policy.network.kind === 'blocked') return claudeCommands(policy, computer)!
+    try {
+      return claudeCommands(policy, computer, (await this.sandboxProxy()).port)!
+    } catch (error) {
+      return failed({ reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: `Mousse's network proxy for sandboxed commands did not start: ${error instanceof Error ? error.message : String(error)}` })
+    }
+  }
 
   /**
    * A bot turn's profile. On the owner's own entry it runs with their sign-in and environment, every
@@ -108,9 +133,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
         ...(host.tools.toolLedger ? { ledger: host.tools.toolLedger } : {}),
         // The bot's files folder: what Claude Code would touch without asking stays the bot's own.
         cwd: bot.workspace?.files ?? bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-        // "Run commands" is granted as a whole: Bash runs in Claude Code's sandbox where it can run
-        // here (over the bot's folders, so only with a workspace), and outside it where it cannot.
-        ...(this.ownerSandbox?.() === true && bot.workspace ? { shellContained: true } : { shellContained: false, shellOpen: true as const }),
+        commands: await this.commandsOf(bot, true),
         temps: systemTempDirs(),
         systemPrompt: host.bridge?.sessionInstructions ?? ''
       }
@@ -119,7 +142,6 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     if (!bot) throw refuse('This Claude Code runtime is locked for bots, so it runs only bot turns.')
     const admitted = await this.locked.admit()
     if (!admitted.ok) throw refuse(admitted.reason)
-    const shellContained = admitted.shellContained
     const onProcess = this.locked.onProcess
     const policyAppeared = this.locked.policyAppeared?.bind(this.locked)
     return {
@@ -129,10 +151,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // Never a root and never the thread's project folder: the activation's scratch folder, or, for
       // a bot with no folder at all, an empty folder of Mousse's own.
       cwd: bot.workspace?.scratch ?? service.standaloneWorkspace(input.threadId),
-      shellContained,
+      // Never open unless the owner turned the sandbox off; held only with evidence for this Claude Code here.
+      commands: await this.commandsOf(bot, admitted.sandboxEvidence),
       temps: systemTempDirs(),
-      // Bash is withheld without a proven sandbox (`claudeLockedTools`): the bot is told so, not "Run commands: yes".
-      systemPrompt: shellContained ? host.bridge?.sessionInstructions ?? '' : botShellWithheld(host.bridge?.sessionInstructions ?? ''),
+      systemPrompt: host.bridge?.sessionInstructions ?? '',
       ...(onProcess ? { onProcess: (pid: number) => onProcess(pid, input.threadId) } : {}),
       ...(policyAppeared ? { policyAppeared } : {})
     }
@@ -321,19 +343,32 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       },
       onLineEdits: (lines) => sink.lineEdits(lines)
     })
+    const run = (): Promise<string> => retryContextOverflowOnce(
+      () => service.chat(chatInput()),
+      () => {
+        const recovered = host.context.recoverOverflow()
+        if (!recovered) return false
+        history = recovered.nativeHistory
+        return true
+      },
+      () => !progressed && !toolStarted && !input.signal.aborted
+    )
     let text: string
     try {
-      text = await retryContextOverflowOnce(
-        () => service.chat(chatInput()),
-        () => {
-          const recovered = host.context.recoverOverflow()
-          if (!recovered) return false
-          history = recovered.nativeHistory
-          return true
-        },
-        () => !progressed && !toolStarted && !input.signal.aborted
-      )
+      text = await run().catch((error: unknown) => {
+        // A held turn whose Claude Code would not start for its sandbox (`failIfUnavailable`): not a failure of the
+        // turn. The engine is told (the owner's card; work waits after this turn), and the turn starts again once, its
+        // commands unavailable: Bash is not offered, and the gate refuses any command with what to tell the owner.
+        const failed = locked?.commands.kind === 'held' && host.bot && !progressed && !toolStarted && !input.signal.aborted
+          ? claudeSandboxStartFailure(error instanceof Error ? error.message : String(error))
+          : undefined
+        if (!failed || !locked || !host.bot) throw error
+        host.bot.sandbox.startFailed?.(failed)
+        locked.commands = { kind: 'unavailable', refusal: botSandboxRefusal(failed, host.bot.sandbox.computer) }
+        return run()
+      })
     } catch (error) {
+
       // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
       if (host.context.nativeHistoryNow) {
         const history = host.context.nativeHistoryNow()

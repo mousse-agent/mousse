@@ -157,7 +157,7 @@ describe('request_answer', () => {
   it('a Claude bot holding approval_respond calls request_answer for an approval, and a relay grant answers none', async () => {
     const { resolve } = await world()
     const gate = (appTools: string[], resolveAppCall?: typeof resolve) =>
-      new ClaudeLockedGate({ authority: botAuthority(appTools), ...(resolveAppCall ? { resolveAppCall } : {}), cwd: process.cwd(), shellContained: false, temps: [], systemPrompt: '' }, true)
+      new ClaudeLockedGate({ authority: botAuthority(appTools), ...(resolveAppCall ? { resolveAppCall } : {}), cwd: process.cwd(), commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
     const answer = { requestId: 'req-other', answers: ALLOW }
     expect(gate(['approval_respond'], resolve).preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}request_answer`, answer)).toEqual({ ok: true })
     expect(gate(['question_answer'], resolve).preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}request_answer`, answer)).toMatchObject({ ok: false })

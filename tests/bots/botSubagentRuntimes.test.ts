@@ -106,8 +106,7 @@ describe('a subagent on another runtime, through the real drivers', () => {
   }
   const lastSubagent = (activationId: string) => subagentRuns(f, activationId).at(-1)!
 
-  it('the drivers say how they hold a bot here: Claude Code in its sandbox on macOS, Codex with its search off without the web', () => {
-    expect(harness.botHold('claude')).toEqual({ runtime: 'claude', sandbox: 'available' })
+  it('the drivers say how they hold a bot here: Codex with its search off without the web', () => {
     expect(harness.botHold('codex')).toEqual({ runtime: 'codex', hostedSearch: 'off_without_web' })
     expect(harness.botHold('claude:unknown')).toBeUndefined()
   })

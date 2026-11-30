@@ -57,7 +57,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
     authority,
     ...(options.ledger === false ? {} : { ledger }),
     cwd: scratch,
-    shellContained: options.shell ?? true,
+    commands: options.shell === false ? { kind: 'unavailable', refusal: 'No commands here.' } : { kind: 'held', network: 'blocked' },
     temps: [],
     systemPrompt: ''
   }

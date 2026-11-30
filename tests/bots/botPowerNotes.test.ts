@@ -4,7 +4,7 @@
  * power the owner switched off. Every combination must still send the same lines (order aside).
  */
 import { describe, expect, it } from 'vitest'
-import { BOT_BASE_INSTRUCTIONS, BOT_POWER_NOTES_HEADING, BOT_SHELL_WITHHELD_LINE, botAllowedOf, botInstructions, botPowerNotes, botShellWithheld, type BotSwitchedOff } from '../../src/mms/bots/instructions'
+import { BOT_BASE_INSTRUCTIONS, BOT_POWER_NOTES_HEADING, botAllowedOf, botInstructions, botPowerNotes, type BotSwitchedOff } from '../../src/mms/bots/instructions'
 import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 
 /** What was cut before, per power: the line prefixes of the old base text's power lines. */
@@ -41,17 +41,5 @@ describe('botPowerNotes', () => {
 
   it('is left out, heading and all, when every power is off', () => {
     expect(botPowerNotes(Object.fromEntries(POWERS.map((power) => [power, true])))).toBe('')
-  })
-})
-
-describe('botShellWithheld', () => {
-  it("rewrites the generated commands line, never a line of the owner's edit", () => {
-    const shell = { ...botStarterManifest(), tools: [...botStarterManifest().tools, 'shell'] }
-    const own = '- Run commands: yes, run whatever you like.'
-    const text = botInstructions({ name: 'Pip', description: 'x', lane: 'chat', allowed: botAllowedOf(shell), systemText: { chat: { text: `My rules\n${own}`, from: '0123456789abcdef' } } })
-    const withheld = botShellWithheld(text)
-    expect(withheld).toContain(own)
-    expect(withheld).toContain(BOT_SHELL_WITHHELD_LINE)
-    expect(withheld.split('\n').filter((line) => line.startsWith('- Run commands: yes'))).toEqual([own])
   })
 })

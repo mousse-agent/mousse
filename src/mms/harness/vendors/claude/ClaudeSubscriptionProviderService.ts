@@ -3236,6 +3236,9 @@ export class ClaudeSubscriptionProviderService {
                   // Code saves it in its session file (a read of the secret's own file included).
                   const masked = claudeMaskedToolOutput(event.tool_response, turnOf().input.secretMasker?.())
                   const rewrite = masked === undefined ? {} : { updatedToolOutput: masked }
+                  // A bot's command whose sandbox did not start: what to tell the owner, not a failure of the command.
+                  const sandboxFailed = turnOf().locked?.commandEnded(event.tool_name, event.tool_response)
+                  if (sandboxFailed) return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: sandboxFailed, ...rewrite } }
                   // A bot's file read is framed as data, like its thread and MCP results.
                   if (turnOf().locked && CLAUDE_FILE_TEXT_TOOLS.has(event.tool_name))
                     return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: CLAUDE_BOT_FILE_DATA_NOTE, ...rewrite } }
@@ -3253,8 +3256,11 @@ export class ClaudeSubscriptionProviderService {
                 if (event.hook_event_name === 'PostToolUseFailure') {
                   turnOf().locked?.failed(event.tool_use_id)
                   turnOf().editCounter.failure(event.tool_use_id)
+                  const sandboxFailed = turnOf().locked?.commandEnded(event.tool_name, event.error)
+                  if (sandboxFailed) return { hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: sandboxFailed } }
                 }
                 return {}
+
               }
             ]
           }

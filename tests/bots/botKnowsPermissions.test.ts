@@ -4,12 +4,10 @@ import { botCatalogueGroup } from '../../src/shared/bots/personal/catalogue'
  * the chat (front desk) hears what its work holds, a run what it holds itself, and a change in About or an Allow shows
  * at the next turn. A bot's thread lists only Mousse tools a bot can hold.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BOT_SHELL_WITHHELD_LINE, botAllowedOf, botAllowedText, botInstructions, botShellWithheld, type BotAllowed } from '../../src/mms/bots/instructions'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { botAllowedOf, botAllowedText, botInstructions, type BotAllowed } from '../../src/mms/bots/instructions'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
-import { claudeLockedTools, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { botAppToolRefusal } from '../../src/shared/bots/personal/walls'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
@@ -178,36 +176,6 @@ describe('the stated permissions match the tools a run is given', () => {
     const chat = botAllowedText({ shell: false, browser: false, threads: false, web: true, automation: [], mcp: ['GitHub', 'Notes'] }, 'chat')
     expect(chat).toContain("- Your owner's MCP servers: GitHub, Notes")
     expect(chat).toContain('In the chat, the browser, commands and apps on this computer are for your work: hand jobs that need them to work. The web and MCP tools you may use here for a quick call.')
-  })
-
-  it('a locked Claude Code turn with no sandbox is told commands are allowed but not available, and is offered no Bash', async () => {
-    const shell = withPermission(botStarterManifest(), { tool: 'shell' })
-    const system = botInstructions({ name: 'Pip', description: 'Look things up for me.', lane: 'run', allowed: botAllowedOf(shell) })
-    expect(line(system, 'Run commands')).toBe("- Run commands: yes; destructive ones wait for your owner's OK")
-    const authority = createBotAuthority({
-      activationId: 'act-1', role: 'activation', permissions: { tools: ['shell'], appTools: [], mcp: [], skills: [], workspace: null },
-      waiting: () => false, counters: new RunCounters(), time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
-    })
-    const lockedTurn = async (shellContained: boolean) => {
-      const service = { standaloneWorkspace: () => '/mousse/standalone/bot-home', chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
-      // The admission says whether the sandbox is proven here; the turn itself is not refused for lacking one.
-      const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, shellContained }) })
-      const input = { runId: 'run-1', threadId: 'bot-home', instanceId: 'claude-bot', llmProvider: 'claude-subscription', model: 'sonnet', prompt: 'go', cwd: '/mousse/standalone/bot-home', signal: new AbortController().signal, permissionMode: 'ask' } as never
-      const host = { tools: {}, bot: authority, bridge: { mcp: null, turnToken: 't', sessionInstructions: system, turnPreamble: '', userMcp: 'native' }, context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, nativeHistoryAfterTurn: () => '' } } as never
-      await adapter.startTurn(input, new Proxy({}, { get: () => () => undefined }) as never, { heartbeat: () => undefined, drainSteer: () => undefined } as never, host).catch(() => undefined)
-      const locked = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeLockedTurn }])[0].locked
-      return { prompt: locked.systemPrompt, tools: claudeLockedTools(locked, false).tools }
-    }
-    const withheld = await lockedTurn(false)
-    expect(withheld.tools).not.toContain('Bash')
-    expect(line(withheld.prompt, 'Run commands')).toBe(BOT_SHELL_WITHHELD_LINE)
-    expect(withheld.prompt.replace(BOT_SHELL_WITHHELD_LINE, "- Run commands: yes; destructive ones wait for your owner's OK")).toBe(system)
-    const sandboxed = await lockedTurn(true)
-    expect(sandboxed.tools).toContain('Bash')
-    expect(sandboxed.prompt).toBe(system)
-    // A bot not allowed commands keeps its "no".
-    const none = botInstructions({ name: 'Pip', description: 'x', lane: 'run', allowed: botAllowedOf({ ...botStarterManifest(), tools: botStarterManifest().tools.filter((tool) => tool !== 'shell') }) })
-    expect(botShellWithheld(none)).toBe(none)
   })
 })
 

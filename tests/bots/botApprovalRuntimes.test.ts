@@ -48,7 +48,7 @@ const ledger: ToolLedger = { start: (call) => `row-${call.id}`, commit: () => {}
 
 /** Claude Code's grant gate on the owner's entry, over the dispatch's authority. */
 function claudeGate(authority: BotAuthority): ClaudeLockedGate {
-  const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd: authority.workspace!.files!, shellContained: false, shellOpen: true, temps: [], systemPrompt: '' }
+  const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd: authority.workspace!.files!, commands: { kind: 'open' }, temps: [], systemPrompt: '' }
   return new ClaudeLockedGate(turn, true)
 }
 
@@ -67,7 +67,7 @@ describe('Claude Code\'s own storage never asks (bot-architecture.md §3.7)', ()
   /** The gate of a turn whose Claude home is `home`: its project folder for the bot's files folder. */
   function gateWithOwn(authority: BotAuthority, home: string): ClaudeLockedGate {
     const cwd = authority.workspace!.files!
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd, shellContained: false, shellOpen: true, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
+    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, ledger, cwd, commands: { kind: 'open' }, temps: [], systemPrompt: '', own: claudeOwnStorage(home, cwd) }
     return new ClaudeLockedGate(turn, true)
   }
 
@@ -273,7 +273,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
   it('Run commands switched off for the bot from the start: Claude Code is offered no Bash, and Codex starts with no command tool', async () => {
     switchCommandsOff()
     const { prepared, payload } = await run('r1')
-    expect(claudeLockedTools({ authority: prepared.authority, shellContained: true }, false).tools).not.toContain('Bash')
+    expect(claudeLockedTools({ authority: prepared.authority, commands: { kind: 'held', network: 'blocked' } }, false).tools).not.toContain('Bash')
     // Nor a tool that opens a file by its path without asking (what else Codex offers: codexBotTools.test.ts).
     expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false, 'features.view_image': false })
     await finish(f, payload, 'completed', { text: 'Done.' })
@@ -319,7 +319,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     const unlisted = () => { throw new Error('EACCES') }
     const reason = claudeCommandsRefusal(prepared.authority, 'linux', unlisted)
     expect(reason).toBe(CLAUDE_TOPS_UNLISTED)
-    const turn: ClaudeLockedTurn = { authority: prepared.authority, ledger, cwd: prepared.authority.workspace!.files!, shellContained: true, temps: [], systemPrompt: '', commandsRefused: reason }
+    const turn: ClaudeLockedTurn = { authority: prepared.authority, ledger, cwd: prepared.authority.workspace!.files!, commands: { kind: 'held', network: 'blocked' }, temps: [], systemPrompt: '', commandsRefused: reason }
     const gate = new ClaudeLockedGate(turn, true)
     expect(gate.preToolUse('Bash', { command: 'ls' })).toEqual({ ok: false, reason: CLAUDE_TOPS_UNLISTED })
     expect(gate.canUse('Bash', { command: 'ls' }, 'tu-1')).toEqual({ ok: false, reason: CLAUDE_TOPS_UNLISTED })

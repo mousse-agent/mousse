@@ -65,11 +65,10 @@ function fixture(runAuth: () => Promise<string> = async () => JSON.stringify({ l
       authority: { ...authority, ...(warm ? { warm } : {}) },
       ownerEntry: true,
       cwd: root,
-      shellContained: false,
-      shellOpen: true,
+      // A refused command: the sandbox can't start here, so the gate refuses it.
+      commands: options.commandsRefused ? { kind: 'unavailable', refusal: options.commandsRefused } : { kind: 'open' },
       temps: [],
       systemPrompt: options.systemPrompt ?? 'You are a bot.',
-      ...(options.commandsRefused ? { commandsRefused: options.commandsRefused } : {}),
       ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }
     }
   }

@@ -197,7 +197,7 @@ describe('locked Claude Code against the real pinned CLI', () => {
       if (process.platform === 'linux')
         environs.push(Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map((entry) => [entry.slice(0, entry.indexOf('=')), entry.slice(entry.indexOf('=') + 1)])))
     }
-    const locked: ClaudeLockedTurn = { authority, ledger, cwd: scratch, shellContained: false, temps: [], systemPrompt: 'You are a test bot.', onProcess }
+    const locked: ClaudeLockedTurn = { authority, ledger, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', onProcess }
     const text = await service.chat({ threadId: 'bot-thread', cwd: scratch, model: 'claude-sonnet-4-5', prompt: 'Read the files.', permissionMode: 'full', locked, onText: () => undefined })
     return {
       base, root, scratch, outside, userHome, rows, charge, pids, environs, instanceHome, text, marker,

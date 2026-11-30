@@ -104,7 +104,7 @@ function lockedTurn(): ClaudeLockedTurn {
     time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal },
     spend: null
   })
-  return { authority, ownerEntry: true, cwd: scratch, shellContained: false, temps: [], systemPrompt: 'You are a test bot.', ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined } }
+  return { authority, ownerEntry: true, cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: 'You are a test bot.', ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined } }
 }
 
 const SIGNED_IN = { loggedIn: true, authMethod: 'claude.ai' }

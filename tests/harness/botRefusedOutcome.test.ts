@@ -106,7 +106,7 @@ describe('locked Claude Code’s gate', () => {
     const gate = new ClaudeLockedGate({
       authority,
       ledger: { start: (call) => (rows.push(call.name), `row-${rows.length}`), commit: () => {}, failed: () => {} },
-      cwd: scratch, shellContained: false, temps: [], systemPrompt: ''
+      cwd: scratch, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: ''
     }, true)
     // `Write` is not offered (not granted), but a call that reaches the gate is decided by the authority.
     expect(gate.preToolUse('Write', { file_path: join(scratch, 'x.md'), content: 'x' })).toEqual({ ok: false, reason: ASKED })
@@ -120,7 +120,7 @@ describe('locked Claude Code’s gate', () => {
 
   it('a refused Mousse tool is denied the same way', () => {
     const { authority } = runAuthority({ tools: [], appTools: ['web_search'], asks: (call) => call.kind === 'app' && call.tool === 'web_fetch' })
-    const gate = new ClaudeLockedGate({ authority, cwd: '/tmp', shellContained: false, temps: [], systemPrompt: '' }, true)
+    const gate = new ClaudeLockedGate({ authority, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }, true)
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_fetch`, { url: 'https://example.com' })).toEqual({ ok: false, reason: ASKED })
     expect(gate.preToolUse(`${CLAUDE_MOUSSE_TOOL_PREFIX}web_search`, { query: 'x' })).toEqual({ ok: true })
   })

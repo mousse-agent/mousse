@@ -202,7 +202,7 @@ describe(`a subagent on the other runtime is held as its work is, on the real bi
       results,
       turn: (authority: BotAuthority, cwd: string) => service.chat({
         threadId: `sub-${Math.random().toString(16).slice(2)}`, cwd, model: 'claude-sonnet-4-5', prompt: 'Go.', permissionMode: 'ask', mcp: null, onText: () => undefined,
-        locked: { authority, ownerEntry: true, ledger, cwd, shellContained: true, temps: systemTempDirs(), systemPrompt: 'You are a subagent of a test bot.' }
+        locked: { authority, ownerEntry: true, ledger, cwd, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a subagent of a test bot.' }
       })
     }
   }
