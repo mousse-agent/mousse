@@ -476,8 +476,21 @@ export function createInventoryStorePass(tasks: readonly TaskLifecycleRecord[]):
   return { tasks, taskById, childrenByParent, sharedFiles: new Map() }
 }
 
-/** The synchronous pass over the records, answering checkouts from `reads`. */
+/** The synchronous pass over the records, answering checkouts from `reads`: {@link inventorySteps} run in one go. */
 export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads, pass?: InventoryStorePass): ResourceInventorySnapshot {
+  const steps = inventorySteps(store, record, options, reads, pass)
+  for (;;) {
+    const step = steps.next()
+    if (step.done) return step.value
+  }
+}
+
+/**
+ * {@link inventoryFrom} as steps, for a pass that lets the event loop run between them (`getExternalResourceClaims`): one
+ * step per thread of the tree and per entry of a thread's journal, in the order the synchronous pass reads them. One tree
+ * of a few hundred threads, or one thread with thousands of journal entries, held the main thread for seconds in one step.
+ */
+export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifecycleRecord, options: ResourceInventoryOptions, reads: OwnershipReads, pass?: InventoryStorePass): Generator<void, ResourceInventorySnapshot, void> {
   const result: ResourceInventorySnapshot = { schemaVersion: 1, profileId: store.profileId, taskId: record.taskId, generation: record.generation, observedAt: new Date().toISOString(), sources: [], resources: [], blockers: [] }
   const resources = new Map<string, LifecycleResource>()
   const verifiedWorktrees = new Map<string, string | undefined>()
@@ -601,7 +614,7 @@ export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecyc
     if (failure) result.blockers.push(failure)
   }
 
-  const inventoryTask = (task: TaskLifecycleRecord): void => {
+  const inventoryTask = function* (task: TaskLifecycleRecord): Generator<void, void, void> {
     const authority = source(store.recordPath(task.taskId), true)
     if (authority) resource('runtime', store.recordPath(task.taskId), authority.source.id, 'recovery', 'Stable lifecycle mapping, operation receipts and tombstone remain authoritative', task.taskId)
     const meta = source(join(task.location, 'meta.json'), true)
@@ -730,6 +743,7 @@ export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecyc
         try {
           assertLifecyclePath(task.location, journalRoot)
           for (const name of readdirSync(journalRoot).filter((name) => /^\d{16}\.json$/.test(name)).sort()) {
+            yield
             const entry = source(join(journalRoot, name))
             if (!entry) continue
             const data = object(entry.data)
@@ -803,7 +817,10 @@ export function inventoryFrom(store: ResourceLifecycleStore, record: TaskLifecyc
   for (const task of owned.values()) {
     if (existsSync(join(task.location, 'snapshot-workspace.json')) && !existsSync(join(task.location, 'workspace.json'))) inSnapshotStore.add(task.taskId)
   }
-  for (const task of owned.values()) inventoryTask(task)
+  for (const task of owned.values()) {
+    yield
+    yield* inventoryTask(task)
+  }
   const config = source(join(store.profileHome, 'mousse.conf'), false, true)
   const scheduledRuntime = source(join(store.profileHome, 'scheduled', 'jobs-runtime.json'), false, true)
   if (config) {
