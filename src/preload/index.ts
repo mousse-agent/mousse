@@ -1838,6 +1838,10 @@ const api = {
     openInputPermissionSettings: (): Promise<boolean> => invoke('pill:openInputPermissionSettings'),
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
+    /** Voice chat talks in this bot's chat: main forwards its chat rows and its home thread's reply (null: none). */
+    followBot: (target: { botId: string; homeThreadId?: string } | null): Promise<void> => invoke('pill:followBot', target),
+    /** Opens the bot's chat in the main window. */
+    openBot: (botId: string): Promise<void> => invoke('pill:openBot', botId),
     hide: (): Promise<void> => invoke('pill:hide'),
     onHideRefused: (cb: (message: string) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, message: string) => cb(message)
