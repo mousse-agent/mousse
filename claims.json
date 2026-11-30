@@ -97,22 +97,6 @@
       "expiresAt": "2026-11-29T12:23:32.600Z"
     },
     {
-      "task": "fix-antigravity-bot-signin",
-      "session": "Animatrix-885f74",
-      "machine": "Animatrix",
-      "branch": "fix-antigravity-bot-signin",
-      "paths": [
-        "src/mms/harness/acp/presets/antigravity.ts",
-        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
-        "src/mms/harness/drivers/antigravity.ts",
-        "tests/antigravityNativeRuntime.test.ts",
-        "tests/live/antigravityBotTurn.test.ts",
-        "docs/providers/antigravity-runtime.md"
-      ],
-      "claimedAt": "2026-11-30T05:13:18.112Z",
-      "expiresAt": "2026-11-30T07:13:18.112Z"
-    },
-    {
       "task": "issue-2044-join-repeated-messages",
       "session": "LAPTOP-HIEROJK7-987856",
       "machine": "LAPTOP-HIEROJK7",
