@@ -8,6 +8,8 @@
 // The crate is built with `--locked`. ONNX Runtime is linked into the binary from the prebuilt libraries the `ort`
 // crate downloads while building; there are none for Intel macOS, which ships without the engine.
 //
+// On Linux, with gcc-14 installed, the C++ runtime is linked in, so the engine runs on Ubuntu 22.04 (see below).
+//
 // On Windows the build needs the MSVC toolchain (set RUSTUP_TOOLCHAIN to an `-msvc` one when the default is
 // another). ONNX Runtime's libraries use the shared Visual C++ runtime, so its DLLs from Visual Studio's
 // redistributable folder go beside the engine: it then runs on a computer without the runtime installed.
@@ -50,7 +52,17 @@ if (process.platform === 'win32' && !host.endsWith('-msvc')) {
   stop(`the Rust toolchain targets ${host || 'an unknown host'}; build with an MSVC one (RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc)`)
 }
 
-const built = spawnSync('cargo', ['build', '--release', '--locked'], { cwd: crate, stdio: 'inherit', windowsHide: true })
+// On Linux, ONNX Runtime's prebuilt library needs GCC 14's C++ runtime, which older distributions (Ubuntu 22.04)
+// don't have. With gcc-14 installed, that runtime is linked into the engine (gcc-14 links it, so its libstdc++.a is
+// the one found) and the engine needs no newer libstdc++ than the computer it runs on. Without gcc-14 the engine
+// links the system's libstdc++, which works where it was built; packages build with gcc-14 (package.yml).
+const env = { ...process.env }
+if (process.platform === 'linux' && spawnSync('gcc-14', ['--version'], { windowsHide: true }).status === 0) {
+  env.ORT_CXX_STDLIB = 'static:-bundle=stdc++'
+  env[`CARGO_TARGET_${host.toUpperCase().replace(/-/g, '_')}_LINKER`] = 'gcc-14'
+  console.log("voice engine: linking GCC 14's C++ runtime into the engine")
+}
+const built = spawnSync('cargo', ['build', '--release', '--locked'], { cwd: crate, stdio: 'inherit', windowsHide: true, env })
 if (built.status !== 0) stop('the build failed')
 if (!existsSync(output)) stop(`the build left no ${output}`)
 

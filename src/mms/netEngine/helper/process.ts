@@ -227,7 +227,10 @@ export class HelperExited extends Error {
  */
 export const INIT_STDIO = ['pipe', 'ignore', 'pipe'] as const
 
-/** Runs `init` for a new endpoint; rejects with what the helper said and its exit status (`HelperExited`). */
+/**
+ * Runs `init` for a new endpoint; rejects with what the helper said and its exit status (`HelperExited`), or with
+ * `HelperNeedsGlibc` when it could not load.
+ */
 export function initEndpoint(
   binary: string,
   state: string,
@@ -253,10 +256,35 @@ export function initEndpoint(
     })
     child.on('exit', (code) => {
       clearTimeout(timer)
+      const glibc = glibcNeeded(stderr)
       if (code === 0) resolvePromise()
-      else reject(new HelperExited(lastLine(stderr) || `init exited ${code}`, code))
+      else reject(glibc ? new HelperNeedsGlibc(glibc) : new HelperExited(lastLine(stderr) || `init exited ${code}`, code))
     })
   })
+}
+
+/**
+ * The newest glibc a helper that could not load asked for, as `2.39`, from the Linux loader's own words on stderr
+ * ("version `GLIBC_2.39' not found"); undefined when it said nothing of the kind.
+ */
+export function glibcNeeded(stderr: string): string | undefined {
+  const older = (a: string, b: string) => {
+    const x = a.split('.').map(Number),
+      y = b.split('.').map(Number)
+    for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0)
+    return false
+  }
+  let newest: string | undefined
+  for (const match of stderr.matchAll(/version [`']GLIBC_(\d+(?:\.\d+)+)' not found/g))
+    if (!newest || older(newest, match[1])) newest = match[1]
+  return newest
+}
+
+/** A helper the loader refused to start: this computer's glibc is older than the one it was built for. */
+export class HelperNeedsGlibc extends Error {
+  constructor(readonly version: string) {
+    super(`needs glibc ${version}`)
+  }
 }
 
 export function lastLine(text: string): string {

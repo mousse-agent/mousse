@@ -10,8 +10,8 @@ from the engine commit in `native/net-helper/ENGINE_COMMIT`. This is what the ow
 | windows-arm64 | `aarch64-pc-windows-msvc` | `windows-11-arm` (GitHub-hosted) | `win-arm64-unpacked` |
 | macos-arm64 | `aarch64-apple-darwin` | `macos-15` | `mac-arm64/Mousse.app` |
 | macos-x64 | `x86_64-apple-darwin` | `macos-15-intel` | `mac/Mousse.app` |
-| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `linux-unpacked` |
-| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `linux-arm64-unpacked` |
+| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `linux-unpacked` |
+| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `linux-arm64-unpacked` |
 
 ## Building
 
@@ -26,6 +26,12 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   `CARGO_TARGET_DIR`. A target other than the computer's own needs `rustup target add <triple>`.
 - On Linux the helper keeps its keys in the OS keyring over D-Bus, so its build needs `libdbus-1-dev` and
   `pkg-config` (on Debian or Ubuntu: `sudo apt-get install libdbus-1-dev pkg-config`).
+- A Linux helper links the glibc of the computer that builds it and needs at least that version to start, so the
+  Linux packages build on Ubuntu 22.04 (glibc 2.35, the floor in `scripts/glibc-floor.mjs`). The package job fails
+  when `mousse-helper`, `mousse-input` or `mousse-voice` needs a newer glibc; check a file with
+  `node scripts/glibc-floor.mjs <file>`. The voice engine's prebuilt ONNX Runtime needs GCC 14's C++ runtime, so
+  the job installs `g++-14` from the toolchain PPA and links that runtime into `mousse-voice`. On a computer with an
+  older glibc, networking says "Networking needs glibc X.Y or newer" and does not restart the helper.
 - The helper names its build in `--version` (`mousse-helper <version> build <commit>+release control none`), from
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
