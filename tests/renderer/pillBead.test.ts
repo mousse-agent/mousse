@@ -7,8 +7,9 @@ import { HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, resetPillStore, usePillStore, type
 import { startPill } from '../../src/renderer/pill/startPill'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
-import type { PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
+import type { PillContentBounds, PillShapeRect, PillSizeRequest } from '../../src/shared/pill'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
+import { capsuleSpot, mainFrame, pillFrameApi } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -25,13 +26,11 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
   const settingsListeners: Array<(next: MousseSettings) => void> = []
   const botListeners: Array<() => void> = []
   // As main places it: a menu grows the window up or down from the bead and names that side; the rest centre on it.
-  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
-    if (size.layout !== 'menu') return { width: size.width, height: size.height, beadX: 0, beadY: (size.height - size.beadSize) / 2 }
-    const menuSide = options.menuSide ?? 'above'
-    return { width: size.width, height: size.height, beadX: 0, beadY: menuSide === 'above' ? size.height - size.beadSize : 0, menuSide }
-  })
+  // Main's fixed frame: with the bead at a screen's bottom edge menus open above it, in the middle below it.
+  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => mainFrame(size, options.menuSide ?? 'above'))
   const pill = {
     resize,
+    ...pillFrameApi(),
     openMousse: vi.fn(async () => undefined),
     hide: vi.fn(async () => undefined),
     quit: vi.fn(async () => undefined),
@@ -127,7 +126,7 @@ const hover = async () => {
   await settle()
 }
 const leave = async () => {
-  await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+  await act(async () => { host.querySelector('.pill-stage')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
   await rest(HOVER_CLOSE_DELAY)
   await settle()
 }
@@ -158,19 +157,59 @@ describe('the bead at rest', () => {
     expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 64, height: 64, beadSize: 64 })
   })
 
-  it('grows into the capsule on hover with one size request, and back on leave', async () => {
+  // The window moving and resizing at once for the capsule or a menu drew the bead a frame out of place: it shook.
+  it('grows into the capsule on hover and back on leave, the window and the bead staying where they are', async () => {
     await mount()
+    const spot = capsuleSpot()
+    expect(spot).toEqual({ x: 336 + 8, y: 880 + 8 })
     daemon.pill.resize.mockClear()
     await hover()
-    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
-    expect(daemon.pill.resize.mock.calls[0][0]).toMatchObject({ layout: 'composer', height: 56, beadSize: 56 })
     expect(button('More')).not.toBeNull()
     expect(button("Choose the pill's bot")).not.toBeNull()
+    expect(capsuleSpot()).toEqual(spot)
 
+    for (const menu of ["Choose the pill's bot", 'More', 'More']) {
+      await click(button(menu))
+      expect(capsuleSpot()).toEqual(spot)
+    }
     await leave()
-    expect(daemon.pill.resize).toHaveBeenCalledTimes(2)
-    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
     expect(button('More')).toBeNull()
+    expect(capsuleSpot()).toEqual(spot)
+    expect(daemon.pill.resize).not.toHaveBeenCalled()
+  })
+
+  it('takes clicks only on what it draws, as each part opens and closes', async () => {
+    // The stage's parts where the page lays them out; jsdom has no layout of its own.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const stage = this.closest<HTMLElement>('.pill-stage')
+      const at = (element: HTMLElement | null) => element ? { x: parseFloat(element.style.left) || 0, y: parseFloat(element.style.top) || 0 } : { x: 0, y: 0 }
+      const origin = this === stage ? { x: 0, y: 0 } : at(stage)
+      const own = at(this)
+      // The capsule: the 40 px bead, 200 px wide hovered. More: 236 by 165 px.
+      const capsule = this.classList.contains('pill-capsule')
+      const menu = this.getAttribute('role') === 'menu'
+      const width = parseFloat(this.style.width) || (capsule ? (this.dataset.expanded ? 200 : 40) : menu ? 236 : 0)
+      const height = parseFloat(this.style.height) || (capsule ? 40 : menu ? 165 : 0)
+      return new DOMRect(origin.x + own.x, origin.y + own.y, width, height)
+    })
+    await mount()
+    expect(daemon.pill.setShape).toHaveBeenLastCalledWith([{ x: 336, y: 880, width: 56, height: 56 }])
+    // What does not change what it draws sends nothing.
+    await act(async () => usePillStore.getState().setSigns({ working: true }))
+    expect(daemon.pill.setShape).toHaveBeenCalledTimes(1)
+    await hover()
+    // The capsule, with the bead's 8 px inset around it, kept inside what the page laid out.
+    const [capsuleShape] = daemon.pill.setShape.mock.lastCall![0] as PillShapeRect[]
+    expect(capsuleShape).toMatchObject({ x: 336, y: 880, height: 56 })
+    expect(capsuleShape.width).toBeGreaterThan(56)
+    await click(button('More'))
+    const [, menuShape] = daemon.pill.setShape.mock.lastCall![0] as PillShapeRect[]
+    // More opens above the bead: (165 + 2 × 8) px tall, ending within the bead's inset.
+    expect(menuShape).toMatchObject({ x: 336, height: 165 + 16 })
+    expect(menuShape.y + menuShape.height).toBeLessThanOrEqual(880 + 8)
+    await leave()
+    expect(daemon.pill.setShape).toHaveBeenLastCalledWith([{ x: 336, y: 880, width: 56, height: 56 }])
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
   })
 
   it('asks for no new size when the pointer only passes across the bead', async () => {
@@ -187,7 +226,7 @@ describe('the bead at rest', () => {
     await mount()
     await hover()
     daemon.pill.resize.mockClear()
-    await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+    await act(async () => { host.querySelector('.pill-stage')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
     await rest(HOVER_CLOSE_DELAY / 2)
     await hover()
     await rest(HOVER_CLOSE_DELAY)
@@ -224,26 +263,21 @@ describe('the bead at rest', () => {
 })
 
 describe('changing mode', () => {
-  // Main returns the window for a new mode a frame or more after the mode changes. Drawing the new mode's parts in the
-  // old window put the bead somewhere else for that frame: the pill shook.
-  it('keeps the bead where it was until main returns the window for the new mode', async () => {
+  // Main once resized the window for each mode, a frame or more after the mode changed, and the pill shook. The window
+  // is now a fixed frame: a new mode draws at once around the bead's spot.
+  it('draws the new mode at once around the bead, asking main for nothing', async () => {
     await mount()
     await hover()
-    const before = capsule().getAttribute('style')
-    let sized!: () => void
-    daemon.pill.resize.mockImplementationOnce((size) => new Promise((resolve) => {
-      sized = () => resolve({ width: size.width, height: size.height, beadX: 316, beadY: 0 })
-    }))
-
+    daemon.pill.resize.mockClear()
     await click(button('Quick chat'))
-    expect(usePillStore.getState().mode).toBe('quickChat')
-    expect(host.querySelector('.pill-composer')).toBeNull()
-    expect(capsule().getAttribute('style')).toBe(before)
-
-    await act(async () => sized())
-    await settle()
-    expect(host.querySelector('.pill-composer')).not.toBeNull()
+    const stage = host.querySelector<HTMLElement>('.pill-stage')!
+    const composer = host.querySelector<HTMLElement>('.pill-composer')!
+    expect(composer).not.toBeNull()
     expect(host.querySelector('.pill-capsule')).toBeNull()
+    // The composer's face sits where the bead was: 6 px in from the bead's box, its bottom edge on the bead's.
+    expect(parseFloat(stage.style.left) + parseFloat(composer.style.left)).toBe(336 + 6)
+    expect(parseFloat(stage.style.top) + parseFloat(composer.style.top) + parseFloat(composer.style.height)).toBe(880 + 56 - 6)
+    expect(daemon.pill.resize).not.toHaveBeenCalled()
   })
 })
 
@@ -353,14 +387,14 @@ describe('More', () => {
     expect(host.querySelector('[role="menu"]')).toBeNull()
   })
 
-  it.each(['above', 'below'] as const)('asks for the bead and the menu alone, and draws the menu %s the bead as main says', async (menuSide) => {
+  it.each(['above', 'below'] as const)('lays out the bead and the menu alone, and draws the menu %s the bead, on the side with room', async (menuSide) => {
     await mount({ menuSide })
     await openMore()
-    const request = daemon.pill.resize.mock.lastCall![0]
+    const stage = host.querySelector<HTMLElement>('.pill-stage')!
     // The bead's box, the 6 px gap, More's 165 px, and 8 px for its shadow: nothing of the app behind is covered for nothing.
-    expect(request).toMatchObject({ layout: 'menu', height: 56 + 6 + 165 + 8, beadSize: 56 })
-    const top = parseFloat((host.querySelector('[role="menu"]') as HTMLElement).style.top)
-    const beadTop = menuSide === 'above' ? request.height - 56 : 0
+    expect(parseFloat(stage.style.height)).toBe(56 + 6 + 165 + 8)
+    const top = parseFloat(stage.style.top) + parseFloat((host.querySelector('[role="menu"]') as HTMLElement).style.top)
+    const beadTop = menuSide === 'above' ? 880 : 440
     if (menuSide === 'above') expect(top + 165).toBeLessThanOrEqual(beadTop)
     else expect(top).toBeGreaterThanOrEqual(beadTop + 56)
   })
@@ -372,11 +406,10 @@ describe('More', () => {
     const menu = host.querySelector('[role="menu"]')
     expect(menu?.getAttribute('aria-label')).toBe('More')
     expect(menu?.textContent).toContain('Mousse')
-    expect(daemon.pill.resize.mock.lastCall?.[0].height).toBeGreaterThan(56)
 
     await leave()
     expect(host.querySelector('[role="menu"]')).toBeNull()
-    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
   })
 })
 
