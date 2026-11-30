@@ -350,6 +350,8 @@ describe('recording', () => {
     expect(bar()!.textContent).toContain('Recording')
     expect(host.querySelector('.pill-root')?.getAttribute('data-faded')).toBeNull()
 
+    // A first piece is heard and turned into text when Pause closes it.
+    await speak()
     await click(button('Pause'))
     await vi.waitFor(() => expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: paused'))
     expect(bridge.meetings.pause).toHaveBeenCalledTimes(1)
@@ -358,21 +360,33 @@ describe('recording', () => {
     await vi.waitFor(() => expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: recording'))
     expect(bridge.meetings.resume).toHaveBeenCalledTimes(1)
 
-    // The last piece is still being turned into text when Stop is pressed.
+    // The last piece is still being turned into text when Stop is pressed. Every share shown after Stop is kept: it
+    // counts that last piece from the start, so it never steps back.
     const { promise: heard, resolve: hear } = Promise.withResolvers<string>()
     mocks.transcribe.mockReturnValueOnce(heard)
     await speak()
+    const shares: string[] = []
+    const watch = new MutationObserver(() => {
+      const share = host.querySelector('.pill-meeting-percent')?.textContent
+      if (share && shares.at(-1) !== share) shares.push(share)
+    })
+    watch.observe(host, { subtree: true, childList: true, characterData: true })
     await click(button('Stop'))
     await vi.waitFor(() => expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: transcribing'))
     expect(bar()!.textContent).toContain('Transcribing')
-    expect(bar()!.textContent).toContain('0%')
+    await vi.waitFor(() => expect(bar()!.textContent).toContain('50%'))
     expect(button('Stop')).toBeUndefined()
 
     await act(async () => hear('We agreed to ship on Friday.'))
     await vi.waitFor(() => expect(notice()?.textContent).toContain('Notes ready'))
+    watch.disconnect()
+    expect(shares).toEqual(['50%', '100%'])
     expect(bar()).toBeNull()
     const [record] = bridge.meetings.records.values()
-    expect(record!.segments.map((segment) => [segment.source, segment.text])).toEqual([['You', 'We agreed to ship on Friday.']])
+    expect(record!.segments.map((segment) => [segment.source, segment.text])).toEqual([
+      ['You', 'We agreed to ship on Friday.'],
+      ['You', 'We agreed to ship on Friday.']
+    ])
     expect(bridge.meetings.finish).toHaveBeenCalledWith(PROFILE, record!.id)
 
     await click(button('Open in Mousse'))
