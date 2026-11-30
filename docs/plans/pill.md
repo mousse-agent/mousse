@@ -403,7 +403,7 @@ as too much memory (then option B of 4.3).
 - `BotDefinition` gains an optional `builtIn: 'mousse' | 'meeting_notes'`. Old builds ignore it.
 - `ensureBuiltInBots` makes Mousse when a profile opens with the pill enabled or turns it on. The first
   `meetings.finish` makes Meeting notes through the same path, which finds bots by `builtIn` so they survive a rename.
-  - **Mousse**: look kind `mousse`. Role: a general helper for quick questions. Made by slice A4.
+  - **Voice bot** (first made as Mousse; renamed on open while it keeps that name): look kind `mousse`. Role: a general helper for quick questions. Its bot chat is where the pill's voice chat talks. Made by slice A4.
   - **Meeting notes**: role: turn a meeting transcript into a summary, decisions and action items, and answer
     questions about past meetings. Made by slice E4.
 - They are made by a path of their own, not `BotChatService.create`: a fixed name and role, no naming call, no
