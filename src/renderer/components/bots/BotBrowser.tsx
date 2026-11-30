@@ -1,4 +1,4 @@
-import { useState, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from 'react'
 import { Globe, Maximize, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
@@ -40,6 +40,78 @@ function PageIcon({ origin }: { origin: string }) {
     src={`${origin}/favicon.ico`} crossOrigin="anonymous" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
 }
 
+const POSITION_KEY = 'mousse.botBrowserPreviewPosition'
+type Position = { x: number; y: number }
+
+function readPosition(): Position | undefined {
+  try {
+    const saved = JSON.parse(localStorage.getItem(POSITION_KEY) ?? 'null')
+    if (Number.isFinite(saved?.x) && Number.isFinite(saved?.y)) return { x: saved.x, y: saved.y }
+  } catch { /* A blocked store or an invalid value leaves the default. */ }
+}
+
+function usePreviewPosition(visible: boolean) {
+  const preview = useRef<HTMLElement>(null)
+  const preferred = useRef<Position | undefined>(undefined)
+  const [position, setPosition] = useState<Position>()
+  const drag = useRef<{ id: number; offset: Position; moved: boolean } | null>(null)
+
+  const place = useCallback((point: Position) => {
+    const panel = preview.current!
+    const area = panel.parentElement!
+    const clamped = {
+      x: Math.max(0, Math.min(point.x, area.clientWidth - panel.offsetWidth)),
+      y: Math.max(0, Math.min(point.y, area.clientHeight - panel.offsetHeight))
+    }
+    setPosition((previous) => previous?.x === clamped.x && previous.y === clamped.y ? previous : clamped)
+    return clamped
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!visible) return
+    const panel = preview.current!
+    preferred.current = readPosition()
+    const resize = () => {
+      if (preferred.current) place(preferred.current)
+      else setPosition(undefined)
+    }
+    resize()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(resize)
+    observer?.observe(panel.parentElement!)
+    observer?.observe(panel)
+    return () => {
+      observer?.disconnect()
+      drag.current = null
+    }
+  }, [place, visible])
+
+  return {
+    preview,
+    position,
+    start(event: PointerEvent<HTMLElement>) {
+      if (event.button !== 0 || drag.current || (event.target as Element).closest('button')) return
+      const rect = preview.current!.getBoundingClientRect()
+      event.currentTarget.setPointerCapture(event.pointerId)
+      drag.current = { id: event.pointerId, offset: { x: event.clientX - rect.left, y: event.clientY - rect.top }, moved: false }
+    },
+    move(event: PointerEvent<HTMLElement>) {
+      const active = drag.current
+      if (active?.id !== event.pointerId) return
+      const area = preview.current!.parentElement!.getBoundingClientRect()
+      preferred.current = place({ x: event.clientX - area.left - active.offset.x, y: event.clientY - area.top - active.offset.y })
+      active.moved = true
+    },
+    end(event: PointerEvent<HTMLElement>) {
+      const active = drag.current
+      if (active?.id !== event.pointerId) return
+      drag.current = null
+      if (active.moved) {
+        try { localStorage.setItem(POSITION_KEY, JSON.stringify(preferred.current)) } catch { /* Storage is optional. */ }
+      }
+    }
+  }
+}
+
 /** A thumbnail above the composer. Expand opens the same browser in the side panel. */
 export function BotBrowserPreview({ bot, anchor }: {
   bot: BotSummary; anchor: RefObject<HTMLDivElement | null>
@@ -53,19 +125,20 @@ export function BotBrowserPreview({ bot, anchor }: {
   // Watch the composer so pictures can recover without an empty preview on screen.
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)
+  const status = eligible && view.frame?.data && stream?.live ? browserStatus(view, stream, bot.name, Date.now()) : undefined
+  const { preview, position, start, move, end } = usePreviewPosition(Boolean(status && status.live && !dismissed))
   if (!eligible) return null
   if (dismissed) return <button type="button" className="bot-browser-chip" aria-label="Show browser preview" onClick={() => {
     dismissedBrowsers.delete(bot.id)
     setDismissed(false)
   }}><Globe size={12} aria-hidden />Browser</button>
-  if (!view.frame?.data || !stream?.live) return null
+  if (!status || !status.live) return null
 
   const label = `${bot.name}'s browser`
   const title = view.tab?.title || page.hostname
-  const status = browserStatus(view, stream, bot.name, Date.now())
-  if (!status.live) return null
-  return <figure className="bot-browser-preview" aria-label={label}>
-    <figcaption>
+  return <figure ref={preview} className="bot-browser-preview" aria-label={label}
+    style={position && { left: position.x, top: position.y, right: 'auto', bottom: 'auto' }}>
+    <figcaption onPointerDown={start} onPointerMove={move} onPointerUp={end} onLostPointerCapture={end}>
       {bot.lives ? <Globe size={12} aria-hidden /> : <PageIcon key={page.origin} origin={page.origin} />}
       <span className="bot-browser-title" title={title}>{title}</span>
       <span className={`bot-browser-dot${status.attention ? '' : ' is-live'}`} role="img"

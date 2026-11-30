@@ -145,7 +145,7 @@ describe('the bot browser preview', () => {
     const previews = host.querySelectorAll('.bot-browser-preview')
     expect(previews).toHaveLength(1)
     expect(previews[0]!.closest('[role=log]')).toBeNull()
-    expect(previews[0]!.closest('[data-applet-composer]')).not.toBeNull()
+    expect(previews[0]!.parentElement?.nextElementSibling?.hasAttribute('data-applet-composer')).toBe(true)
     const image = previews[0]!.querySelector('.watched-browser-frame img')!
     expect(image.getAttribute('src')).toBe(`data:image/jpeg;base64,${FRAME.data}`)
     expect(previews[0]!.querySelector('figcaption')?.textContent).toContain('Statements')
@@ -166,7 +166,75 @@ describe('the bot browser preview', () => {
   it('shows during a run before its reply', async () => {
     fake.chats.noobesh = [message(1, { author: 'owner', text: 'Check my statement' })]
     await open()
-    expect(host.querySelector('[data-applet-composer] .bot-browser-preview')).not.toBeNull()
+    expect(host.querySelector('.bot-browser-preview')).not.toBeNull()
+  })
+
+  it('starts docked and saves a drag from the header across chat mounts', async () => {
+    await open()
+    const preview = () => host.querySelector<HTMLElement>('.bot-browser-preview')!
+    // With no saved position the stylesheet docks the window at the bottom right.
+    expect(preview().style.left).toBe('')
+    expect(preview().style.top).toBe('')
+    const panel = preview()
+    const area = panel.parentElement!
+    Object.defineProperties(area, { clientWidth: { value: 600 }, clientHeight: { value: 400 } })
+    Object.defineProperties(panel, { offsetWidth: { value: 220 }, offsetHeight: { value: 150 } })
+    area.getBoundingClientRect = () => new DOMRect(20, 30, 600, 400)
+    panel.getBoundingClientRect = () => new DOMRect(380, 270, 220, 150)
+    const header = panel.querySelector('figcaption')!
+    header.setPointerCapture = vi.fn()
+    const pointer = (target: Element, type: string, clientX: number, clientY: number) =>
+      target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType: 'touch', clientX, clientY }))
+    await act(async () => {
+      pointer(button('Dismiss browser preview')!, 'pointerdown', 390, 280)
+      pointer(header, 'pointermove', 70, 90)
+      pointer(header, 'pointerup', 70, 90)
+    })
+    expect(header.setPointerCapture).not.toHaveBeenCalled()
+    await act(async () => {
+      pointer(header, 'pointerdown', 390, 280)
+      pointer(header, 'pointermove', 70, 90)
+    })
+    expect([panel.style.left, panel.style.top]).toEqual(['40px', '50px'])
+    await act(async () => { pointer(header, 'pointerup', 70, 90) })
+
+    await act(async () => root.render(null))
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    try {
+      await act(async () => root.render(createElement(ChatWorkspace)))
+      expect([preview().style.left, preview().style.top]).toEqual(['40px', '50px'])
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
+  it('clamps an off-screen saved position when opened and when the chat shrinks', async () => {
+    localStorage.setItem('mousse.botBrowserPreviewPosition', JSON.stringify({ x: 999, y: 999 }))
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400)
+    const panelWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(220)
+    const panelHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(150)
+    const callbacks = new Map<Element, () => void>()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly resize: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.resize) }
+      unobserve(target: Element) { callbacks.delete(target) }
+      disconnect() {}
+    })
+    try {
+      await open()
+      const panel = host.querySelector<HTMLElement>('.bot-browser-preview')!
+      expect([panel.style.left, panel.style.top]).toEqual(['380px', '250px'])
+      width.mockReturnValue(320)
+      height.mockReturnValue(200)
+      await act(async () => callbacks.get(panel.parentElement!)!())
+      expect([panel.style.left, panel.style.top]).toEqual(['100px', '50px'])
+    } finally {
+      vi.unstubAllGlobals()
+      for (const mock of [width, height, panelWidth, panelHeight]) mock.mockRestore()
+    }
   })
 
   it.each([

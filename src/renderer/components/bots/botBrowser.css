@@ -1,9 +1,17 @@
 /* The composer sets the bottom edge as notices and attachments change its height. */
+.bot-transcript-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .bot-browser-preview,
 .bot-browser-chip {
   position: absolute;
-  right: 0;
-  bottom: calc(100% + 10px);
+  right: calc((100% - var(--bot-column)) / 2);
+  bottom: min(10px, 100%);
   z-index: 3;
   background: var(--bg-secondary);
   box-shadow: var(--ui-raised-shadow);
@@ -11,18 +19,26 @@
 
 .bot-browser-preview {
   width: min(224px, 75%);
+  max-height: max(0px, 100% - 10px);
+  overflow: hidden;
+  box-sizing: border-box;
   margin: 0;
   padding: 0 4px 4px;
   border-radius: 12px;
 }
 
 .bot-browser-preview figcaption {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   display: flex;
   align-items: center;
   gap: 4px;
   padding-left: 6px;
   font-size: 11px;
 }
+
+.bot-browser-preview figcaption:active { cursor: grabbing; }
 
 .bot-browser-favicon { width: 12px; height: 12px; flex: none; }
 .bot-browser-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

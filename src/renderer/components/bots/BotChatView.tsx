@@ -1290,6 +1290,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         <BotMenu bot={bot} {...(find.openFind ? { onFind: () => { composerField()?.focus({ preventScroll: true }); find.openFind!() } } : {})} />
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
+      <div className="bot-transcript-area">
       <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
         const element = event.currentTarget
         const down = element.scrollTop >= (anchor.current.top ?? 0)
@@ -1358,8 +1359,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
-      <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
+      </div>
+      <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}
