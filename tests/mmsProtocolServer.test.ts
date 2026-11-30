@@ -54,7 +54,10 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     delete process.env.MOUSSE_HOME
   })
 
-  it('publishes meeting recording state to the profile as the recorder starts and disconnects', async () => {
+  it.each([
+    ['pill recorder', { recorder: true }],
+    ['local client without a recorder flag', {}]
+  ])('publishes meeting state when a %s starts and disconnects', async (_name, options) => {
     const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
     const recorder = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
     try {
@@ -66,7 +69,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       })
       await client.subscribe(0)
       await client.request('settings.set', { partial: { pill: { enabled: true } } })
-      const { id } = await recorder.request<{ id: string }>('meetings.start', { sources: ['microphone'], recorder: true })
+      const { id } = await recorder.request<{ id: string }>('meetings.start', { sources: ['microphone'], ...options })
       await vi.waitFor(() => expect(changes).toEqual([{ active: true }]))
       await expect(client.request('meetings.active')).resolves.toEqual({ active: true })
 
@@ -74,6 +77,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       await vi.waitFor(() => expect(changes).toEqual([{ active: true }, { active: false }]))
       await expect(client.request('meetings.active')).resolves.toEqual({ active: false })
       await expect(client.request('meetings.get', { id })).resolves.toMatchObject({ state: 'interrupted' })
+      await expect(client.request('settings.set', { partial: { pill: { enabled: false } } }))
+        .resolves.toMatchObject({ settings: { pill: { enabled: false } } })
     } finally {
       await recorder.close()
       await client.close()

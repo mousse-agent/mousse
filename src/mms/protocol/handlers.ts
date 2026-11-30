@@ -2444,12 +2444,13 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   const meetings = ctx.mms.meetings
   if (method === 'meetings.start') {
     rejectUnknownKeys(params, ['expectedProfileId', 'sources', 'recorder'])
-    const recorder = asOptionalBoolean(params.recorder, 'recorder') ? ctx.connection?.lifetime : undefined
-    if (params.recorder === true && !recorder)
+    const recorder = asOptionalBoolean(params.recorder, 'recorder')
+    const lifetime = ctx.connection?.lifetime
+    if (recorder && !lifetime)
       throw new DomainRpcError('connection_closed', 'The recording window is unavailable.')
     if (recorder && !ctx.mms.settings.get().pill?.enabled)
       throw new DomainRpcError('invalid_state', 'Show the pill before starting a meeting recording.')
-    return meetings.start(asMeetingSources(params.sources), recorder)
+    return meetings.start(asMeetingSources(params.sources), { lifetime, recorder })
   }
   if (method === 'meetings.active') {
     rejectUnknownKeys(params, ['expectedProfileId'])
