@@ -10,7 +10,7 @@ export function NetworkTaskPicker({ chatId, readonly }: { chatId: string; readon
   const [tasks,setTasks]=useState<ChatTaskSelection[]>([]),[nextAfter,setNextAfter]=useState<RpcId>(),[selection,setSelection]=useState<ChatTaskSelection>(),[result,setResult]=useState<ChatTaskVerifiedResult>()
   const [busy,setBusy]=useState(false),[loadingList,setLoadingList]=useState(false),[error,setError]=useState(''),[denied,setDenied]=useState(false)
   // The devices, and whether each is online, from the one store of computers the window keeps current.
-  const {devices:listed}=useComputers()
+  const {reachable:listed}=useComputers()
   const devices=useMemo(()=>denied?[]:listed.filter(node=>!node.self&&!node.revoked&&node.caps.includes('write')),[listed,denied])
   const scope=useRef({active:true}),working=useRef(false)
   const fail=useCallback((cause:unknown,owner:{active:boolean})=>{
