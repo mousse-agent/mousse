@@ -214,6 +214,9 @@ export interface BotRouterOptions {
  *
  * Nothing here is on a thread's or a turn's start, and a bot call takes none of the slots of large thread reads.
  */
+/** The calls the bot's computer takes only from a person at a Mousse window (`BOT_PERSON_KEY`). */
+const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.systemInstructions.get', 'bots.systemInstructions.set'])
+
 export class BotRouter implements BotRouterPort {
   readonly attached: AttachedBots
   /** Files sent to bots, one at a time per computer: their own lane, apart from bot calls and thread reads. */
@@ -537,9 +540,9 @@ export class BotRouter implements BotRouterPort {
     // What the bot's computer holds is named by the files a window attaches, never by a window itself.
     if (sending && params.staged !== undefined) throw new DomainRpcError('invalid_params', 'Attach files by their paths.')
     const given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
-    // A person's answer: set here, for a window's call only (the command line answers no held chain), and never taken from
-    // the caller.
-    const person = method === 'bots.chainHold.answer'
+    // A person's call: marked here, for a window's call only (the command line answers no held chain and reads or edits no
+    // bot's system instructions), and never taken from the caller.
+    const person = PERSON_METHODS.has(method)
     const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, person ? [BOT_PERSON_KEY] : [])
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
     const write = row.remote.mutating

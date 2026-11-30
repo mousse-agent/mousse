@@ -2,7 +2,7 @@ import { secretFetchAction } from '../actions/secretFetchAction'
 import { ChatQuickCalls, type ChatQuickCallsOptions } from './chatQuickCalls'
 import { BotAlone } from '../actions/BotAlone'
 import { asksFirstFor } from '../../../shared/bots/personal/asksFirst'
-import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS_FIRST_SCHEDULE_INSTRUCTIONS } from '../instructions'
+import { BOT_ASKS_FIRST_INSTRUCTIONS, BOT_ASKS_FIRST_CHAT_INSTRUCTIONS, BOT_ASKS_FIRST_SCHEDULE_INSTRUCTIONS, BOT_CHAT_MOUSSE_TEXT, botMousseText, botMousseTextHash } from '../instructions'
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { pageChangePath, writePageChange, removePageChange } from '../pageChangeFiles'
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
@@ -108,7 +108,9 @@ import {
   type BotSchedule,
   type BotSummaryV1 as BotSummary,
   type BotThreadCheck,
-  type BotThreadSpec
+  type BotThreadSpec,
+  type BotSystemText,
+  MAX_BOT_SYSTEM_TEXT_CHARS
 } from '../../../shared/bots/personal/definition'
 import { addedPermissions, BOT_FULL_TRUST_PERMISSION, intersectManifest, manifestSubset, mcpIdentity, narrowManifest, withFullTrust } from '../../../shared/bots/personal/manifest'
 import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, startDepthOf, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
@@ -404,7 +406,7 @@ export interface BotEngineHost {
    * instructions and what its owner allows now (`allowed`). Built at each dispatch, never stored, so
    * a rename or a changed permission applies at the next turn. `identity`: its look and face picture in one line.
    */
-  instructions?(bot: { name: string; description: string; filesFolder: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string }): string
+  instructions?(bot: { name: string; description: string; filesFolder: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
   /** A schedule in plain words ("every weekday · 09:00"; WP3's `describeSchedule`). */
   scheduleLabel?(when: BotSchedule['when']): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
@@ -4001,7 +4003,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     let system: string | undefined
     try {
-      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}) })
+      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}) })
     } catch {
       system = undefined
     }
@@ -4018,10 +4020,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The words a turn works under from the published revision now, else from `definition` (the activation's own). */
-  private wordsNow(definition: BotDefinition): Pick<BotDefinition, 'name' | 'description' | 'role' | 'promptChangedAt' | 'look'> {
+  private wordsNow(definition: BotDefinition): Pick<BotDefinition, 'name' | 'description' | 'role' | 'promptChangedAt' | 'look' | 'systemText'> {
     try {
       const now = this.published(definition.id)
-      return { name: now.name, description: now.description, role: now.role, look: now.look, ...(now.promptChangedAt ? { promptChangedAt: now.promptChangedAt } : {}) }
+      return { name: now.name, description: now.description, role: now.role, look: now.look, ...(now.promptChangedAt ? { promptChangedAt: now.promptChangedAt } : {}), ...(now.systemText ? { systemText: now.systemText } : {}) }
     } catch {
       return definition
     }
@@ -4263,6 +4265,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       secrets,
       ...(allowed ? { allowed } : {})
     }
+  }
+
+  /**
+   * About → System instructions: the Mousse-written block of the bot's chat turns as its next one gets it
+   * (`botMousseText`), whether it is the owner's edit, and whether that edit was made from an older Mousse text.
+   */
+  systemInstructions(botId: string): { text: string; edited: boolean; behind: boolean; maxChars: number } {
+    const chat = this.published(botId).systemText?.chat
+    return { text: botMousseText(chat ? { chat } : undefined), edited: Boolean(chat), behind: Boolean(chat) && chat!.from !== botMousseTextHash(), maxChars: MAX_BOT_SYSTEM_TEXT_CHARS }
+  }
+
+  /**
+   * The owner saves an edit of the bot's Mousse-written chat block, or (`null`) goes back to Mousse's text. Line endings
+   * are made `\n`; text that is only whitespace or longer than `MAX_BOT_SYSTEM_TEXT_CHARS` is refused, and text equal to
+   * Mousse's own is a reset. One revision written whole, then pointed at, as the owner's prompt edit is: a turn already
+   * running keeps its text and the next one reads the new one. Refused while the bot is moving to another computer.
+   */
+  setSystemInstructions(botId: string, text: string | null): { text: string; edited: boolean; behind: boolean; maxChars: number } {
+    if (this.transfer.isTransferring(botId))
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
+    const current = this.published(botId)
+    let next: BotSystemText | undefined
+    if (text !== null) {
+      const normal = text.replace(/\r\n?/g, '\n')
+      if (!normal.trim()) throw new BotEngineError('invalid_params', "The instructions are empty. Reset to default goes back to Mousse's text.")
+      if (normal.length > MAX_BOT_SYSTEM_TEXT_CHARS) throw new BotEngineError('invalid_params', `The instructions are at most ${MAX_BOT_SYSTEM_TEXT_CHARS.toLocaleString('en-US')} characters.`)
+      if (normal !== BOT_CHAT_MOUSSE_TEXT) next = { chat: { text: normal, from: botMousseTextHash() } }
+    }
+    if (JSON.stringify(current.systemText ?? null) !== JSON.stringify(next ?? null)) {
+      this.publishProfile(botId, (definition) => {
+        const { systemText: _before, ...rest } = definition
+        return next ? { ...rest, systemText: next } : rest
+      })
+    }
+    return this.systemInstructions(botId)
   }
 
   /**

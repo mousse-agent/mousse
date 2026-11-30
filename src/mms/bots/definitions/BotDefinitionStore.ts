@@ -8,6 +8,7 @@ import {
   DEFAULT_BOT_MODEL,
   MAX_BOT_CONTEXT_THREADS,
   MAX_BOT_DESCRIPTION_CHARS,
+  MAX_BOT_SYSTEM_TEXT_CHARS,
   MAX_BOT_NAME_CHARS,
   type BotDefinition,
   type BotDefinitionV1,
@@ -67,6 +68,7 @@ export function definitionProblem(definition: BotDefinition): string | undefined
   if (before !== undefined && (!before || typeof before !== 'object' || typeof before.description !== 'string' || before.description.length > MAX_BOT_DESCRIPTION_CHARS || typeof before.role !== 'string' || before.role.length > 64 * 1024))
     return 'The default prompt is invalid.'
   if (definition.promptChangedAt !== undefined && (typeof definition.promptChangedAt !== 'string' || Number.isNaN(Date.parse(definition.promptChangedAt)))) return 'The prompt change time is invalid.'
+  if (systemTextProblem(definition.systemText)) return 'The edited system instructions are invalid.'
   const thread = threadProblem(definition.main)
   if (thread) return thread
   if (!Array.isArray(definition.context)) return 'The context threads are invalid.'
@@ -82,6 +84,18 @@ export function definitionProblem(definition: BotDefinition): string | undefined
   if (!definition.triggers || definition.triggers.manual !== true || Object.keys(definition.triggers).some((key) => key !== 'manual'))
     return 'A bot is started by its owner or by its schedules.'
   return manifestProblem(definition.permissions)
+}
+
+/** Whether an owner's edit of Mousse's text (`BotDefinition.systemText`) has the wrong shape: one section, `chat`, of text and a hash. */
+function systemTextProblem(value: unknown): boolean {
+  if (value === undefined) return false
+  const given = value as { chat?: { text?: unknown; from?: unknown } } | null
+  if (!given || typeof given !== 'object' || Array.isArray(given) || Object.keys(given).some((key) => key !== 'chat')) return true
+  if (given.chat === undefined) return false
+  const chat = given.chat
+  return !chat || typeof chat !== 'object' || Object.keys(chat).some((key) => key !== 'text' && key !== 'from') ||
+    typeof chat.text !== 'string' || !chat.text.trim() || chat.text.length > MAX_BOT_SYSTEM_TEXT_CHARS ||
+    typeof chat.from !== 'string' || !/^[a-f0-9]{16}$/.test(chat.from)
 }
 
 function threadProblem(thread: BotThreadSpec): string | undefined {

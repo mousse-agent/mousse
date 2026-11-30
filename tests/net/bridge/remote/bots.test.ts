@@ -234,7 +234,7 @@ describe('bot method params', () => {
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.transfer.read'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.systemInstructions.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
@@ -266,6 +266,8 @@ describe('bot method params', () => {
       'bots.chat.clear': { capability: 'write', mutating: true },
       'bots.memory.wipe': { capability: 'write', mutating: true },
       'bots.reset': { capability: 'write', mutating: true },
+      'bots.systemInstructions.get': { capability: 'read', mutating: false },
+      'bots.systemInstructions.set': { capability: 'write', mutating: true },
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
     })
@@ -676,6 +678,8 @@ describe('the bot level of the calling device', () => {
       'bots.chat.clear': { botId: BOT },
       'bots.memory.wipe': { botId: BOT },
       'bots.reset': { botId: BOT },
+      'bots.systemInstructions.get': { botId: BOT, window: 'person' },
+      'bots.systemInstructions.set': { botId: BOT, text: 'My own rules.', window: 'person' },
       'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
       'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },

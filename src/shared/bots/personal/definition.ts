@@ -231,6 +231,18 @@ export const MAX_BOT_DESCRIPTION_CHARS = 500
 export type BuiltInBot = 'mousse' | 'meeting_notes'
 
 /** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
+/** The most characters an owner's edit of Mousse's text for a bot holds (About → System instructions). */
+export const MAX_BOT_SYSTEM_TEXT_CHARS = 32_000
+
+/**
+ * The owner's edit of Mousse's own text for a bot, by section. `chat`: the base and chat text of its chat turns, as one
+ * block; `from` is the short hash of Mousse's text the edit was made from, so a later build can say the edit is behind.
+ * Run, consult and subagent turns keep Mousse's text; a `run` section can join without a migration.
+ */
+export interface BotSystemText {
+  chat?: { text: string; from: string }
+}
+
 export interface BotDefinition {
   format: 2
   id: string
@@ -256,6 +268,8 @@ export interface BotDefinition {
   promptDefault?: { description: string; role: string }
   /** When the owner last edited or reset the prompt in About (ISO): replies written before it may follow older words. */
   promptChangedAt?: string
+  /** The owner's edit of Mousse's own text for this bot (About → System instructions). Absent: Mousse's text. */
+  systemText?: BotSystemText
   main: BotThreadSpec
   /** Context threads it consults (6c-2); at most `MAX_BOT_CONTEXT_THREADS`. */
   context: BotThreadSpec[]
