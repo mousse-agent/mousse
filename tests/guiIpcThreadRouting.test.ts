@@ -173,11 +173,15 @@ describe('a terminal on another computer', () => {
     ])
   })
 
-  it('opens it with a thread and a project shell only: no folder, shell, arguments or environment of this computer', async () => {
+  it('opens it with the folder, command, arguments and environment the window names, and sends only what is set', async () => {
     presentation.setActiveThreadId(REMOTE)
     const request = { agentId: '__project-shell__:tab', cwd: 'C:\\here', command: 'x', env: { A: 'b' }, shellArgs: ['-c'] }
     await invoke('pty:create', request)
-    expect(sent('pty.create')[0].params).toEqual({ threadId: REMOTE, agentId: '__project-shell__:tab' })
+    expect(sent('pty.create')[0].params).toEqual({ threadId: REMOTE, ...request })
+    // Nothing named, nothing sent: a computer from before opens it as it always did.
+    calls.length = 0
+    await invoke('pty:create', { agentId: '__project-shell__:tab' })
+    expect(Object.keys(sent('pty.create')[0].params as object).sort()).toEqual(['agentId', 'threadId'])
     // A terminal of this computer is opened as it always was.
     calls.length = 0
     presentation.setActiveThreadId('local-thread')
@@ -189,12 +193,12 @@ describe('a terminal on another computer', () => {
     presentation.setActiveThreadId('shown-thread')
     await invoke('pty:create', { agentId: '__project-shell__:a', threadId: 'tab-thread', cwd: 'C:\\here' })
     await invoke('pty:create', { agentId: '__project-shell__:b', threadId: null, cwd: 'C:\\here' })
-    // A tab of a thread on another computer still names no folder of this computer.
+    // A tab of a thread on another computer opens on that thread too, with the folder it names there.
     await invoke('pty:create', { agentId: '__project-shell__:c', threadId: REMOTE, cwd: 'C:\\here' })
     expect(sent('pty.create').map((call) => call.params)).toEqual([
       { threadId: 'tab-thread', agentId: '__project-shell__:a', cwd: 'C:\\here' },
       { threadId: '__unbound__', agentId: '__project-shell__:b', cwd: 'C:\\here' },
-      { threadId: REMOTE, agentId: '__project-shell__:c' }
+      { threadId: REMOTE, agentId: '__project-shell__:c', cwd: 'C:\\here' }
     ])
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
   })
