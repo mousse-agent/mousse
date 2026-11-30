@@ -374,7 +374,9 @@ describe('sign in from the app', () => {
     terminal.print(LOGIN_OUTPUT)
     await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true))
     const field = signIn.prompts().find((prompt) => prompt.type === 'input')!
-    expect(await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: field.promptId, kind: 'input', value: 'pasted-code#pasted-state' })).toBe(true)
+    // Only the other computer answers it: the same answer from this computer is not taken.
+    expect(await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: field.promptId, kind: 'input', value: 'local-code' })).toBe(false)
+    expect(await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: field.promptId, kind: 'input', value: 'pasted-code#pasted-state' }, { remote: true })).toBe(true)
     terminal.print('Paste code here if prompted > ')
     await vi.waitFor(() => expect(terminal.written).toEqual(['pasted-code#pasted-state\r']))
     terminal.exit(0, 'acct-work')
