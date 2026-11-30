@@ -6,6 +6,7 @@ import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGui
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
 import { WindowRoles } from '../src/main/windows/windowRoles'
+import { MmsProtocolError } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
@@ -55,6 +56,7 @@ const senderContext = new AsyncLocalStorage<number>()
 const oldThreads = [{ id: 't1', name: 'First thread' }]
 const request = vi.fn(async (method: string, _params: unknown) => {
   if (method === 'threads.list') return { threads: oldThreads }
+  if (method === 'meetings.active') return { active: senderContext.getStore() === 2 }
   return { connection: senderContext.getStore() }
 })
 let main: ReturnType<typeof testWindow>
@@ -63,6 +65,9 @@ let sequence: number
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
+const hidePill = vi.fn(async () => {})
+const notifyHideRefused = vi.fn()
+const recordingStarted = vi.fn()
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -97,7 +102,10 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
+    pill: {
+      getWindow: () => ({ window: pillWindow, resize: resizePill, notifyHideRefused, recordingStarted }),
+      hide: hidePill, openMousse, shortcutStatus: () => shortcuts.getStatus()
+    },
     systemAudio: {
       session: { setDisplayMediaRequestHandler: (handler: typeof displayHandler) => { displayHandler = handler } },
       isPillFrame: (frame: WebFrameMain) => frame === pill.webContents.mainFrame,
@@ -115,6 +123,33 @@ it('returns the Wayland launcher from the registered shortcut status handler', a
     waylandFallback: true,
     launchCommand: { command: "'/home/me/My Apps/Mousse.AppImage'", isDevelopment: false }
   })
+})
+
+it('delivers the daemon refusal to the pill menu and lets the menu turn it off after Stop', async () => {
+  hidePill.mockRejectedValueOnce(new MmsProtocolError('meeting_recording', 'Stop the meeting recording first'))
+  await expect(invoke('pill:hide', pill)).resolves.toBeUndefined()
+  expect(notifyHideRefused).toHaveBeenCalledTimes(1)
+
+  await expect(invoke('pill:hide', pill)).resolves.toBeUndefined()
+  expect(hidePill).toHaveBeenCalledTimes(2)
+  expect(notifyHideRefused).toHaveBeenCalledTimes(1)
+})
+
+it('reads recording state in the calling window profile and forwards changes to its windows', async () => {
+  await expect(invoke('meetings:active', pill)).resolves.toBe(true)
+  await expect(invoke('meetings:active', main)).resolves.toBe(false)
+  const emit = (win: ReturnType<typeof testWindow>, profileId: string) => bus.emit('window-event', {
+    senderId: win.webContents.id,
+    event: { type: 'meetings.activeChanged', profileId, sequence: ++sequence, data: { active: true } }
+  })
+
+  emit(pill, 'other-profile')
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+  emit(pill, 'profile')
+  emit(main, 'profile')
+  expect(recordingStarted).toHaveBeenCalledTimes(1)
+  expect(pill.webContents.send).toHaveBeenCalledWith('meetings:activeChanged', undefined)
+  expect(main.webContents.send).toHaveBeenCalledWith('meetings:activeChanged', undefined)
 })
 
 it('refuses another microphone use, ignores foreign or stale releases, and frees a closed window’s claim', async () => {

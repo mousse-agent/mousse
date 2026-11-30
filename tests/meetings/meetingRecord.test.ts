@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MeetingStore } from '../../src/mms/meetings/MeetingStore'
+import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
+import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { keepsResponseForReplay } from '../../src/mms/protocol/replayCache'
@@ -18,9 +20,13 @@ const methods = PROTOCOL_METHODS.filter(method => method.startsWith('meetings.')
 
 let profileHome: string
 let store: MeetingStore
+let settings: SettingsStore
+const activeChanged = vi.fn<(active: boolean) => void>()
 beforeEach(() => {
   profileHome = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-meetings-'))
-  store = new MeetingStore(profileHome)
+  activeChanged.mockClear()
+  store = new MeetingStore(profileHome, activeChanged)
+  settings = new SettingsStore(MousseConfigStore.load(profileHome))
 })
 afterEach(() => {
   if (!relative(realpathSync(tmpdir()), profileHome).startsWith('mousse-meetings-')) throw new Error('Unsafe fixture cleanup')
@@ -30,13 +36,58 @@ afterEach(() => {
 const gui: HandlerContext['connection'] = { id: 'window', clientType: 'gui', capabilities: new Set() }
 const localOwner = { connection: gui, ownerToken: 'owner-fence' }
 function call(method: string, params: object, caller: Pick<HandlerContext, 'connection' | 'ownerToken'> = localOwner): Promise<unknown> {
-  const mms = { meetings: store, profileId: 'local-profile' } as HandlerContext['mms']
+  const mms = { meetings: store, settings, profileId: 'local-profile' } as HandlerContext['mms']
   const request = validateRequest({ kind: 'req', id: 'request', method, params })
   if (!request.ok) throw new Error(request.message)
   return dispatchMethod({ mms, ...caller, globalSequence: () => 0 }, request.req.method, request.req.params)
 }
 
 describe('the local meeting record', () => {
+  it('keeps the pill on until the last recording stops, including while paused', async () => {
+    const active = () => call('meetings.active', {})
+    const setPill = (enabled: boolean, toastSeconds: number) =>
+      call('settings.set', { partial: { pill: { enabled, toastSeconds } } })
+    const start = async () => (await call('meetings.start', { sources: ['microphone'] }) as MeetingRecord).id
+
+    await expect(active()).resolves.toEqual({ active: false })
+    await setPill(true, 8)
+    const first = await start()
+    const second = await start()
+    await expect(active()).resolves.toEqual({ active: true })
+    const refused = { code: 'meeting_recording', message: 'Stop the meeting recording first' }
+    await expect(setPill(false, 15)).rejects.toMatchObject(refused)
+    store.finish(second)
+    await call('meetings.pause', { id: first })
+    await expect(active()).resolves.toEqual({ active: true })
+    await expect(setPill(false, 15)).rejects.toMatchObject(refused)
+    expect(settings.get().pill).toMatchObject({ enabled: true, toastSeconds: 8 })
+    await expect(call('settings.set', { partial: { pill: { toastSeconds: 12 } } }))
+      .resolves.toMatchObject({ settings: { pill: { enabled: true, toastSeconds: 12 } } })
+    store.finish(first)
+    await expect(active()).resolves.toEqual({ active: false })
+    await expect(setPill(false, 15)).resolves.toMatchObject({ settings: { pill: { enabled: false, toastSeconds: 15 } } })
+    expect(activeChanged.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('refuses a window recorder when off and clears active state on Stop or recorder disconnect', async () => {
+    const lifetime = new AbortController()
+    const caller = { ...localOwner, connection: { ...gui, lifetime: lifetime.signal } }
+    const start = () => call('meetings.start', { sources: ['microphone'], recorder: true }, caller) as Promise<MeetingRecord>
+    await expect(start()).rejects.toThrow('Show the pill before starting a meeting recording.')
+    await call('settings.set', { partial: { pill: { enabled: true } } })
+
+    const stopped = await start()
+    await call('meetings.transcribe', { id: stopped.id }, caller)
+    await expect(call('meetings.active', {})).resolves.toEqual({ active: false })
+
+    const interrupted = await start()
+    await call('meetings.pause', { id: interrupted.id }, caller)
+    lifetime.abort()
+    await expect(call('meetings.get', { id: interrupted.id })).resolves.toMatchObject({ state: 'interrupted' })
+    await expect(call('meetings.active', {})).resolves.toEqual({ active: false })
+    expect(activeChanged.mock.calls).toEqual([[true], [false], [true], [false]])
+  })
+
   it('appends in arrival order, drains while paused, lists metadata, and seals a meeting once', async () => {
     expect(await call('meetings.list', {})).toEqual([])
     const meeting = await call('meetings.start', { sources: ['microphone', 'computerAudio'] }) as MeetingRecord
@@ -140,7 +191,7 @@ describe('the local meeting record', () => {
       { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
       { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
     ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
-    expect(methods).toHaveLength(12)
+    expect(methods).toHaveLength(13)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
