@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Update everywhere, as the person uses it: the update button's list shows this computer and each other one with its
- * version change and how it updates or why it can't, and one "Update everywhere…"; the confirmation says what happens
+ * Update everywhere, as the person uses it: the update button's list shows the version once with what it brings, then
+ * this computer and each other one with the version it runs and how it updates or why it can't, and one "Update
+ * everywhere…"; the confirmation says what happens
  * on each computer, the skipped ones with their reason, and the turns that will stop; "Update N computers" confirms
  * with the turns it showed; the results stay in the list with a retry on a failed row until dismissed.
  * The window talks to its service only through the bridge, stubbed here.
@@ -117,10 +118,12 @@ describe('Update everywhere', () => {
     // The list asked which computers it would reach.
     expect(calls).toContainEqual(['updates.rollout.get', { version: '0.9.4' }])
     const listed = [...document.querySelectorAll('.downloads-popover .downloads-row-text')].map((row) => row.textContent)
+    // The version they update to shows once, above them; each row says only its own version and status.
+    expect(document.querySelector('.downloads-popover [aria-label="Update"]')?.textContent).toBe('Mousse v0.9.4')
     expect(listed).toEqual([
-      'This computerReady to install',
-      'Laptopv0.9.3 → v0.9.4 · Updates from here',
-      "Deskv0.9.1 → v0.9.4 · Mousse isn't open there"
+      'This computerv0.9.2Ready to install',
+      'Laptopv0.9.3Updates from here',
+      "Deskv0.9.1Mousse isn't open there"
     ])
     // One action for every computer; this computer keeps its own restart on its row.
     expect(button('Update everywhere…')).toBeDefined()
@@ -166,6 +169,29 @@ describe('Update everywhere', () => {
     expect(calls).toContainEqual(['updates.rollout.retry', { node: 'laptop' }])
     await click('Dismiss')
     expect(calls.map(([method]) => method)).toContain('updates.rollout.dismiss')
+  })
+
+  it('shows what the update brings once, above the computers: the first four changes, the rest on request', async () => {
+    const releaseNotes = [
+      { version: 'v0.9.4', items: ['a1', 'a2', 'a3', 'a4', 'a5'], totalItems: 5, url: 'https://example.test/0.9.4' },
+      { version: 'v0.9.3', items: ['b1', 'b2', 'b3'], totalItems: 3, url: 'https://example.test/0.9.3' }
+    ]
+    useUpdateStore.setState({ releaseNotes })
+    ;(window as unknown as { mousse: { updates: { getState: () => Promise<UpdateState> } } }).mousse.updates.getState = async () => ({ ...appState, releaseNotes })
+    await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
+    await click('Restart to update · 1 computer behind')
+    const notes = () => document.querySelector(`.downloads-popover [aria-label="Update"] [aria-label="What's changed"]`)!
+    const items = () => [...notes().querySelectorAll('li')].map((item) => item.textContent)
+    expect(items()).toEqual(['a1', 'a2', 'a3', 'a4'])
+    // No row has its own notes.
+    expect(button("What's changed")).toBeUndefined()
+
+    await click('Show 4 more')
+    expect(items()).toEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'b1', 'b2', 'b3'])
+    // The version on top names the newest release; only the older one is headed.
+    expect([...notes().querySelectorAll('h4')].map((heading) => heading.textContent)).toEqual(['v0.9.3'])
+    await click('Show fewer')
+    expect(items()).toHaveLength(4)
   })
 
   it('cancelling the confirmation drops the downloads it started', async () => {

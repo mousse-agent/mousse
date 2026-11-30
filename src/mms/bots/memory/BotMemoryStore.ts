@@ -1049,11 +1049,12 @@ export class BotMemoryStore {
       // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
       // repeat its words (the call that listed it).
       for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
-        const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number } | undefined
+        const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
         if (!item) continue
         const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
         if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
         this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+        if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
         if (item.text) copiesOf(item.text).forEach(redact)
       }
       this.dropForgotten(botId, redactedSeqs, { holds: matches, redact })
@@ -1341,9 +1342,17 @@ export class BotMemoryStore {
         this.run('DELETE FROM bot_memories WHERE bot_id = ?', botId)
       }
       this.run('DELETE FROM bot_journal WHERE bot_id = ?', botId)
-      this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key <> 'asks-first:introduced' AND substr(key, 1, 7) <> 'cursor:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
+      this.forgetAskPayloads(botId)
+      // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe.
+      this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
       return removed
     })
+  }
+
+  private forgetAskPayloads(botId: string, ask?: string): void {
+    if (!this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_owner_ask_launches'")) return
+    this.run(`UPDATE bot_owner_ask_launches SET payload_json = '{}', state = 'transferred'
+      WHERE bot_id = ? AND (? IS NULL OR ask_id = ?)`, botId, ask ?? null, ask ?? null)
   }
 
   /** Whether capture must mask tool arguments of this work, including after its action settled. */

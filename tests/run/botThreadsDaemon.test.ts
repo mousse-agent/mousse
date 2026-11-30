@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../../src/mms/run/mcp/appTools'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
+import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RunSettings } from '../../src/shared/settings'
@@ -123,6 +124,84 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // A model it names is the thread's (a model alone is on the default entry, never the bot's own).
     const named = await w.create('c2', { title: 'Named', model: PI.model, firstMessage: undefined, mode: undefined })
     expect(named.model).toMatchObject({ model: PI.model })
+  })
+
+  it('reuses a saved ask launch and its first message across runs without widening its device limit', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-example:1`
+    let assigned = true
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => assigned && bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const create = () => w.orch.createThreadAsAgent({
+      projectId: w.project.id, title: 'Saved job', workspace: 'project', firstMessage: 'One first message.'
+    }, { clientRequestId: key, actor: w.actor })
+    const made = await create()
+    w.turnRun('act-recovered')
+    const again = await create()
+    const first = made.firstMessage as { runId: string }
+    expect(again).toMatchObject({ threadId: made.threadId, permissionMode: 'ask', replayed: true, firstMessage: { sent: true, runId: first.runId } })
+    await w.settled(first.runId)
+    expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
+    assigned = false
+    await expect(create()).rejects.toThrow('not assigned')
+  })
+
+  it('uses the new device ceiling if it changes while a saved launch checks its project', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-ceiling:1`
+    const sendKey = `${OWNER_ASK_REQUEST_PREFIX}ask-send:1`
+    let limit: PermissionMode = 'full'
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({ limit }),
+      ownerAskLaunchAllowed: (_bot, _activation, request) => request === key || request === sendKey
+    })
+    const probe = vi.spyOn(w.d.orch as unknown as { projectGitBacked(project: string): Promise<boolean> }, 'projectGitBacked')
+      .mockImplementation(async () => {
+        limit = 'ask'
+        return false
+      })
+    try {
+      const made = await w.orch.createThreadAsAgent({ projectId: w.project.id, title: 'Saved job', workspace: 'project' }, { clientRequestId: key, actor: w.actor })
+      expect(made.permissionMode).toBe('ask')
+      const full = w.d.store.createThread('Full thread', w.project.id)
+      w.d.orch.setThreadPermissionMode(full.id, 'full')
+      const send = () => w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor })
+      await expect(send()).rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
+
+      limit = 'full'
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const realSend = w.d.orch.send.bind(w.d.orch)
+      const paused = vi.spyOn(w.d.orch, 'send').mockImplementationOnce(async (...args) => {
+        entered.resolve()
+        await release.promise
+        return realSend(...args)
+      })
+      try {
+        const first = send()
+        await entered.promise
+        limit = 'ask'
+        const repeated = send().catch((error: unknown) => error)
+        release.resolve()
+        await w.settled((await first).runId)
+        const refused = await repeated
+        expect(refused).toMatchObject({ code: 'device_limit' })
+        expect(refused).not.toHaveProperty('details.noEffect')
+        expect(w.d.orch.getMessages(full.id).filter((row) => row.role === 'user')).toHaveLength(1)
+      } finally {
+        release.resolve()
+        paused.mockRestore()
+      }
+    } finally {
+      probe.mockRestore()
+    }
   })
 
   it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {

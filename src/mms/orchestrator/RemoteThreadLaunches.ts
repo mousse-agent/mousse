@@ -26,6 +26,7 @@ export interface RemoteThreadLaunchesDeps {
 
   /** The launch reached the other computer for the first time: the launcher's thread notes it. */
   launched: (record: RemoteLaunchRecord) => void
+  mayAdvance?: (record: RemoteLaunchRecord) => boolean
   /** How often open launches are tried again (default 5 s). */
   pollMs?: number
   /** A launch still open after this long is given up (default a day): a thread made for it there is archived. */
@@ -147,6 +148,11 @@ export class RemoteThreadLaunches {
     if (record.state === 'abandoned' || (setUp && !sending)) return this.outcomeOf(record)
     const key = record.creationKey
     const name = record.computerName
+    const paused = (): RemoteLaunchOutcome => ({
+      ok: 'pending', code: 'owner_work_paused', message: 'The owner’s current access does not allow this launch.',
+      record: this.deps.records.get(key) ?? record
+    })
+    if (this.deps.mayAdvance?.(record) === false) return paused()
     let remoteThreadId = record.remoteThreadId
     let step = ''
     // Too old to finish: whatever was made there is archived, and nothing more is sent.
@@ -178,6 +184,8 @@ export class RemoteThreadLaunches {
         computerName: name,
         context: { node: record.node, ...(self ? { self } : {}) },
         call: (method, params, idem) => {
+          if (this.deps.mayAdvance?.(record) === false)
+            throw new DomainRpcError('owner_work_paused', 'The owner’s current access does not allow this launch.')
           step = method
           return port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
         },
@@ -201,6 +209,7 @@ export class RemoteThreadLaunches {
       return { ok: true, record: updated }
     } catch (error) {
       const code = codeOf(error)
+      if (code === 'owner_work_paused') return paused()
       const message = messageOf(error)
       const transient = REMOTE_START_TRANSIENT.has(code)
       if (step === 'orchestrator.send') {

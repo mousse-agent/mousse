@@ -1,3 +1,4 @@
+import type { FileAsset } from '../../shared/types'
 import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
@@ -422,6 +423,24 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
 export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+/**
+ * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
+ * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
+ */
+export async function readBotWebPicture(botId: string, messageId: string, src: string): Promise<FileAsset> {
+  const first = await bots().webPicture(botId, messageId, src, 0)
+  const whole = new Uint8Array(first.size)
+  let received = 0
+  for (let piece = first; ; piece = await bots().webPicture(botId, messageId, src, received)) {
+    const bytes = Uint8Array.from(atob(piece.dataB64), (char) => char.charCodeAt(0))
+    // A copy let go and fetched again between pieces may differ: start over on the next look rather than mix two.
+    if (piece.size !== first.size || piece.offset !== received || piece.mime !== first.mime || received + bytes.length > whole.length || !bytes.length && received < whole.length)
+      throw Object.assign(new Error('The picture changed while it was read.'), { code: 'conflict', details: { reason: 'web_unreachable' } })
+    whole.set(bytes, received)
+    received += bytes.length
+    if (received === whole.length) return { data: whole, mimeType: first.mime, size: first.size }
+  }
+}
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
  * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.

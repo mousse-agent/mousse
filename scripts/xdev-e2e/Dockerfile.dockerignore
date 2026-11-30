@@ -1,0 +1,11 @@
+# The checkout is the build context; only its sources go in.
+**/node_modules
+out
+dist
+release
+.git
+.mousse-dev
+.task-notes.json
+native/net-helper/source
+native/net-helper/target
+**/target

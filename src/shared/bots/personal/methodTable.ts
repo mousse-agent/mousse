@@ -159,6 +159,10 @@ export const BOT_METHODS = {
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']) },
   // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
   'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']) },
+  // A picture from the web a message of the bot shows, fetched and kept by the bot's computer, in pieces. Only an address
+  // the named message shows as a picture is fetched: another device asks the bot's computer, which fetches it, never
+  // the web itself.
+  'bots.chat.webPicture': { level: 'use', local: chat(['botId', 'messageId', 'src', 'offset']), remote: reads(['botId', 'messageId', 'src'], ['offset']) },
   'bots.questions.answer': {
     level: 'use',
     local: chat(['botId', 'questionId', 'choice', 'clientRequestId']),

@@ -153,6 +153,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
     })),
+    // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
+    webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
     stop: vi.fn((botId) => record('stop', [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),

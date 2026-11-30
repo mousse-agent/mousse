@@ -119,6 +119,7 @@ import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../.
 import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { AGENT_REPEAT_WINDOW_MS, botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
+import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
 import { botMessage } from '../run/mcp/appTools/agentMessage'
 
 /**
@@ -916,6 +917,18 @@ function agentRepeatKey(threadId: string, senderThreadId: string, content: strin
  * (`AgentOrigin.body`, `title`), once the labelled text is built (`agentLetter`).
  */
 type AgentSender = AgentActor & Pick<AgentOrigin, 'body' | 'title' | 'bot'>
+
+interface AgentSendOptions {
+  clientRequestId: string
+  actor: AgentActor
+  bot?: { botId: string; name: string }
+  forceQueue?: boolean
+  refuseWhilePaused?: boolean
+  hidePreamble?: boolean
+  chainHold?: string
+  notify?: { messageKey: string }
+  runningMinutes?: number
+}
 
 /**
  * A personal bot's message (`thread_send`, a new thread's first message) as the first agent message in a row: only a chat
@@ -3334,6 +3347,8 @@ export class OrchestratorService extends EventEmitter {
     this.remoteLaunches = new RemoteThreadLaunches({
       records: engine.remoteLaunches,
       port: () => this.remoteComputers,
+      mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
+        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey, record.permissionMode) === true,
       launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
@@ -5611,27 +5626,38 @@ export class OrchestratorService extends EventEmitter {
    * and a pause, and is never a steer. An archived thread is unarchived by it. The `agent.action` event is written by
    * the engine with the run, in the same transaction.
    */
-  private async sendToThreadAsAgent(
-    threadId: string,
-    input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; bot?: { botId: string; name: string }; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number }
-  ): Promise<AgentSendResult> {
+  private sendToThreadAsAgent(threadId: string, input: { content: string }, options: AgentSendOptions): Promise<AgentSendResult> {
+    const send = () => this.sendToThreadAsAgentOnce(threadId, input, options)
+    if (!options.bot && !options.actor.remote && options.clientRequestId.startsWith(OWNER_ASK_REQUEST_PREFIX)) {
+      // A concurrent replay cannot declare a refusal while the first send is still being admitted.
+      return this.oneAtATime(options.clientRequestId, send)
+    }
+    return send()
+  }
+
+  private async sendToThreadAsAgentOnce(threadId: string, input: { content: string }, options: AgentSendOptions): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
     // A bot's thread sends only as the owner's bot, with "use your threads" held by the turn that sends (or, for a thread
     // it just started, by the creation that carries it, whose mode was already held to the turn's device).
-    const turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    let turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    const savedSend = !options.bot && !options.actor.remote && this.assertOwnerAskLaunch(options.clientRequestId, turnBot)
+    if (savedSend && turnBot) turnBot = this.limitOwnerAskLaunch(options.clientRequestId, turnBot)
     const bot = options.bot ?? turnBot
     // A turn another device's message started runs no wider than that device may: a message into a thread that runs
     // wider is refused, so a phone held to Ask never gets a Full access turn through its bot.
-    if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId)))
-      throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`)
+    if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId))) {
+      const message = `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`
+      if (savedSend && !engine.store.getReceipt(options.clientRequestId))
+        throw new McpToolError('mousse_conflict', message, { conflict: 'device_limit', noEffect: true })
+      throw new DomainRpcError('device_limit', message)
+    }
     // A repeat that joined an earlier copy of its message replays that copy (Continue's own send never is one).
     const joined = bot || options.chainHold ? undefined : this.joinedSend(threadId, options.clientRequestId)
     if (joined) return this.replayJoined(threadId, input, options, joined)
     const sender = bot ? botSenderHops(options.actor) : this.withAgentHops(options.actor)
     const letter = bot ? this.botLetter(sender, bot, input.content) : this.agentLetter(sender, input.content, true, options.hidePreamble)
     this.assertQueueOpen(threadId)
-    if (turnBot) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
+    if (turnBot && !savedSend) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
     const mode = bot ? undefined : this.senderMode(sender)
     // A key that held a message names that message: used for another, it is a conflict, and it never joins anything.
     const heldUnder = bot || options.chainHold ? null : engine.chains.holdByRequestKey(options.clientRequestId)
@@ -6130,8 +6156,10 @@ export class OrchestratorService extends EventEmitter {
     if (!this.threadStore || !this.projectManager) throw new Error('Creating threads needs the thread store and the project manager.')
     // A bot's thread starts threads only as the owner's bot, from a chat turn the owner's own message started, with "use
     // your threads" held by that turn and on on this computer. Any other thread of a bot starts none.
-    const bot = this.botSenderOf(options.actor, 'thread_create')
+    let bot = this.botSenderOf(options.actor, 'thread_create')
     const key = options.clientRequestId
+    const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
+    if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     // Whether the project is a Git repository, read ahead without blocking, so the receipt is looked up, planned and
     // recorded below with nothing awaited in between. Only for a request not seen before.
     const fresh = !engine.store.getReceipt(key)
@@ -6144,19 +6172,32 @@ export class OrchestratorService extends EventEmitter {
         target = undefined
       }
       const refusal = target ? await this.localModelRefusal({ kind: 'project', projectId: input.projectId }, { instanceId: target, model: input.model, ...(input.effort ? { effort: input.effort } : {}) }) : undefined
-      if (refusal) throw new Error(refusal.message.replace('Nothing was started.', 'No thread was created.'))
+      if (refusal && !engine.store.getReceipt(key))
+        throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
     }
     const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
+    if (ownerAskLaunch) {
+      const refreshed = this.botSenderOf(options.actor, 'thread_create')
+      this.assertOwnerAskLaunch(key, refreshed)
+      if (refreshed) bot = { ...refreshed, limit: narrowPermissionMode(bot?.limit ?? 'full', refreshed.limit ?? 'full') }
+    }
     const stored = engine.store.getReceipt(key)
     let intent: AgentThreadIntent
     if (stored) {
       const earlier = readAgentThreadReceipt(stored)
-      if (!earlier || stored.threadId !== options.actor.threadId || earlier.fingerprint !== fingerprint) throw this.creationKeyConflict(key)
+      if (!earlier || (!ownerAskLaunch && stored.threadId !== options.actor.threadId) || earlier.fingerprint !== fingerprint) throw this.creationKeyConflict(key)
+      if (ownerAskLaunch && bot?.limit && narrowPermissionMode(earlier.intent.permissionMode, bot.limit) !== earlier.intent.permissionMode)
+        throw new McpToolError('mousse_scope_denied', 'This turn has a lower device limit than the saved launch.')
       intent = earlier.intent
     } else {
       // Everything that can refuse does so here, before anything is recorded or made.
-      if (bot) this.assertBotRequestKey('thread_create', key, options.actor, bot)
-      intent = this.planAgentThread(input, { ...options, ...(bot ? { bot } : {}) }, gitBacked)
+      if (bot && !ownerAskLaunch) this.assertBotRequestKey('thread_create', key, options.actor, bot)
+      try {
+        intent = this.planAgentThread(input, { ...options, ...(bot ? { bot } : {}) }, gitBacked)
+      } catch (error) {
+        if (!ownerAskLaunch) throw error
+        throw this.launchPrerequisiteFailed(error instanceof Error ? error.message : String(error), ownerAskLaunch)
+      }
       engine.store.putReceipt({
         clientRequestId: key,
         threadId: options.actor.threadId,
@@ -6174,6 +6215,10 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** The launch an agent asked for, checked against the project, the profile and the caller's own limits. Throws what it refuses. */
+  private launchPrerequisiteFailed(message: string, saved: boolean): Error {
+    return saved ? new McpToolError('mousse_conflict', message, { noEffect: true }) : new Error(message)
+  }
+
   /** Whether a project's folder is a Git repository a worktree can be made in; false for an unknown project or one Git cannot read. */
   private async projectGitBacked(projectId: string): Promise<boolean> {
     const project = this.projectManager?.getProject(projectId)
@@ -6380,8 +6425,11 @@ export class OrchestratorService extends EventEmitter {
     const engine = this.requireRunEngine()
     const key = options.clientRequestId
     const callerThreadId = options.actor.threadId
+    let bot = this.botSenderOf(options.actor, 'thread_create')
+    const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
+    if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     const refuse = (code: string, message: string, extra: Omit<Extract<AgentRemoteThreadResult, { status: 'refused' }>, 'status' | 'code' | 'message'> = {}): AgentRemoteThreadResult =>
-      ({ status: 'refused', code, message, ...extra })
+      ({ status: 'refused', code, message, ...(!engine.store.getReceipt(key) ? { noEffect: true } : {}), ...extra })
     // Read at every call, a retry's too: a computer the user turned off since is not reached again.
     if (this.isLocalOnly(callerThreadId)) return refuse('private_thread', 'This is a private thread: it stays on this computer, so it cannot start threads on other computers.')
     const launches = this.remoteLaunches
@@ -6391,7 +6439,9 @@ export class OrchestratorService extends EventEmitter {
     if (stored) {
       const receipt = engine.store.getReceipt(key)
       const earlier = receipt?.commandKind === REMOTE_THREAD_COMMAND ? (receipt.result as { fingerprint?: unknown } | null)?.fingerprint : undefined
-      if (receipt?.threadId !== callerThreadId || earlier !== fingerprint) throw this.creationKeyConflict(key)
+      if ((!ownerAskLaunch && receipt?.threadId !== callerThreadId) || earlier !== fingerprint) throw this.creationKeyConflict(key)
+      if (ownerAskLaunch && bot?.limit && narrowPermissionMode(stored.permissionMode, bot.limit) !== stored.permissionMode)
+        throw new McpToolError('mousse_scope_denied', 'This turn has a lower device limit than the saved launch.')
 
       const before = stored.state
       return this.remoteThreadResult(await launches.launch(key), before === 'launched' || before === 'abandoned')
@@ -6432,7 +6482,6 @@ export class OrchestratorService extends EventEmitter {
     }
     // The owner's bot ("use your threads") has no project of its own, so it names one: one of that computer's
     // (projectId), or one here whose repository it means (fromProjectId).
-    const bot = this.botSenderOf(options.actor, 'thread_create')
     // No project there: asked for (`projectId: null`), or a bot that names no project there or here. That computer needs none.
     const noProject = input.noProject === true || (bot !== undefined && !input.fromProjectId && !input.projectId)
     if (noProject && (input.projectId !== undefined || input.fromProjectId !== undefined))
@@ -6500,10 +6549,12 @@ export class OrchestratorService extends EventEmitter {
    * looser than its run) and, for a message or a steer, the count of agent messages in a row it would be (refused past
    * the limit, as on one computer).
    */
-  private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool): RoutedAgentMark {
+  private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool, requestKey?: string): RoutedAgentMark {
     // The owner's bot ("use your threads", `botSenderOf`) acts there as it does here: its own first message in a row, in
     // Full access or no wider than the device its owner wrote from (that computer narrows it to its own limit).
-    const bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
+    let bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
+    if (requestKey && this.assertOwnerAskLaunch(requestKey, bot) && bot)
+      bot = this.limitOwnerAskLaunch(requestKey, bot)
     if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full' }
     let hops = 1
     if (counts) hops = this.withAgentHops(actor).hops ?? 1
@@ -6554,7 +6605,7 @@ export class OrchestratorService extends EventEmitter {
       summary: (target) => service.summary(target),
       wait: (target, request) => service.follow(target, request),
       send: async (target, input, options) => {
-        const mark = this.remoteAgentMark(options.actor, true, 'thread_send')
+        const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
         const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
         // The sender's chain: past the limit that computer holds the message for a person there, as one computer does
@@ -7370,6 +7421,18 @@ export class OrchestratorService extends EventEmitter {
   private assertBotRequestKey(tool: 'thread_create' | 'thread_send', clientRequestId: string, actor: AgentActor, bot: BotSender): void {
     if (!clientRequestId.startsWith(botRequestPrefix(tool, actor.threadId, bot.activationId)))
       throw new McpToolError('mousse_scope_denied', "A bot's start or message must name its chat turn.")
+  }
+
+  private assertOwnerAskLaunch(key: string, bot: BotSender | undefined): boolean {
+    if (!key.startsWith(OWNER_ASK_REQUEST_PREFIX)) return false
+    if (!bot || !this.botThreads?.ownerAskLaunchAllowed?.(bot.botId, bot.activationId, key))
+      throw new McpToolError('mousse_scope_denied', 'The saved launch is not assigned to this turn.')
+    return true
+  }
+
+  private limitOwnerAskLaunch(key: string, bot: BotSender): BotSender {
+    const limit = this.botThreads?.ownerAskLaunchLimit?.(bot.botId, key)
+    return limit ? { ...bot, limit: narrowPermissionMode(bot.limit ?? 'full', limit) } : bot
   }
 
   /**

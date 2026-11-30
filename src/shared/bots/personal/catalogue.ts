@@ -74,7 +74,7 @@ const BROWSER_GUIDANCE = [
 ].join('\n')
 
 const WORK_GUIDANCE = [
-  'thread_stop with a piece of work\'s runId stops it (stop it and start again with thread_create, kind "subagent", if the task changed).',
+  'thread_stop with a piece of work\'s runId stops it (use its saved ask when the owner asks to retry).',
   'The owner can ask for one piece of work on a particular model ("do this one with Opus"): find the one they mean with model_list and give it to thread_create (kind "subagent") as model. It is for that work only; their usual models stay as set in Runs on. If it isn\'t there or can\'t run your work, tell them why in plain words and start nothing on another model. Never choose a model for work yourself.',
   'Your work may wait for the owner\'s answer to a question it asked (your situation lists each one). When they answer it in the chat in their own words, pass their answer on with request_answer; never answer it for them.',
   'In a run, when a job splits into parts that can go on at once, or a part needs another model, you can hand parts to subagents (thread_create (kind "subagent"), from your work). Keep them on your own model unless a part needs another one from model_list: another entry is another provider, and it is sent your instructions and that part\'s brief. They can do only what you can, never ask the owner, and their time counts against yours. Before you report, wait for the ones you need (thread_wait) and stop the rest (thread_stop with subagent), and check what they return: you stay responsible for the result.',
@@ -170,7 +170,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
     guidance: COMMANDS_GUIDANCE
   },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
-  { id: 'memory', line: 'list or forget memory entries', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
+  { id: 'memory', line: 'save owner asks, list or forget memory', tools: ['memory_list', 'memory_forget', 'asks_save'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL], guidance: BOTS_GUIDANCE },

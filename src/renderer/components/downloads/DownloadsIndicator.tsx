@@ -192,7 +192,8 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
 
   return (
     <FloatingPortal>
-      <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers' : ''}`} role="dialog" aria-label="Downloads" style={style}>
+      {/* With other computers listed it is the update dialog, on the shared modal surface (modal-surface.css). */}
+      <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers ui-modal-surface' : ''}`} role="dialog" aria-label="Downloads" style={style}>
         <DownloadsList
           entries={entries}
           target={target}
@@ -213,9 +214,9 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
 }
 
 /**
- * The popover's rows: one per download, the update first. With other computers paired, the update is this computer's
- * row among one row per computer (its version change, and how it updates or why it can't), and one Update everywhere…
- * sits at the bottom.
+ * The popover's rows: one per download, the update first. With other computers paired, the version they update to
+ * shows once on top with what it brings, then one row per computer (the version it runs, then how it updates or why
+ * it can't, each on its own line), with this computer's update as its row, and Update everywhere… under them.
  */
 export function DownloadsList({ entries, target, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere }: {
   entries: readonly DownloadEntry[]
@@ -245,28 +246,35 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   const behind = entries.find((entry) => entry.kind === 'computers')
   const own = entries.find((entry) => entry.kind === 'update')
   const self = section?.find((row) => row.node === SELF_NODE)
+  // Everything else: the computers entry stands for the list above (Hide under it dismisses it), and this computer's
+  // update is its row there.
+  const rest = entries.filter((entry) => entry.kind !== 'computers' && (entry.kind !== 'rollout' || rollout) && !(section && entry === own))
   return (
     <>
-      <ul className="downloads-list">
-        {section && (own
-          ? <DownloadRow key={own.id} entry={own} name="This computer" way={self?.updates ? self.how : undefined} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
-          : self && <ComputerRow key={SELF_NODE} row={self} self />)}
-        {section?.filter((row) => row.node !== SELF_NODE).map((row) => <ComputerRow key={row.node} row={row} />)}
-        {entries.map((entry) => entry.kind === 'computers'
-          // Stands for the computers listed above; Hide at the bottom dismisses it.
-          ? null
-          : entry.kind === 'rollout'
-            ? (rollout ? <RolloutRows key={entry.id} entry={entry} /> : null)
-            : section && entry === own
-              ? null
-              : <DownloadRow key={entry.id} entry={entry} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
-        )}
-      </ul>
-      {section && (everywhere || behind) && (
-        <div className="downloads-footer">
-          {everywhere && <button type="button" className="downloads-btn primary downloads-everywhere" onClick={onEverywhere}>Update everywhere…</button>}
-          {behind && <IconAction label="Hide until a newer version" onClick={() => downloadsActions.dismiss(behind.id)}><X size={14} /></IconAction>}
-        </div>
+      {section && (
+        <>
+          <UpdateRelease target={target} notesOpen={notesOpen} onToggleNotes={onToggleNotes} />
+          <ul className="downloads-list" aria-label="Computers">
+            {own
+              ? <DownloadRow key={own.id} entry={own} name="This computer" version={self?.from ?? own.fromVersion} way={self?.updates ? self.how : undefined} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+              : self && <ComputerRow key={SELF_NODE} row={self} self />}
+            {section.filter((row) => row.node !== SELF_NODE).map((row) => <ComputerRow key={row.node} row={row} />)}
+          </ul>
+          {(everywhere || behind) && (
+            <div className="downloads-everywhere-row">
+              {everywhere && <button type="button" className="downloads-btn primary downloads-everywhere" onClick={onEverywhere}>Update everywhere…</button>}
+              {behind && <IconAction label="Hide until a newer version" onClick={() => downloadsActions.dismiss(behind.id)}><X size={14} /></IconAction>}
+            </div>
+          )}
+        </>
+      )}
+      {rest.length > 0 && (
+        <ul className="downloads-list">
+          {rest.map((entry) => entry.kind === 'rollout'
+            ? <RolloutRows key={entry.id} entry={entry} />
+            : <DownloadRow key={entry.id} entry={entry} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+          )}
+        </ul>
       )}
       {updates > 1 && (
         <div className="downloads-footer">
@@ -359,11 +367,33 @@ function CommandLine({ command }: { command: string }) {
   )
 }
 
-function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, onOpen }: {
+/**
+ * The version the computers update to, once, above them, with what it brings: the newest release's first items, the
+ * rest on request. Only an update offered here has notes.
+ */
+function UpdateRelease({ target, notesOpen, onToggleNotes }: { target?: string; notesOpen: boolean; onToggleNotes: () => void }) {
+  const offered = useUpdateStore((s) => Boolean(s.availableVersion))
+  const notes = useUpdateStore((s) => s.releaseNotes)
+  const omitted = useUpdateStore((s) => s.omittedReleaseCount)
+  const version = formatVersion(target)
+  return (
+    <section className="downloads-release" aria-label="Update">
+      {version && <h3 className="downloads-release-name">Mousse {version}</h3>}
+      {offered && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} clip={RELEASE_CLIP} expanded={notesOpen} onToggle={onToggleNotes} />}
+    </section>
+  )
+}
+
+/** How many changes the list shows before "Show N more". */
+const RELEASE_CLIP = 4
+
+function DownloadRow({ entry, name, version, way, notesOpen, onToggleNotes, onInstall, onOpen }: {
   entry: DownloadEntry
-  /** Its name among the computers ("This computer"). */
+  /** Its name among the computers ("This computer"). Its notes then show above the list, not on the row. */
   name?: string
-  /** How it updates, after its version change while it is offered. */
+  /** Among the computers: the version it runs, on its own line. */
+  version?: string
+  /** Among the computers: how it updates, as its status while it is offered. */
   way?: string
   notesOpen: boolean
   onToggleNotes: () => void
@@ -378,6 +408,7 @@ function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, on
   const offer = entry.offer
   const active = isActiveDownload(entry)
   const bad = entry.phase === 'failed' || (entry.phase === 'ready' && Boolean(entry.error))
+  const listed = name !== undefined
 
   let glyph: ReactNode
   if (offer && entry.phase === 'downloading') {
@@ -407,7 +438,7 @@ function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, on
   const actions: ReactNode[] = []
   if (update) {
     const hasNotes = Boolean(notes?.some((group) => group.items.length > 0))
-    if (hasNotes && entry.phase !== 'installing') {
+    if (hasNotes && !listed && entry.phase !== 'installing') {
       actions.push(
         <button key="notes" type="button" className={`downloads-icon-btn${notesOpen ? ' pressed' : ''}`}
           title="What's changed" aria-label="What's changed" aria-expanded={notesOpen} onClick={onToggleNotes}>
@@ -443,25 +474,26 @@ function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, on
         <span className="downloads-row-glyph">{glyph}</span>
         <span className="downloads-row-text" title={KIND_LABEL[entry.kind]}>
           <span className="downloads-row-name">{name ?? entry.label}</span>
+          {listed && formatVersion(version) && <span className="downloads-row-detail">{formatVersion(version)}</span>}
           <span title={bad ? entry.error : undefined} className={`downloads-row-detail${bad ? ' downloads-bad' : ''}`} role={bad ? 'alert' : undefined}>
-            {downloadDetail(entry, notApplied)}
-            {way && entry.phase === 'available' && !notApplied ? ` · ${way}` : ''}
+            {listed && entry.phase === 'available' && !notApplied ? (way ?? 'Update available') : downloadDetail(entry, notApplied)}
           </span>
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}
         </span>
         {actions.length > 0 && <span className="downloads-row-actions">{actions}</span>}
       </div>
       {offer?.manual && offer.command && entry.phase === 'available' && <CommandLine command={offer.command} />}
-      {update && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
+      {update && !listed && notesOpen && notes && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} />}
     </li>
   )
 }
 
-/** One computer of the list: its version change and how it updates, or why it can't (muted, the full reason in the tooltip). */
+/**
+ * One computer of the list: the version it runs, then how it updates or why it can't (muted, the full reason in the
+ * tooltip), each on its own line. The version they update to shows once, above the list.
+ */
 function ComputerRow({ row, self = false }: { row: ComputerUpdateRow; self?: boolean }) {
-  const target = useUpdateStore((s) => s.availableVersion ?? s.currentVersion)
   const from = formatVersion(row.from)
-  const versions = row.current ? from : `${from ?? 'Older version'} → ${formatVersion(target)}`
   return (
     <li className="downloads-row-item">
       <div className="downloads-row">
@@ -470,10 +502,8 @@ function ComputerRow({ row, self = false }: { row: ComputerUpdateRow; self?: boo
         </span>
         <span className="downloads-row-text">
           <span className="downloads-row-name">{row.name}</span>
-          <span className="downloads-row-detail">
-            {versions ? `${versions} · ` : ''}
-            <span className={row.updates ? undefined : 'downloads-row-skip'} title={row.detail}>{row.how}</span>
-          </span>
+          {from && <span className="downloads-row-detail">{from}</span>}
+          <span className={`downloads-row-detail${row.updates ? '' : ' downloads-row-skip'}`} title={row.detail}>{row.how}</span>
         </span>
       </div>
     </li>

@@ -1,0 +1,75 @@
+# Three Mousse computers, a fourth whose helper can be swapped for an older one, and a local relay, for `node scripts/xdev-e2e.mjs`.
+#
+#   lan                    pc, laptop and old reach each other directly (third joins it only to pair).
+#   wan_pc, wan_laptop,    one segment per computer, each shared only with the relay: over these a computer
+#   wan_third              reaches another only through the relay. third has no other way to pc or laptop.
+#
+# Each computer keeps its Mousse home in its own volume, so a restart or a re-create with other settings keeps its
+# pairings. NET_ADMIN lets the harness add delay and loss (`tc netem`) inside a container.
+name: xdev-e2e
+
+x-computer: &computer
+  image: ${XDEV_IMAGE:-xdev-e2e-app:current}
+  cap_add: [NET_ADMIN]
+  init: true
+  stop_grace_period: 20s
+  environment: &env
+    MOUSSE_NET_HELPER: /opt/mousse/native/net-helper/target/package/mousse-helper
+    # The key in a file: a container has no keystore to unlock.
+    MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: "1"
+    MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION: ${XDEV_APP_STREAMS:-}
+    MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION: ${XDEV_BOT_STREAMS:-}
+
+services:
+  relay:
+    image: ${XDEV_IMAGE:-xdev-e2e-app:current}
+    command: [relay]
+    cap_add: [NET_ADMIN]
+    init: true
+    volumes: [relay:/data]
+    networks: [wan_pc, wan_laptop, wan_third]
+
+  pc:
+    <<: *computer
+    hostname: pc
+    volumes: [pc:/data]
+    networks: [lan, wan_pc]
+
+  laptop:
+    <<: *computer
+    hostname: laptop
+    volumes: [laptop:/data]
+    networks: [lan, wan_laptop]
+
+  third:
+    <<: *computer
+    hostname: third
+    volumes: [third:/data]
+    networks: [wan_third]
+
+  # Pairs on today's helper, then is re-created on one that speaks an older protocol (XDEV_OLD_HELPER).
+  old:
+    <<: *computer
+    hostname: old
+    volumes: [old:/data]
+    networks: [lan]
+    environment:
+      <<: *env
+      MOUSSE_NET_HELPER: ${XDEV_OLD_HELPER:-/opt/mousse/native/net-helper/target/package/mousse-helper}
+
+networks:
+  lan:
+  # In the tailnet range: a helper dials another computer's relay only at a tailnet or public address, never a LAN one.
+  wan_pc:
+    ipam: { config: [{ subnet: 100.126.1.0/24 }] }
+  wan_laptop:
+    ipam: { config: [{ subnet: 100.126.2.0/24 }] }
+  wan_third:
+    ipam: { config: [{ subnet: 100.126.3.0/24 }] }
+
+volumes:
+  relay:
+  pc:
+  laptop:
+  third:
+  old:

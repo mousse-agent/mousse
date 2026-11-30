@@ -27,7 +27,7 @@ import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/sha
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
-import { botFixture, createBot, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
@@ -125,6 +125,33 @@ afterEach(() => {
 })
 
 describe('personal bot transfer engine', () => {
+  it('keeps proof that a saved ask’s work ended so the owner can retry it on the destination', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const f = src.fixture
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Check the notes.', clientRequestId: 'work-to-move' })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const chat = await start(f, owner.id)
+    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const source = f.bots.tools.ownerAsks!
+    const [saved] = source.save(botId, owner.id, ['Check the notes'], src.memory)
+    const input = { ask: saved!.ask, kind: 'work' as const, destination: 'bot', payload: { title: 'Check notes', brief: 'Look through the notes.' } }
+    const launch = source.reserve(botId, owner.id, chat.payload.threadId, input)!
+    const work = await f.bots.tools.work.start(botId, owner.id, { ...launch.payload, key: launch.key })
+    source.settle(botId, owner.id, launch, { workId: work.workId })
+    const run = await start(f, work.workId)
+    await finish(f, run.payload, 'completed', { text: 'Checked.' })
+    await finish(f, chat.payload, 'completed', { text: 'Done.' })
+    await transferDirect(f, dst.fixture, botId, 'trf_savedaskwork01')
+    expect(dst.fixture.store.activation(work.workId)).toBeUndefined()
+    await dst.fixture.bots.service.chatSend({ botId, text: 'Retry that check.', clientRequestId: 'retry-after-move' })
+    const retry = dst.fixture.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === 'chat:retry-after-move')!
+    const next = dst.fixture.bots.tools.ownerAsks!.reserve(botId, retry.id, retry.threadId!, { ...input, retryFrom: launch.key })
+    expect(next).toMatchObject({ ask: saved!.ask, payload: input.payload })
+    expect(next?.key).not.toBe(launch.key)
+  })
+
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
     const sharedModel: BotModelOption = {
       instanceId: 'claude',

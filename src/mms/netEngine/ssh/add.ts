@@ -348,12 +348,14 @@ export class SshAdd {
         details: { reason: 'removed_here' }
       })
     if (this.port.peers.get(row.localId)?.state !== 'ssh_requested') throw removedHere()
-    // A row of an earlier add of this profile (one B removed, say) gives way to this one: one row per computer.
+    // A row of an earlier add of this profile (one B removed, say) gives way to this one: one row per computer. A
+    // row made with this computer's old key stays, with its history, until the owner removes it.
     for (const earlier of this.port.peers.all())
       if (
         earlier.localId !== row.localId &&
         earlier.source === 'ssh' &&
-        earlier.endpoint === identity
+        earlier.endpoint === identity &&
+        earlier.state !== 'key_replaced'
       )
         this.port.peers.prune(earlier.localId)
     // Step 5: B pinned with no routes, then its SSH route as the owner's address.
@@ -378,7 +380,7 @@ export class SshAdd {
       // Removed meanwhile: B's pin and route go again, unless another live row still uses them.
       const other = this.port.peers
         .all()
-        .some((item) => item.endpoint === identity && item.state !== 'removed')
+        .some((item) => item.endpoint === identity && item.state !== 'removed' && item.state !== 'key_replaced')
       if (!other) await helper.request('peer.forget', { identity }).catch(() => undefined)
       throw removedHere()
     }

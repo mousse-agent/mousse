@@ -67,6 +67,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
+    'bots.chat.webPicture': { botId, messageId: 'm1', src: 'https://example.com/a.png' },
     'bots.reminders.cancel': { botId, reminderId: REM },
     'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
@@ -221,6 +222,8 @@ describe('a bot the device may not reach answers as a bot that is not there', ()
     const message = chatOf(f, theirs)[0]!
     expect(await outcome(methods, 'bots.chat.attachment', { botId: theirs, messageId: message.id, index: 0 }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
     expect(await outcome(methods, 'bots.chat.attachment', { botId: mine, messageId: message.id, index: 0 }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
+    // A picture from the web is looked for in a message of the bot the call names: another bot's message hands nothing over.
+    expect(await outcome(methods, 'bots.chat.webPicture', { botId: mine, messageId: message.id, src: 'https://example.com/a.png' }, as(PHONE))).toMatchObject({ code: 'stream_unknown' })
     // A file is looked for in the folder of the bot the call names, which the device must reach.
     const folder = f.bots.service.filesFolderOf(theirs)
     mkdirSync(folder, { recursive: true })

@@ -202,19 +202,44 @@ function RolloutComputerRows({ version, service }: { version: string; service?: 
   )
 }
 
-/** What the offered update brings, newest release first. */
-export function ReleaseNotes({ state }: { state: Pick<UpdateState, 'releaseNotes' | 'omittedReleaseCount'> }) {
+/**
+ * What the offered update brings, newest release first. With `clip` (the update list, under the version it names):
+ * the newest release's first items, then "Show N more" for the rest, which shows every release with the older ones
+ * headed by their version.
+ */
+export function ReleaseNotes({ state, clip, expanded = false, onToggle, className }: {
+  state: Pick<UpdateState, 'releaseNotes' | 'omittedReleaseCount'>
+  clip?: number
+  expanded?: boolean
+  onToggle?: () => void
+  className?: string
+}) {
   const groups = state.releaseNotes.filter((group) => group.items.length > 0)
   if (groups.length === 0) return null
+  const total = groups.reduce((sum, group) => sum + group.items.length, 0)
+  // One more item takes no more room than "Show 1 more".
+  const clipping = clip !== undefined && total > clip + 1
+  if (clipping && !expanded) {
+    const shown = groups[0]!.items.slice(0, clip)
+    return (
+      <section className={`update-notes${className ? ` ${className}` : ''}`} aria-label="What's changed">
+        <FixedReports />
+        <ul>{shown.map((item, index) => <li key={index}>{item}</li>)}</ul>
+        <button type="button" className="update-notes-toggle" aria-expanded={false} onClick={onToggle}>Show {total - shown.length} more</button>
+      </section>
+    )
+  }
+  // Under the version it names, the newest release needs no heading of its own.
+  const headed = (index: number): boolean => groups.length > 1 && (clip === undefined || index > 0)
   return (
-    <section className="update-notes" aria-label="What's changed">
+    <section className={`update-notes${className ? ` ${className}` : ''}`} aria-label="What's changed">
       <FixedReports />
-      {groups.map((group) => {
+      {groups.map((group, index) => {
         const more = group.totalItems - group.items.length
         return (
           <div key={group.version} className="update-notes-group">
-            {groups.length > 1 && <h4>{group.version}</h4>}
-            <ul>{group.items.map((item, index) => <li key={index}>{item}</li>)}</ul>
+            {headed(index) && <h4>{group.version}</h4>}
+            <ul>{group.items.map((item, itemIndex) => <li key={itemIndex}>{item}</li>)}</ul>
             <a href={group.url} target="_blank" rel="noopener noreferrer">
               {more > 0 ? `${more} more change${more === 1 ? '' : 's'} on GitHub` : 'View release on GitHub'}
             </a>
@@ -223,6 +248,7 @@ export function ReleaseNotes({ state }: { state: Pick<UpdateState, 'releaseNotes
       })}
       {state.omittedReleaseCount > 0 &&
         <p className="update-notes-more">{state.omittedReleaseCount} earlier release{state.omittedReleaseCount === 1 ? '' : 's'} not shown</p>}
+      {clipping && <button type="button" className="update-notes-toggle" aria-expanded onClick={onToggle}>Show fewer</button>}
     </section>
   )
 }

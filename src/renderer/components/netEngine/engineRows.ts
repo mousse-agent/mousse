@@ -116,6 +116,14 @@ const cutOffActions = (device: NetEngineDevice, side?: EngineSide): EngineRowAct
 export function engineRow(device: NetEngineDevice): EngineRowView {
   const name = device.name
   if (device.state === 'removing') return { line: 'Removing…', actions: [] }
+  // Paired with this computer's old key: nothing on it works again until it is paired anew.
+  if (device.keyReplaced)
+    return {
+      line: 'Pair again',
+      detail: `This computer has a new network key, so ${name} can't connect with the old pairing. Remove it, then pair again.`,
+      warn: true,
+      actions: ['remove']
+    }
   if (device.needsUpdate)
     return {
       line: NEEDS_UPDATE_LINE,
@@ -254,7 +262,8 @@ export const DIRECTION_WORDS: Readonly<Record<EngineDirection, { label: string; 
 export function engineSideRow(device: NetEngineDevice, side: EngineSide): EngineRowView {
   const whole = engineRow(device)
   const name = device.name
-  // Cut off for its version: neither direction connects.
+  // Paired with the old key, or cut off for its version: neither direction connects.
+  if (device.keyReplaced) return whole
   if (device.needsUpdate && device.state !== 'removing') return { ...whole, actions: cutOffActions(device, side) }
   // A problem of the other direction leaves this one working.
   if (device.unreachable && device.unreachable !== side) return sideActions({ line: 'Connected', actions: [] }, side)

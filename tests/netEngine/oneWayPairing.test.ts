@@ -408,6 +408,33 @@ describe('pairing one way', () => {
     )
   }, 60_000)
 
+  it('gives a computer added over SSH with this computer\'s old key a new row when it joins the Send link', async () => {
+    const owner = await computer(fabric, 'ssh-old-key-owner'),
+      caller = await computer(fabric, 'ssh-old-key-caller')
+    const old = owner.mms.netEngine.pair({
+      endpoint: caller.endpoint,
+      fingerprint: fingerprintOf(caller.endpoint),
+      grant: '',
+      name: caller.name,
+      state: 'connected',
+      source: 'ssh',
+      ssh: { requestId: 'cd'.repeat(16), routeId: 'route-ssh-old-key' }
+    }).localId
+    // This computer's key was replaced since: the row is kept, retired.
+    ;(owner.mms.netEngine as unknown as { started: { peers: { retireForNewKey(at: number): unknown } } }).started.peers.retireForNewKey(1)
+    const link = await owner.dispatch('netEngine.invite', { kind: 'link' }, true)
+    await joinLink(owner, caller, link, false)
+    const rows = () => owner.mms.netEngine.peerRows().filter((row) => row.endpoint === caller.endpoint)
+    const fresh = await eventually(() => {
+      const row = rows().find((item) => item.localId !== old)
+      expect(row?.grant).toBeTruthy()
+      return row!
+    })
+    // Only the way it joined: the old SSH route belongs to the old key.
+    expect(fresh).toMatchObject({ state: 'connected', ways: 'in' })
+    expect(rows().find((item) => item.localId === old)).toMatchObject({ state: 'key_replaced', grant: '' })
+  }, 60_000)
+
   it('answers an older Mousse’s pairback without using it from here', async () => {
     const owner = await computer(fabric, 'older-owner'),
       caller = await computer(fabric, 'older-caller')

@@ -207,10 +207,12 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: 'Start work that takes more than a moment, so you stay free to talk: the browser, running commands, research, writing a document, several steps, or a call that ran out of time here. You do it beside this chat, and when you finish, your report reaches the owner by itself, as a reply to their message. A quick lookup can start beside a long job: each piece of work runs at once. While you work on it you see your memory but not this chat, so the brief must stand on its own: what to do, everything the owner told you that matters, and what the report should contain. Then tell the owner in one short line that you are on it.',
+    description: 'Use the saved ask to start work for your owner. Longer work runs beside your chat: the browser, running commands, research, writing a document, several steps, or a call that ran out of time here. You do it beside this chat, and when you finish, your report reaches the owner by itself, as a reply to their message. Separate saved asks can run at once. Check an uncertain start with its existing ask. While you work on it you see your memory but not this chat, so the brief must stand on its own: what to do, everything the owner told you that matters, and what the report should contain. Then tell the owner in one short line that you are on it.',
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
+      ask: Type.Optional(Type.String({ description: 'The saved ask for this work.' })),
+      retryFrom: Type.Optional(Type.String({ description: 'The previous attempt ID when the owner asks to retry after it ended.' })),
       level: Type.Optional(Type.Union(BOT_WORK_LEVELS.map((level) => Type.Literal(level)), { description: 'How hard it is: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder. Left out: your usual level.' })),
       model: Type.Optional(Type.Object({
         instanceId: Type.String({ description: 'The entry\'s instanceId from model_list.' }),
@@ -307,6 +309,7 @@ export const BOT_TOOLS: Tool[] = [
     description: `Wake yourself up later to carry on, here in this chat, without your owner writing: at a time (inMinutes or at), when a thread finishes its turn (thread: its id), or on a pull request (pr, with on: merged, checks or review; merged by default). Use PR wakes for checks and reviews instead of a background command. Checks settle when none are queued or running; checks waiting for approval are reported too. Reviews by anyone count, including your owner's account (your own gh review commands) and review bots: do not post a review to trigger your own wake. Checks describe only the rollup GitHub currently reports, which may omit required checks or briefly show the previous head after a push; read the framed head commit before acting. Use it whenever you are waiting on something (a pull request, a nightly build, a thread you started) instead of checking on a schedule or promising to look later. brief is what you will do then, standing on its own: you see it with what happened. A wake on a thread or pull request gives up after hours (default ${DEFAULT_EVENT_WAKE_HOURS}, at most ${MAX_EVENT_WAKE_HOURS}) or when the pull request is closed or the thread archived or deleted, and you still wake once and are told why. There is no count of wake-ups in a row or in a day; only a loop is refused: the same brief, waiting on the same thing, set more than ${MAX_SAME_WAKES} times before your owner writes again. Your wake-ups are listed and cancelled with reminder_list and reminder_cancel. Tell your owner in a few words what you'll follow up on.`,
     parameters: Type.Object({
       brief: Type.String({ description: 'What you will do then, standing on its own, as a note to yourself.' }),
+      ask: Type.Optional(Type.String({ description: 'The saved ask this wake will continue.' })),
       inMinutes: Type.Optional(Type.Number({ description: 'Minutes from now.' })),
       at: Type.Optional(Type.String({ description: 'Local date and time, like 2026-11-14T09:00.' })),
       thread: Type.Optional(Type.String({ description: 'Wake when this thread finishes its turn: its id, from thread_list. Needs "use your threads".' })),
@@ -356,9 +359,11 @@ export const BOT_TOOLS: Tool[] = [
     parameters: Type.Object({
       question: Type.Optional(Type.String({ description: `The question, at most ${MAX_QUESTION_CHARS} characters. It must read on its own: the owner may see it in a notification. Leave it out when you give questions.` })),
       ...questionFields,
+      ask: Type.Optional(Type.String()),
       // Each entry takes what question does, without a card; kept bare so the tool stays small in every turn's prompt.
       questions: Type.Optional(Type.Array(Type.Object({
         question: Type.String(),
+        ask: Type.Optional(Type.String()),
         choices: Type.Optional(Type.Array(Type.Union([Type.String(), Type.Object({ label: Type.String(), detail: Type.Optional(Type.String()) })]))),
         yesNo: Type.Optional(Type.Literal(true)),
         other: Type.Optional(Type.Boolean()),
@@ -996,7 +1001,20 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           slot ?? null
         ])).digest('hex')
         try {
-          const started = await call.deps.host.work.start(call.botId, call.activationId, { title, brief, key: `${call.activationId}:${requestKey}`, ...(level ? { level } : {}), ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) })
+          const host = call.deps.host
+          const request = { title, brief, ...(level ? { level } : {}), ...(model ? { model } : {}), ...(slot !== undefined ? { slot } : {}) }
+          const launch = host.ownerAsks?.reserve(call.botId, call.activationId, ctx.caller.threadId, {
+            kind: 'work', destination: 'bot', payload: request,
+            ask: typeof args.ask === 'string' ? args.ask : undefined,
+            retryFrom: typeof args.retryFrom === 'string' ? args.retryFrom : undefined
+          })
+          if (launch?.workId) return json({
+            workId: launch.workId, runId: launch.workId, ask: launch.ask, attempt: launch.key, replayed: true
+          })
+          const started = await host.work.start(call.botId, call.activationId, {
+            ...(launch?.payload ?? request), key: launch?.key ?? `${call.activationId}:${requestKey}`
+          })
+          if (launch) host.ownerAsks?.settle(call.botId, call.activationId, launch, { workId: started.workId })
           const where = model ? ` It runs on ${model.name.name} on ${model.name.entry}${model.name.effort ? `, ${model.name.effort} reasoning` : ''}, for this work only.` : ''
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'
@@ -1005,7 +1023,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
               : started.replayed
                 ? 'This work is already in progress; nothing new was started. Tell the owner you are already on it; its report reaches them by itself.'
                 : 'You are on it now, beside anything else you are working on. Tell the owner in one short line that you are on it; when you finish, your report reaches them by itself.'
-          const result = { ...withRunId(started), note: note + where }
+          const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)
         } catch (failure) {
@@ -1183,7 +1201,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           input = { brief, event: { kind: 'pr', ...pr, ...(args.on ? { on: args.on as 'merged' | 'checks' | 'review' } : {}) }, ...hours }
         }
         try {
-          const added = await wakes.add(call.botId, call.activationId, input)
+          const added = await wakes.add(call.botId, call.activationId, {
+            ...input, ...(typeof args.ask === 'string' ? { ask: args.ask } : {})
+          })
           if ('held' in added) return json({ status: 'held', holdId: added.held.holdId, note: `You set this same wake-up again and again since your owner last wrote, so it waits for them. ${BOT_HELD_NOTE}` })
           const when = reminderLabel(new Date(added.dueAt))
           const result = { wakeId: added.wakeId, ...(added.label ? { waitsFor: added.label, givesUpAt: when } : { when }) }

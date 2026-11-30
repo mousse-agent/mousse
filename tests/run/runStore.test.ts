@@ -75,6 +75,22 @@ describe('RunStore', () => {
     expect(store.getPausedRun('t')).toBeNull()
   })
 
+  it('listNonTerminalRunsOf lists the runs not ended of the threads asked for, as listNonTerminalRuns orders them', () => {
+    const store = open()
+    const [a1, a2, a3] = [1, 2, 3].map(() => store.createRun({ threadId: 'a', source: 'gui' }))
+    const b = store.createRun({ threadId: 'b', source: 'gui' })
+    store.createRun({ threadId: 'c', source: 'gui' })
+    const done = store.casRunStatus({ runId: a1.runId, expectedEpoch: 0, status: 'running' })
+    store.casRunStatus({ runId: a1.runId, expectedEpoch: done.epoch, status: 'completed' })
+    const running = store.casRunStatus({ runId: a2.runId, expectedEpoch: 0, status: 'running' })
+    const of = (ids: string[]) => store.listNonTerminalRunsOf(ids).map((run) => [run.runId, run.status])
+    const all = (ids: string[]) => store.listNonTerminalRuns().filter((run) => ids.includes(run.threadId)).map((run) => [run.runId, run.status])
+
+    expect(of(['b', 'a', 'missing', 'a'])).toEqual([[a2.runId, running.status], [a3.runId, 'queued'], [b.runId, 'queued']])
+    expect(of(['b', 'a'])).toEqual(all(['a', 'b']))
+    expect(of([])).toEqual([])
+  })
+
   it('getPausedRun raises conflict when a thread has two paused runs', () => {
     const store = open()
     for (const _ of [1, 2]) {
