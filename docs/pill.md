@@ -6,7 +6,7 @@ The pill is a small desktop window that floats above other apps. Use it to ask a
 
 Open **Settings › Pill** and turn on **Show the pill**. It starts off by default. Drag the bot's face, or the ring around it, to move it. A press on the face that does not move opens Quick chat. Mousse remembers the position for each display layout and keeps the bead on a visible screen. Settings also controls the size, opacity at rest and how long a finished reply toast stays on screen. The default is eight seconds.
 
-The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in Mousse bot is the default and takes over if the chosen bot is deleted.
+The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in **Voice bot** is the default and takes over if the chosen bot is deleted.
 
 | Sign | Meaning |
 | --- | --- |
@@ -84,7 +84,7 @@ On Wayland, bind the commands in your desktop's shortcut settings. The form is `
 
 ## Built-in bots
 
-Enabling the pill adds **Mousse**, the helper for quick questions, to Chats. Finishing the first meeting adds **Meeting notes**. This bot writes the notes regardless of which face the pill shows.
+Enabling the pill adds **Voice bot**, the helper for quick questions, to Chats. It is a bot like any other: its chat holds what you say to it in the pill's voice chat, and you can open it from Chats and type there too. A profile made before it was named Voice bot had it as **Mousse**; it is renamed Voice bot when the profile opens, unless you gave it a name of your own. Finishing the first meeting adds **Meeting notes**. This bot writes the notes regardless of which face the pill shows.
 
 Both start with Reach limited to this computer, an empty bot chat and unpicked models. Creating one makes no model call and approves no grant. The owner's first message in the bot's own chat approves the starter grant. The bots keep their built-in identity if renamed. You can change their look, prompt and models or pause them. About shows **Built in**, and the daemon refuses deletion. See [Bots](bots.md#built-in-bot).
 
@@ -101,7 +101,7 @@ One microphone claim in Electron main covers every window and profile in that ap
 ## The rules in practice
 
 1. **The GUI stays a client.** The daemon owns threads, bots, profile settings and meeting records. Each window keeps its own presentation state.
-2. **One pill, one bot.** The desktop app keeps at most one pill. It shows one bot from the profile on this computer and falls back to Mousse.
+2. **One pill, one bot.** The desktop app keeps at most one pill. It shows one bot from the profile on this computer and falls back to Voice bot.
 3. **Quick chat is an ordinary thread.** Opening the composer alone creates nothing. The first send creates the No project thread, which appears in the list once it has a message. Closing Quick chat keeps it.
 4. **Bot chat history stays separate.** The bot's own threads stay out of ordinary thread lists and reject ordinary sends. Answered-as threads belong to the person.
 5. **Provisioning approves nothing.** The built-in bots start with an empty chat, no approved grant and Reach limited to this computer.
