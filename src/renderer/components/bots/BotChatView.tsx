@@ -1,5 +1,5 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { ChatWallpaper } from '../ChatWallpaper'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -312,20 +312,19 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
 })
 
 /** A bot message uses only the bot's id, name and look, so a change of its state does not render it again. */
-const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message === b.message && a.asked === b.asked && a.onAction === b.onAction && a.browser === b.browser &&
+const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message === b.message && a.asked === b.asked && a.onAction === b.onAction &&
   a.quote === b.quote && a.starts === b.starts && a.time === b.time && a.onReply === b.onReply && a.onApplet === b.onApplet && a.settled === b.settled && a.onRetry === b.onRetry &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name && a.live === b.live && a.follow === b.follow &&
   Boolean(a.bot.lives) === Boolean(b.bot.lives) && Boolean(a.bot.lives?.offline) === Boolean(b.bot.lives?.offline)
 
 /**
- * `browser`: the live preview of the bot's browser, on the reply of the last run that used it. `quote`: show the
- * message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
+ * `quote`: show the message this one answers (it is not the one right above). `starts`: the first of its group, with the group's space
  * above it. `time`: shows its time (the last of a run in one minute does). `asked`: the message it answers, when loaded (how long it took). `onApplet`: opens one of its applets beside
  * the chat. `live`: the chat's turn, not posted yet: its typing dots, then its reply as it is written (`BotTurnBody`); its
  * message, once posted, is drawn in this same bubble (`useReplyKeys`). `follow`: keeps the chat's end in view as the
  * bubble grows.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; browser?: ReactNode; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void }
 
 /**
  * A reply's tools hang off its bubble's right edge: beside a wide bubble they move left, inside the transcript. Measured
@@ -383,7 +382,7 @@ const senderName = (from: BotMessageFrom, sender: BotSummary | undefined) => sen
  * Reply show beside it on hover; its applets sit under it; an open ask is quick replies under it. A message another of
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
-const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settled, browser, quote, starts, time, onReply, asked, onApplet, live, follow, onRetry }: BotMessageProps) {
+const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, onApplet, live, follow, onRetry }: BotMessageProps) {
   const store = useBotsStore.getState
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
@@ -517,7 +516,6 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     {question && <BotQuestionReplies question={question}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
       onOther={() => onReply(row)} />}
-    {browser}
   </article>
 }, sameBotMessage)
 
@@ -1027,8 +1025,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id])
   // The message each reply answers, for how long its work took.
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
-  // The bot's own browser: the reply of the run whose tab it shows has a live preview, and Expand opens it in the side
-  // panel. Each watches the browser's pictures only while it is on screen.
+  // The docked preview and side panel share the bot's browser.
   // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
   const browser = useBotBrowser(bot.id)
   // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx).
@@ -1053,8 +1050,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     showSide('files')
   }, fileFailed), [fileFailed, showSide])
   const browserRun = browser?.activationId ?? browser?.activations.at(-1)
-  const previewOn = browserRun ? messages.filter((message) => message.author === 'bot' && message.activationId === browserRun).at(-1)?.id : undefined
-  const preview = browser && browserRun ? <BotBrowserPreview bot={bot} view={browser} /> : null
+  const browserWork = browserRun && !unreachable && (legacy ? working || bot.needsOwner
+    : turn === browserRun || bot.work?.some((item) => item.id === browserRun && (item.status === 'running' || item.waitsFor === 'answer')))
+  const composerArea = useRef<HTMLDivElement>(null)
   // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts.
   const resumed = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
 
@@ -1292,6 +1290,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         <BotMenu bot={bot} {...(find.openFind ? { onFind: () => { composerField()?.focus({ preventScroll: true }); find.openFind!() } } : {})} />
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
+      <div className="bot-transcript-area">
       <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
         const element = event.currentTarget
         const down = element.scrollTop >= (anchor.current.top ?? 0)
@@ -1352,17 +1351,17 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {lead}
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} />
-              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} browser={message.id === previewOn ? preview : undefined} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
+              : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
                 asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} onRetry={message.id === retryOn ? retry : undefined} {...(replyKeys.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [])}
         {resumed && <p className="bot-system-line" role="status" data-work-id={resumed.id}><span>{resumedWorkLine(bot.name, resumed)}</span></p>}
-        {/* A run still working before its reply: the preview follows it here. */}
-        {preview && !previewOn && <div className="bot-browser-live">{preview}</div>}
         {/* A bot of another computer is resumed from here only with Full bot access there. */}
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
-      <div className="chat-input-area bot-input-area" data-applet-composer>
+        {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
+      </div>
+      <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}
