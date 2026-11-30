@@ -449,3 +449,83 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
 .pill-page .pill-toast-open {
   margin-left: auto;
 }
+
+/*
+ * Voice chat's bar: the composer's shape, one line high. Where the field was, the wave and the words as they are heard
+ * (or what voice chat is doing); then Mute, End and Send now, which is Stop the voice while the reply is spoken.
+ */
+.pill-page .pill-voice {
+  align-items: center;
+}
+
+.pill-page .pill-voice-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px 0 10px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-voice-live {
+  padding: 0 10px 0 8px;
+}
+
+/* The microphone's wave in the text colour; the read-aloud wave in the accent while the reply is spoken. */
+.pill-page .pill-voice-wave {
+  flex: none;
+  width: 56px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-voice[data-voice-state='hearing'] .pill-voice-wave {
+  color: var(--text-primary);
+}
+
+.pill-page .pill-voice-speaking-wave {
+  justify-content: center;
+  color: var(--accent);
+}
+
+.pill-page .pill-voice-words {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
+  font: 400 14.5px/22px var(--font-sans);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill-page .pill-voice-words[data-tone='state'] {
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-voice-words[data-tone='error'] {
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-voice .pill-send {
+  margin: 0 0 0 2px;
+}
+
+.pill-page .pill-voice[data-mirrored='true'] .pill-send {
+  margin: 0 2px 0 0;
+}
+
+/* Muted: the soft "on" fill. */
+.pill-page .pill-voice-mute[aria-pressed='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.pill-page .pill-voice .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

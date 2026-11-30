@@ -22,6 +22,8 @@ export interface Computer {
   online: boolean
   lastSeenAt?: number
   version?: string
+  /** Its one status, for a computer of the new networking (`online` follows from it). */
+  status?: ComputerStatus
 }
 
 export interface ComputersState {
@@ -76,7 +78,8 @@ export function computersFrom(devices: readonly Device[]): Record<string, Comput
       name: device.name,
       online: device.state === 'open',
       ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
-      ...(device.version ? { version: device.version } : {})
+      ...(device.version ? { version: device.version } : {}),
+      ...(device.computerStatus ? { status: device.computerStatus } : {})
     }
   }
   return byNode

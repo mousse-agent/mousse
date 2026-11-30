@@ -543,7 +543,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       const { id } = await launch()
       const port = portOf()
       // Listed as online: the refusal comes from the call, not from the list.
-      vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', online: true }])
+      vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'online' }])
       const versions = vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'Linux box is offline.'))
       const out = await tool('thread_read', { threadId: id })
       expect(out).toMatchObject({ isError: true, body: { ok: false, code: 'computer_offline', message: expect.stringContaining('is offline') } })
@@ -822,11 +822,20 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect((await tool('thread_list', { computer: 'No such box' })).body).toMatchObject({ code: 'unknown_computer' })
 
     const port = portOf()
-    const computers = vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: nameOf(), online: false }])
+    const computers = vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: nameOf(), status: 'offline' }])
     expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_offline', computer: nameOf() })
     const offline = await tool('thread_search', { computer: nameOf(), query: 'Person' })
     expect(offline.isError).toBeUndefined()
     expect(offline.body).toMatchObject({ results: [], notSearched: { code: 'computer_offline' } })
+    // Its status says why: one that needs an update or no longer lets this computer in is refused as such.
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'update' }])
+    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_outdated', computer: nameOf() })
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'denied' }])
+    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_forbidden', computer: nameOf() })
+    // One connecting is listed: the call waits for it rather than being refused as offline.
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'connecting' }])
+    const connecting = await tool('thread_list', { computer: nameOf() })
+    expect(connecting.isError, connecting.text).toBeUndefined()
     computers.mockRestore()
 
     // A computer that does not answer: named as not searched once the search's deadline passes.

@@ -34,13 +34,15 @@ export function beadLabel(name: string, signs: PillSigns): string {
 
 /**
  * The bot's face in the bead, still (rule 11), with its signs: the Activity sticker while working, and at the top
- * corner the recording dot, the amber "Waiting for you" dot or the unread dot of a reply that is ready.
+ * corner the recording dot, the amber "Waiting for you" dot or the unread dot of a reply that is ready. Voice chat
+ * gives the pose (`face`: listening, thinking, speaking); waiting for you still wins.
  */
-export function PillBead({ name, look, signs, diameter }: { name: string; look: BotLook; signs: PillSigns; diameter: number }) {
+export function PillBead({ name, look, signs, diameter, face }: { name: string; look: BotLook; signs: PillSigns; diameter: number; face?: BotFaceState }) {
   const dot = dotOf(signs)
+  const state = face && !signs.waiting ? face : faceStateOf(signs)
   return (
     <span className="pill-bead" role="img" aria-label={beadLabel(name, signs)} style={{ width: diameter, height: diameter }}>
-      <BotFace className="pill-bead-face" look={look} state={faceStateOf(signs)} size={Math.round(diameter * 1.06)} view="head" still />
+      <BotFace className="pill-bead-face" look={look} state={state} size={Math.round(diameter * 1.06)} view="head" still />
       {dot && <span className="pill-bead-dot" data-sign={dot} />}
       {signs.working && (
         <span className="pill-bead-sticker" data-sign="working">

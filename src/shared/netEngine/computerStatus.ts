@@ -42,6 +42,18 @@ interface StatusBase {
   revision: number
 }
 
+/** A call to it may go now: it is online, or connecting (a call waits for it, bounded by `connectWaitMs`). */
+export function callable(kind: ComputerStatusKind): boolean {
+  return kind === 'online' || kind === 'connecting'
+}
+
+/** Why nothing can be asked of a computer whose status is not callable, as an agent or a person is told. */
+export function unreachableRefusal(kind: ComputerStatusKind, name: string): { code: string; message: string } {
+  if (kind === 'update') return { code: 'computer_outdated', message: `${name} and this computer need the same Mousse version: update the older one.` }
+  if (kind === 'denied') return { code: 'computer_forbidden', message: `${name} no longer lets this computer in.` }
+  return { code: 'computer_offline', message: `${name} is offline.` }
+}
+
 /** A device row's connection state (`bridge.nodes` `state`) as the status reads. */
 export function deviceStateOf(status: ComputerStatus | undefined): 'open' | 'connecting' | 'closed' {
   return status?.kind === 'online' ? 'open' : status?.kind === 'connecting' ? 'connecting' : 'closed'

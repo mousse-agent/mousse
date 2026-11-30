@@ -1,4 +1,5 @@
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { callable, unreachableRefusal, type ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -60,7 +61,7 @@ export type RemoteReach =
 
 /** A computer the caller may list and search now, or why not. */
 export type RemoteComputerReach =
-  | { ok: true; node: string; computer: string; online: boolean }
+  | { ok: true; node: string; computer: string; status: ComputerStatusKind }
   | { ok: false; code: string; message: string; computer?: string; computers?: Array<{ id: string; name: string }> }
 
 /**
@@ -306,7 +307,7 @@ export class RemoteLaunchedThreads {
     }
     const refused = this.computerRefusal(callerThreadId, found.node, found.name)
     if (refused) return { ok: false, ...refused, computer: found.name }
-    return { ok: true, node: found.node, computer: found.name, online: found.online }
+    return { ok: true, node: found.node, computer: found.name, status: found.status }
   }
 
   /** Refuses a call agents here may no longer make on that computer (the user turned it off since the launch). */
@@ -758,8 +759,12 @@ export class RemoteLaunchedThreads {
    * transcripts of its newest threads only, never a private thread or a bot's), within `SEARCH_MS`. A computer that
    * cannot be reached, or does not answer in time, is named as not searched, with why.
    */
-  async search(target: { node: string; computer: string; online: boolean }, query: string, limit: number): Promise<RemoteSearchResult> {
-    if (!target.online) return { searched: false, code: 'computer_offline', message: `${target.computer} is offline, so it was not searched.` }
+  async search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult> {
+    // A computer connecting is searched: the call waits for it.
+    if (!callable(target.status)) {
+      const refusal = unreachableRefusal(target.status, target.computer)
+      return { searched: false, code: refusal.code, message: `${refusal.message.replace(/\.$/, '')}, so it was not searched.` }
+    }
     // One deadline for the whole search, the second attempt after an unreached first one included.
     const deadline = AbortSignal.timeout(SEARCH_MS)
     try {
@@ -825,7 +830,7 @@ export class RemoteLaunchedThreads {
           this.safeNote(row.launcherThreadId, `The Stop cannot reach «${row.title}»: ${row.computerName} is no longer one of your computers, so Mousse stopped trying. Its run there may still be going.`)
         continue
       }
-      if (computer && !computer.online && stop.result?.startsWith('undelivered')) continue
+      if (computer && !callable(computer.status) && stop.result?.startsWith('undelivered')) continue
       try {
         const target: RemoteTarget = { ok: true, record: row, node: row.node, remoteThreadId: row.remoteThreadId!, computer: row.computerName, threadId: qualifyId(row.node, row.remoteThreadId!) }
         const done = await this.interrupt(target, undefined, { clientRequestId: stop.key, mark: { ...row.mark, hops: 1 } })

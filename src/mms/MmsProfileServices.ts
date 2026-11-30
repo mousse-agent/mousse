@@ -56,7 +56,8 @@ import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
-import { ThreadDataStore } from './data/ThreadDataStore'
+import { ThreadDataStore, type ThreadDataPatch } from './data/ThreadDataStore'
+import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
@@ -1298,6 +1299,7 @@ export class MmsProfileServices {
     this.orchestrator.setPersistCallback((threadId) => {
       this.persistOrchestratorThread(threadId)
     })
+    this.orchestrator.setPersistInBackgroundCallback((threadId) => this.persistOrchestratorThreadInBackground(threadId))
     // PTY membership + capability events (no BrowserWindow).
     this.ptyManager.on('created', (p: { ptyId: string; threadId: string }) => {
       if (p.threadId && p.threadId !== '__unbound__') {
@@ -3177,23 +3179,37 @@ export class MmsProfileServices {
     if (!this.orchestrator.hasSession(id)) return
 
     // Atomic RMW: merge live messages/llm with latest agents/tasks under one lock.
-    this.threads.mutateThreadData(id, (current) => {
-      let agents = current.agents
-      let tasks = current.tasks
-      try {
-        const rt = this.threadRuntimes.getOrHydrate(id)
-        agents = rt.agents.list()
-        tasks = rt.tasks.list()
-      } catch {
-        /* keep current */
-      }
-      return {
-        messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
-        agents,
-        tasks,
-        llmContext: this.orchestrator.getNativeContext(id)
-      }
-    })
+    this.threads.mutateThreadData(id, (current) => this.orchestratorThreadPatch(id, current))
+  }
+
+  /** What a save of an orchestrator thread writes: its live messages and model context, with its agents and tasks. */
+  private orchestratorThreadPatch(id: string, current: ThreadData): ThreadDataPatch {
+    let agents = current.agents
+    let tasks = current.tasks
+    try {
+      const rt = this.threadRuntimes.getOrHydrate(id)
+      agents = rt.agents.list()
+      tasks = rt.tasks.list()
+    } catch {
+      /* keep current */
+    }
+    return {
+      messages: this.orchestrator.liveMessagesForSave(id) as ChatMessage[],
+      agents,
+      tasks,
+      llmContext: this.orchestrator.getNativeContext(id)
+    }
+  }
+
+  /**
+   * `persistOrchestratorThread` for the timed save, which nothing waits on: the database worker writes it while the
+   * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
+   */
+  private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
+    const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)
+    if (!owed()) return
+    // Asked again when the save starts: a thread deleted or released meanwhile is not saved.
+    await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current), { skip: () => !owed() })
   }
 
   /** Stop personal services only. Installation retains shared providers and owner lease. */

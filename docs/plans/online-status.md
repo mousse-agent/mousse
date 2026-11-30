@@ -49,8 +49,11 @@ kind: 'offline' | 'connecting' | 'online' | 'update' (side: 'there' | 'here') | 
 |---|---|---|
 | Engine directory `online()`, `connecting()` (so `PeerDirectory`, lists, bots, agent tools, `RoutedClient`) | sessions and refusals, each call | the status (2a) |
 | Windows (`src/renderer/lib/computers.ts`, Run on menu) | `bridge.nodes`, read at most every 15 s | the pushed status, patched in at once (2b) |
-| `RoutedClient` connect wait (#2279) | 150 ms poll on `connecting` | waits for the status to turn `online` (2c) |
-| Agent tools `computer.online`, `RemoteLaunchedThreads`, `routed/remoteComputers.ts`, `MergedLists` retries, bots' availability | their own checks and backoffs | the status and its changes (2c) |
+| `RoutedClient` connect wait (#2279) and its wait after a lost link | 150 ms polls | wait for the status's next change (`PeerDirectory.nextChange`), within the same bounds (2c) |
+| The bridge's router, lists, bots and terminals (`peerOnline`, `peerOffline`) | session hooks and the refusal reader | the status entering and leaving `online` (2c) |
+| `PeerDirectory.online` (router, `MergedLists`, `RemoteBotRegistry`, automations) | the client's state | the status (2c) |
+| Agent tools, `RemoteLaunchedThreads`, `RemoteSubagents`, `routed/remoteComputers.ts` and its probe | an `online` flag, an offline set built from failed calls, a probe that called silence "offline" | the status kind: a connecting computer is called (the call waits), the others are refused with their own reason, an online one that is silent "did not answer" (2c) |
+| A thread of another computer with nothing to show (#1969) | "Couldn't reach" only after its read failed | its computer's status: unreachable says so with Retry at once, connecting shows it loading (2c) |
 
 The kinds use the names of stage 1's error kinds, so a window has one vocabulary: `connecting`, `offline`, `denied` and `update` (an error says the last as code `computer_needs_update`). `online` is the status alone.
 

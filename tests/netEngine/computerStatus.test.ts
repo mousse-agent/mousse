@@ -2,7 +2,7 @@
  * One online status per computer (`docs/plans/online-status.md`): the transition as a table of state × event, and two
  * paired computers where one connecting in again is called back at once and the change is pushed.
  */
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
 import type { NodeId } from '../../src/shared/net'
 import {
@@ -140,16 +140,34 @@ describe('a computer that connects in again is called back at once', () => {
         await fabric.connect(pc, laptopOnPc)
         await fabric.connect(laptop, pcOnLaptop)
 
+        // The PC's router, lists, bots and terminals hear the laptop come and go from its status, once each way.
+        const services = pc.mms as unknown as {
+          bridge: { peerOnline(node: NodeId): void; peerOffline(node: NodeId): void }
+          peers: { nextChange(node: NodeId, signal: AbortSignal): Promise<void>; online(node: NodeId): boolean }
+        }
+        const wentOnline = vi.spyOn(services.bridge, 'peerOnline')
+        const wentOffline = vi.spyOn(services.bridge, 'peerOffline')
+
         // The laptop sleeps: every connection between them is lost. The fake helpers never redial on their own, as a
         // real one waits out its time between tries.
         fabric.network.cut(laptop.endpoint, pc.endpoint)
         await eventually(() => expect(pc.mms.netEngine.computerStatus(laptopOnPc)?.kind).toBe('offline'))
+        expect(wentOffline.mock.calls.filter(([node]) => node === laptopOnPc)).toHaveLength(1)
+        expect(services.peers.online(laptopOnPc)).toBe(false)
         const heardFrom = pc.events.length
+        // A call waiting for the laptop listens for its next change instead of asking again on a timer.
+        let changed = false
+        const next = services.peers.nextChange(laptopOnPc, AbortSignal.timeout(30_000)).then(() => (changed = true))
 
         // The laptop wakes and connects to the PC.
         await laptop.mms.netEngine.dial(pcOnLaptop)
 
         await eventually(() => expect(pc.mms.netEngine.online(laptopOnPc)).toBe(true), 5_000)
+        await next
+        expect(changed).toBe(true)
+        expect(services.peers.online(laptopOnPc)).toBe(true)
+        expect(wentOnline.mock.calls.filter(([node]) => node === laptopOnPc)).toHaveLength(1)
+        expect(wentOffline.mock.calls.filter(([node]) => node === laptopOnPc)).toHaveLength(1)
         // The PC's windows were told each step as it happened, through main, without reading the list again.
         const told: Array<{ node: string; status?: ComputerStatus }> = []
         for (const event of pc.events.slice(heardFrom))
