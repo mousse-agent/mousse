@@ -6,6 +6,7 @@ import type { MeetingRecorder, MeetingRecorderSnapshot } from '../meeting/meetin
 import type { MeetingSpeechPlace } from './pillMeetingRuntime'
 import { MEETING_CARD_FALLBACK_HEIGHT } from './pillLayout'
 import { usePillStore } from './pillStore'
+import { closeQuickChat } from './quickChatStore'
 
 /**
  * Meeting notes in the pill:
@@ -100,6 +101,9 @@ export function openMeetingCard(): void {
     showMeetingError(`${holder} is using the microphone. End it to record a meeting.`)
     return
   }
+  // The card takes the pill's place. An open Quick chat closes, which gives typing focus back to the app in front, as
+  // dictation does; its conversation stays in its thread.
+  if (mode === 'quickChat') closeQuickChat()
   const mine = ++generation
   set({
     ...IDLE,
