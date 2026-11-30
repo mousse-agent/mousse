@@ -83,7 +83,7 @@ export function BotSystemInstructions({ bot }: { bot: Pick<BotSummary, 'id' | 'n
     </button>
     {error && !open ? <p className="bot-about-empty bot-prompt-error" role="alert">{error}</p> : null}
     {open ? createPortal(
-      <Modal open surface title="System instructions" onClose={dismiss} closeDisabled={busy !== null}
+      <Modal open title="System instructions" onClose={dismiss} closeDisabled={busy !== null}
         className={`bot-sysinstr-dialog${closing ? ' is-closing' : ''}`}
         footer={<>
           <button type="button" className="bot-prompt-reset" disabled={!loaded.edited || busy !== null}

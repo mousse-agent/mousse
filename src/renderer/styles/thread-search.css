@@ -16,6 +16,7 @@
   max-height: min(80vh, 640px);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .thread-search-input-row {
