@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PillPosition, PillSizeRequest } from '../src/shared/pill'
 import { PillWindow } from '../src/main/pill/PillWindow'
 import { WindowRoles } from '../src/main/windows/windowRoles'
@@ -8,7 +8,12 @@ import { WindowRoles } from '../src/main/windows/windowRoles'
  * can report its origin one DIP away from what main set. Pixel rounding observed in a real KWin/Xwayland session:
  * setBounds({ x: 1681, width: 207 }) reads back as { x: 1680, width: 209 }.
  */
-const electron = vi.hoisted(() => ({ scale: 1.5, zoom: 1, window: undefined as undefined | { userMove(dx: number, dy: number): void } }))
+const electron = vi.hoisted(() => ({
+  scale: 1.5,
+  zoom: 1,
+  cursor: { x: 0, y: 0 },
+  window: undefined as undefined | { userMove(dx: number, dy: number): void }
+}))
 
 vi.mock('electron', async () => {
   const { EventEmitter } = await import('node:events')
@@ -27,7 +32,8 @@ vi.mock('electron', async () => {
   return {
     screen: Object.assign(new EventEmitter(), {
       getAllDisplays: () => [{ ...display, workArea: display.bounds }],
-      getPrimaryDisplay: () => ({ ...display, workArea: display.bounds })
+      getPrimaryDisplay: () => ({ ...display, workArea: display.bounds }),
+      getCursorScreenPoint: () => ({ ...electron.cursor })
     }),
     BrowserWindow: class extends EventEmitter {
       static getFocusedWindow() { return null }
@@ -69,6 +75,7 @@ afterEach(() => {
   Object.defineProperty(process, 'platform', platform)
   electron.scale = 1.5
   electron.zoom = 1
+  electron.cursor = { x: 0, y: 0 }
 })
 
 const bead: PillSizeRequest = { layout: 'bead', width: 56, height: 56, beadSize: 56 }
@@ -139,4 +146,69 @@ it.each([
   }
   vi.advanceTimersByTime(500)
   expect(saved).toEqual([])
+})
+
+/** Where the bead's top left is on screen. */
+function beadAt(pill: PillWindow, content = pill.resize(bead)) {
+  const window = pill.window.getBounds()
+  return { x: window.x + content.beadX, y: window.y + content.beadY }
+}
+
+describe('dragging the bot\'s face', () => {
+  it('moves the window with the cursor and saves once, where it ends', () => {
+    const { pill, saved } = makePill()
+    const start = beadAt(pill)
+    electron.cursor = { x: start.x + 20, y: start.y + 25 }
+    pill.dragStart()
+
+    for (let step = 1; step <= 10; step++) {
+      electron.cursor = { x: start.x + 20 - 30 * step, y: start.y + 25 + 15 * step }
+      pill.dragMove()
+      // Nothing is saved while the face is held, however long it rests.
+      vi.advanceTimersByTime(500)
+    }
+    expect(saved).toEqual([])
+    expect(beadAt(pill)).toEqual({ x: start.x - 300, y: start.y + 150 })
+
+    pill.dragEnd()
+    vi.advanceTimersByTime(500)
+    expect(saved).toEqual([{ x: start.x - 300, y: start.y + 150 }])
+  })
+
+  it('keeps the bead under the cursor when the pill changes size mid-drag', () => {
+    const { pill, saved } = makePill()
+    const start = beadAt(pill, pill.resize(capsule))
+    electron.cursor = { x: start.x + 20, y: start.y + 20 }
+    pill.dragStart()
+    electron.cursor = { x: start.x - 380, y: start.y + 220 }
+    pill.dragMove()
+
+    // The pointer leaves the capsule's buttons: the page asks for the bead alone. The window reads back through device
+    // pixels, so the bead can show one DIP off.
+    const near = (at: { x: number; y: number }, x: number, y: number) => {
+      expect(Math.abs(at.x - x)).toBeLessThanOrEqual(1)
+      expect(Math.abs(at.y - y)).toBeLessThanOrEqual(1)
+    }
+    near(beadAt(pill, pill.resize(bead)), start.x - 400, start.y + 200)
+    electron.cursor = { x: start.x - 480, y: start.y + 270 }
+    pill.dragMove()
+    near(beadAt(pill, pill.resize(bead)), start.x - 500, start.y + 250)
+    expect(saved).toEqual([])
+  })
+
+  it('brings a bead dropped off every screen back onto the nearest one', () => {
+    const { pill, saved } = makePill()
+    const start = beadAt(pill)
+    electron.cursor = { x: start.x + 10, y: start.y + 10 }
+    pill.dragStart()
+    electron.cursor = { x: 5000, y: -400 }
+    pill.dragMove()
+
+    pill.dragEnd()
+    const placed = pill.window.getBounds()
+    expect(placed.x).toBeGreaterThanOrEqual(0)
+    expect(placed.y).toBeGreaterThanOrEqual(0)
+    expect(placed.x + placed.width).toBeLessThanOrEqual(1920)
+    expect(saved).toEqual([beadAt(pill)])
+  })
 })
