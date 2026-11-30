@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { ipcErrorMessage } from '../utils/voiceErrors'
+import type { AudioLevels } from '../speech/audioLevels'
 import type { VoiceSession, VoiceSessionSnapshot } from '../voice/VoiceSession'
 import { usePillStore } from './pillStore'
 import { endQuickChatVoice, startQuickChatVoice, useQuickChatStore } from './quickChatStore'
@@ -14,18 +14,22 @@ export interface PillVoiceNotice {
 export interface PillVoiceState {
   /** What the running voice chat shows; null when none runs. */
   snapshot: VoiceSessionSnapshot | null
+  /** The loudness of the reply being spoken, for the read-aloud wave; null when none runs. */
+  speakerLevels: AudioLevels | null
   notice: PillVoiceNotice | null
 }
 
-export const usePillVoiceStore = create<PillVoiceState>()(() => ({ snapshot: null, notice: null }))
+export const usePillVoiceStore = create<PillVoiceState>()(() => ({ snapshot: null, speakerLevels: null, notice: null }))
 
 /** Resets voice chat, for tests. */
 export function resetPillVoice(): void {
   endPillVoice()
-  usePillVoiceStore.setState({ snapshot: null, notice: null })
+  usePillVoiceStore.setState({ snapshot: null, speakerLevels: null, notice: null })
 }
 
 let session: VoiceSession | null = null
+/** Stops following the read-aloud levels of the running voice chat. */
+let stopSpeakerLevels: (() => void) | undefined
 /** Bumped by every start and end: a start that finishes loading after an end, or after a newer start, does nothing. */
 let generation = 0
 let ending = false
@@ -50,11 +54,18 @@ export function startPillVoice(): void {
   startQuickChatVoice()
   usePillStore.getState().setMode('voice')
   void (async () => {
+    let runtime: typeof import('./pillVoiceRuntime')
+    let settings: Awaited<ReturnType<typeof window.mousse.settings.get>> | undefined
     try {
-      const [runtime, settings] = await Promise.all([
+      ;[runtime, settings] = await Promise.all([
         import('./pillVoiceRuntime'),
         window.mousse.settings.get().catch(() => undefined)
       ])
+    } catch {
+      if (mine === generation) stopWith({ text: 'Voice chat could not start.' })
+      return
+    }
+    try {
       if (mine !== generation) return
       await runtime.readBoundProfile()
       if (mine !== generation) return
@@ -74,9 +85,10 @@ export function startPillVoice(): void {
         stopWith(next.error ? { text: next.error } : null)
       })
       session = created
+      stopSpeakerLevels = runtime.watchSpeakerLevels((speakerLevels) => usePillVoiceStore.setState({ speakerLevels }))
       await created.start()
     } catch (error) {
-      if (mine === generation) stopWith({ text: ipcErrorMessage(error) || 'Voice chat could not start.' })
+      if (mine === generation) stopWith({ text: runtime.errorText(error) || 'Voice chat could not start.' })
     }
   })()
 }
@@ -98,7 +110,9 @@ export function endPillVoice(): void {
     generation += 1
     const running = session
     session = null
-    usePillVoiceStore.setState({ snapshot: null, notice: null })
+    stopSpeakerLevels?.()
+    stopSpeakerLevels = undefined
+    usePillVoiceStore.setState({ snapshot: null, speakerLevels: null, notice: null })
     running?.end()
     endQuickChatVoice()
     if (usePillStore.getState().mode === 'voice') usePillStore.getState().setMode('rest')
