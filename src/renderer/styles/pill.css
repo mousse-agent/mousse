@@ -594,3 +594,28 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-secondary);
 }
+
+/* How dictation ended: one line, its tools (Copy, Undo) at its end. */
+.pill-page .pill-dictation-result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.pill-page .pill-dictation-result .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-page .pill-dictation-tools {
+  margin: 0;
+}
+
+/* Why the text was copied and not typed, under the title. */
+.pill-page .pill-dictation-toast .pill-toast-error .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
