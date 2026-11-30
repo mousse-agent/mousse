@@ -89,7 +89,7 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
               {question.reply?.trim() && (
                 <dd className="text-foreground whitespace-pre-wrap break-words">“{relay ? question.reply : question.reply.trim()}”</dd>
               )}
-              {relay?.forgotten && <dd className="text-muted-foreground">Forgotten</dd>}
+              {relay?.forgotten && <dd className="text-[color:var(--text-secondary)]">Forgotten</dd>}
               {(question.images?.length ?? 0) > 0 && (
                 <dd className="an-answered-question-images flex flex-wrap gap-2">
                   {question.images!.map((index) => {
@@ -110,18 +110,23 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
           ))}
         </dl>
         {relay && (
-          <p className="an-answered-relay pl-[18px] pt-1 text-[13px] text-muted-foreground">
-            {`Answered by you in your chat with ${relay.botName} · `}
-            <button
-              type="button"
-              className="underline underline-offset-2 hover:text-foreground"
-              onClick={() => openBotMessage(relay.botId, relay.messageId)}
-            >
-              Open in chat
-            </button>
+          <p className="an-answered-relay pl-[18px] pt-1 text-[13px] text-[color:var(--text-secondary)]">
+            {`Answered by you in your chat with ${relay.botName}`}
+            {!relay.forgotten && (
+              <>
+                {' · '}
+                <button
+                  type="button"
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={() => openBotMessage(relay.botId, relay.messageId)}
+                >
+                  Open in chat
+                </button>
+              </>
+            )}
           </p>
         )}
-        {part.toolCallId && (
+        {part.toolCallId && !relay?.forgotten && (
           <div className="pl-[14px] pt-1">
             <ReadAloudButton speechKey={`answers:${part.toolCallId}`} markdown={answeredQuestionsSpeechText(questions)} />
           </div>

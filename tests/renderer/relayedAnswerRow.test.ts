@@ -84,6 +84,9 @@ describe('a relayed owner answer in the thread', () => {
     const row = opened()
     expect(row.textContent).toContain('Forgotten')
     expect(row.textContent).not.toContain('staging')
+    // Nothing left to open or read aloud.
+    expect([...row.querySelectorAll('button')].map((button) => button.textContent)).not.toContain('Open in chat')
+    expect(row.textContent).toContain('Answered by you in your chat with alpha')
   })
 
   it('links to the exact message of the bot chat', () => {
