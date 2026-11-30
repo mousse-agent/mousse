@@ -4103,6 +4103,23 @@ describe('the Terminal view of the side panel', () => {
     }
   })
 
+  it('a running shell on a computer that goes offline says so and is kept; the menu labels that computer Offline', async () => {
+    await terminalTab()
+    await choose('Mac mini')
+    expect(tabs()).toEqual(['Terminal', 'Terminal · Mac mini'])
+    const overlay = () => panel().querySelector('.terminal-exited-overlay')?.textContent ?? ''
+    expect(overlay()).toBe('')
+    const online = (value: boolean) => act(async () => useComputersStore.setState({ byNode: { [MAC]: { node: MAC, name: 'Mac mini', online: value } as never } }))
+    await online(false)
+    expect(overlay()).toBe('Mac mini is offline')
+    expect(killed).toEqual([])
+    await click(panel().querySelector('.bot-terminal-select'))
+    expect([...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.textContent)).toEqual(['This computer', 'Mac miniOffline'])
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'Mac miniOffline'))
+    await online(true)
+    expect(overlay()).toBe('')
+  })
+
   it('Cancel while it connects goes back to the computer the tab was on (this computer when it had none), and a late shell is stopped', async () => {
     await terminalTab()
     let late!: (value: { ptyId: string; folder: string }) => void

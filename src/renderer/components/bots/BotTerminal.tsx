@@ -80,6 +80,9 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
     else useBotTerminals.getState().move(terminal.id, node)
   }
 
+  // A running shell on a computer that went offline: its output stays, and it goes on when that computer is back.
+  const away = terminal.state === 'live' && terminal.node !== null && computers.find((entry) => entry.node === terminal.node)?.online === false
+
   return <div className="bot-terminal" data-state={terminal.state}>
     <div className="bot-terminal-bar">
       {/* With no other computer there is nothing to pick: the bar names the folder alone. */}
@@ -90,21 +93,21 @@ export function BotTerminalView({ terminalId, onOpenElsewhere }: {
     </div>
     <div className="terminal-panel">
       <div className="terminal-container" ref={hostRef}>
-        <BotTerminalNotice terminal={terminal} name={name} />
+        <BotTerminalNotice terminal={terminal} name={name} away={away} />
       </div>
     </div>
   </div>
 }
 
 /** What a terminal without a running shell shows over it: one line and one action. */
-function BotTerminalNotice({ terminal, name }: { terminal: BotTerminal; name: string }) {
+function BotTerminalNotice({ terminal, name, away }: { terminal: BotTerminal; name: string; away: boolean }) {
   const store = useBotTerminals.getState()
   const action = (label: string, run: () => void) => <button type="button" className="settings-btn bot-terminal-action" onClick={run}>{label}</button>
   let line: ReactNode
   let button: ReactNode
   switch (terminal.state) {
     case 'live':
-      return null
+      return away ? <div className="terminal-exited-overlay" role="status"><span>{name} is offline</span></div> : null
     case 'ended':
       return <div className="terminal-exited-overlay">
         <span>Ended</span>
