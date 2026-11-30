@@ -122,22 +122,6 @@
       "expiresAt": "2026-11-30T01:33:12.789Z"
     },
     {
-      "task": "mac-self-update",
-      "session": "Animatrix-72cfe2",
-      "machine": "Animatrix",
-      "branch": "mac-self-update",
-      "paths": [
-        "src/main/updates",
-        ".github/workflows/package.yml",
-        ".github/workflows/nightly.yml",
-        ".github/workflows/release.yml",
-        "scripts/package-mac.mjs",
-        "package.json"
-      ],
-      "claimedAt": "2026-11-29T20:29:47.309Z",
-      "expiresAt": "2026-11-29T22:29:47.309Z"
-    },
-    {
       "task": "model-list-revision",
       "session": "Animatrix-e0182f",
       "machine": "Animatrix",
