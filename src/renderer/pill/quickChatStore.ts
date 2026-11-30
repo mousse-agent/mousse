@@ -242,10 +242,15 @@ function showError(question: string, error: string): void {
   useQuickChatStore.setState((state) => ({ toast: { question, reply: state.toast?.reply ?? '', status: 'error', error, shown: 'shown' } }))
 }
 
-/** Stops the thread's run (the composer's Stop). */
+/**
+ * Stops the thread's run (the composer's Stop). The toast's reply ends here whatever the service answers, so a reply
+ * that never ends (a send whose answer was lost and whose message never arrived) cannot hold the pill: Send comes back,
+ * and closing lets the thread go. The thread keeps what it had; Open in Mousse shows it.
+ */
 export function stopQuickChat(): void {
-  const { threadId } = quick()
+  const { threadId, toast } = quick()
   if (threadId) void window.mousse.orchestrator.abort(threadId).catch(report('stop the run'))
+  if (toast && (toast.status === 'working' || toast.status === 'paused')) patchToast({ status: 'done', ask: undefined, pause: undefined })
 }
 
 /** Answers the open question or approval with one of its choices, through the same call the main window uses. */
@@ -315,7 +320,9 @@ function onTurnState(turn: TurnState): void {
     if (toast.status === 'paused') patchToast({ status: 'working', pause: undefined })
     return
   }
-  if (turn.phase === 'idle' || !turnSeen) return
+  // Before the latest Send was seen running (or taken), an end is an older turn's. After it, idle is an end too: a turn
+  // can end with only an idle state.
+  if (!turnSeen) return
   // A usage limit: the run waits, and is not over. The pill keeps following it and says so, with Open in Mousse.
   if (turn.phase === 'paused') {
     patchToast({ status: 'paused', pause: turn.pause, ...(toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
