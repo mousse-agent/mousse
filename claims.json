@@ -21,23 +21,6 @@
       "expiresAt": "2026-11-30T00:37:14.853Z"
     },
     {
-      "task": "bot-chat-web-images",
-      "session": "Animatrix-74fc13",
-      "machine": "Animatrix",
-      "branch": "bot-chat-web-images",
-      "paths": [
-        "src/renderer/components/bots/BotImages.tsx",
-        "src/renderer/components/bots/imageSources.ts",
-        "src/renderer/chat/components/agent-elements/thread-images.tsx",
-        "src/mms/net-public",
-        "src/mms/bots/instructions.ts",
-        "src/mms/bridge",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-11-30T11:02:11.952Z",
-      "expiresAt": "2026-11-30T13:02:11.952Z"
-    },
-    {
       "task": "bot-quiet-turn-guidance",
       "session": "Animatrix-022127",
       "machine": "Animatrix",
