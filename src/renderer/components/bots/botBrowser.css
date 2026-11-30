@@ -47,6 +47,8 @@
 .bot-browser-preview .browser-toolbar-btn { flex: none; width: 28px; height: 28px; }
 .bot-browser-preview .watched-browser-frame { max-height: 132px; border-radius: 8px; }
 
+.bot-browser-preview-loading { font-size: 11px; }
+
 .bot-browser-chip {
   display: inline-flex;
   align-items: center;

@@ -117,8 +117,14 @@ export interface WatchedBrowserOptions {
   computer: string
 }
 
+/** A tab and document, including same-document changes to its address. */
+function pageKey(tabId: string, url: string, documentId?: string): string {
+  return JSON.stringify([tabId, url, documentId])
+}
+
 /** The latest picture of the followed tab, and what it shows. */
 interface Picture {
+  pageKey: string
   data: string
   width: number
   height: number
@@ -363,7 +369,7 @@ export class WatchedBrowser {
   private picture?: Picture
   /** The tab the latest picture shows: the one Take over holds when no tab is followed. */
   private pictureTab?: string
-  private tab?: { url: string; title: string }
+  private tab?: WatchedBrowserView['tab']
   private cursor?: BrowserAgentCursor
   private behind?: boolean
   private loading?: boolean
@@ -441,7 +447,7 @@ export class WatchedBrowser {
     }
     const tabId = this.follow ?? this.pictureTab
     const last = this.picture
-    const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
+    const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, pageKey: last.pageKey, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
     const holder = open && options.viewId ? this.holderFor(options.viewId) : undefined
     // The hold itself is told only on the connection that has it (a window that reloaded keeps its connection).
     const hold = holder === 'this-view' && this.hold && (options.connectionId === undefined || options.connectionId === this.hold.connectionId) ? this.holdAnswer(this.hold) : undefined
@@ -1097,7 +1103,7 @@ export class WatchedBrowser {
     this.follow = tabId
     // Its address and title as listed, until its first picture says them.
     const listed = tabId ? this.tabList?.find((tab) => tab.id === tabId) : undefined
-    if (listed) this.tab = { url: listed.url, title: listed.title }
+    if (listed) this.tab = { url: listed.url, title: listed.title, pageKey: pageKey(listed.id, listed.url) }
     const capture = this.capture
     if (capture?.tabId && capture.tabId !== tabId) this.stopWorkerWatch(capture.key)
     this.runCapture()
@@ -1342,9 +1348,10 @@ export class WatchedBrowser {
     this.frameAt = this.now()
     const id = ++this.pictureSerial
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
-    this.picture = { data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
+    const key = pageKey(frame.tabId, frame.url, frame.spot?.documentId)
+    this.picture = { pageKey: key, data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
     this.pictureTab = frame.tabId
-    this.tab = { url: frame.url, title: frame.title }
+    this.tab = { url: frame.url, title: frame.title, pageKey: key }
     this.cursor = frame.cursor
   }
 
@@ -1558,19 +1565,20 @@ export class WatchedBrowser {
   /** Hands a worker update to each view: its picture into the view's slot, and what changed of the rest. */
   private distribute(update: BrowserViewerUpdate): void {
     const now = this.now()
+    const key = pageKey(update.tabId, update.url, update.page)
     if (update.picture) {
       // Each picture has a number, and what it showed is kept a while: input made on it lands on that.
       const { spot, viewport: shows, ...picture } = update.picture
       const id = ++this.pictureSerial
       this.rememberPicture({ id, tabId: update.tabId, ...(spot ? { spot } : {}), at: now })
-      this.picture = { ...picture, viewport: shows ?? update.viewport, id }
+      this.picture = { ...picture, viewport: shows ?? update.viewport, id, pageKey: key }
     }
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
     this.dialog = update.dialog
     this.chooser = update.chooser
     const dialog = JSON.stringify(update.dialog ?? null)
-    this.tab = { url: update.url, title: update.title }
+    this.tab = { url: update.url, title: update.title, pageKey: key }
     // The followed tab's address and title as its page sets them: its entry in the views' list follows at once.
     const listed = this.tabList?.findIndex((tab) => tab.id === update.tabId) ?? -1
     if (this.tabList && listed >= 0 && (this.tabList[listed]!.url !== update.url || this.tabList[listed]!.title !== update.title))
@@ -1595,7 +1603,7 @@ export class WatchedBrowser {
     const cursor = update.cursor && agentCursorLive(update.cursor, now) ? update.cursor : null
     for (const viewer of this.viewers.values()) {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
-      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial }
+      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial, pageKey: this.picture!.pageKey }
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
       // A file picker is answered by the view that holds the browser alone.
       const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? update.chooser ?? null : null)

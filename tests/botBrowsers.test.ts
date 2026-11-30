@@ -718,7 +718,11 @@ describe.skipIf(!chrome.ok)('watching a bot\'s browser', () => {
     // The bot opens another page: the view follows it.
     expect((await call(bot, 'browser_open', { url: `${origin}/nav-b.html` })).error).toBeUndefined()
     await expect.poll(() => view.events.some((event) => event.tab?.url === `${origin}/nav-b.html`), { timeout: 5_000 }).toBe(true)
-    await expect.poll(() => view.events.slice(settled).some((event) => event.frame), { timeout: 5_000 }).toBe(true)
+    await expect.poll(() => {
+      const nextPage = view.events.findLast((event) => event.tab?.url === `${origin}/nav-b.html`)?.tab?.pageKey
+      return Boolean(nextPage && nextPage !== first.frame?.pageKey
+        && view.events.slice(settled).some((event) => event.frame?.pageKey === nextPage))
+    }, { timeout: 5_000 }).toBe(true)
 
     // The view goes: the worker's wait ends, and it is asked for nothing more.
     bots.unwatch(BOT_A, 'w1', 'c1')
