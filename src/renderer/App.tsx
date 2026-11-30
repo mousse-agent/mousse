@@ -447,9 +447,9 @@ export default function App() {
       }),
       // The thread the window opened on is on a computer that cannot be reached: the window opens, and the thread says
       // it could not be read, with Retry.
-      window.mousse.threads.onViewFailed(({ threadId, reason }) => {
+      window.mousse.threads.onViewFailed(({ threadId, reason, kind }) => {
         if (!isCurrentProfile() || !isSelectedThread(threadId)) return
-        useAppStore.getState().failLoadedTranscript(threadId, reason)
+        useAppStore.getState().failLoadedTranscript(threadId, reason, kind)
         hydrationReceived = true
         finishHydration()
       }),

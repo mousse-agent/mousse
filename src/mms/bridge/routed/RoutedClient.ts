@@ -23,6 +23,7 @@ import { engineLimits } from '../../netEngine/limits'
 import type { BridgeClient } from '../peers'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
+  computerConnecting,
   computerOffline,
   computerOutdated,
   isLinkLoss,
@@ -363,7 +364,8 @@ export class RoutedClient {
 
   /**
    * The session with `node`. None ready yet but one coming up (the other computer is connected here, or this
-   * computer's connection is saying hello): it is waited for, at most `connectWaitMs`, instead of failing at once.
+   * computer's connection is saying hello): it is waited for, at most `connectWaitMs`, instead of failing at once. One
+   * still coming up when the wait runs out is "connecting", not offline.
    */
   private async sessionOrOffline(node: NodeId, computer: ComputerRef, signal?: AbortSignal): Promise<BridgeClient> {
     const giveUpAt = Date.now() + engineLimits().connectWaitMs
@@ -372,8 +374,9 @@ export class RoutedClient {
       try {
         return this.deps.session(node)
       } catch (error) {
-        if (!isLinkLoss(error) || !this.deps.connecting?.(node) || Date.now() >= giveUpAt || wait.aborted)
-          throw translateNetError(error, computer, 'session') ?? error
+        const coming = isLinkLoss(error) && this.deps.connecting?.(node) === true
+        if (!coming || wait.aborted) throw translateNetError(error, computer, 'session') ?? error
+        if (Date.now() >= giveUpAt) throw computerConnecting(computer)
       }
       await this.sleep(RECONNECT_POLL_MS, wait).catch(() => undefined)
     }
@@ -417,7 +420,10 @@ export class RoutedClient {
           reject(
             this.deps.signal.aborted
               ? new DomainRpcError('cancelled', 'Mousse is shutting down.')
-              : new DomainRpcError('deadline_exceeded', `${computer.name} is busy with other reads. Try again in a moment.`)
+              : new DomainRpcError('rate_limited', `${computer.name} is busy with other reads. Try again in a moment.`, {
+                  node: computer.node,
+                  name: computer.name
+                })
           )
         }
         if (signal.aborted) return give()

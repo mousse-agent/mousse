@@ -448,6 +448,7 @@ import { ComputerUseDriver } from '../computerUse/ComputerUseDriver'
 import { ComputerUseSetupRequests } from '../computerUse/ComputerUseSetupRequests'
 import { computerNameIfKnown } from '../computerName'
 import { computerUseAllowed } from '../run/mcp/appTools/computer'
+import { computerFailureLine } from '../../shared/bridge/computerErrors'
 
 /** What an agent in a private thread is told when it asks for work on another computer. */
 const PRIVATE_THREAD_REMOTE_REFUSAL = 'This is a private thread: it stays on this computer, so it cannot start or continue subagents on other computers.'
@@ -6458,7 +6459,7 @@ export class OrchestratorService extends EventEmitter {
     if (this.chainRefused(callerThreadId, computer.node)) return refuse('remote_from_remote', chainRefusal('threads', computer.name), at)
     const denied = this.remoteThreadDenial(computer.node, computer.name)
     if (denied) return refuse(denied.code, denied.message, at)
-    if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`, at)
+    if (!computer.online) return refuse('computer_offline', `${computerFailureLine('offline', computer.name)}.`, at)
     // Never an unmarked call: a computer that does not know the agent mark would take the launch as a person's.
     try {
       if (!(await this.remoteComputers.takesAgentMark(computer.node, AbortSignal.timeout(20_000))))
@@ -9792,7 +9793,7 @@ export class OrchestratorService extends EventEmitter {
       if (this.chainRefused(parentThreadId, computer.node)) return refuse('remote_from_remote', chainRefusal('subagents', computer.name))
       const denied = this.remoteSubagentDenial(computer.node, computer.name)
       if (denied) return refuse(denied.code, denied.message)
-      if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`)
+      if (!computer.online) return refuse('computer_offline', `${computerFailureLine('offline', computer.name)}.`)
       if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim() || input.provider?.trim()))
         return refuse('selection_incomplete', `On another computer an agent is named with its model: pass both instanceId and model, or leave both out to use ${computer.name}'s default.`)
       // The model is one that computer offers on an entry that can run there now. A listing that cannot be read
@@ -9930,7 +9931,7 @@ export class OrchestratorService extends EventEmitter {
     if (this.chainRefused(parentThreadId, found.computer.node)) return { listed: false, code: 'remote_from_remote', message: chainRefusal('subagents', found.computer.name) }
     const denied = this.remoteSubagentDenial(found.computer.node, found.computer.name)
     if (denied) return { listed: false, ...denied }
-    if (!found.computer.online) return { listed: false, code: 'computer_offline', message: `${found.computer.name} is offline.` }
+    if (!found.computer.online) return { listed: false, code: 'computer_offline', message: `${computerFailureLine('offline', found.computer.name)}.` }
     const listed = await this.remoteModelEntries(found.computer)
     if (!listed.ok) return { listed: false, code: listed.code, message: listed.message }
     return { computer: found.computer.name, entries: listed.entries, note: 'Without instanceId and model, a subagent there runs on that computer\'s default.' }
@@ -10187,7 +10188,7 @@ export class OrchestratorService extends EventEmitter {
       const denied = this.remoteSubagentDenial(first.node, name)
       if (denied) return refuse(denied.code, denied.message)
       if (this.chainRefused(parentThreadId, first.node)) return refuse('remote_from_remote', chainRefusal('continue', name))
-      if (!remote.computers().find((computer) => computer.node === first.node)?.online) return refuse('computer_offline', `${name} is offline.`)
+      if (!remote.computers().find((computer) => computer.node === first.node)?.online) return refuse('computer_offline', `${computerFailureLine('offline', name)}.`)
     }
     const tasks = engine.delegations.listForChildThread(target.childThreadId)
     const task = tasks.find((entry) => entry.parentThreadId === parentThreadId)

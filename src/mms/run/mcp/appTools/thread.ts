@@ -41,6 +41,7 @@ import {
   type ToolScope
 } from './types'
 import { refused, remoteRefusal as remoteRefused } from './refusal'
+import { computerFailureLine } from '../../../../shared/bridge/computerErrors'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
 const THREAD_READ_MAX_LIMIT = 500
@@ -1756,7 +1757,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key} must be a boolean`)
     const limit = boundedInt(args.limit, 'limit', 1, THREAD_LIST_MAX_LIMIT, THREAD_LIST_DEFAULT_LIMIT)
     const computer = listedComputer(args, ctx, 'thread_list')
-    if (!computer.online) throw new RemoteThreadRefusal('computer_offline', `${computer.computer} is offline, so its threads cannot be listed.`, computer.computer)
+    if (!computer.online) throw new RemoteThreadRefusal('computer_offline', `${computerFailureLine('offline', computer.computer)}, so its threads cannot be listed.`, computer.computer)
     const listed = await host.remoteThreads!.list(ctx.caller.threadId, computer, typeof args.projectId === 'string' ? { projectId: args.projectId } : {})
     const known = new Set(listed.threads.map((thread) => thread.id))
     const projectNames = new Map(listed.projects.map((project) => [project.id, project.name]))

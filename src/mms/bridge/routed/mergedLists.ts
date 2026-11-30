@@ -1,3 +1,4 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
@@ -208,7 +209,7 @@ interface Transition {
 /** Why a computer was not asked or did not answer, as a search names it. */
 function skipReason(error: unknown): ThreadSearchSkipped['reason'] {
   if (error instanceof DomainRpcError) {
-    if (error.code === 'computer_offline') return 'offline'
+    if (isUnreachedCode(error.code)) return 'offline'
     if (error.code === 'deadline_exceeded') return 'slow'
     if (error.code === 'computer_forbidden') return 'refused'
     return 'unavailable'
@@ -629,7 +630,7 @@ export class MergedLists implements RemoteListsPort {
           this.refuse(c)
           return
         }
-        if (error instanceof DomainRpcError && error.code === 'computer_offline') c.online = false
+        if (error instanceof DomainRpcError && isUnreachedCode(error.code)) c.online = false
         else if (this.options.online(c.node)) {
           // The session is up, so the computer is not offline: its rows stay as they are (their statuses go), and
           // the stream is opened again, once a copy that cannot be read is dropped.

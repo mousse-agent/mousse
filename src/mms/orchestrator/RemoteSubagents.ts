@@ -10,6 +10,7 @@ import type { RunEngine } from '../run/RunEngine'
 import type { RunTerminalStatus } from '../run/terminal'
 import { TERMINAL_RUN_STATUSES, type RunOutcome, type RunStatus } from '../run/types'
 import { remoteReachRefusal } from './RemoteLaunchedThreads'
+import { isUnreachedCode } from '../../shared/bridge/computerErrors'
 import { hiddenOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId, subagentOnTheWire } from './remoteThreadStart'
 
 /**
@@ -502,7 +503,7 @@ export class RemoteSubagents {
         throw new DomainRpcError('remote_refused', result.error)
       return result
     } catch (error) {
-      if (codeOf(error) === 'computer_offline' && !this.offline.has(record.node)) {
+      if (isUnreachedCode(codeOf(error)) && !this.offline.has(record.node)) {
         this.offline.add(record.node)
         this.deps.changed(record.childThreadId)
       }

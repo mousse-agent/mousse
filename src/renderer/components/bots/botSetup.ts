@@ -20,11 +20,13 @@ export function botSetupBlock(bot: Pick<BotSummary, 'lives'>): string | undefine
 
 /** Why this computer's bot access on another computer could not be read there, in a few fixed words. */
 const LEVEL_PROBLEM_WORDS: Record<NonNullable<NonNullable<BotSummary['lives']>['levelProblem']>, string | undefined> = {
+  connecting: "it's connecting",
   offline: "it's offline",
   busy: "it's busy",
   no_answer: "it didn't answer",
   denied: 'access denied',
   update: 'update Mousse there',
+  uncertain: undefined,
   unknown: undefined
 }
 

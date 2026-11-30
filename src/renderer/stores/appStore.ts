@@ -40,6 +40,7 @@ import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { threadPanels, type SavedThreadPanel } from './threadPanels'
+import type { ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /** What the command palette leads with when it opens. */
 export type PaletteMode = 'all' | 'messages'
@@ -552,7 +553,7 @@ interface AppState {
    */
   openingCueThreadId: string | null
   /** The selected thread's transcript could not be read (its select failed): the chat says so, with Retry. */
-  transcriptFailed: { threadId: string; reason?: string } | null
+  transcriptFailed: { threadId: string; reason?: string; kind?: ComputerFailureKind } | null
   /** Marks a thread still opening after `OPENING_CUE_MS`, so its row and the title say it is opening. */
   showOpeningCue: (threadId: string) => void
   /**
@@ -576,12 +577,12 @@ interface AppState {
   /** A message (or a change to one) of the thread being opened, which arrived before its view. */
   holdOpeningMessage: (threadId: string, message: ChatMessage) => void
   /** The selected (or held) thread's transcript will not arrive (its select failed): stop waiting for it. */
-  settleTranscript: (threadId: string, reason?: string) => void
+  settleTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   /**
    * The thread the window opened on at load could not be read (its computer cannot be reached). With no messages to
    * show (a warm start may still show its last ones), it says so, with Retry; never an empty or new thread.
    */
-  failLoadedTranscript: (threadId: string, reason?: string) => void
+  failLoadedTranscript: (threadId: string, reason?: string, kind?: ComputerFailureKind) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
   addMessage: (message: ChatMessage) => void
@@ -1053,16 +1054,16 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     const held = openingEarly?.threadId === threadId ? openingEarly.messages : []
     openingEarly = { threadId, messages: upsertMessage(held, message) }
   },
-  failLoadedTranscript: (threadId, reason) =>
+  failLoadedTranscript: (threadId, reason, kind) =>
     set((s) => {
       if (s.activeThreadId !== threadId || s.openingThreadId !== null) return s
       if (s.messages.length > 0) return s.transcriptPending ? { transcriptPending: false } : s
-      return { transcriptPending: false, transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+      return { transcriptPending: false, transcriptFailed: { threadId, ...(reason ? { reason } : {}), ...(kind ? { kind } : {}) }, openingCueThreadId: null }
     }),
-  settleTranscript: (threadId, reason) =>
+  settleTranscript: (threadId, reason, kind) =>
     set((s) => {
       // A thread that was waiting for its transcript shows that it could not be read, never an empty thread.
-      const failed = { transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+      const failed = { transcriptFailed: { threadId, ...(reason ? { reason } : {}), ...(kind ? { kind } : {}) }, openingCueThreadId: null }
       if (s.openingThreadId === threadId) {
         const shown = switchPatch(s, threadId)
         return { ...shown, ...(shown.transcriptPending ? failed : {}), transcriptPending: false }

@@ -95,13 +95,13 @@ import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
-import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
+import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
-import { ComputerNotice } from './ComputerNotice'
+import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
 import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
@@ -540,7 +540,10 @@ export function OrchestratorChat() {
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
   const { requests: secretRequests, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
   const [connectionFailed, setConnectionFailed] = useState(false)
-  const [sendError, setSendError] = useState<string | null>(null)
+  const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
+  const sendError = sendFailure?.message ?? null
+  /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
+  const setSendError = useCallback((message: string | null, cause?: unknown) => setSendFailure(message === null ? null : composerFailure(message, cause)), [])
   /** A line a composer command answered with (`/goal` alone), until dismissed or the thread changes. */
   const [commandInfo, setCommandInfo] = useState<string | null>(null)
   useEffect(() => setCommandInfo(null), [activeThreadId])
@@ -1339,7 +1342,7 @@ export function OrchestratorChat() {
         if (steerRow) queue.endComposerSteer(steerRow, false)
         if (result.error) {
           // A failed turn shows its error in the transcript, with Retry. Only a lost connection to the service is a notice here.
-          if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error))
+          if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error), result.error)
           const stillActive = await window.mousse.orchestrator.isTurnActive(targetThreadId ?? undefined).catch(() => false)
           if (stillVisible()) setLoading(stillActive)
           // Admission succeeded: the prompt is already saved in the transcript.
@@ -1374,7 +1377,7 @@ export function OrchestratorChat() {
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        if (!reportUnsent) setSendError(refusal)
+        if (!reportUnsent) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -1416,7 +1419,7 @@ export function OrchestratorChat() {
             if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
               reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
             } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
-              setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`)
+              setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`, error)
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
             } else if (outcome === 'arrived') setSendError(null)
@@ -1973,7 +1976,8 @@ export function OrchestratorChat() {
         const fresh = await window.mousse.threads.get(id).catch(() => null)
         if (!stillVisible()) return
         if (!fresh || typeof fresh.settingsRevision !== 'number') {
-          setSendError(setupRefusalLine(fresh ? 'computer_outdated' : 'failed', computer))
+          const code = fresh ? 'computer_outdated' : 'failed'
+          setSendError(setupRefusalLine(code, computer), setupRefusalCause(code, computer))
           return
         }
         base = fresh
@@ -1993,7 +1997,8 @@ export function OrchestratorChat() {
         const draft = useAppStore.getState().composerWorkspaceDrafts[id]
         if (draft) useAppStore.getState().setComposerWorkspaceDraft(id, withoutPicks(draft))
         if (!result.ok || typeof result.thread?.settingsRevision !== 'number') {
-          setSendError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
+          const code = result.ok ? 'computer_outdated' : result.code
+          setSendError(setupRefusalLine(code, computer), setupRefusalCause(code, computer))
           return
         }
         revision = result.thread.settingsRevision
@@ -2056,7 +2061,7 @@ export function OrchestratorChat() {
         await window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'adopt', text: goalToAdopt })
       } catch (error) {
         if (stillVisible()) {
-          setSendError(sendErrorLine(error))
+          setSendError(sendErrorLine(error), error)
           restoreUnsent()
         }
         return
@@ -2085,7 +2090,7 @@ export function OrchestratorChat() {
     } catch (error) {
       // Creation and image decoding happen before clearing the draft.
       if (stillVisible()) {
-        setSendError(sendErrorLine(error))
+        setSendError(sendErrorLine(error), error)
         setLoading(false)
       }
     } finally {
@@ -2158,7 +2163,7 @@ export function OrchestratorChat() {
         if (settleModelPick(threadId, ticket).latest && updated) storeSavedModel(threadId, updated)
       } catch (error) {
         if (!current) {
-          setSendError(sendErrorLine(error))
+          setSendError(sendErrorLine(error), error)
           return
         }
         // The daemon refused: show the model the thread really has, and why. A newer pick decides its own outcome.
@@ -2167,7 +2172,7 @@ export function OrchestratorChat() {
         // Only the model goes back: the rest of the row may have changed since the pick (title, status).
         const row = useAppStore.getState().threads.find((t) => t.id === threadId)
         if (baseline && row) useAppStore.getState().upsertThread({ ...row, modelOverride: baseline.modelOverride })
-        setSendError(sendErrorLine(error))
+        setSendError(sendErrorLine(error), error)
       }
     }
     const saved = modelSaveRef.current.then(save)
@@ -2268,7 +2273,7 @@ export function OrchestratorChat() {
     } catch (error) {
       // The daemon refused (a subagent above its ceiling): show what the thread really has.
       if (current) useAppStore.getState().upsertThread(current)
-      setSendError(sendErrorLine(error))
+      setSendError(sendErrorLine(error), error)
     }
   }
 
@@ -2404,7 +2409,7 @@ export function OrchestratorChat() {
           ? <PendingChangesNotice threadId={activeThreadId} message={sendChanges.message} details={sendChanges.details}
               onResolved={() => { setSendError(null); setSendChanges(null); void handleSend() }}
               onDismiss={() => { setSendError(null); setSendChanges(null) }} />
-          : <ComputerNotice message={sendError} onDismiss={() => setSendError(null)} />)}
+          : <ComputerNotice failure={sendFailure!} onDismiss={() => setSendError(null)} />)}
         <PromptUndoNotice />
         <PausedRunNotice threadId={activeThreadId} />
         <ChainHoldNotice threadId={newChat ? null : activeThreadId} />

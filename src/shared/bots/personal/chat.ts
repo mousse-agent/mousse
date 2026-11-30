@@ -3,7 +3,7 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
-import type { ComputerProblem } from '../../bridge/computerErrors'
+import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
 
 export type { BotChatQuestion } from './questions'
@@ -257,7 +257,7 @@ export interface BotSummary {
    * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
    * setup stays greyed and says so. Absent for this computer's own bots.
    */
-  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerProblem | 'unknown' }
+  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
 }
 
 /** How many of a bot's tasks its summary carries. */

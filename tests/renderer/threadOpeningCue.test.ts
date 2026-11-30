@@ -302,7 +302,8 @@ describe('opening a thread that is slow to show', () => {
   })
 
   it('says the computer is busy, not that it could not be reached, when it answered busy', async () => {
-    threads.select = vi.fn(() => Promise.reject(new Error("Error invoking remote method 'threads:select': Error: Mac mini is busy. Try again in a moment.")))
+    // As the window receives the router's refusal: its code says busy, whatever its words.
+    threads.select = vi.fn(() => Promise.reject({ name: 'AppError', code: 'rate_limited', message: 'Mac mini is busy. Try again in a moment.', details: { node: 'nod_mac', name: 'Mac mini' } }))
     await mount()
     const { selectThread } = await import('../../src/renderer/lib/threadActions')
     await act(async () => { void selectThread(BUSY).catch(() => undefined) })

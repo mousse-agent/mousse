@@ -9,6 +9,7 @@ import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus, type ThreadEvent
 import type { MessageRow } from '../run/mcp/appTools/messageRows'
 import type { ThreadActivityState } from '../../shared/types'
 import { archivedAtOf } from '../../shared/archivedAt'
+import { computerFailureLine } from '../../shared/bridge/computerErrors'
 
 /**
  * The thread tools on a thread of another of the user's computers (issue #1160): `thread_read`, `thread_wait`,
@@ -33,7 +34,7 @@ import { archivedAtOf } from '../../shared/archivedAt'
  */
 
 /** Codes of a call that did not reach the computer: tried once more before the computer is called offline. */
-const UNREACHED: ReadonlySet<string> = new Set(['computer_offline', 'peer_offline', 'route_unreachable'])
+const UNREACHED: ReadonlySet<string> = new Set(['computer_offline', 'computer_connecting', 'peer_offline', 'route_unreachable'])
 /** How long reaching a computer may take, apart from the call's own deadline. */
 const CONNECT_MS = 10_000
 /** The deadline of a quick call (a read, a send, a Stop). */
@@ -157,10 +158,14 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
   const message = messageOf(error)
   switch (code) {
     case 'computer_offline':
+    case 'computer_connecting':
     case 'peer_offline':
     case 'route_unreachable':
     case 'bridge_off':
-      return new RemoteThreadRefusal('computer_offline', `${computer} is offline, so ${what} did not reach it.`, computer)
+      return new RemoteThreadRefusal('computer_offline', `${computerFailureLine('offline', computer)}, so ${what} did not reach it.`, computer)
+    case 'computer_needs_update':
+      // Cut off for its version until one of the two computers is updated; its message says which.
+      return new RemoteThreadRefusal('computer_needs_update', `${message} ${what[0]!.toUpperCase()}${what.slice(1)} did not reach it.`, computer)
     case 'computer_forbidden': {
       // Why it refused (it blocked this device, turned sharing off), for a settle notice that says so.
       const reason = error instanceof DomainRpcError && isRecord(error.details) && typeof error.details.reason === 'string' ? error.details.reason : undefined
@@ -620,7 +625,7 @@ export class RemoteLaunchedThreads {
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the steer. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
       if (code === 'run_not_found') return { status: 'ignored', reason: 'run_not_found', runId }
       // A refusal of that computer about the run or the thread (a looser run, a question waiting) keeps its own code and details.
-      if (error instanceof DomainRpcError && !UNREACHED.has(code) && !['computer_forbidden', 'computer_outdated', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
+      if (error instanceof DomainRpcError && !UNREACHED.has(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
         throw new RemoteThreadRefusal(code, error.message, target.computer, isRecord(error.details) ? error.details : undefined)
       throw remoteReachRefusal(error, target.computer, 'the steer')
     }
@@ -759,7 +764,7 @@ export class RemoteLaunchedThreads {
    * cannot be reached, or does not answer in time, is named as not searched, with why.
    */
   async search(target: { node: string; computer: string; online: boolean }, query: string, limit: number): Promise<RemoteSearchResult> {
-    if (!target.online) return { searched: false, code: 'computer_offline', message: `${target.computer} is offline, so it was not searched.` }
+    if (!target.online) return { searched: false, code: 'computer_offline', message: `${computerFailureLine('offline', target.computer)}, so it was not searched.` }
     // One deadline for the whole search, the second attempt after an unreached first one included.
     const deadline = AbortSignal.timeout(SEARCH_MS)
     try {

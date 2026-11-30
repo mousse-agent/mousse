@@ -3,11 +3,10 @@ import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/r
 import { DomainRpcError } from '../../protocol/domainRegistry'
 
 /**
- * Errors of a call that goes to another computer, with words a person can act on. The codes are
- * the ones a window tells apart (`shared/bridge/computerErrors.ts`): it disables an action it cannot do
- * (`computer_outdated`, `computer_forbidden`), shows the offline state (`computer_offline`) and says an
- * action "may have happened" (`outcome_uncertain`). A refusal of the owner keeps the owner's own code
- * and message.
+ * Errors of a call that goes to another computer, with words a person can act on. Their codes name one of the fixed
+ * kinds a window, a bot and an agent tell apart (`computerFailureKind` in `shared/bridge/computerErrors.ts`):
+ * connecting, offline, busy, didn't answer, access denied, update needed, may have happened. A refusal of the owner
+ * keeps the owner's own code and message.
  */
 export { COMPUTER_ERROR_CODES } from '../../../shared/bridge/computerErrors'
 
@@ -27,13 +26,21 @@ export function computerOffline(computer: ComputerRef, lastSeen?: number): Domai
   })
 }
 
+/** The computer's connection is still coming up: a call waited for it (`connectWaitMs`), and it was not ready in time. */
+export function computerConnecting(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_connecting', `${computer.name} is still connecting. Try again in a moment.`, {
+    node: computer.node,
+    name: computer.name
+  })
+}
+
 /**
- * The computer is cut off for its version (pair-with-IP design §5): offline for every call, its threads hidden, until
+ * The computer is cut off for its version (pair-with-IP design §5): no call reaches it, its threads hidden, until
  * the computer named by `who` (`there`, that one; `here`, this one) is updated.
  */
 export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here'): DomainRpcError {
   return new DomainRpcError(
-    'computer_offline',
+    'computer_needs_update',
     who === 'here' ? `Update Mousse here to use ${computer.name}.` : `${computer.name} needs a Mousse update.`,
     { node: computer.node, name: computer.name, needsUpdate: who }
   )

@@ -1,3 +1,4 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { ROUTED_PTY_INPUT_MAX_CHARS, ROUTED_PTY_PASTE_MAX_BYTES } from '../../../shared/bridge/routed'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
@@ -243,7 +244,7 @@ export class AttachedTerminals {
     } catch (error) {
       if (
         error instanceof DomainRpcError &&
-        ['computer_offline', 'deadline_exceeded', 'rate_limited', 'cancelled'].includes(error.code)
+        (isUnreachedCode(error.code) || ['deadline_exceeded', 'rate_limited', 'cancelled'].includes(error.code))
       )
         return
       if (error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code)) return

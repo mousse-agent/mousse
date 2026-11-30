@@ -1,5 +1,6 @@
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { AgentRemoteThreadRequest } from '../run/mcp/appTools'
+import { computerFailureLine } from '../../shared/bridge/computerErrors'
 
 /**
  * The command kind of the receipt `thread_create` with `computer` writes (issue #1160). It shares the key space of
@@ -40,7 +41,7 @@ export function remoteThreadRefusal(error: unknown, computerName: string): { cod
   switch (code) {
     case 'computer_offline':
     case 'bridge_off':
-      return { code: 'computer_offline', message: message || `${computerName} is offline.` }
+      return { code: 'computer_offline', message: message || `${computerFailureLine('offline', computerName)}.` }
     case 'computer_forbidden':
       return { code: 'computer_not_shared', message: `${computerName} does not share its threads with this computer: ${message}` }
     case 'computer_outdated':
