@@ -36,6 +36,8 @@ Voice chat uses the dictation model and read-aloud voice selected on this comput
 
 The reply is spoken as it streams. Tap the wave to stop playback while the run carries on. **Interrupt by voice** is off by default. Turn it on in **Settings › Pill** to stop playback by speaking over it. **Mute** pauses listening and **End** leaves the conversation in the thread or bot chat. Esc ends the session when the surface has keyboard focus. Switching conversations ends composer voice chat. In the pill, the shortcut also ends voice chat, as does hiding the pill.
 
+While voice chat runs, the replies it speaks don't notify: its conversation gets no banner, toast or completion sound, and no Done marker. The first question, approval or pause in that conversation still notifies once. Later ones in the same session don't. Other threads notify as usual, and so does a reply that finishes after the session ends.
+
 ## Dictate into another app
 
 Put the cursor in the app where you want the text. With the pill visible, use the **Dictate** shortcut or hover button. The pill shows a red dot, timer and wave without requesting typing focus. Use the shortcut again or press **Done** to transcribe and deliver the text. **Cancel** discards the recording. Dictation uses the same speech model and custom words as the composer.
