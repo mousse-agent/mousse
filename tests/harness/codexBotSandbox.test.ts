@@ -1,0 +1,162 @@
+/**
+ * How Codex holds a bot's commands on this computer, for the bot sandbox resolver (`codexBotSandboxSupport`): what a
+ * probe starts and how its result is read, what can't be offered without starting anything, and which command output
+ * means the sandbox itself failed to start (`codexSandboxStartFailure`), never a command's own failure.
+ *
+ * Set `MOUSSE_CODEX_SANDBOX_BINARY` to a Codex executable (the pinned 0.162.1) to probe its real sandbox here as well.
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { codexBotSandboxSupport, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
+import { CODEX_BOT_PROFILE } from '../../src/mms/harness/vendors/codex/childPolicy'
+import type { ProbeRun } from '../../src/mms/bots/sandbox/probe'
+import { codexDriver } from '../../src/mms/harness/drivers/codex'
+import type { DriverContext } from '../../src/mms/harness/driver'
+import type { InstanceEnv } from '../../src/mms/harness/env'
+import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
+
+const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, codexPackage: '/opt/codex' }
+
+/** A probe runner that answers `result`, keeping what it was asked to start and whether its folder existed then. */
+function runner(result: ProbeRun) {
+  const calls: Array<{ program: string; args: readonly string[]; env: NodeJS.ProcessEnv; dirExisted: boolean }> = []
+  const run = async (command: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<ProbeRun> => {
+    const dir = args[args.indexOf('-C') + 1]!
+    calls.push({ program: command, args, env, dirExisted: existsSync(dir) })
+    return result
+  }
+  return { run, calls }
+}
+
+describe("Codex's sandbox for a bot's commands, as the resolver reads it", () => {
+  it('a probe starts a harmless command through the entry\'s own Codex, under a profile like the bot\'s, with the network as set, in a folder of its own removed afterwards', async () => {
+    const { run, calls } = runner({ code: 0, output: '' })
+    const support = codexBotSandboxSupport({ platform: 'linux', program, run })
+    expect(await support.probe({ kind: 'open' })).toBeUndefined()
+    expect(await support.probe({ kind: 'blocked' })).toBeUndefined()
+    const [open, blocked] = calls
+    expect(open).toMatchObject({ program: '/opt/codex/bin/codex', env: program.env, dirExisted: true })
+    const dir = open!.args[open!.args.indexOf('-C') + 1]!
+    expect(existsSync(dir)).toBe(false)
+    expect(open!.args.slice(0, 3)).toEqual(['sandbox', '-P', CODEX_BOT_PROFILE])
+    expect(open!.args.slice(open!.args.indexOf('--'))).toEqual(['--', 'true'])
+    const profile = open!.args[open!.args.indexOf('-c') + 1]!
+    expect(profile).toContain('":minimal" = "read"')
+    expect(profile).toContain('"/opt/codex" = "read"')
+    expect(profile).toContain(`${JSON.stringify(dir)} = "write"`)
+    expect(profile).toContain('"enabled" = true')
+    expect(blocked!.args[blocked!.args.indexOf('-c') + 1]).toContain('"enabled" = false')
+  })
+
+  it.each([
+    ['linux', 'bwrap: setting up uid map: Permission denied', { reason: 'userns_blocked' }],
+    ['linux', "thread 'main' panicked: failed to exec bundled bubblewrap /opt/codex/codex-resources/bwrap: Permission denied", { reason: 'start_failed' }],
+    ['darwin', 'sandbox-exec: sandbox_apply: Operation not permitted', { reason: 'start_failed', detail: 'sandbox-exec: sandbox_apply: Operation not permitted' }],
+    ['win32', 'windows sandbox failed: runner failed during SpawnChild', { reason: 'start_failed' }]
+  ] as const)('a probe that fails on %s is unavailable, with what it printed: %s', async (platform, output, expected) => {
+    const support = codexBotSandboxSupport({ platform, program, run: runner({ code: 1, output }).run, readConfig: () => '[windows]\nsandbox = "elevated"\n' })
+    expect(await support.probe({ kind: 'blocked' })).toMatchObject({ provider: 'Codex', repair: 'none', ...expected })
+  })
+
+  it("on Windows the network can be blocked only by Codex's elevated sandbox: the ordinary one only points proxy variables at nowhere", async () => {
+    const { run, calls } = runner({ code: 0, output: '' })
+    const ordinary = codexBotSandboxSupport({ platform: 'win32', program, run, readConfig: () => undefined })
+    expect(await ordinary.probe({ kind: 'blocked' })).toEqual({ reason: 'network_mode', provider: 'Codex', network: 'blocked', repair: 'none' })
+    expect(calls).toEqual([])
+    expect(await ordinary.probe({ kind: 'open' })).toBeUndefined()
+    expect(calls[0]!.args.slice(calls[0]!.args.indexOf('--'))).toEqual(['--', 'cmd.exe', '/d', '/c', 'exit 0'])
+    expect(calls[0]!.args[calls[0]!.args.indexOf('-c') + 1]).toContain('":root" = "read"')
+    const elevated = codexBotSandboxSupport({ platform: 'win32', program, run, readConfig: () => '[windows]\nsandbox = "elevated"\n' })
+    expect(await elevated.probe({ kind: 'blocked' })).toBeUndefined()
+  })
+
+  it.each([
+    ['[windows]\nsandbox = "elevated"\n', 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n', 'unelevated'],
+    ['[features]\nelevated_windows_sandbox = true\n', 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n[features]\nelevated_windows_sandbox = true\n', 'unelevated'],
+    ['model = "gpt-x"\n', 'unelevated'],
+    ['not toml [', 'unelevated'],
+    [undefined, 'unelevated']
+  ] as const)('the Windows sandbox an entry runs, from its config.toml %#', (text, mode) => {
+    const read: string[] = []
+    expect(codexWindowsSandboxMode({ CODEX_HOME: 'C:\\codex-home' }, (path) => (read.push(path), text))).toBe(mode)
+    expect(read).toEqual([expect.stringMatching(/codex-home[\\/]config\.toml$/)])
+  })
+
+  it('without starting anything: no sandbox on another system, nothing to start without Codex; how far a held command reaches', () => {
+    expect(codexBotSandboxSupport({ platform: 'aix', program }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'unsupported_os', provider: 'Codex' })
+    expect(codexBotSandboxSupport({ platform: 'linux', program: undefined }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'start_failed', provider: 'Codex' })
+    expect(codexBotSandboxSupport({ platform: 'darwin', program }).unsupported!({ kind: 'open' })).toBeUndefined()
+    expect(codexBotSandboxSupport({ platform: 'linux', program }).reach({ kind: 'open' })).toEqual({ reads: 0, writes: 0, network: true })
+    expect(codexBotSandboxSupport({ platform: 'darwin', program }).reach({ kind: 'blocked' })).toEqual({ reads: 0, writes: 0, network: false })
+    const windows = codexBotSandboxSupport({ platform: 'win32', program })
+    expect(windows.reach({ kind: 'blocked' })).toEqual({ reads: 3, writes: 0, network: false })
+    expect(windows.readsAll).toBe(true)
+    expect(codexBotSandboxSupport({ platform: 'linux', program }).readsAll).toBeUndefined()
+    // Another program or PATH probes again.
+    expect(codexBotSandboxSupport({ platform: 'linux', program }).key).not.toBe(codexBotSandboxSupport({ platform: 'linux', program: { ...program, env: { ...program.env, PATH: '/usr/local/bin' } } }).key)
+  })
+})
+
+describe("the Codex driver's sandbox for an entry", () => {
+  it("probes the Codex the entry's runtime would start now; an entry with no runtime has nothing to start", async () => {
+    const service = {
+      vendorMirror: () => ({ fields: [], read: () => 'unreadable', write: () => {}, exists: () => false }),
+      botSandboxProgram: () => program
+    } as unknown as CodexProviderService
+    const driver = codexDriver({ builtIn: () => service, platform: 'linux' })
+    driver.create({ builtIn: true, instanceId: 'codex', config: {} } as unknown as DriverContext)
+    const support = driver.botSandbox!({}, {} as InstanceEnv, 'codex')
+    expect(support.runtime).toBe('codex')
+    expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
+    expect(support.key).toContain('/opt/codex/bin/codex')
+    expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'open' })).toMatchObject({ reason: 'start_failed' })
+    expect(driver.botHold).toBeUndefined()
+  })
+})
+
+describe("a bot's command that shows Codex's sandbox failed to start, and one that only failed on its own", () => {
+  it.each([
+    // The sandbox didn't start.
+    ['linux', 'bwrap: setting up uid map: Permission denied', 'userns_blocked'],
+    ['linux', 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted', 'userns_blocked'],
+    ['linux', 'bwrap: Creating new namespace failed: No space left on device', 'userns_blocked'],
+    ['linux', "bwrap: Can't mount proc on /newroot/proc: Operation not permitted", 'userns_blocked'],
+    ['linux', 'bwrap: execvp /opt/codex/bin/codex: No such file or directory', 'start_failed'],
+    ['linux', "thread 'main' panicked at linux-sandbox/src/linux_run_main.rs:245:13:\nerror applying Linux sandbox restrictions: Sandbox(SeccompInstall(...))", 'start_failed'],
+    ['linux', "Codex's Linux sandbox uses bubblewrap, which is not supported on WSL1 because WSL1 cannot create the required user namespaces.", 'start_failed'],
+    ['darwin', 'sandbox-exec: sandbox_apply: Operation not permitted', 'start_failed'],
+    ['darwin', "sandbox-exec: execvp() of '/Users/me/.codex/packages/standalone/current/bin/codex' failed: Operation not permitted", 'start_failed'],
+    ['win32', 'windows sandbox failed: runner failed during SpawnChild: CreateProcessAsUserW failed: 5 (Access is denied.)', 'start_failed'],
+    // The command ran and failed on its own: the sandbox started.
+    ['linux', 'gh: Bad credentials (HTTP 401)', undefined],
+    ['linux', 'curl: (6) Could not resolve host: api.github.com', undefined],
+    ['linux', "touch: cannot touch '/home/me/outside-test': Read-only file system", undefined],
+    ['linux', 'bash: line 1: bwrap: command not found', undefined],
+    ['darwin', "touch: /Users/me/outside-test: Operation not permitted", undefined],
+    ['darwin', 'fatal: unable to access \'https://github.com/mousse-agent/mousse/\': Could not resolve host: github.com', undefined],
+    ['win32', 'Access is denied.', undefined],
+    ['win32', 'curl: (7) Failed to connect to api.github.com port 443 after 2055 ms: Could not connect to server', undefined]
+  ] as const)('%s: %s', (platform, output, reason) => {
+    const failure = codexSandboxStartFailure(output, platform)
+    if (!reason) return expect(failure).toBeUndefined()
+    expect(failure).toMatchObject({ reason, provider: 'Codex', repair: 'none' })
+  })
+})
+
+const LIVE = process.env.MOUSSE_CODEX_SANDBOX_BINARY
+describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX_SANDBOX_BINARY'})`, () => {
+  // In a Codex home of its own: the owner's config (an elevated Windows sandbox among others) is left alone.
+  it('starts with the network open', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
+    try {
+      const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home } }
+      expect(await codexBotSandboxSupport({ platform: process.platform, program: live }).probe({ kind: 'open' })).toBeUndefined()
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+})

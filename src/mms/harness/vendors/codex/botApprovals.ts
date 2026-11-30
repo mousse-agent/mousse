@@ -1,22 +1,22 @@
 import { isAbsolute, resolve } from 'node:path'
-import type { BotAuthority, BotCheck, NormalisedCall } from '../../../../shared/bots/personal/authority'
+import type { BotAuthority, BotCheck, BotCommandSandbox, NormalisedCall } from '../../../../shared/bots/personal/authority'
+import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import type { NativeToolTable } from '../../../../shared/harness/tools'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
 
 /**
- * A bot's turn on Codex (Bot Phase 1): Codex runs in its asking mode (`untrusted` approvals, no
- * network), and every approval it raises is answered by the bot's authority, the same check (and
- * the same walls and asks) as Pi's gate. Nobody is asked. Its sandbox is read-only, or, for a bot
- * with "run commands", Mousse's permission profile on Linux and macOS (`codexTurnPolicy`, `codexBotSandbox`);
- * Windows keeps the `workspaceWrite` command sandbox.
+ * A bot's turn on Codex (Bot Phase 1): Codex runs in its asking mode (`untrusted` approvals), and every approval it
+ * raises is answered by the bot's authority, the same check (and the same walls and asks) as Pi's gate. Nobody is asked.
+ * What its commands run with follows the owner's sandbox setting (`codexTurnPolicy`, `codexBotSandbox`): in Mousse's
+ * permission profile on Linux and macOS or the `workspaceWrite` sandbox on Windows while held, without a sandbox while
+ * the owner turned it off, and no command tool at all without "run commands" or while the sandbox can't start.
  *
- * What Codex runs without asking is not checked here: its web search, and the read-only commands
- * it trusts in a read-only sandbox (a bot without "run commands" has no command tool at all;
- * under the bot's profile every command asks). Its sandbox keeps those inside it. Shell commands
- * it asks about are `shell` calls, allowed whenever the bot holds "run commands"; file changes are
- * `write` (a new file) or `edit` calls, each on its own path. A retry outside the sandbox is never
- * allowed.
+ * What Codex runs without asking is not checked here: its web search, and the read-only commands it trusts (a bot
+ * without "run commands" has no command tool at all; under the bot's profile every command asks). Shell commands it
+ * asks about are `shell` calls, allowed whenever the bot holds "run commands"; file changes are `write` (a new file) or
+ * `edit` calls, each on its own path, whatever the sandbox. A retry outside the sandbox is never allowed while it holds
+ * the bot's commands.
  */
 
 /**
@@ -41,17 +41,20 @@ export type CodexBotDecision = { decision: 'accept' } | { decision: 'decline'; r
 const decided = (check: BotCheck): CodexBotDecision => (check.ok ? { decision: 'accept' } : { decision: 'decline', reason: checkMessage(check) })
 
 /**
- * Why a bot's command never runs outside Codex's sandbox.
+ * Why a bot's command never runs outside Codex's sandbox while it holds the bot's commands.
  */
-export const CODEX_BOT_UNSANDBOXED_REFUSAL = 'This bot\'s commands run only in its sandbox. Try another way.'
+export const CODEX_BOT_UNSANDBOXED_REFUSAL = "This bot's commands run only in its sandbox. Try another way."
 
 /**
- * A command Codex asks to run (`item/commandExecution/requestApproval`): a `shell` call in its
- * folder. Codex asks again to run a command that failed in its sandbox without it ("retry without
- * sandbox"): that is declined, whatever the bot holds.
+ * A command Codex asks to run (`item/commandExecution/requestApproval`): a `shell` call in its folder, checked against
+ * the bot's grant whatever the sandbox. While the sandbox can't start, no command runs, and the bot is told what to say
+ * to its owner (`botSandboxRefusal`). Codex asks again to run a command that failed in its sandbox without it ("retry
+ * without sandbox"): that is declined, whatever the bot holds, unless the owner turned the sandbox off.
  */
-export function codexBotCommand(bot: Pick<BotAuthority, 'check'>, request: { command: string | undefined; cwd: string; reason?: string | null }): CodexBotDecision {
-  if (request.reason && /without (the )?sandbox/i.test(request.reason)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
+export function codexBotCommand(bot: Pick<BotAuthority, 'check'> & { sandbox?: Pick<BotCommandSandbox, 'policy' | 'computer'> }, request: { command: string | undefined; cwd: string; reason?: string | null }): CodexBotDecision {
+  const policy = bot.sandbox?.policy
+  if (policy?.kind === 'unavailable') return { decision: 'decline', reason: botSandboxRefusal(policy, bot.sandbox!.computer) }
+  if (policy?.kind !== 'open' && request.reason && /without (the )?sandbox/i.test(request.reason)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
   const call: NormalisedCall = { kind: 'builtin', tool: 'shell', nativeName: 'shell', args: { ...(request.command !== undefined ? { command: request.command } : {}), cwd: request.cwd } }
   return decided(bot.check(call))
 }

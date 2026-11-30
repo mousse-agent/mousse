@@ -681,7 +681,7 @@ assistant: ${text}`),
         activationId: 'act-wire', role: 'activation',
         permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [], scratch, files } },
         waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
-        time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+        time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null, sandbox: { policy: { kind: 'held', revision: 1, network: { kind: 'blocked' } }, computer: 'this computer', runner: async () => ({ kind: 'held', revision: 1, network: { kind: 'blocked' } }) }
       })
       return { bot, files, scratch }
     }

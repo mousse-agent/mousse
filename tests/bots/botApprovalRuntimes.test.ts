@@ -13,7 +13,9 @@ import { BOT_ASK_REFUSED_TEXT, BotEngine } from '../../src/mms/bots/activation/B
 import { CLAUDE_TOPS_UNLISTED, claudeBotTemp, claudeCommandsRefusal, ClaudeLockedGate, claudeLockedOptions, claudeLockedSandbox, claudeLockedTools, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, removeClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL, codexBotCommand, codexBotFileChange } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexTurnPolicy } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { botSandboxRefusal } from '../../src/shared/bots/personal/sandbox'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT } from '../../src/shared/harness/codexBotRefusals'
@@ -22,8 +24,19 @@ let f: BotFixture
 let botId: string
 let invoices: string
 
+/**
+ * Codex's adapter for the bot sandbox on Linux, whose start is taken to work: the bot's commands are held by default (a
+ * new bot has the sandbox on, with the network).
+ */
+const codexOnLinux = codexBotSandboxSupport({
+  platform: 'linux',
+  program: { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, codexPackage: '/opt/codex' },
+  run: async () => ({ code: 0, output: '' })
+})
+
 beforeEach(async () => {
   f = botFixture()
+  f.host.harness.botSandbox = () => codexOnLinux
   invoices = join(f.base, 'Invoices')
   mkdirSync(invoices)
   botId = (await createBot(f, { name: 'Penny', reply: 'Hello.', commands: false })).botId
@@ -191,6 +204,20 @@ describe('approvals on the owner\'s entries are answered by the bot\'s authority
     expect(f.store.openAsks(botId)).toEqual([])
     await finish(f, second.payload, 'completed', { text: 'Done.' })
   })
+
+  it('with the sandbox turned off, Codex keeps the grant gate: no command tool and a command declined with an ask without "run commands", a change outside the bot\'s folders refused', async () => {
+    await f.bots.setSandbox(botId, { sandbox: 'off' })
+    const { prepared, payload } = await run('r1')
+    const files = prepared.authority.workspace!.files!
+    expect(prepared.authority.sandbox.policy.kind).toBe('open')
+    expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false })
+    expect(codexTurnPolicy(undefined, 'ask', codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ sandbox: 'read-only' })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files })).toEqual({ decision: 'decline', reason: BOT_ASK_REFUSED_TEXT })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files, reason: 'command failed; retry without sandbox?' })).toMatchObject({ decision: 'decline' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: join(invoices, 'a.pdf'), kind: 'update' }], cwd: files })).toMatchObject({ decision: 'decline' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: 'report.md', kind: 'add' }], cwd: files })).toEqual({ decision: 'accept' })
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
 })
 
 describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code and Codex entries)', () => {
@@ -218,6 +245,31 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
   })
 
+  it('with the sandbox turned off, Codex runs commands without one, still through the grant: a retry outside the sandbox is no longer refused, Run commands switched off still is, and a change outside the bot\'s folders still is', async () => {
+    await f.bots.setSandbox(botId, { sandbox: 'off' })
+    const { prepared, payload } = await run('r1')
+    const files = prepared.authority.workspace!.files!
+    const codex = codexBotSandbox(prepared.authority, { platform: 'linux' })
+    expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual({ approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } })
+    expect(codexBotSandboxConfig(codex)).not.toHaveProperty('features.shell_tool')
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files, reason: 'command failed; retry without sandbox?' })).toEqual({ decision: 'accept' })
+    expect(codexBotFileChange(prepared.authority, { changes: [{ path: join(invoices, 'a.pdf'), kind: 'update' }], cwd: files })).toMatchObject({ decision: 'decline' })
+    switchCommandsOff()
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: files })).toMatchObject({ decision: 'decline', reason: expect.stringMatching(SWITCHED_OFF) })
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
+  })
+
+  it('a sandbox that can\'t start here: Codex has no command tool, and a command that still came is declined with what to tell the owner', async () => {
+    f.host.harness.botSandbox = () => codexBotSandboxSupport({ platform: 'aix', program: undefined })
+    const { prepared, payload } = await run('r1')
+    const policy = prepared.authority.sandbox.policy
+    expect(policy).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
+    expect(codexBotSandboxConfig(codexBotSandbox(prepared.authority, { platform: 'linux' }))).toMatchObject({ 'features.shell_tool': false, 'features.unified_exec': false })
+    expect(codexBotCommand(prepared.authority, { command: 'ls', cwd: prepared.authority.workspace!.files! }))
+      .toEqual({ decision: 'decline', reason: botSandboxRefusal(policy as Extract<typeof policy, { kind: 'unavailable' }>, prepared.authority.sandbox.computer) })
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
+
   it('Run commands switched off for the bot from the start: Claude Code is offered no Bash, and Codex starts with no command tool', async () => {
     switchCommandsOff()
     const { prepared, payload } = await run('r1')
@@ -235,7 +287,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     const codex = codexBotSandbox(prepared.authority, { codexPackage: '/opt/codex', platform: 'linux' })
     expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual({ approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE })
     expect(codexBotSandboxConfig(codex)).toMatchObject({
-      [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem: { ':minimal': 'read', '/opt/codex': 'read', ...Object.fromEntries(mine.map((root) => [root, 'write'])) }, network: { enabled: false } }
+      [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem: { ':minimal': 'read', '/opt/codex': 'read', ...Object.fromEntries(mine.map((root) => [root, 'write'])) }, network: { enabled: true } }
     })
     // On Windows Codex keeps its workspace-write sandbox, which reads every file (docs/bots.md: commands aren't held there).
     expect(codexBotSandbox(prepared.authority, { codexPackage: '/opt/codex', platform: 'win32' }).profile).toBeUndefined()

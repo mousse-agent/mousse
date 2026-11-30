@@ -22,6 +22,7 @@ import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE } from '../../src/mms/harness
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import type { BotSandboxPolicy, BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
@@ -2489,6 +2490,46 @@ describe('a bot turn on Codex', () => {
     replay.assertDone()
   })
 
+  it("a change of the owner's sandbox setting never reuses the loaded thread: the next turn opens it again under the new policy", async () => {
+    const files = join(home, 'files')
+    mkdirSync(files)
+    const { bot } = botIn(files)
+    const at = (revision: number) => ({ ...bot, sandbox: { policy: { kind: 'open' as const, revision }, computer: 'this computer', runner: async () => ({ kind: 'open' as const, revision }) } })
+    const setup = (id: number) => [
+      out({ id, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id, result: { config: { mcp_servers: {} }, layers: [] } })
+    ]
+    const replay = transport([
+      ...handshake(),
+      ...setup(4),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, 'one'),
+      ...message('msg-1', ['one']),
+      completed('completed'),
+      // The same setting: the loaded thread goes on.
+      ...setup(7),
+      ...turnStart(8, 'two', 'turn-2'),
+      ...message('msg-2', ['two'], 'turn-2'),
+      completed('completed', 'turn-2'),
+      // The owner changed the setting: the thread opens again, as a fork under the new policy.
+      ...setup(9),
+      out({ id: 10, method: 'thread/fork', params: { threadId: T, excludeTurns: true, ...threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) } }),
+      inn({ id: 10, result: threadResult('thr-2') }),
+      out({ id: 11, method: 'thread/unsubscribe', params: { threadId: T } }),
+      out({ id: 12, method: 'turn/start', params: { summary: 'auto', threadId: 'thr-2', input: text('three'), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
+      inn({ id: 11, result: { status: 'unsubscribed' } }),
+      inn({ id: 12, result: { turn: { id: 'turn-3', status: 'inProgress', error: null, items: [] } } }),
+      note('item/completed', { threadId: 'thr-2', turnId: 'turn-3', item: { type: 'agentMessage', id: 'msg-3', text: 'three' } }),
+      note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-3', status: 'completed', error: null } })
+    ])
+    const codex = service(replay)
+    const adapter = new CodexAdapter(() => codex)
+    await adapter.startTurn(input({ prompt: 'one', nativeHistory: '' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
+    await adapter.startTurn(input({ prompt: 'two', nativeHistory: 'history+one' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
+    await adapter.startTurn(input({ prompt: 'three', nativeHistory: 'history+two' }), recordingSink(), control(), { ...host(), bot: at(2) as never })
+    replay.assertDone()
+  })
+
   it("a bot's dispatch whose system text changed (an Allow) starts a new Codex thread under the new text, with the history in its prompt", async () => {
     const files = join(home, 'files')
     mkdirSync(files)
@@ -2536,7 +2577,7 @@ describe('a bot turn on Codex', () => {
   })
 
   /** A real bot authority over its files folder, a folder it may change and one it may read. */
-  function realBot(tools: NeutralTool[]) {
+  function realBot(tools: NeutralTool[], policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }, startFailed?: (unavailable: BotSandboxUnavailable) => void) {
     const files = join(home, 'files')
     const docs = join(home, 'docs')
     const ref = join(home, 'ref')
@@ -2546,7 +2587,8 @@ describe('a bot turn on Codex', () => {
       activationId: 'act-1', role: 'activation',
       permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [docs, ref], access: 'read', writeRoots: [docs], scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
-      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
+      sandbox: { policy, computer: 'this computer', runner: async () => policy, ...(startFailed ? { startFailed } : {}) }
     })
     return { bot, files, docs, scratch }
   }
@@ -2557,39 +2599,45 @@ describe('a bot turn on Codex', () => {
   const command = (id: string, text: string, cwd: string, reason: string | null = null) =>
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
-  it('with "run commands": every command allowed by the grant with no question, never a retry outside the sandbox; its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders', async () => {
-    const { bot, files, docs, scratch } = realBot(['read', 'shell'])
-    const writable = [docs, files, scratch]
-    // Linux and macOS: Mousse's permission profile, reading Codex's `:minimal`, the folder granted for reading and the
-    // Codex package (the replay's `codex` is in the test home, so its package is the folder above), writing the bot's folders; Windows keeps workspace-write.
-    const confined = process.platform !== 'win32'
-    const ref = join(home, 'ref')
+  /**
+   * The thread and turn a held bot starts with, over its own folders and with `network`: Linux and macOS, Mousse's
+   * permission profile, reading Codex's `:minimal`, the folder granted for reading and the Codex package (the replay's
+   * `codex` is in the test home, so its package is the folder above), writing the bot's folders; Windows keeps
+   * workspace-write.
+   */
+  function heldStart(network: 'blocked' | 'open', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
+    const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', [ref]: 'read', [codexPackage]: 'read', ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: false } }
+    const profile = { filesystem: { ':minimal': 'read', [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
+    if (process.platform !== 'win32')
+      return [
+        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, model_provider: 'openai' } } }),
+        inn({ id: 5, result: threadResult() }),
+        out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
+        inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
+      ]
+    return [
+      ...threadStart(5, threadParams({
+        sandbox: 'workspace-write',
+        config: {
+          ...BOT_FEATURES,
+          'sandbox_workspace_write.writable_roots': writable,
+          'sandbox_workspace_write.network_access': network === 'open',
+          'sandbox_workspace_write.exclude_tmpdir_env_var': true,
+          'sandbox_workspace_write.exclude_slash_tmp': true,
+          model_provider: 'openai'
+        }
+      })),
+      ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'workspaceWrite', writableRoots: writable, networkAccess: network === 'open', excludeTmpdirEnvVar: true, excludeSlashTmp: true } })
+    ]
+  }
+
+  it.each(['blocked', 'open'] as const)('with "run commands" and the network %s: every command allowed by the grant with no question, never a retry outside the sandbox; its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders, with that network', async (network) => {
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: network } })
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      ...(confined
-        ? [
-            out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, model_provider: 'openai' } } }),
-            inn({ id: 5, result: threadResult() }),
-            out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
-            inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
-          ]
-        : [
-            ...threadStart(5, threadParams({
-              sandbox: 'workspace-write',
-              config: {
-                ...BOT_FEATURES,
-                'sandbox_workspace_write.writable_roots': writable,
-                'sandbox_workspace_write.network_access': false,
-                'sandbox_workspace_write.exclude_tmpdir_env_var': true,
-                'sandbox_workspace_write.exclude_slash_tmp': true,
-                model_provider: 'openai'
-              }
-            })),
-            ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'workspaceWrite', writableRoots: writable, networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } })
-          ]),
+      ...heldStart(network, { files, docs, scratch }),
       command('srv-1', 'rm -rf build', files),
       out({ id: 'srv-1', result: { decision: 'accept' } }),
       command('srv-2', 'make test', '/somewhere/else'),
@@ -2648,6 +2696,58 @@ describe('a bot turn on Codex', () => {
     replay.assertDone()
     expect(spawned).toEqual([platform === 'darwin' ? join(realRelease, 'bin', 'codex') : link])
     expect(JSON.parse(readFileSync(settingsPath(), 'utf8'))).toMatchObject({ binaryPath: link })
+  })
+
+  it('with the sandbox off: no sandbox, still asking, so every command reaches the grant, and a retry outside the sandbox is allowed', async () => {
+    const { bot, files, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 })
+    const replay = transport([
+      ...handshake(),
+      ...setupRead(4),
+      ...threadStart(5, threadParams({ sandbox: 'danger-full-access', config: { ...BOT_FEATURES, model_provider: 'openai' } })),
+      ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'dangerFullAccess' } }),
+      command('srv-1', 'gh api /zen', files),
+      out({ id: 'srv-1', result: { decision: 'accept' } }),
+      command('srv-2', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
+      out({ id: 'srv-2', result: { decision: 'accept' } }),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    const codex = service(replay)
+    const asked = answerQuestions(() => ({ permission: 'allow' }))
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(asked).toEqual([])
+  })
+
+  it('a command whose sandbox failed to start is reported once as the sandbox failing, never a command that only failed on its own', async () => {
+    const failures: BotSandboxUnavailable[] = []
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, (unavailable) => failures.push(unavailable))
+    // What the sandbox prints when it can't start, on this platform (Codex 0.162.1's helper and the sandboxes it runs).
+    const failedStart = process.platform === 'linux'
+      ? 'bwrap: setting up uid map: Permission denied'
+      : process.platform === 'darwin'
+        ? 'sandbox-exec: sandbox_apply: Operation not permitted'
+        : 'windows sandbox failed: runner failed during SpawnChild: CreateProcessAsUserW failed: 5'
+    const ran = (id: string, output: string, exitCode: number) => [
+      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'commandExecution', id, command: id, status: 'inProgress' } }),
+      note('item/completed', { threadId: T, turnId: 'turn-1', item: { type: 'commandExecution', id, command: id, status: 'failed', exitCode, aggregatedOutput: output } })
+    ]
+    const replay = transport([
+      ...handshake(),
+      ...setupRead(4),
+      ...heldStart('open', { files, docs, scratch }),
+      // A command's own failures: a sign-in GitHub refused, a name that did not resolve.
+      ...ran('gh-1', 'gh: Bad credentials (HTTP 401)', 1),
+      ...ran('curl-1', 'curl: (6) Could not resolve host: api.github.com', 6),
+      ...ran('make-1', failedStart, 1),
+      ...ran('make-2', failedStart, 1),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    const codex = service(replay)
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(failures).toEqual([expect.objectContaining({ provider: 'Codex', detail: expect.stringContaining(failedStart) })])
   })
 
   it('without "run commands": no command tool at all (read-only, every command feature off), and a command that still came is declined by the authority', async () => {

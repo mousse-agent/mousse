@@ -9,6 +9,7 @@ import {
 } from '../../vendors/codex/CodexProviderService'
 import { codexErrorKind } from '../../vendors/codex/protocol'
 import { readOnlyCodexMcpNotice, readOnlyCodexMcpOff } from '../../vendors/codex/botApprovals'
+import type { CodexSandboxProgram } from '../../vendors/codex/botSandbox'
 import type { ChildPreflight, ChildPreflightContext } from '../../../run/policy/featureGates'
 import type { ProviderRef } from '../../../run/types'
 import type {
@@ -41,7 +42,7 @@ function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
 export type CodexClient = Pick<
   CodexProviderService,
   'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopHelper'>>
+> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopHelper' | 'botSandboxProgram'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -169,6 +170,11 @@ export class CodexAdapter implements ProviderAdapter {
 
   configured(): boolean {
     return this.service()?.configured() ?? false
+  }
+
+  /** The Codex a bot's sandbox probe starts for this entry now (`codexBotSandboxSupport`); undefined: none to start. */
+  botSandboxProgram(): CodexSandboxProgram | undefined {
+    return this.service()?.botSandboxProgram?.()
   }
 
   standaloneWorkspace(threadId: string): string | undefined {

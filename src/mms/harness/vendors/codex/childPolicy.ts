@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
+import type { BotSandboxPolicy } from '../../../../shared/bots/personal/sandbox'
 import type { CliLaunch } from '../../cliConfig'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
@@ -27,52 +28,65 @@ export type CodexTurnPolicy =
  *   Mousse never sends a `workspaceWrite` policy on an interactive turn, whose empty roots would
  *   narrow what Codex's own full-access profile means.
  * - Full access is Codex's own full-access profile: `never` ask, no sandbox.
- * - A bot's turn (`bot`) asks like Ask before acting (`untrusted`), and the bot's authority answers.
- *   Without "run commands" it has no command tool at all (`CODEX_COMMAND_FEATURES` off) in the read-only sandbox. With
- *   it, its commands run under Mousse's permission profile (`CODEX_BOT_PROFILE`) on Linux and macOS (the system's own
- *   programs and the bot's folders), never any network (`codexBotSandbox`). On Windows, where Codex's sandbox can't close
- *   a folder, in the `workspaceWrite` sandbox over the bot's folders, which reads every file.
+ * - A bot's turn (`bot`) always asks like Ask before acting (`untrusted`), so every command Codex doesn't trust and
+ *   every patch reaches the bot's authority. What its commands run with follows the owner's sandbox setting as read on
+ *   this computer (`codexBotSandbox`):
+ *   - held: Mousse's permission profile (`CODEX_BOT_PROFILE`) on Linux and macOS (the system's own programs and the
+ *     bot's folders); on Windows, where Codex's sandbox can't close a folder, the `workspaceWrite` sandbox over the bot's
+ *     folders, which reads every file. The network as the owner set it.
+ *   - open: no sandbox, as the owner's own Full access threads run commands, but still asking.
+ *   - no command tool at all (`CODEX_COMMAND_FEATURES` off) in the read-only sandbox: without "run commands", or while
+ *     the sandbox can't start here.
  *
  * Nothing here edits the user's Codex configuration or their MCP servers.
  */
 export function codexTurnPolicy(child: ChildTurnPolicy | undefined, permissionMode: PermissionMode, bot?: CodexBotSandbox): CodexTurnPolicy {
   if (child?.readOnly === true)
     return { approvalPolicy: 'on-request', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
-  if (bot?.shell && bot.profile) return { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE }
-  if (bot?.shell)
+  if (bot?.commands === 'held' && bot.profile) return { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE }
+  if (bot?.commands === 'held')
     return {
       approvalPolicy: 'untrusted',
       sandbox: 'workspace-write',
-      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [...bot.writableRoots], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+      sandboxPolicy: { type: 'workspaceWrite', writableRoots: [...bot.writableRoots], networkAccess: bot.network, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
     }
+  if (bot?.commands === 'open') return { approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
   if (bot) return { approvalPolicy: 'untrusted', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
   if (permissionMode === 'full')
     return { approvalPolicy: 'never', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
   return { approvalPolicy: 'untrusted', sandbox: 'read-only', sandboxPolicy: { type: 'readOnly', networkAccess: false } }
 }
 
-/** What a bot's grant decides about its Codex sandbox (`codexTurnPolicy`). */
-export interface CodexBotSandbox {
-  /** The bot holds "run commands" (`shell`). */
-  shell: boolean
-  /** The bot's files folder, its scratch folder and the folders it may change. */
-  writableRoots: string[]
-  /**
-   * The bot's commands under `CODEX_BOT_PROFILE`: they read `base` (Codex's `:minimal`, the system's own programs and
-   * libraries) and `readable` (the Codex package that runs them: its sandbox starts Codex's own executable again
-   * inside), write `writableRoots`, and can neither read nor write `closed`. Absent: the `workspaceWrite` sandbox
-   * (Windows).
-   */
-  profile?: { base: ':minimal'; readable: string[]; closed: string[] }
-}
+/**
+ * What a bot's grant and its sandbox policy decide about its Codex commands (`codexTurnPolicy`). `revision`: the
+ * owner's setting it was read from, so a loaded thread is never reused across a change (`codexBotSandboxKey`).
+ * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which).
+ * - `open`: the sandbox is off; commands run without one, each still asking the bot's authority.
+ * - `held`: in the sandbox, with the network the owner set.
+ */
+export type CodexBotSandbox =
+  | { commands: 'off'; revision?: number }
+  | { commands: 'open'; revision: number }
+  | {
+      commands: 'held'
+      revision: number
+      network: boolean
+      /** The bot's files folder, its scratch folder and the folders it may change. */
+      writableRoots: string[]
+      /**
+       * The bot's commands under `CODEX_BOT_PROFILE`: they read `base` (Codex's `:minimal`, the system's own programs and
+       * libraries) and `readable` (the Codex package that runs them: its sandbox starts Codex's own executable again
+       * inside), write `writableRoots`, and can neither read nor write `closed`. Absent: the `workspaceWrite` sandbox
+       * (Windows).
+       */
+      profile?: { base: ':minimal'; readable: string[]; closed: string[] }
+    }
 
 /**
  * The platforms where a bot's commands run under `CODEX_BOT_PROFILE`. Codex's permission profiles are enforced by its
  * Linux (bubblewrap, shipped in its package) and macOS (Seatbelt) sandboxes. On Windows a profile that denies a folder
  * needs Codex's elevated sandbox (accounts and firewall rules for the whole machine) or its newer process isolation,
- * which Mousse doesn't set up; the sandbox it runs without them reads every file. Where commands aren't held so, a bot
- * that may run commands can read and change what its owner's account can, as on Pi and an unsandboxed Claude Code
- * (docs/bots.md).
+ * which Mousse doesn't set up; the sandbox it runs without them reads every file.
  */
 const PROFILE_PLATFORMS: ReadonlySet<NodeJS.Platform> = new Set(['linux', 'darwin'])
 
@@ -84,21 +98,39 @@ export interface CodexBotMachine {
 }
 
 /**
- * A bot's Codex sandbox from its authority: with `shell`, writable are its files folder and its scratch folder
- * (`BotAuthority.workspace`), and nothing else. On Linux and macOS, under `CODEX_BOT_PROFILE`, reading is held to those
- * and the system's own programs; on Windows, the `workspaceWrite` sandbox, which reads every file.
+ * A bot's Codex commands from its authority: none without `shell`, or while its sandbox is unavailable (or not given);
+ * with the sandbox off, open; held, writable are its files folder and its scratch folder (`BotAuthority.workspace`)
+ * and the folders it may change, and nothing else. On Linux and macOS, under `CODEX_BOT_PROFILE`, reading is held to
+ * those and the system's own programs; on Windows, the `workspaceWrite` sandbox, which reads every file.
  */
-export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'workspace'>>, machine: CodexBotMachine = {}): CodexBotSandbox {
+export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'workspace'>> & { sandbox?: { policy: BotSandboxPolicy } }, machine: CodexBotMachine = {}): CodexBotSandbox {
   const { codexPackage, platform = process.platform } = machine
-  const shell = bot.tools?.has('shell') === true
+  const policy = bot.sandbox?.policy
   const workspace = bot.workspace
-  if (!shell || !workspace) return { shell, writableRoots: [] }
+  if (bot.tools?.has('shell') !== true || !policy || policy.kind === 'unavailable') return { commands: 'off', ...(policy ? { revision: policy.revision } : {}) }
+  if (policy.kind === 'open') return { commands: 'open', revision: policy.revision }
+  if (!workspace) return { commands: 'off', revision: policy.revision }
+  const network = policy.network.kind === 'open'
   const mine = [...(workspace.files !== undefined ? [workspace.files] : []), workspace.scratch]
   const writeRoots = workspace.writeRoots ?? (workspace.access === 'write' ? workspace.roots : [])
   const writableRoots = [...new Set([...writeRoots, ...mine])]
-  if (!PROFILE_PLATFORMS.has(platform)) return { shell, writableRoots }
+  if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
   const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : [])])]
-  return { shell, writableRoots, profile: { base: ':minimal', readable, closed: [] } }
+  return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [] } }
+}
+
+/**
+ * The part of a loaded thread's key that comes from a bot's commands: what they run with, the network, the owner's
+ * setting revision and the folders. Codex applies thread config when it loads a thread, so any change reopens it.
+ * `keep(place)`: whether a closed place counts (Mousse's short-lived folders don't).
+ */
+export function codexBotSandboxKey(sandbox: CodexBotSandbox, keep: (place: string) => boolean = () => true): string {
+  const head = `|commands:${sandbox.commands}|rev:${sandbox.revision ?? ''}`
+  if (sandbox.commands !== 'held') return head
+  const profile = sandbox.profile
+    ? `|${sandbox.profile.base}|read:${sandbox.profile.readable.join('\u0000')}|deny:${sandbox.profile.closed.filter(keep).join('\u0000')}`
+    : ''
+  return `${head}|net:${sandbox.network ? 'open' : 'blocked'}|write:${sandbox.writableRoots.join('\u0000')}${profile}`
 }
 
 /**
@@ -261,7 +293,7 @@ export const CODEX_BOT_ACCOUNTED_TOOLS: Readonly<Record<string, string>> = {
   'functions.send_message_to_user_async': 'a message to the person, in the model\'s own words, without waiting: reaches no file, command or network',
   web_search: 'OpenAI\'s hosted web search: reads no file of this computer',
   apply_patch: 'changes files: each change asks, and the bot\'s authority decides by path',
-  exec_command: 'a command (only with "run commands"): asks under the bot\'s profile, runs in its sandbox',
+  exec_command: 'a command (only with "run commands", and only while its sandbox can start or the owner turned it off): asks, and runs in its sandbox unless the owner turned it off',
   write_stdin: 'input to a command it started (only with "run commands")',
   exec: 'code mode: JavaScript with no file system or network, calling only the tools listed here',
   wait: 'code mode: waits for an exec still running',
@@ -293,32 +325,37 @@ export const CODEX_BOT_PROFILE = 'mousse-bot'
 type CodexConfigValue = string | boolean | string[] | { [key: string]: CodexConfigValue }
 
 /**
- * The thread config of a bot turn: every feature of `CODEX_BOT_FEATURES_OFF` off, and its sandbox. Without "run
- * commands": every command tool off too (`CODEX_COMMAND_FEATURES`). With it, on Linux and macOS: `CODEX_BOT_PROFILE`,
- * reading `profile.base` and `profile.readable`, writing `writableRoots`, denying `profile.closed` (a deny wins over a
- * read or write of a folder around it, and a write of a folder inside it opens that folder again), with no network.
- * Otherwise the same `workspaceWrite` sandbox as its turns (`codexTurnPolicy`). Either way nothing in the user's
- * `config.toml` widens it while the thread loads.
+ * The thread config of a bot turn: every feature of `CODEX_BOT_FEATURES_OFF` off, and its sandbox. With no command tool
+ * (`commands: 'off'`): every command tool off too (`CODEX_COMMAND_FEATURES`). Held, on Linux and macOS:
+ * `CODEX_BOT_PROFILE`, reading `profile.base` and `profile.readable`, writing `writableRoots`, denying `profile.closed`
+ * (a deny wins over a read or write of a folder around it, and a write of a folder inside it opens that folder again),
+ * with the network the owner set. Held otherwise: the same `workspaceWrite` sandbox as its turns (`codexTurnPolicy`).
+ * Either way nothing in the user's `config.toml` widens it while the thread loads. Open: no sandbox config (the turn
+ * runs without one).
  */
 export function codexBotSandboxConfig(sandbox: CodexBotSandbox): Record<string, CodexConfigValue> {
   return { ...Object.fromEntries(CODEX_BOT_FEATURES_OFF.map((feature) => [`features.${feature}`, false])), ...codexBotSandboxOnly(sandbox) }
 }
 
 function codexBotSandboxOnly(sandbox: CodexBotSandbox): Record<string, CodexConfigValue> {
-  if (!sandbox.shell) return Object.fromEntries(CODEX_COMMAND_FEATURES.map((feature) => [`features.${feature}`, false]))
-  if (sandbox.profile) {
-    const filesystem: Record<string, string> = { [sandbox.profile.base]: 'read' }
-    for (const root of sandbox.profile.readable) filesystem[root] = 'read'
-    for (const root of sandbox.writableRoots) filesystem[root] = 'write'
-    for (const entry of sandbox.profile.closed) filesystem[entry] = 'deny'
-    return { [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem, network: { enabled: false } } }
-  }
+  if (sandbox.commands === 'off') return Object.fromEntries(CODEX_COMMAND_FEATURES.map((feature) => [`features.${feature}`, false]))
+  if (sandbox.commands === 'open') return {}
+  if (sandbox.profile) return { [`permissions.${CODEX_BOT_PROFILE}`]: codexBotProfile(sandbox.profile, sandbox.writableRoots, sandbox.network) }
   return {
     'sandbox_workspace_write.writable_roots': [...sandbox.writableRoots],
-    'sandbox_workspace_write.network_access': false,
+    'sandbox_workspace_write.network_access': sandbox.network,
     'sandbox_workspace_write.exclude_tmpdir_env_var': true,
     'sandbox_workspace_write.exclude_slash_tmp': true
   }
+}
+
+/** `CODEX_BOT_PROFILE`'s table: what it reads, writes and denies, and whether its commands reach the network. */
+export function codexBotProfile(profile: { base: string; readable: readonly string[]; closed: readonly string[] }, writableRoots: readonly string[], network: boolean): { filesystem: Record<string, string>; network: { enabled: boolean } } {
+  const filesystem: Record<string, string> = { [profile.base]: 'read' }
+  for (const root of profile.readable) filesystem[root] = 'read'
+  for (const root of writableRoots) filesystem[root] = 'write'
+  for (const entry of profile.closed) filesystem[entry] = 'deny'
+  return { filesystem, network: { enabled: network } }
 }
 
 /**
