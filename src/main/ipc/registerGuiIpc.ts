@@ -152,6 +152,7 @@ import {
 import { NotificationThreadIndex } from '../notifications/threadNotificationTarget'
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
+import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   BrowserBounds,
@@ -799,6 +800,15 @@ export function registerGuiIpc(
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
   const notificationThreads = new NotificationThreadIndex()
+  // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
+  // in, so that conversation's replies, which it speaks, do not alert as well.
+  const microphones = registerMicrophoneIpc(registerHandler)
+  const voiceChatQuiet = new VoiceChatQuiet(() => {
+    const running = microphones.voiceChat()
+    if (!running || running.owner.isDestroyed()) return undefined
+    const profileId = guiMms.getWindowBindingForSender(running.owner.id)?.profileId ?? currentProfileKey()
+    return { session: running.session, profileId, conversation: running.conversation }
+  })
   // How many threads need the person in each window, for the dock or taskbar badge.
   const attentionCounts = new AttentionCounts()
   // Done is "finished, and you haven't seen it": a window that opens a thread, or shows it in focus, clears it everywhere.
@@ -850,8 +860,14 @@ export function registerGuiIpc(
     // the sidebar is quiet too, unless the person chose to hear about bot threads.
     const about = notificationThreads.resolve(profileId, threadId, kind, profileSettings.notifications?.botThreads === true)
     if (!about) return
-    const content = getThreadNotificationPresentation(kind, profileSettings)
     const win = targetWindow
+    const voice = voiceChatQuiet.decide({ profileId, threadIds: [threadId, about.threadId] }, kind)
+    if (voice !== 'alert') {
+      // Voice chat spoke this reply: the person heard it, so it is seen, and its Done marker does not count as unread.
+      if (voice === 'spoken' && win && !win.isDestroyed()) reportSeen(win.webContents.id, about.threadId)
+      return
+    }
+    const content = getThreadNotificationPresentation(kind, profileSettings)
     const isFocused = win?.isFocused() ?? false
     const viewingThread = activeThreadId === about.threadId || (about.viaThreadId !== undefined && activeThreadId === about.viaThreadId)
     const plan = planThreadNotification(threadNotificationChannels(profileSettings.notifications, kind), {
@@ -950,6 +966,7 @@ export function registerGuiIpc(
     tellingBanners.delete(key)
     if (!telling.rows.length) return
     const botId = telling.rows[0]!.botId
+    if (voiceChatQuiet.decide({ profileId, botId }, telling.kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, telling.kind), toast: false }
     channels.sound &&= telling.sound
     const viewing = BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && w.isFocused() &&
@@ -985,6 +1002,7 @@ export function registerGuiIpc(
     if (quiet === true) return
     const kind = botNotificationKind(message)
     if (!kind || !botNotifications.first(profileId, message.id)) return
+    if (voiceChatQuiet.decide({ profileId, botId }, kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, kind), toast: false }
     const plan = planThreadNotification(channels, {
       windowFocused: win.isFocused(),
@@ -4328,11 +4346,10 @@ export function registerGuiIpc(
   })
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
-  const ownsMicrophone = registerMicrophoneIpc(registerHandler)
   registerMeetingIpc(
     registerHandler,
     guiMms,
-    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    (sender, token) => isPillSender(sender.id) && microphones.owns(sender, 'meeting', token),
     services.systemAudio
   )
   const localSttModels = new LocalModelManager({
