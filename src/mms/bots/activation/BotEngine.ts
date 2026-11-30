@@ -691,6 +691,18 @@ const NOT_ENDED = ['queued', 'running', 'waiting_grant', 'paused', 'blocked'] as
 /** Gate refusals that become a wall: the owner can answer them. */
 const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp', 'command_needs_approval'])
 
+/** Whether a thread's narrow list holds commands but not Full commands (an older bot's, which ran every command). */
+function threadNarrowLacksFull(thread: { narrow?: { tools?: readonly string[] } }): boolean {
+  return thread.narrow?.tools?.includes('shell') === true && !thread.narrow.tools.includes(FULL_COMMANDS_TOOL)
+}
+
+/** `definition` with Full commands beside commands in every thread's narrow list that holds them. */
+function narrowWithFullCommands(definition: BotDefinition): BotDefinition {
+  const widen = <T extends { narrow?: BotDefinition['main']['narrow'] }>(thread: T): T =>
+    threadNarrowLacksFull(thread) ? { ...thread, narrow: { ...thread.narrow, tools: [...thread.narrow!.tools!, FULL_COMMANDS_TOOL] } } : thread
+  return { ...definition, main: widen(definition.main), context: definition.context.map(widen) }
+}
+
 /** Beside `bots.db`: whether bots made before auto-mode commands were moved (`upgradeCommands`). */
 export const COMMANDS_UPGRADE_FILE = 'commands-upgrade.json'
 
@@ -6017,7 +6029,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * thread is checked as at approval; the rest of the grant is not approved again. Unfinished
    * activations move to the wider grant. The draft gets the same permission; its other edits stay.
    */
-  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest): void {
+  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest, threads: (definition: BotDefinition) => BotDefinition = (definition) => definition): void {
     const entry = this.entry(botId)
     const published = entry.published
     const grant = this.store.activeGrant(botId)
@@ -6027,7 +6039,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const wider = widen(grant.manifest)
     const problem = manifestProblem(wider)
     if (problem) throw new BotEngineError('invalid_answer', problem)
-    const next: BotDefinition = { ...published, permissions: widen(published.permissions) }
+    const next: BotDefinition = threads({ ...published, permissions: widen(published.permissions) })
     const refused = [next.main, ...next.context].map((thread) => this.checkThread(thread, wider, botId)).find((check) => !check.ok)
     if (refused) throw new BotEngineError('policy_unenforceable', refused.reason ?? 'A thread of this bot cannot hold its permissions.', { thread: refused.key })
     let revision: BotDefinition
@@ -6045,7 +6057,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.regrant(botId, grant.digest, digest, revision.revision!)
     })
     try {
-      const draft = entry.draftHash === published.revision ? next : { ...entry.draft, permissions: widen(entry.draft.permissions) }
+      const draft = entry.draftHash === published.revision ? next : threads({ ...entry.draft, permissions: widen(entry.draft.permissions) })
       this.host.definitions.save(draft, entry.draftHash)
     } catch (error) {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
@@ -12540,18 +12552,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       atomicWriteJsonSync(path, { version: 1, plan })
     }
+    let failed = 0
     for (const [botId, kind] of Object.entries(plan)) {
       try {
         const grant = this.store.activeGrant(botId)
         if (!grant) continue
         const tools = grant.manifest.tools
-        if (kind === 'full' && !tools.includes(FULL_COMMANDS_TOOL)) this.allowForBot(botId, { tool: FULL_COMMANDS_TOOL }, undefined)
-        else if (kind === 'basic' && !tools.includes('shell') && !this.permissionOff(botId, { tool: 'shell' })) this.allowForBot(botId, { tool: 'shell' }, undefined)
+        if (kind === 'full') {
+          // A thread narrowed to commands keeps every command too: its narrow list gets Full commands beside them.
+          const published = this.entry(botId).published
+          const narrowLacks = published !== undefined && published !== null && [published.main, ...published.context].some(threadNarrowLacksFull)
+          if (!tools.includes(FULL_COMMANDS_TOOL) || narrowLacks) this.allowForBot(botId, { tool: FULL_COMMANDS_TOOL }, undefined, undefined, narrowWithFullCommands)
+        } else if (!tools.includes('shell') && !this.permissionOff(botId, { tool: 'shell' })) this.allowForBot(botId, { tool: 'shell' }, undefined)
       } catch (error) {
-        console.warn('a bot kept its commands as they were', { botId, error: error instanceof Error ? error.message : String(error) })
+        failed++
+        console.warn('a bot kept its commands as they were for now; Mousse tries again when it next opens', { botId, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    atomicWriteJsonSync(path, { version: 2 })
+    // Done only once every bot moved: one that failed is tried again, from the same plan, when the profile next opens.
+    if (!failed) atomicWriteJsonSync(path, { version: 2 })
   }
 
   private upgradeOne(botId: string): void {

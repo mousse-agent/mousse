@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { COMMANDS_UPGRADE_FILE } from '../../src/mms/bots/activation/BotEngine'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
@@ -148,6 +148,30 @@ describe('bots made before keep what they had, once', () => {
     expect(tools(botId)).toContain('shell')
     expect(tools(botId)).not.toContain('shell_full')
     expect(existsSync(file())).toBe(true)
+  })
+
+  it('a thread narrowed to commands keeps every command: its narrow list gets Full commands too', async () => {
+    const entry = f.bots.get(botId)
+    const saved = f.bots.save({ ...entry.draft, main: { ...entry.draft.main, narrow: { tools: ['read', 'shell'] } } }, entry.draftHash)
+    f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
+    rmSync(file(), { force: true })
+    f.bots.upgradeCommands()
+    expect(tools(botId)).toContain('shell_full')
+    expect(f.bots.get(botId).published!.main.narrow?.tools).toEqual(['read', 'shell', 'shell_full'])
+  })
+
+  it('a bot that could not be moved is tried again at the next open, and only then is the pass done', async () => {
+    const without = botId
+    approve(without, (held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
+    rmSync(file(), { force: true })
+    const allow = vi.spyOn(f.bots as unknown as { allowForBot: () => void }, 'allowForBot').mockImplementationOnce(() => { throw new Error('disk full') })
+    f.bots.upgradeCommands()
+    allow.mockRestore()
+    expect(tools(without)).not.toContain('shell')
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toMatchObject({ version: 1 })
+    f.bots.upgradeCommands()
+    expect(tools(without)).toContain('shell')
+    expect(JSON.parse(readFileSync(file(), 'utf8'))).toEqual({ version: 2 })
   })
 
   it('a bot whose commands are switched off keeps them off', async () => {
