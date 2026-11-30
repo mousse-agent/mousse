@@ -292,19 +292,24 @@ describe('theme_read and theme_set', () => {
     const path = picture(home)
     const saved = await parsed('theme_set', { userTheme: { name: 'Goku', base: 'dark', wallpaper: { path, dim: 55 } } })
     const wallpaper = settings.get().appearance.userThemes[0]!.wallpaper!
-    expect(wallpaper).toMatchObject({ type: 'image/png', width: 5120, height: 2880, fit: 'cover', position: 'center', dim: 55 })
+    expect(wallpaper).toMatchObject({ type: 'image/png', width: 5120, height: 2880, fit: 'cover', position: 'center', dim: 55, placement: 'chat' })
     expect(wallpaper.id).toMatch(/^[0-9a-f]{64}$/)
     expect(saved).toMatchObject({ saved: 'user-goku' })
     // Mousse keeps its own copy: the source can go.
     rmSync(path)
     expect(existsSync(join(home, 'profile', 'wallpapers', `${wallpaper.id}.png`))).toBe(true)
     const read = await parsed('theme_read')
-    expect((read.userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ id: wallpaper.id, dim: 55 })
+    expect((read.userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ id: wallpaper.id, dim: 55, placement: 'chat' })
     expect(read.guide).toContain('userTheme.wallpaper')
 
-    // Fit, position and dim change without a path; null removes the wallpaper.
+    // Fit, position, dim and placement change without a path, each keeping the others; null removes the wallpaper.
     await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { fit: 'contain', position: 'top' } } })
-    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55 })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55, placement: 'chat' })
+    await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { placement: 'chat-and-pages' } } })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ id: wallpaper.id, fit: 'contain', position: 'top', dim: 55, placement: 'chat-and-pages' })
+    expect(((await parsed('theme_read')).userThemes as Array<{ wallpaper?: unknown }>)[0]!.wallpaper).toMatchObject({ placement: 'chat-and-pages' })
+    await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: { dim: 30 } } })
+    expect(settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ dim: 30, placement: 'chat-and-pages' })
     await parsed('theme_set', { userTheme: { id: 'user-goku', wallpaper: null } })
     expect(settings.get().appearance.userThemes[0]!.wallpaper).toBeUndefined()
   })
@@ -327,6 +332,7 @@ describe('theme_read and theme_set', () => {
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { dim: 30 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('no wallpaper yet') })
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', fit: 'stretch' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.fit') })
     await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', dim: 95 } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.dim') })
+    await expect(call('theme_set', { userTheme: { name: 'A', base: 'dark', wallpaper: { path: 'C:\\x.png', placement: 'everywhere' } } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('wallpaper.placement') })
     expect(imports).toBe(0)
     expect(saves).toEqual([])
   })
