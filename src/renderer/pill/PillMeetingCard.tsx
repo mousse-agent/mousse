@@ -40,7 +40,7 @@ export function PillMeetingCard({ style, placed, onHeight }: {
   return (
     <div
       ref={element}
-      className="threads-context-menu pill-menu pill-meeting-card"
+      className="threads-context-menu pill-menu pill-meeting-card settings-scope"
       role="dialog"
       aria-label="Meeting notes"
       style={{ ...style, width: MEETING_CARD_WIDTH, visibility: placed ? undefined : 'hidden' }}
