@@ -78,6 +78,18 @@ export function withHiddenLaunchSettings(value: unknown, depth = 0): unknown {
   return out
 }
 
+/** The most operations one read may acknowledge. */
+const ACK_OPERATIONS = 64
+
+/** `providers.events`'s `ack`, checked: operation ids with the entry number applied up to. */
+function acknowledged(ack: unknown): Map<string, number> {
+  const out = new Map<string, number>()
+  if (!isRecord(ack)) return out
+  for (const [operationId, seq] of Object.entries(ack).slice(0, ACK_OPERATIONS))
+    if (operationId.length <= 256 && typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0) out.set(operationId, seq)
+  return out
+}
+
 interface Timers {
   now(): number
 }
@@ -102,9 +114,13 @@ interface EventLog { seq: number; handed: number; entries: LoggedEntry[] }
  * the snapshots again with a routed read).
  *
  * Everything here is in memory, and nothing of it is sent or kept anywhere else: a sign-in's link, device code or
- * error text is never written to disk on either computer. An entry goes once a read moved past it, once the operation
- * it belongs to finished and was read, or after a while; a page that opens later reads from then on, never the past.
- * Nothing a caller sends is kept here either: a key or a pasted answer is in the call, never in an event.
+ * error text is never written to disk on either computer. Several windows of a computer read the same log, each with
+ * its own cursor, and only the window that started an operation applies it; so no window's cursor removes an
+ * operation's events. They go once the window that applies them acknowledges them (`ack`), or after a while; an
+ * operation keeps only its latest step (a newer link replaces an older one), and its steps go as soon as it ends.
+ * A notice goes once a read carried it or moved past it. A page that opens later reads from then on, never the past,
+ * but for the events still kept of operations that computer started. Nothing a caller sends is kept here either: a key
+ * or a pasted answer is in the call, never in an event.
  */
 export class ProviderEventRelay {
   private readonly timers: Timers
@@ -169,21 +185,26 @@ export class ProviderEventRelay {
   }
 
   /**
-   * `providers.events` of `node`: without `after`, where its entries stand now and none of the past; with it, the
-   * entries after it. Entries up to `after` were read, and so were the operations whose end this answer carries.
+   * `providers.events` of `node`: without `after`, where its entries stand now, with the events still kept of the
+   * operations it started (a sign-in's first link can come before a page's first read that worked), but no notices of
+   * the past; with it, the entries after it. A reply that never arrived is read again from the same cursor.
+   *
+   * `ack` (operation id → entry number) is what the window that started an operation has applied of it: those entries
+   * go, for every window, and only entries of operations this computer started can be named. A cursor alone removes
+   * notices, never an operation's events: another window's cursor says nothing of what the starting window has seen.
    */
-  read(node: NodeId, after: unknown): ProviderEventsReply {
+  read(node: NodeId, after: unknown, ack?: unknown): ProviderEventsReply {
     const log = this.logOf(node)
     this.prune(log)
     log.handed = log.seq
-    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0) return { cursor: log.seq, events: [] }
-    log.entries = log.entries.filter((entry) => entry.seq > after)
-    const events: ProviderEventEntry[] = log.entries.map(({ at: _at, ...entry }) => entry as ProviderEventEntry)
-    const ended = new Set(
-      events.flatMap((entry) => (entry.kind === 'operation' && FINISHED.has(entry.event.phase) ? [entry.event.operationId] : []))
-    )
-    // An operation that ended is never answered again, to this page or a later one.
-    if (ended.size) log.entries = log.entries.filter((entry) => entry.kind !== 'operation' || !ended.has(entry.event.operationId))
+    const applied = acknowledged(ack)
+    if (applied.size)
+      log.entries = log.entries.filter((entry) => entry.kind !== 'operation' || entry.seq > (applied.get(entry.event.operationId) ?? 0))
+    const cursor = typeof after === 'number' && Number.isSafeInteger(after) && after >= 0 ? after : undefined
+    if (cursor !== undefined) log.entries = log.entries.filter((entry) => entry.kind === 'operation' || entry.seq > cursor)
+    const events: ProviderEventEntry[] = log.entries
+      .filter((entry) => (cursor === undefined ? entry.kind === 'operation' : entry.seq > cursor))
+      .map(({ at: _at, ...entry }) => entry as ProviderEventEntry)
     if (events.some((entry) => entry.kind === 'changed')) log.entries = log.entries.filter((entry) => entry.kind !== 'changed')
     return { cursor: log.seq, events }
   }
@@ -223,8 +244,15 @@ export class ProviderEventRelay {
     const operationId = data.operationId
     const node = this.operations.get(operationId)
     if (!node) return this.hold(operationId, data)
+    const phase = typeof data.phase === 'string' ? data.phase : ''
+    // A page shows an operation's latest step only: a newer one (or its end) replaces what came before, so an older
+    // link or code is not kept for anyone.
+    const log = this.logOf(node)
+    const replaced = (entry: LoggedEntry) => entry.kind === 'operation' && entry.event.operationId === operationId &&
+      (FINISHED.has(phase) || entry.event.phase === phase)
+    if (log.entries.some(replaced)) log.entries = log.entries.filter((entry) => !replaced(entry))
     this.append(node, { kind: 'operation', event: data as unknown as ProviderOperationEvent })
-    if (typeof data.phase === 'string' && FINISHED.has(data.phase)) this.operations.delete(operationId)
+    if (FINISHED.has(phase)) this.operations.delete(operationId)
   }
 
   private hold(operationId: string, data: Record<string, unknown>): void {

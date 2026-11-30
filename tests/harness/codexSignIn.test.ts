@@ -210,7 +210,7 @@ type Message = { id?: number | string; method?: string; params?: unknown }
  * Codex app-servers that answer from the home they run in: signed in when the home holds
  * `auth.json`. Every launch is recorded with its environment; a process is "running" until killed.
  */
-function appServers() {
+function appServers(options: { deviceCode?: boolean } = {}) {
   const launches: Array<{ env: NodeJS.ProcessEnv; cwd: string | undefined; args: string[] }> = []
   const processes: Array<EventEmitter & CodexProcess> = []
   const control = { hold: false, held: [] as Array<() => void> }
@@ -253,7 +253,22 @@ function appServers() {
         } else if (message.method === 'getAuthStatus') reply = { result: { authMethod: 'chatgpt', authToken: startupAccount ? codexFixtureAccessToken(startupAccount) : null } }
         else if (message.method === 'config/read') reply = { result: { config: {} } }
         else if (message.method === 'model/list') reply = { result: { data: [{ id: 'gpt-test', displayName: 'GPT Test', hidden: false, supportedReasoningEfforts: [] }], nextCursor: null } }
-        else if (message.method === 'account/login/start') {
+        else if (message.method === 'account/login/start' && (message.params as { type?: string } | undefined)?.type === 'chatgptDeviceCode') {
+          // Codex's device code sign-in (hand-authored from the codex-cli 0.172 `generate-ts` schema); an older Codex
+          // refuses the type as serde does an unknown variant.
+          if (options.deviceCode === false) reply = { error: { code: -32602, message: 'Invalid request: unknown variant `chatgptDeviceCode`, expected one of `apiKey`, `chatgpt`' } }
+          else {
+            const loginId = `login-${logins.length + 1}`
+            logins.push({
+              loginId,
+              complete: (account) => {
+                writeSignIn(spec.env.CODEX_HOME!, account)
+                stdout.write(JSON.stringify({ method: 'account/login/completed', params: { loginId, success: true, error: null } }) + '\n')
+              }
+            })
+            reply = { result: { type: 'chatgptDeviceCode', loginId, verificationUrl: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-12345' } }
+          }
+        } else if (message.method === 'account/login/start') {
           // Codex's browser sign-in (hand-authored from the 0.172 v2 schema): `complete` is the browser finishing it.
           const loginId = `login-${logins.length + 1}`
           logins.push({
@@ -300,6 +315,8 @@ interface WorldOptions {
   noCodeNoticeMs?: number
   /** A managed entry's runtime (default: none is stored, so none is built). */
   managed?: (context: DriverContext) => DriverRuntime
+  /** The user's own Codex has no device code sign-in (older than 0.172). */
+  oldCodex?: boolean
 }
 
 function world(options: WorldOptions = {}) {
@@ -310,7 +327,7 @@ function world(options: WorldOptions = {}) {
   const terminal = terminalFactory(servers.running)
   const spawns: HarnessSpawn[] = []
   // The user's own Codex: the profile's service, as `MmsProfileServices` builds it.
-  const builtInServers = appServers()
+  const builtInServers = appServers(options.oldCodex ? { deviceCode: false } : {})
   const builtIn = new CodexProviderService(profileHome, questions, {
     findBinary: () => binary,
     launch: (spec) => {
@@ -356,14 +373,14 @@ function world(options: WorldOptions = {}) {
 type World = ReturnType<typeof world>
 
 /** Starts a sign-in and collects its operation events. */
-async function startSignIn(w: World, instanceId: string) {
+async function startSignIn(w: World, instanceId: string, options?: { remote?: boolean }) {
   const events: ProviderOperationEvent[] = []
   const unsubscribe = w.harness.instances.subscribe((event) => {
     if (event.type === 'operation' && event.data.instanceId === instanceId) events.push(event.data)
   })
   stops.push(unsubscribe)
   const seen = w.terminals.length
-  const started = await w.harness.instances.signIn(instanceId)
+  const started = options ? await w.harness.instances.signIn(instanceId, undefined, options) : await w.harness.instances.signIn(instanceId)
   const terminal = async () => {
     await vi.waitFor(() => expect(w.terminals.length).toBeGreaterThan(seen), { timeout: 5_000 })
     return w.terminals[seen]!
@@ -1148,6 +1165,54 @@ describe('the user\'s own Codex signs in from the app', () => {
     expect((await w.harness.instances.recheck('codex')).auth).toMatchObject({ state: 'signed_in' })
     expect(w.terminals).toHaveLength(0)
     for (const launched of w.builtInServers.launches) expect(launched.env.CODEX_HOME).toBe(userHome)
+  })
+
+  it('started from another computer, it takes the device code sign-in of Codex: the page and code go there, and no link returns to this computer', async () => {
+    rmSync(join(userHome, 'auth.json'))
+    const w = world()
+    const signIn = await startSignIn(w, 'codex', { remote: true })
+    expect(signIn.started.remoteSignIn).toBe(true)
+    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'device_code')).toBe(true), { timeout: 5_000 })
+    expect(signIn.prompts().find((prompt) => prompt.type === 'device_code')).toMatchObject({ userCode: 'WXYZ-12345', verificationUri: 'https://auth.openai.com/codex/device' })
+    expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(false)
+    // The code entered on the page there finishes the sign-in Codex started, in the user's own home.
+    w.builtInServers.logins[0]!.complete('acct-own')
+    expect((await signIn.settled()).phase).toBe('completed')
+    expect(accountOf(userHome)).toBe('acct-own')
+    expect(w.terminals).toHaveLength(0)
+  })
+
+  it('takes answers and Cancel for a sign-in only from where it was started: another computer, or this one', async () => {
+    rmSync(join(userHome, 'auth.json'))
+    const w = world()
+    const there = await startSignIn(w, 'codex', { remote: true })
+    await vi.waitFor(() => expect(there.prompts().some((prompt) => prompt.type === 'device_code')).toBe(true), { timeout: 5_000 })
+    // A window of this computer that learns the id answers nothing and cancels nothing of it.
+    expect(await w.harness.instances.respondSignIn(there.started.operationId, { kind: 'cancel' })).toBe(false)
+    expect(await w.harness.instances.cancelInstall(there.started.operationId)).toBe(false)
+    expect(there.events.some((event) => ['completed', 'failed', 'cancelled'].includes(event.phase))).toBe(false)
+    // The computer that started it can.
+    expect(await w.harness.instances.respondSignIn(there.started.operationId, { kind: 'cancel' }, { remote: true })).toBe(true)
+    expect((await there.settled()).phase).toBe('cancelled')
+
+    // One started here takes no answer from another computer, and its own as before.
+    const here = await startSignIn(w, 'codex')
+    await vi.waitFor(() => expect(here.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true), { timeout: 5_000 })
+    expect(await w.harness.instances.respondSignIn(here.started.operationId, { kind: 'cancel' }, { remote: true })).toBe(false)
+    expect(await w.harness.instances.cancelInstall(here.started.operationId, { remote: true })).toBe(false)
+    expect(await w.harness.instances.respondSignIn(here.started.operationId, { kind: 'cancel' })).toBe(true)
+    expect((await here.settled()).phase).toBe('cancelled')
+  })
+
+  it('started from another computer on a Codex without the device code sign-in, it says to run it on that computer, never a link back here', async () => {
+    rmSync(join(userHome, 'auth.json'))
+    const w = world({ oldCodex: true })
+    const signIn = await startSignIn(w, 'codex', { remote: true })
+    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'select')).toBe(true), { timeout: 5_000 })
+    expect(signIn.prompts().find((prompt) => prompt.type === 'select')).toMatchObject({ message: expect.stringContaining('codex login --device-auth') })
+    expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url' || prompt.type === 'device_code')).toBe(false)
+    await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' }, { remote: true })
+    expect((await signIn.settled()).phase).toBe('cancelled')
   })
 
   it('an added entry on the user\'s own home signs in the same way', async () => {

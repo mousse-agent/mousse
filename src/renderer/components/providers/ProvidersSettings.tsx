@@ -52,6 +52,8 @@ interface SignInSession {
   retry: () => Promise<void>
   /** Called when the dialog closes, finished or not. */
   onEnd?: () => void
+  /** Another computer started it without saying `remoteSignIn`: it runs an older Mousse. */
+  olderComputer?: boolean
 }
 
 /**
@@ -313,7 +315,7 @@ function ProvidersPage({
           if (useProviderSnapshotsStore.getState().operations[started.operationId]?.phase === 'completed') resolve()
           else reject(failure ?? new Error('Sign-in was cancelled.'))
         }
-        setSignIn({ operationId: started.operationId, name, retry: attempt, onEnd })
+        setSignIn({ operationId: started.operationId, name, retry: attempt, onEnd, olderComputer: Boolean(node) && !started.remoteSignIn })
         const outcome = await operationOutcome(started)
         if (outcome.phase === 'completed') resolve()
         else if (outcome.phase === 'cancelled') reject(new Error('Sign-in was cancelled.'))
@@ -327,7 +329,7 @@ function ProvidersPage({
   const startAgentSignIn = async (instanceId: string, name: string) => {
     const started = await api.instances.signIn(instanceId)
     watchPendingSignIn(instanceId, node)
-    setSignIn({ operationId: started.operationId, name, retry: () => startAgentSignIn(instanceId, name) })
+    setSignIn({ operationId: started.operationId, name, retry: () => startAgentSignIn(instanceId, name), olderComputer: Boolean(node) && !started.remoteSignIn })
   }
 
   const signInRef = useRef(signIn)
@@ -532,7 +534,7 @@ function ProvidersPage({
 
   return (
     <div className="prov-page">
-      <SignInDialog operationId={signIn?.operationId ?? null} name={signIn?.name ?? ''} onClose={closeSignIn} onRetry={signIn?.retry} />
+      <SignInDialog operationId={signIn?.operationId ?? null} name={signIn?.name ?? ''} onClose={closeSignIn} onRetry={signIn?.retry} olderComputer={signIn?.olderComputer} />
 
       <div className="prov-toolbar">
         <button type="button" className="settings-btn" onClick={openAdd}>

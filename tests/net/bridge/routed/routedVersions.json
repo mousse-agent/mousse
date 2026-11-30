@@ -470,8 +470,8 @@
     "security": "2455464eaace895f"
   },
   "providers.events": {
-    "version": 1,
-    "digest": "beb677bdc7607756",
+    "version": 2,
+    "digest": "1f37255be0f0859c",
     "security": "2455464eaace895f"
   },
   "providers.instances.add": {

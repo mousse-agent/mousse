@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { methods } from '@agentclientprotocol/sdk'
 import { harnessAppError, RESERVED_AGENT_IDS, type HarnessCaps, type HarnessDriverKind, type RuntimeFacts } from '../../../shared/harness/types'
-import type { ProviderLoginResult } from '../../../shared/providerAuth'
+import { endsOnLoopback, type ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { LoginSession } from '../../providers/LoginSession'
@@ -184,6 +184,9 @@ function decodeAcpConfig(raw: Record<string, unknown> | undefined): InstanceConf
   }
   return config
 }
+
+/** Whether a sign-in link an agent shows ends on this computer (`endsOnLoopback`): a browser elsewhere cannot finish it. */
+export const returnsToThisComputer = endsOnLoopback
 
 /** The methods Mousse can offer here: terminal methods only where a sign-in terminal runs. */
 export function offeredAuthMethods(methods: AcpAuthMethod[], ptyRuns: boolean): AcpAuthMethod[] {
@@ -541,38 +544,61 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await verify(session.abort.signal)
         return succeed('', session)
       }
-      let method = offered.find((entry) => entry.id === methodId)
-      if (!method && offered.length === 1) method = offered[0]
+      // ACP's one sign-in that finishes without a browser on this computer is a terminal method (`auth.terminal`, which
+      // Mousse offers where a sign-in terminal runs): from another computer those come first.
+      const terminals = offered.filter((entry) => entry.type === 'terminal')
+      const choices = session.remote ? [...terminals, ...offered.filter((entry) => entry.type !== 'terminal')] : offered
+      let method = choices.find((entry) => entry.id === methodId)
+      if (!method && choices.length === 1) method = choices[0]
       if (!method) {
         const picked = await session.createAuthCallbacks().prompt({
           type: 'select',
           message: `How do you sign in to ${label}?`,
-          options: offered.map((entry) => ({ id: entry.id, label: entry.name, ...(entry.description ? { description: entry.description } : {}) }))
+          options: choices.map((entry) => ({ id: entry.id, label: entry.name, ...(entry.description ? { description: entry.description } : {}) }))
         })
-        method = offered.find((entry) => entry.id === picked)
+        method = choices.find((entry) => entry.id === picked)
         if (!method) throw new Error('Choose a sign-in method.')
+      }
+      /**
+       * From another computer, a link that returns to this computer's loopback cannot finish there, and opening it there
+       * would hand the provider's code to whatever listens on that port on that computer: it is not shown, and the
+       * sign-in ends saying what to do instead.
+       */
+      const chosen = method
+      let refused: Error | undefined
+      const refuses = (url: string): boolean => {
+        if (!session.remote || !returnsToThisComputer(url)) return false
+        const others = terminals.filter((entry) => entry.id !== chosen.id).map((entry) => `“${entry.name}”`)
+        refused ??= new Error(`${label} signs in through a page that returns to the computer it runs on, so it cannot finish from here. ${others.length ? `Choose ${others.join(' or ')} instead, or sign in` : 'Sign in'} on that computer.`)
+        return true
       }
       if (method.type === 'terminal') {
         await checkInstall(session.abort.signal)
         const { resolved, launch } = launchOf('sign_in')
         const shown = new Set<string>()
-        const run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
+        // Mousse types nothing into an agent's terminal sign-in: it shows the link or device code the agent prints.
+        let run: ReturnType<typeof runInPty> | undefined
+        run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
           env: launchEnv('sign_in', launch.env, method.env),
           ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
           onOutput: (transcript) => {
             const found = signInPrompts(transcript)
-            if (found.url && found.userCode && !shown.has(`code:${found.userCode}`)) {
+            if (!found.url || refused) return
+            // Checked before the link is shown either way, as a device page or as a sign-in link.
+            if (refuses(found.url)) return void run?.cancel()
+            if (found.userCode && !shown.has(`code:${found.userCode}`)) {
               shown.add(`code:${found.userCode}`)
               session.emitEvent({ sessionId: session.sessionId, type: 'device_code', userCode: found.userCode, verificationUri: found.url })
-            } else if (found.url && !found.userCode && !shown.has(found.url)) {
+            } else if (!found.userCode && !shown.has(found.url)) {
               shown.add(found.url)
-              session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: false })
+              session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: returnsToThisComputer(found.url) })
             }
           }
         })
-        session.abort.signal.addEventListener('abort', () => run.cancel(), { once: true })
+        session.abort.signal.addEventListener('abort', () => run?.cancel(), { once: true })
         const { exitCode } = await run.done
         session.abort.signal.throwIfAborted()
+        if (refused) throw refused
         if (exitCode !== 0) throw new Error(`The sign-in command exited with code ${exitCode}.`)
         await verify(session.abort.signal)
         return succeed(method.id, session)
@@ -580,7 +606,9 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       // `agent`: the agent signs in after `authenticate`, sending its link as an elicitation or printing it.
       await checkInstall(session.abort.signal)
       const active = sessions.launch('sign_in', (url) => {
-        session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url, usesCallbackServer: false })
+        if (refuses(url)) return sessions.close(active)
+        // A link that returns to this computer is said to: the page of another computer then says to finish it here.
+        session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url, usesCallbackServer: returnsToThisComputer(url) })
       })
       const close = () => sessions.close(active)
       session.abort.signal.addEventListener('abort', close, { once: true })
@@ -588,10 +616,13 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await sessions.initialize(active)
         session.abort.signal.throwIfAborted()
         await active.connection.agent.request(methods.agent.authenticate, { methodId: method.id })
+      } catch (error) {
+        throw refused ?? error
       } finally {
         session.abort.signal.removeEventListener('abort', close)
         sessions.close(active)
       }
+      if (refused) throw refused
       session.abort.signal.throwIfAborted()
       await verify(session.abort.signal)
       return succeed(method.id, session)

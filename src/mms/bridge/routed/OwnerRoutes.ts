@@ -850,7 +850,7 @@ export class OwnerRoutes {
       else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
       else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
-        result = this.options.providerEvents?.read(node, params.after) ?? { cursor: 0, events: [] }
+        result = this.options.providerEvents?.read(node, params.after, params.ack) ?? { cursor: 0, events: [] }
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.called(node, method, result)

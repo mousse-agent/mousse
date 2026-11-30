@@ -6,8 +6,8 @@ import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityStdout, forwardAntigravityCallback } from '../src/mms/harness/acp/presets/antigravity'
+import { AntigravityProviderService, terminalLoginFailure } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
+import { antigravityStdout, forwardAntigravityCallback, terminalLoginAnswer, terminalLoginState } from '../src/mms/harness/acp/presets/antigravity'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
 const authUrl = 'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=owned-state&redirect_uri=http%3A%2F%2F127.0.0.1%3A41414%2F'
@@ -22,6 +22,44 @@ describe('Antigravity ACP auth transport', () => {
     await once(transform, 'end')
     expect(onAuth).toHaveBeenCalledWith(authUrl)
     expect(Buffer.concat(output).toString()).toBe('{"jsonrpc":"2.0","id":1}\n{"jsonrpc":"2.0","id":2}\n')
+  })
+
+  // `agy acp --login` (agy 1.5.20): Google's page `https://antigravity.google/oauth-callback` shows the code. The link's
+  // other parameters as that agy printed them; the ids here are made up.
+  const oob = 'https://accounts.google.com/o/oauth2/auth?client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=s1'
+  it.each([
+    ['the terminal sign-in link', oob, 's1'],
+    ['the same on the v2 path', oob.replace('/o/oauth2/auth', '/o/oauth2/v2/auth'), 's1'],
+    ["the browser sign-in's loopback link (agy 1.5.20)", oob.replace('https%3A%2F%2Fantigravity.google%2Foauth-callback', 'http%3A%2F%2Flocalhost%3A43123%2Fauth%2Fcallback'), undefined],
+    ['another page to return to', oob.replace('antigravity.google', 'attacker.example'), undefined],
+    ['a page that is not Google', oob.replace('accounts.google.com', 'accounts.google.com.example'), undefined],
+    ['two states', `${oob}&state=s2`, undefined]
+  ])('takes the state of %s only when it is that sign-in', (_name, link, state) => {
+    expect(terminalLoginState(link)).toBe(state)
+  })
+
+  it.each([
+    ['a code', '4/0Acode-xyz_1', '4/0Acode-xyz_1'],
+    ['the page Google ended on, of this sign-in', 'https://antigravity.google/oauth-callback?state=s1&code=4%2F0A', 'https://antigravity.google/oauth-callback?state=s1&code=4%2F0A'],
+    ['that page of another sign-in', 'https://antigravity.google/oauth-callback?state=s2&code=c', undefined],
+    ['another page with this state', 'https://attacker.example/oauth-callback?state=s1&code=c', undefined],
+    ['a second line', '4/0Acode\nsecond', undefined],
+    ['spaces inside a code', 'four zero code', undefined]
+  ])('types in %s, and nothing else', (_name, pasted, typed) => {
+    if (typed) expect(terminalLoginAnswer(pasted, 's1')).toBe(typed)
+    else expect(() => terminalLoginAnswer(pasted, 's1')).toThrow()
+  })
+
+  // What a failed `agy acp --login` printed, as agy words it, with a code or address in it: Mousse's own words come back.
+  it.each([
+    ['couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code." code=4/0Asecret', 'Google did not accept that code'],
+    ['Error: Invalid state parameter in https://antigravity.google/oauth-callback?state=s&code=4%2F0Asecret', 'belongs to another sign-in'],
+    ['couldn\'t log in: Google sign-in was canceled or access was denied', 'cancelled or access was denied'],
+    ['couldn\'t log in: something new 4/0Asecret', 'could not finish the sign-in']
+  ])('names why agy did not sign in, without its text: %s', (line, says) => {
+    const failure = terminalLoginFailure(line)
+    expect(failure).toContain(says)
+    expect(failure).not.toMatch(/0Asecret|antigravity\.google|state=/)
   })
 
   it('rejects a callback for a different sign-in state before making a request', async () => {
