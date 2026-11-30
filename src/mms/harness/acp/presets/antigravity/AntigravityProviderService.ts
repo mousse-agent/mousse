@@ -228,7 +228,8 @@ export class AntigravityProviderService {
       },
       launchGeneration: () => this.launchGeneration,
       signInGeneration: () => this.signInGeneration,
-      markSignedOut: () => this.markSignedOut(),
+      // The bot's restricted launch can fail independently of the entry's regular sign-in.
+      markSignedOut: (process) => { if (!process.bot) this.markSignedOut() },
       signInRequiredMessage: SIGN_IN_REQUIRED_MESSAGE
     })
     // An install is shared by every profile of the installation; each tells its own clients.

@@ -72,8 +72,8 @@ The first Antigravity entry is the one above, on this computer's `agy` sign-in. 
 - A bot's turn on an added entry reads that sign-in where it is: `--gemini-dir` is the entry's `bot-gemini-home`
   (none of the user's hooks, MCP servers or skill links), `--app-data-dir` is a relative path to
   `gemini-home/antigravity-acp`, and its settings are its own (`--cli_dir_name bot`), so the sign-in is never
-  copied and nothing a person's session saves in the entry's settings reaches the bot. From its own empty home the
-  bot used to answer `Authentication required`, which signed the entry out. Checked on agy 1.5.20 with an added
+  copied and nothing a person's session saves in the entry's settings reaches the bot. A sign-in request from the
+  bot's launch fails its turn and leaves the entry's sign-in and models intact. Checked on agy 1.5.20 with an added
   entry's sign-in file copied into a scratch home: the bot's Ask-mode turn ran, its grant refused a write outside
   its folder, and a new process resumed the session (`tests/live/antigravityBotTurn.test.ts`,
   `MOUSSE_LIVE_AGY_ENTRY_SIGN_IN`). An `agy` without `--cli_dir_name` runs no bot on an added entry. The first

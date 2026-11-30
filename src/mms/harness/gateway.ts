@@ -1408,7 +1408,7 @@ export class Harness implements HarnessGateway {
     } catch (error) {
       return refuse(error instanceof Error ? error.message : String(error))
     }
-    if (record.driver.botAuthority?.(record.config, record.instanceId) !== true) return refuse(`${this.displayName(record)} cannot hold a bot to its permissions.`)
+    if (!this.policyOptions(record).hostApprovals) return refuse(`${this.displayName(record)} cannot hold a bot to its permissions.`)
     return this.checkPolicy(instanceId, policy, model)
   }
 
@@ -1422,7 +1422,7 @@ export class Harness implements HarnessGateway {
 
   private policyOptions(record: InstanceRecord): CheckPolicyOptions {
     return {
-      hostApprovals: record.driver.botAuthority?.(record.config, record.instanceId) === true,
+      hostApprovals: (record.runtime.botAuthority?.() ?? record.driver.botAuthority?.(record.config, record.instanceId)) === true,
       botApprovals: record.driver.botApprovals?.(record.config) === true,
       ...(this.options.botRuntimeGaps ? { botRuntimeGaps: this.options.botRuntimeGaps } : {})
     }
