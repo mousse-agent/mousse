@@ -89,6 +89,8 @@ describe('Roll back in Setup', () => {
       expect(button('Roll back')).toBeUndefined()
       expect(host.textContent).toContain(howTo)
       if (command) {
+        // In the page's own type: not a code element, which the font sheet forces to monospace.
+        expect(host.querySelector('.prov-command-text')?.tagName).toBe('SPAN')
         expect(host.querySelector('.prov-command-text')?.textContent).toBe(command)
         expect(host.querySelector('[aria-label="Copy roll back command"]')).not.toBeNull()
       } else expect(host.querySelector('[aria-label="Copy roll back command"]')).toBeNull()

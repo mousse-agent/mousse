@@ -178,6 +178,8 @@ describe('Settings → Providers of another computer', () => {
     expect(remoteCalls('providers.instances.update')).toEqual([[MAC, 'providers.instances.update', { instanceId: 'claude:work', version: '2.1.0' }]])
     macEmits({ operationId: 'op-mac-2', instanceId: 'claude:work', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'The earlier files changed since install.' } })
     await vi.waitFor(() => expect(text()).toContain("Couldn't roll back: The earlier files changed since install."), { timeout: 4_000 })
+    // Said once, on the row: not again above the page.
+    expect(text().split('The earlier files changed since install.').length - 1).toBe(1)
     expect(button('Retry')).toBeDefined()
   })
 

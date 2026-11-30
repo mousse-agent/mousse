@@ -311,7 +311,6 @@ export function RollbackRow({ snapshot, operation, actions }: { snapshot: Instan
     </button>
   ) : canRun ? (
     <button type="button" className="settings-btn prov-fill-btn" onClick={start}>
-      <RotateCcw size={14} />
       {error ? 'Retry' : 'Roll back'}
     </button>
   ) : null

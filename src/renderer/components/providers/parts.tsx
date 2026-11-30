@@ -152,9 +152,15 @@ export function CommandBox({ command, label = 'Copy command', onCopy, plain }: {
   }, [copied])
   return (
     <span className={plain ? 'prov-command is-plain' : 'prov-command'}>
-      <code className="prov-command-text" title={command}>
-        {command}
-      </code>
+      {plain ? (
+        <span className="prov-command-text" title={command}>
+          {command}
+        </span>
+      ) : (
+        <code className="prov-command-text" title={command}>
+          {command}
+        </code>
+      )}
       <button
         type="button"
         className="settings-icon-btn prov-micro"

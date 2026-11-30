@@ -250,7 +250,7 @@ function ProvidersPage({
     if (node && snapshots) void loadAddOptions().catch(() => {})
   }, [node, snapshots, loadAddOptions])
 
-  // A failed install or update reports here; a failed sign-in stays in its dialog. A sign-in that
+  // A failed install or update reports here; a failed sign-in stays in its dialog, a failed roll back on its row. A sign-in that
   // finished with a warning (its old sign-in still waits to be revoked) says so here once its
   // dialog has closed.
   useEffect(
@@ -262,7 +262,7 @@ function ProvidersPage({
             if (event.warning) setPageNotice(event.warning)
             showModels(event.instanceId)
           }
-          if (event.phase !== 'failed' || event.kind === 'sign_in') continue
+          if (event.phase !== 'failed' || event.kind === 'sign_in' || event.kind === 'rollback') continue
           setPageError(event.error.message)
         }
       }),
