@@ -151,8 +151,9 @@ export class ProfileHost {
     }
   }
 
-  async getProfileServices(profileId: string): Promise<MmsProfileServices> {
-    const record = this.manager.get(profileId)
+  /** The running services of an active profile, started when needed. `current`: its record, when the caller just read it. */
+  async getProfileServices(profileId: string, current?: ProfileRecord): Promise<MmsProfileServices> {
+    const record = current?.id === profileId ? current : this.manager.get(profileId)
     this.assertAvailable(record.id)
     if (record.status !== 'active') {
       throw new ProfileError('PROFILE_STATE', `Profile ${record.id} is not active`, {
