@@ -611,6 +611,29 @@ describe('ending', () => {
     expect(bridge.threads.create).toHaveBeenCalledTimes(2)
   })
 
+  it('closed and reopened while its first Send makes the thread, the same Quick chat comes back with that message', async () => {
+    await mount()
+    await openQuickChat()
+    let made!: (thread: { id: string }) => void
+    bridge.threads.create.mockImplementationOnce(() => new Promise((resolve) => { made = resolve }))
+    await send('Hi')
+    await press('Escape')
+    await openQuickChat()
+    await act(async () => { made({ id: 'q1' }) })
+    await settle()
+    expect(bridge.orchestrator.sendToThread).toHaveBeenCalledWith('q1', { content: 'Hi', await: 'ack' })
+    expect(toast()!.textContent).toContain('Hi')
+    await answerWith('q1', 'Hello.')
+    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('Hello.')
+
+    await press('Escape')
+    await openQuickChat()
+    await send('Next')
+    expect(bridge.threads.create).toHaveBeenCalledTimes(2)
+    // A new thread (the stub numbers its own from t1).
+    expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'Next', await: 'ack' })
+  })
+
   it("ends an open Quick chat when the pill's bot changes; the next one is answered as the new bot", async () => {
     await mount()
     await openQuickChat()
