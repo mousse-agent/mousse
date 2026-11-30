@@ -674,6 +674,10 @@ export class BridgeProfileService {
       client: (node) => this.peers.client(node),
       engine: {
         isEngine: (node) => this.peers.isEngine(node),
+        // Through the one call path: the computer's status gates the request, and an error on the way is told as
+        // a routed call's is.
+        reach: (node, signal) => this.router.client.reach(node, signal),
+        explain: (error, node, method) => this.router.client.explain(error, node, method),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
