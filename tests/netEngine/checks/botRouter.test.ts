@@ -417,11 +417,11 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before).every((method) => method === 'bots.chat.file')).toBe(true)
     expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: missing })))).toBe('missing')
 
-    // The bot's computer checks this device's access on every read.
+    // Taking the bot out of this device's reach hides it, including files it has already read.
     owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
     try {
-      const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'mocks/system instructions/panel.png' }))
-      expect(pictureFailure(refusal)).toBe('denied')
+      const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
+      expect(pictureFailure(refusal)).toBe('missing')
     } finally {
       owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
     }

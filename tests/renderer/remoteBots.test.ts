@@ -704,9 +704,10 @@ describe('what it keeps on its own computer, done from here', () => {
 })
 
 describe('a picture a bot of another computer names in its words by its full path there', () => {
-  const BOT = 'n_laptop:bot-8f8fe6503ab3'
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const BOT = `${NODE}:bot-8f8fe6503ab3`
   const FOLDER = 'C:\\Users\\them\\.mousse\\profiles\\p1\\bots\\files\\bot-8f8fe6503ab3'
-  const maker = () => summary(BOT, { name: 'Mock maker', homeThreadId: 'n_laptop:t_mock', lives: { ...LAPTOP }, last: { text: 'Mocks.', at: AT, author: 'bot' } })
+  const maker = () => summary(BOT, { name: 'Mock maker', homeThreadId: `${NODE}:t_mock`, lives: { ...LAPTOP, node: NODE }, last: { text: 'Mocks.', at: AT, author: 'bot' } })
   const reply = (path: string) => [message(1, { text: `The mock:\n\n![System instructions](${path})` })]
   const blocked = (why: string) => host.querySelector(`[aria-label="System instructions (can't be shown: ${why})"]`)
   const picture = () => host.querySelector<HTMLImageElement>('.bot-reply-media img')
@@ -724,7 +725,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png']])
     // Read here only as its copy here.
-    expect(readAsset.mock.calls.map(([path]) => String(path))).toEqual(['/home/me/.mousse/bots/remote-files/panel.png'])
+    expect(readAsset.mock.calls).toEqual([['panel.png', undefined, null, '/home/me/.mousse/bots/remote-files']])
     expect(picture()?.getAttribute('src')).toBe('blob:preview')
     expect(picture()?.getAttribute('alt')).toBe('System instructions')
     expect(transcript().textContent).toContain('The mock:')
