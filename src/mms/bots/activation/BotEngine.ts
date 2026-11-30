@@ -23,6 +23,7 @@ import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
 import { OwnerAsks, type OwnerAskLaunch } from '../ownerAsks'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
+import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
 import { requestJournalRows } from '../memory/requestFrames'
 import { mirrorUsage, startTurnMeter, type ReportedUsage, type UsageMirror } from './turnUsage'
@@ -9850,6 +9851,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The jobs not ended on `threadId` look at their thread now. Never throws. */
   checkJobs(threadId: string): void {
+    // The local thread store has no view of a remote worker. Its absence here doesn't prove the worker stopped.
+    if (isQualifiedId(threadId)) return
     let jobs: BotJob[]
     try {
       jobs = this.store.openJobsOn(threadId)

@@ -23,12 +23,14 @@ describe('personal bot owner asks', () => {
     expect(new Set(asks.map((ask) => ask.item)).size).toBe(2)
     const request = { botId, ask: asks[0]!.ask, from: 'chat', caller: 'home', kind: 'thread' as const, destination: 'project', payload: { title: 'First change' }, mayStart: true, workEnded: () => false }
     const intent = first.reserve(request)
+    first.settle(botId, intent.key, { threadId: 'created-but-unconfirmed', uncertain: true })
     const reopened = new BotStore({ profileHome: f.profile })
     try {
       const after = new OwnerAsks(reopened)
       const reopenedMemory = new BotMemoryStore({ db: reopened.db })
       expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
       expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(intent)
+      expect(() => after.reserve({ ...request, retryFrom: intent.key })).toThrow('must know the previous attempt has ended')
       expect(after.reserve({ ...request, ask: asks[1]!.ask }).key).not.toBe(intent.key)
     } finally {
       reopened.close()

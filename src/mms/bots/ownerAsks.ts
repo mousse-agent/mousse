@@ -123,7 +123,7 @@ export class OwnerAsks {
         const latestJob = this.store.jobsOfOwnerAsk(botId, ask)[0]
         const ended = typeof previous.work_id === 'string'
           ? workEnded(previous.work_id)
-          : latestJob?.threadId === previous.thread_id && Boolean(latestJob && BOT_JOB_ENDED.has(latestJob.state))
+          : latestJob?.threadId === previous.thread_id && Boolean(latestJob && latestJob.state !== 'gone' && BOT_JOB_ENDED.has(latestJob.state))
         if (!mayStart || !ended || previous.state !== 'launched')
           throw new Error('Mousse must know the previous attempt has ended before starting another.')
       } else if (!mayStart || retryFrom !== undefined) {
