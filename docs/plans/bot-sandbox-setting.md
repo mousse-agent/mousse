@@ -1,0 +1,138 @@
+# Bot command sandbox: the owner's setting
+
+The owner of a personal bot decides whether its commands run in a sandbox, and whether sandboxed commands may use the network. When the sandbox can't start on the bot's computer, the owner and the bot are told why, and the owner can turn it off or install what's missing, without restarting Mousse.
+
+## Why
+
+- A Linux or WSL computer without `socat` or `bubblewrap` ran no command of a Claude Code bot at all: every command failed before it ran, and the bot could only tell its owner to install a package and restart Mousse.
+- On macOS, a bot that reviews pull requests with `gh` and `curl` could not reach `api.github.com`: Claude Code's sandbox gave bot commands an empty, strict list of hosts.
+- Whether a bot was sandboxed, and with what network, was decided separately inside each provider's code from platform checks. No owner could turn it off, the network was always closed, and a sandbox that failed to start looked like every command failing.
+
+A sandbox the owner can't switch off is not useful. Every restriction here can be turned off by the owner, per bot.
+
+## The setting
+
+- One revisioned row per bot in `<profileHome>/bots/bots.db` (`bot_sandbox`, schema v19), apart from `bot_grants`:
+  - `sandbox`: `on` or `off`;
+  - `network`: a typed value, `{ kind: 'blocked' }` or `{ kind: 'open' }`, with room for `{ kind: 'sites', sites }` later. It is kept while the sandbox is off.
+- It is never part of a grant's digest, never asked for by a bot, and **Allow everything** leaves it alone.
+- **Owner only.** `bots.sandbox.set` and the install action are called only from the owner's Mousse window: locally only by the app window, and from another device only with the person key its router adds for a window's call (as for the system instructions). A bot, a thread it started, the command line or an ordinary agent call can't change it.
+
+## One resolver on the bot's computer
+
+`BotSandboxResolver` takes the saved setting, the actual provider entry (or Mousse's own runner), the kind of launch (work turn, chat turn, background command, secret command, subagent) and the command's environment. It gives exactly one result:
+
+- `open`: the sandbox is off. Commands run on the owner's ordinary launch path for that provider.
+- `held`: a tested sandbox with file and network limits.
+- `unavailable`: a reason code, the reason in plain words, and whether installing a package fixes it.
+
+About, the chat card, the bot's system text and every launch read this same result. It is a required field of `BotAuthority` (`sandbox`), so no launch is built without it. The old per-provider decisions were removed as each path moved to it.
+
+## Off
+
+Off removes only the bot sandbox. Commands run like the owner's own threads on that provider. These still apply:
+
+- the grant gate (**Run commands** and the rest), approvals, and destructive-command cards;
+- bound secrets, their rules and masking;
+- the bot's identity;
+- a filtered command environment: the service's environment and the provider's credentials never reach a bot's command.
+
+Codex with the sandbox off keeps the command grant gate and read-only children: a bot without **Run commands** still can't run a command or edit a file.
+
+## On, per launcher
+
+- **Claude Code**: Seatbelt on macOS, bubblewrap and socat on Linux and WSL 2, with the same file rules as before.
+  - Network blocked: an empty, strict list of hosts.
+  - Network open: Mousse's own small local HTTP proxy, named in the sandbox's `network.httpProxyPort`. It listens only on `127.0.0.1`, tunnels `CONNECT` without reading the traffic (so `gh` verifies certificates as usual), and allows every host for now. A list of sites can be added there later. The pinned Claude Code refuses a bare `*` in its list of hosts, which is why Mousse runs this proxy.
+  - Windows has no Claude Code sandbox: unavailable while On.
+- **Codex**: the named `mousse-bot` profile on macOS and Linux, `workspace-write` on Windows, with `network.enabled` / `network_access` from the setting. On Windows, About adds "They can still read other files." The setting's revision is part of the key that decides when a Codex process is reused.
+- **Mousse's own runner** (background commands, secret commands): one shared launcher.
+  - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked.
+  - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
+  - Windows: no Mousse sandbox, so unavailable while On.
+- **Pi and Antigravity** have no command sandbox. While On, their commands are unavailable (never faked); their chat and other tools keep working.
+
+## Subagents
+
+A subagent reads the bot's setting and revision, is resolved against its own entry, and is never held less tightly than its work (`subagentHold`). With the sandbox off, every subagent runs commands open as the work does.
+
+## Changing the setting while work runs
+
+- Tightening (turning the sandbox on, or blocking the network) stops running commands, background commands and subagents that ran under the looser setting, and closes warm sessions.
+- Loosening closes warm sessions and resumes work that waited for the sandbox.
+- An interrupted command is never run again by itself.
+
+## Detection
+
+- The probe uses the real program, the command's own PATH (not the extra folders Mousse's lookup adds), the working folder and the environment.
+- Only a successful start is kept. A real start failure drops it and makes the sandbox unavailable; it is never reported as a command's failure.
+- The next turn checks again, and so do Install and Off. No restart of Mousse.
+- GitHub sign-in errors and DNS outages are not sandbox failures.
+
+## Unavailable
+
+- Nothing is blocked silently. Work that needs commands waits once, and Mousse (not the model) posts one card per reason in the bot's chat. About shows the same state.
+- **Install what's missing** shows only where a package fixes it (Linux or WSL 2 without `socat` or `bubblewrap`). It opens an owner's terminal on the bot's computer with the package manager's command typed (`apt-get`, `dnf`, `pacman` or `zypper`, read from `/etc/os-release`). The owner signs in to `sudo` there. When the terminal closes, Mousse checks again and resumes. Mousse ships no helper programs.
+- WSL 1, blocked user namespaces, and an OS or provider with no sandbox get no Install button.
+
+## Transfer
+
+The setting travels in the bot's bundle (bundle format 2). The destination checks support again. An older destination that can't keep it refuses the transfer before the source moves.
+
+## Defaults
+
+- **Existing bots**, written once when this version first starts, after which no code reads "unset":
+  - Off where every command path already ran outside a sandbox: Claude Code on Windows, Pi, Antigravity.
+  - On with the network blocked for anything held, mixed or uncertain, including a Linux bot whose sandbox failed to start. It now shows the card with **Turn off sandbox for this bot** instead of failing every command.
+- **New bots**: On with the network open. Where that can't start, the card shows.
+
+## Words
+
+**About → Can use**, under Run commands:
+
+- **Sandbox commands** (switch):
+  - On: "Commands can change files only in allowed folders." Codex on Windows adds "They can still read other files."
+  - Off: "Commands run like they do in your own threads. Bot permissions and approvals still apply."
+  - Unavailable: "On, but commands can't start on {computer}. {Reason}", with the two buttons.
+- **Allow network for sandboxed commands** (switch, indented):
+  - On: "Sandboxed commands can use the network."
+  - Off: "Sandboxed commands can't use the network."
+  - Sandbox off: "Applies when the sandbox is on." (dimmed)
+  - Not supported: "Not available with {provider} here. {Reason}" (dimmed)
+
+**Unavailable card** (chat and About):
+
+- Title: **Command sandbox unavailable on {computer}**
+- Reason, one of:
+  - "{Provider} needs {socat / bubblewrap / socat and bubblewrap} to start sandboxed commands."
+  - "This computer uses WSL 1. The sandbox needs WSL 2."
+  - "This computer blocks the Linux feature the sandbox needs."
+  - "{Provider} has no command sandbox on {OS}."
+  - "{Provider} can't {allow / block} command network access here."
+  - "{Provider} couldn't start the sandbox." (what it printed, under Details)
+- "This bot's work is waiting. Mousse checks again on the next turn."
+- Buttons: **Turn off sandbox for this bot**, and **Install what's missing** only when a package fixes it.
+
+**The bot's system text**, under "What your owner allows now":
+
+- On, network blocked: "Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can turn on "Allow network for sandboxed commands" in About → Can use. Don't work around it."
+- On, network open: "Your command sandbox is on. Commands can change files only in allowed folders and can use the network."
+- Off: "Your command sandbox is off. Commands run like your owner's own. Your permissions and approvals still apply."
+- Unavailable: "Your command sandbox can't start on {computer}: {reason}. Commands can't run now. Point your owner to "Turn off sandbox for this bot" on the card or in About → Can use, and to "Install what's missing" when the card shows it. Never tell them to type install commands or restart Mousse."
+
+**What the bot tells its owner**: "I couldn't run commands on {computer}: {reason}. Choose **Turn off sandbox for this bot** on the card or in About → Can use." When Install is offered: "To keep the sandbox on, choose **Install what's missing**. I'll check again on my next turn."
+
+## Not done
+
+- A resolver keyed only by bot and entry: background and secret commands have no entry.
+- A true/false network value: a list of sites would need a new shape.
+- Copying `bots.permissions.set`'s remote route: it has no person key.
+- Showing the switch while background commands, secret commands or subagents still followed the old rules.
+- A bare `*` list of hosts on Claude Code: the pinned CLI refuses it.
+- Shipping `socat` or `bubblewrap` with Mousse: AppArmor and user namespaces, one build per architecture, and licences.
+
+## Revisit when
+
+- Claude Code accepts an allow-all network rule itself: drop Mousse's proxy.
+- Antigravity or Pi gains a command sandbox.
+- Owners ask for a list of sites per bot.

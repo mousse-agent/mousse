@@ -131,6 +131,11 @@ import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
+import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
+import { mousseRunnerSupport } from '../sandbox/runnerSupport'
+import { sandboxInstallCommand } from '../sandbox/install'
+import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
@@ -331,6 +336,8 @@ export interface BotEngineHost {
      * on another entry compares. Absent or undefined: held as tightly as nothing.
      */
     botHold?(instanceId: string): BotRuntimeHold | undefined
+    /** How the instance's runtime sandboxes a bot's commands here (`HarnessGateway.botSandbox`); undefined: it has none. */
+    botSandbox?(instanceId: string): BotSandboxSupport | undefined
     /**
      * Closes the process the runtime keeps warm for the chat on `threadId` (`HarnessGateway.releaseBotProcess`); one running
      * a turn closes when that turn ends. Must not throw.
@@ -1110,9 +1117,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Source export and target import engine for moving personal bots between computers. */
   readonly transfer: BotTransferService
   private readonly ownerAsks: OwnerAsks
+  /** The one resolver of every bot's command sandbox on this computer (docs/plans/bot-sandbox-setting.md). */
+  private readonly sandboxes: BotSandboxResolver
+  /** Work whose commands met a sandbox that can't start: it waits for the sandbox when its turn ends. */
+  private readonly sandboxWaits = new Set<string>()
+  /** The sandbox card each bot shows now, by revision and reason: one per reason. */
+  private readonly sandboxCards = new Map<string, string>()
 
   constructor(private readonly host: BotEngineHost) {
     this.ownerAsks = new OwnerAsks(host.store)
+    this.sandboxes = new BotSandboxResolver({
+      setting: (botId) => this.sandboxSetting(botId),
+      support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox())
+    })
     this.alone = this.createAlone()
     this.actions = this.createActions()
     // A change to what a bot's turns start with (grant, revision, pause, deletion) closes the process its chat keeps warm.
@@ -3529,7 +3546,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const mcp = current?.lane === 'chat' ? undefined : mcpOn
     await Promise.all([
       selection ? this.refreshInstance(selection.instanceId).then(() => { if (current) timingMark(current, 'providerRefresh') }) : undefined,
-      mcp ? mcp.warm().then(() => { if (current) timingMark(current, 'mcpWarm') }) : undefined
+      mcp ? mcp.warm().then(() => { if (current) timingMark(current, 'mcpWarm') }) : undefined,
+      // The turn's command sandbox is started once here (kept while it starts), so the turn reads a tested policy; one that
+      // starts now carries on work that waited for it (docs/plans/bot-sandbox-setting.md, "Detection").
+      current && selection && payload.delegationId === undefined
+        ? this.sandboxes.resolve(current.botId, { instanceId: selection.instanceId }, current.lane === 'chat' ? 'chat' : 'work')
+          .then((policy) => { if (policy.kind !== 'unavailable') this.sandboxStarts(current.botId) }, () => undefined)
+        : undefined
     ])
   }
 
@@ -3676,6 +3699,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchId: dispatch.clientRequestId,
       mcpTools: this.offeredMcp(compiled.permissions.mcp),
       countsAppCalls: accounting.countsAppCalls,
+      sandbox: this.sandboxOf(row, selection.instanceId, row.lane === 'chat' ? 'chat' : 'work'),
       permissionsNow: (now) => {
         const recompiled = compileWith(this.effectiveManifest(row, definition.permissions, now.manifest), now.digest)
         return recompiled.ok ? recompiled.permissions : undefined
@@ -3704,7 +3728,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}) },
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
       ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
     })
     // A leading `/` never runs a command: the trigger is text for the model.
@@ -4143,6 +4167,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A consult's calls are chips of its main dispatch's message.
       dispatchId: main.dispatchId,
       countsAppCalls: accounting.countsAppCalls,
+      sandbox: this.sandboxOf(row, row.selection?.instanceId, row.lane === 'chat' ? 'chat' : 'work'),
       permissionsNow: (now) => {
         const recompiled = compileWith(this.effectiveManifest(row, definition.permissions, now.manifest), now.digest)
         return recompiled.ok ? recompiled.permissions : undefined
@@ -4153,7 +4178,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: dispatch.n,
       prompt: dispatch.prompt.text.startsWith('/') ? ` ${dispatch.prompt.text}` : dispatch.prompt.text,
       // A consult is never given MCP tools (its authority offers none): it is told so, never that it holds them.
-      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true } }),
+      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) } }),
       selection: { ...selection },
       policy: compiled.policy,
       authority,
@@ -4272,6 +4297,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       allowed = {
         ...botAllowedOf(narrowManifest(held, definition.main.narrow), (ids) => this.mcpServerNames(ids)),
         ...(image ? { images: true as const } : {}),
+        sandboxLine: this.sandboxLineNow(botId),
         ...(Object.keys(off).length ? { off } : {})
       }
     }
@@ -4345,6 +4371,186 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
     }
     return this.systemInstructions(botId)
+  }
+
+  // -- Command sandbox (docs/plans/bot-sandbox-setting.md) ---------------------------------------
+
+  /** The bot's command sandbox setting. A bot without its row yet gets its one-time default now, written once. */
+  private sandboxSetting(botId: string): BotSandboxSetting {
+    return this.store.sandboxSetting(botId) ?? this.store.initSandboxSetting(botId, this.sandboxUpgradeDefault(botId))
+  }
+
+  /**
+   * Every bot that existed before the setting gets its row once, at the engine's start (`reconcileAll`): Off where every
+   * command path of it already ran outside a sandbox here, On with the network blocked otherwise. No code reads a bot
+   * without a row after this.
+   */
+  private upgradeSandboxSettings(): void {
+    for (const botId of this.store.botsWithoutSandbox()) {
+      try {
+        this.store.initSandboxSetting(botId, this.sandboxUpgradeDefault(botId))
+      } catch (error) {
+        console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
+
+  /** The entry a bot last ran on, from its newest activation. */
+  private lastInstance(botId: string): string | undefined {
+    const last = this.store.get('SELECT selection_json FROM bot_activations WHERE bot_id = ? AND selection_json IS NOT NULL ORDER BY rowid DESC LIMIT 1', botId)
+    try {
+      const selection = last ? JSON.parse(String(last.selection_json)) as { instanceId?: unknown } : undefined
+      return typeof selection?.instanceId === 'string' ? selection.instanceId : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The upgrade default from the runtimes the bot's rows (and its last run) are on here (`botSandboxUpgradeDefault`). */
+  private sandboxUpgradeDefault(botId: string): Omit<BotSandboxSetting, 'revision'> {
+    const instances = new Set<string>()
+    for (const pick of Object.values(this.slotsNow(botId))) if (pick?.instanceId) instances.add(pick.instanceId)
+    const last = this.lastInstance(botId)
+    if (last) instances.add(last)
+    const runtimes = [...instances].map((id) => this.host.harness.botSandbox?.(id)?.runtime)
+    return botSandboxUpgradeDefault(runtimes, this.host.platform ?? process.platform)
+  }
+
+  /** Mousse's own runner here (background and secret commands), read with the command's environment. */
+  private runnerSandbox(): BotSandboxSupport {
+    const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
+    return mousseRunnerSupport({ platform, env: process.env })
+  }
+
+  /** The entry the bot's work runs on now: its pinned work rows, else the entry it last ran on. */
+  private sandboxWorkInstance(botId: string): string | undefined {
+    const slots = this.slotsNow(botId)
+    const pinned = slots.medium ?? slots.hard ?? slots.light ?? slots.talk
+    return pinned?.instanceId ?? this.lastInstance(botId)
+  }
+
+  /** This computer's name, as the bot and its owner are told it. */
+  private sandboxComputer(): string {
+    return this.host.computerName?.() || 'this computer'
+  }
+
+  /**
+   * A turn's command sandbox (`BotAuthority.sandbox`), as the resolver has it now for the turn's entry and kind of launch
+   * (probed in `refresh` before the turn is prepared). A turn that may run commands on a sandbox that can't start posts
+   * the owner's card, and work waits for the sandbox when its turn ends (`sandboxWaits`).
+   */
+  private sandboxOf(row: BotActivationRow, instanceId: string | undefined, launch: BotSandboxLaunch): BotCommandSandbox {
+    const target: BotSandboxTarget = instanceId ? { instanceId } : { runner: 'mousse' }
+    const policy = this.sandboxes.resolveNow(row.botId, target, launch)
+    const computer = this.sandboxComputer()
+    if (policy.kind === 'unavailable' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy)
+    return {
+      policy,
+      computer,
+      startFailed: (unavailable) => {
+        try {
+          this.sandboxes.startFailed(row.botId, target, unavailable)
+          this.sandboxUnavailable(row, { kind: 'unavailable', revision: policy.revision, ...unavailable })
+        } catch (error) {
+          console.warn("a bot's sandbox failure could not be recorded", { botId: row.botId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
+    }
+  }
+
+  /** The policy of a launch Mousse starts itself (a background or secret command), probed now. */
+  async sandboxForRunner(botId: string, launch: Extract<BotSandboxLaunch, 'watcher' | 'secret'>): Promise<BotSandboxPolicy> {
+    return this.sandboxes.resolve(botId, { runner: 'mousse' }, launch)
+  }
+
+  /**
+   * The sandbox can't start for a turn of `row`: the owner's card, once per reason until it starts or is turned off, and
+   * work that runs commands waits for it when its turn ends.
+   */
+  private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): void {
+    if (row.lane === 'run') this.sandboxWaits.add(row.id)
+    this.sandboxCard(row.botId, policy)
+  }
+
+  /** The owner's card for `policy`, once per reason until the sandbox starts or is turned off. */
+  private sandboxCard(botId: string, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): void {
+    const key = `${policy.revision}:${policy.reason}:${policy.provider}`
+    if (this.sandboxCards.get(botId) === key) return
+    this.sandboxCards.set(botId, key)
+    const card = botSandboxCard(policy, this.sandboxComputer())
+    try {
+      this.store.db.transaction(() => this.chat.post({ id: `bm_sandbox_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: '', cards: [card] }))
+    } catch (error) {
+      console.warn('the command sandbox card could not be posted', { botId, error: error instanceof Error ? error.message : String(error) })
+    }
+    this.changed({ botId })
+  }
+
+  /** The sandbox's system line as the bot's next chat turn would get it, without starting anything. */
+  private sandboxLineNow(botId: string): string {
+    const instanceId = this.sandboxWorkInstance(botId)
+    return botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer())
+  }
+
+  /** About → Can use → Sandbox commands: the setting, and what the bot's work commands run with now (probed). */
+  async sandboxView(botId: string, options: { recheck?: boolean } = {}): Promise<BotSandboxView> {
+    if (options.recheck) this.sandboxes.recheck()
+    const instanceId = this.sandboxWorkInstance(botId)
+    const target: BotSandboxTarget = instanceId ? { instanceId } : { runner: 'mousse' }
+    const policy = await this.sandboxes.resolve(botId, target, 'work')
+    if (policy.kind !== 'unavailable') this.sandboxStarts(botId)
+    const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
+    const provider = support ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : instanceId ? (this.host.providerLabel?.(instanceId) ?? 'This provider') : 'Mousse'
+    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy }
+  }
+
+  /**
+   * The owner changes the sandbox switch and/or the network switch (a Mousse window only, `bots.sandbox.set`). Tighter
+   * (the sandbox on, or the network blocked): running commands, background commands and subagents that started under the
+   * looser setting stop, and the chat's warm process closes. Looser: the warm process closes and work that waited for the
+   * sandbox carries on. An interrupted command never runs again by itself.
+   */
+  async setSandbox(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }): Promise<BotSandboxView> {
+    if (this.transfer.isTransferring(botId))
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
+    const before = this.sandboxSetting(botId)
+    const result = this.store.setSandboxSetting(botId, change, this.sandboxUpgradeDefault(botId))
+    if ('stale' in result) throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting: result.stale })
+    if (result.changed) {
+      const after = result.setting
+      const tighter = (before.sandbox === 'off' && after.sandbox === 'on') || (after.sandbox === 'on' && before.network.kind === 'open' && after.network.kind === 'blocked')
+      this.sandboxCards.delete(botId)
+      this.sandboxes.recheck()
+      this.releaseChatProcess(botId)
+      if (tighter) {
+        for (const [activationId, live] of this.live) {
+          if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
+          if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) this.cutForSwitch(activationId, live)
+        }
+        this.stopWatchersOf(botId)
+      }
+      this.changed({ botId })
+    }
+    return this.sandboxView(botId)
+  }
+
+  /** The bot's sandbox starts now (or is off): its card may show again later, and work that waited for it carries on. */
+  private sandboxStarts(botId: string): void {
+    this.sandboxCards.delete(botId)
+    const woken = this.store.run("UPDATE bot_activations SET end_reason = 'sandbox_ready' WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox'", botId)
+    if (woken > 0) {
+      this.changed({ botId })
+      this.pumpLater(botId)
+    }
+  }
+
+  /** Install what's missing: the command that adds the packages the bot's sandbox misses here, for the owner's terminal. */
+  async sandboxInstallCommand(botId: string): Promise<{ command?: string }> {
+    const view = await this.sandboxView(botId)
+    const policy = view.policy
+    if (policy.kind !== 'unavailable' || policy.repair !== 'install' || (this.host.platform ?? process.platform) !== 'linux') return {}
+    const command = sandboxInstallCommand(policy.missing ?? [])
+    return command ? { command } : {}
   }
 
   /**
@@ -4703,6 +4909,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
      * has): each call is then counted here, once, when it runs (`callRuns`). Absent: nothing is counted here.
      */
     countsAppCalls?(): boolean
+    /** What the turn's commands run with (`sandboxOf`). */
+    sandbox: BotCommandSandbox
   }): BotAuthority {
     const { row, controller } = input
     const switchedAtStart = new Map(this.permissionSwitches.get(row.botId))
@@ -4728,7 +4936,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, sandbox: input.sandbox, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
@@ -4738,6 +4946,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       activationId: row.id,
       role: input.role,
       permissions: input.permissions,
+      sandbox: input.sandbox,
       waiting: () => this.store.activation(row.id)?.status === 'waiting_grant',
       // Every call: the bot must still hold a grant the turn can be checked against, and the dispatch be live.
       live: () => {
@@ -4897,7 +5106,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       } : {}),
       // The chat's own turns may run on a process kept warm between them, only while lane, turn kind and grant stay these.
       // The default switches change what it is offered without a new grant, so they are part of the key.
-      ...(row.lane === 'chat' && input.role === 'activation' ? { warm: `chat:${input.role}:${input.grantDigest}${this.defaultsKey(row.botId)}` } : {}),
+      ...(row.lane === 'chat' && input.role === 'activation' ? { warm: `chat:${input.role}:${input.grantDigest}${this.defaultsKey(row.botId)}:sandbox${input.sandbox.policy.revision}${input.sandbox.policy.kind}` } : {}),
       // The tool's level read as it is now, right before every MCP call is sent, whatever the turn started with: Asks
       // First turned on, or a tool that came to ask first, while the call connected stops it (`callForBot`).
       mcpHeldNow: (tool: import('../../../shared/bots/personal/authority').BotMcpTool) => this.mcpAsksFirstNow(row.botId, tool),
@@ -6674,6 +6883,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const question = !reload && run.status === 'completed' && row.lane === 'run' ? this.store.workQuestion(row.id) : undefined
         // Its question forgotten while this turn was still ending: the work has nothing to go on with, and ends saying so.
         const forgotten = !reload && run.status === 'completed' && row.lane === 'run' && !question && this.store.forgottenWorkQuestion(row.id) !== undefined
+        // Its commands met a sandbox that can't start (`sandboxUnavailable`): it waits for the sandbox, once.
+        const sandboxWait = this.sandboxWaits.delete(row.id) && !reload && run.status === 'completed' && WORK_WAIT_RULES.sandbox.allows(row) &&
+          this.sandboxes.resolveNow(row.botId, row.selection ? { instanceId: row.selection.instanceId } : { runner: 'mousse' }, 'work').kind === 'unavailable'
         if (unknown || run.status === 'uncertain') {
           this.store.moveActivation(row.id, ['running'], 'paused', { endReason: run.status === 'uncertain' && !unknown ? 'uncertain' : 'unknown_calls', ...(text !== undefined ? { result: text } : {}) })
         } else if (openWalls.length) {
@@ -6691,6 +6903,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           if (!this.park(row, 'question', ['running'], question.status === 'open' ? 'question' : 'question_answered')) return undefined
         } else if (forgotten) {
           this.endWaitingInTx(row, 'question_gone', questionGoneText(this.workTitle(row)), ['running'])
+        } else if (sandboxWait) {
+          if (!this.park(row, 'sandbox', ['running'], 'sandbox')) return undefined
         } else if (noted) {
           if (hold && text?.trim()) {
             const draft: HeldChatDraft = { n: main.n, text, replyTo: this.answeredOwnerMessageOf(row.id), chips: this.drained.get(`${row.id}:${main.n}`) ?? [] }
@@ -6713,6 +6927,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!next) return
       if (next.status === 'blocked' && workWaits(next)) {
         if (workWaitRule(next) === WORK_WAIT_RULES.approval) { this.askedIn.delete(row.id); this.releaseParked(next, 'approval'); return }
+        // Waits for its sandbox: what it found so far is posted (it says why its commands didn't run), the card is there.
+        if (workWaitRule(next) === WORK_WAIT_RULES.sandbox) {
+          if (text !== undefined && readSilentReply(withoutRuntimePlaceholder(text).text).text.trim()) this.postReply(next, main, text, false)
+          this.releaseParked(next, 'sandbox')
+          return
+        }
         // Work the owner asked for that waits for a time or an event posts what its turn found first, as an update: its
         // last words are its report so far, and the turn after the wait may say only [SILENT]. Quiet work, and work
         // that waits on a question (its bubble is what the owner sees), post nothing now.
@@ -8376,6 +8596,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchId: main.dispatchId, callDispatchId: dispatchId,
       mcpTools: this.offeredMcp(compiled.permissions.mcp),
       countsAppCalls: accounting.countsAppCalls,
+      sandbox: this.sandboxOf(row, spec.selection.instanceId, 'subagent'),
       threadsReadOnly: delegation.bot.readOnly,
       // Its own subagents hang from its run.
       sub: { threadId: delegation.childThreadId, runId: payload.runId, delegationId: delegation.delegationId },
@@ -8393,7 +8614,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: 0,
       prompt: prompt.startsWith('/') ? ` ${prompt}` : prompt,
       ...this.instructionsOf(definition, definition.main, 'run', {
-        allowed: { ...botAllowedOf(subagentManifest(narrowManifest(effective, definition.main.narrow)), (ids) => this.mcpServerNames(ids)) },
+        allowed: { ...botAllowedOf(subagentManifest(narrowManifest(effective, definition.main.narrow)), (ids) => this.mcpServerNames(ids)), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
         subagent: true,
         ...(withheld.length ? { withheld } : {}),
         ...(compiled.permissions.browser && !browser ? { browserOffline: true } : {})
@@ -9334,6 +9555,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private async reconcileAll(): Promise<void> {
+    this.upgradeSandboxSettings()
     const runs = this.host.runs()
     if (!runs) return
     this.reconcilePhaseOne(runs)
@@ -10319,6 +10541,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.host.definitions.save(revision)
     this.store.db.transaction(() => {
       this.store.ensureRegistry(definition.id)
+      // A new bot's commands run sandboxed, with the network (docs/plans/bot-sandbox-setting.md, "Defaults").
+      this.store.initSandboxSetting(definition.id, BOT_SANDBOX_NEW_DEFAULT)
       this.store.setPublished(definition.id, revision.revision!)
       if (!isBuiltInBot(revision)) {
         if (firstTurn) this.store.recordCreation(definition.id, firstTurn.key, firstTurn.input)

@@ -128,6 +128,12 @@ export interface PersonalBotsClient {
   systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
   /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
   setSystemInstructions(botId: string, text: string | null): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
+  /** The bot's command sandbox setting and what its commands run with now; `recheck` starts the sandbox again first. */
+  sandbox(botId: string, recheck?: boolean): Promise<BotsPersonalV2Result<'bots.sandbox.get'>>
+  /** Changes the sandbox or network switch (a Mousse window only). */
+  setSandbox(botId: string, change: Omit<BotsPersonalV2Params<'bots.sandbox.set'>, 'botId'>): Promise<BotsPersonalV2Result<'bots.sandbox.set'>>
+  /** The command that adds what the sandbox misses on the bot's computer, for a terminal there. */
+  sandboxInstall(botId: string): Promise<BotsPersonalV2Result<'bots.sandbox.install'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -149,6 +155,9 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     get: (botId) => call('bots.get', { botId }),
     systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
     setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
+    sandbox: (botId, recheck) => call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }),
+    setSandbox: (botId, change) => call('bots.sandbox.set', { botId, ...change }),
+    sandboxInstall: (botId) => call('bots.sandbox.install', { botId }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

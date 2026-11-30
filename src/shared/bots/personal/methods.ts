@@ -6,6 +6,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
+import type { BotSandboxNetwork, BotSandboxView } from './sandbox'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -163,7 +164,8 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture'] as const
+  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
+  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -232,6 +234,23 @@ export interface BotsPersonalV2Api {
    */
   'bots.systemInstructions.get': { params: { botId: string }; result: BotSystemInstructions }
   'bots.systemInstructions.set': { params: { botId: string; text: string | null }; result: BotSystemInstructions }
+  /**
+   * About → Can use → Sandbox commands (docs/plans/bot-sandbox-setting.md): the owner's setting and what the bot's work
+   * commands run with now on its computer. `recheck`: start the sandbox again now (after Install what's missing), and
+   * carry on work that waited for it when it starts.
+   */
+  'bots.sandbox.get': { params: { botId: string; recheck?: boolean }; result: BotSandboxView }
+  /**
+   * Changes the sandbox switch and/or the network switch, from a Mousse window only. `expectedRevision`: the revision
+   * the window showed; a newer one answers `stale` with the setting as it is, and changes nothing.
+   */
+  'bots.sandbox.set': { params: { botId: string; sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }; result: BotSandboxView }
+  /**
+   * Install what's missing, from a Mousse window only: the command that adds the missing packages on the bot's
+   * computer, for the window to type (never run) in a terminal there. `command` is absent when no package fixes it, or
+   * this computer's package manager is not known.
+   */
+  'bots.sandbox.install': { params: { botId: string }; result: { command?: string } }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

@@ -85,6 +85,7 @@ import {
 } from '../../shared/permissionMode'
 import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
+import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
 import { packageFolder, releaseInstallFolder } from './installHolders'
@@ -218,6 +219,11 @@ export interface HarnessGateway {
    * subagents; undefined for an unknown instance or a driver that says nothing (held as tightly as nothing).
    */
   botHold(instanceId: string): BotRuntimeHold | undefined
+  /**
+   * How the instance's runtime runs a bot's commands in a sandbox here (`HarnessDriver.botSandbox`), for the bot sandbox
+   * resolver; undefined for an unknown instance or a runtime with no command sandbox.
+   */
+  botSandbox(instanceId: string): BotSandboxSupport | undefined
   /**
    * The permission mode `bind` would record for a thread asking for `requested` (the mode itself, a
    * stricter fallback with the reason, or a refusal). Reads, binds nothing; used to tell the agent
@@ -1400,6 +1406,17 @@ export class Harness implements HarnessGateway {
       return record.driver.botHold(record.config, record.env)
     } catch (error) {
       console.warn('[harness] could not read how the instance holds a bot', { instanceId, error: errorText(error) })
+      return undefined
+    }
+  }
+
+  botSandbox(instanceId: string): BotSandboxSupport | undefined {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record?.driver.botSandbox) return undefined
+    try {
+      return record.driver.botSandbox(record.config, record.env, record.instanceId)
+    } catch (error) {
+      console.warn("[harness] could not read how the instance sandboxes a bot's commands", { instanceId, error: errorText(error) })
       return undefined
     }
   }

@@ -20,6 +20,7 @@ import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
+import { isBotSandboxNetwork, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -608,6 +609,23 @@ CREATE INDEX bot_owner_ask_launches_by_work ON bot_owner_ask_launches(bot_id, wo
 ALTER TABLE bot_jobs ADD COLUMN owner_ask_id TEXT;
 CREATE UNIQUE INDEX bot_jobs_open_by_owner_ask ON bot_jobs(owner_ask_id) WHERE owner_ask_id IS NOT NULL AND ended_at IS NULL;
 ALTER TABLE bot_reminders ADD COLUMN owner_asks_json TEXT;
+`
+  },
+  {
+    // The owner's command sandbox setting of each bot (docs/plans/bot-sandbox-setting.md): kept apart from its grants,
+    // never part of a grant's digest, never asked for by a bot, and changed only from the owner's window. `network_json`:
+    // a typed value (`BotSandboxNetwork`), kept while the sandbox is off. `revision` goes up with each change; a launch
+    // carries the revision it read. Every bot gets its row once, at the engine's start after this migration
+    // (`BotEngine.upgradeSandboxSettings`) or when it is made, so no code reads a bot without one.
+    version: 19,
+    sql: `
+CREATE TABLE bot_sandbox(
+  bot_id TEXT PRIMARY KEY,
+  sandbox TEXT NOT NULL CHECK(sandbox IN ('on','off')),
+  network_json TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
 `
   }
 ]
@@ -1641,6 +1659,49 @@ export class BotStore {
     this.changedLaunch(botId)
   }
 
+  // -- Command sandbox (bot_sandbox, v19) -------------------------------------------------------
+
+  /** The bot's command sandbox setting, or undefined before it has its row (`BotEngine.upgradeSandboxSettings`). */
+  sandboxSetting(botId: string): BotSandboxSetting | undefined {
+    const row = this.get('SELECT sandbox, network_json, revision FROM bot_sandbox WHERE bot_id = ?', botId)
+    if (!row) return undefined
+    let network: unknown
+    try {
+      network = JSON.parse(String(row.network_json))
+    } catch {
+      network = undefined
+    }
+    // A network value this build does not know (a later build's list of sites) is read as the tightest it knows.
+    return { sandbox: row.sandbox === 'off' ? 'off' : 'on', network: isBotSandboxNetwork(network) ? { kind: network.kind } : { kind: 'blocked' }, revision: Number(row.revision) }
+  }
+
+  /** The bots that have no sandbox row yet. */
+  botsWithoutSandbox(): string[] {
+    return this.all('SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL AND bot_id NOT IN (SELECT bot_id FROM bot_sandbox)').map((row) => String(row.bot_id))
+  }
+
+  /** A bot's first setting (its upgrade or its creation): kept only when it has none yet. */
+  initSandboxSetting(botId: string, setting: Omit<BotSandboxSetting, 'revision'>): BotSandboxSetting {
+    this.run('INSERT OR IGNORE INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?)', botId, setting.sandbox, JSON.stringify(setting.network), this.now())
+    return this.sandboxSetting(botId)!
+  }
+
+  /**
+   * The owner's change: `sandbox` and/or `network`, applied on the row as it stands. `expectedRevision`, when given, must
+   * be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the revision.
+   */
+  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
+    return this.db.transaction(() => {
+      const before = this.sandboxSetting(botId) ?? this.initSandboxSetting(botId, fallback)
+      if (change.expectedRevision !== undefined && change.expectedRevision !== before.revision) return { stale: before }
+      const sandbox = change.sandbox ?? before.sandbox
+      const network = change.network ? { kind: change.network.kind } : before.network
+      if (sandbox === before.sandbox && network.kind === before.network.kind) return { setting: before, changed: false }
+      this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), this.now(), botId)
+      return { setting: this.sandboxSetting(botId)!, changed: true }
+    })
+  }
+
   // -- Grants ----------------------------------------------------------------------------------
 
   /** The bot's active grant: the latest approval not revoked since. */
@@ -2666,6 +2727,7 @@ export class BotStore {
     }
     this.run('DELETE FROM bot_escalations WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_grants WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_contexts WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_reminders WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_work_notes WHERE bot_id = ?', botId)

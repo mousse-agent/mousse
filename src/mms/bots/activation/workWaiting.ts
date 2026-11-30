@@ -118,6 +118,22 @@ export const WORK_WAIT_RULES = {
     line: (row, _facts) => ({ status: row.endReason === 'room_allowed' ? 'queued' : 'paused' }),
     clearLiveChip: false, republishQuestion: false
   },
+  // Its commands met a command sandbox that can't start here (docs/plans/bot-sandbox-setting.md): it waits for the
+  // owner's Turn off sandbox or Install what's missing, or a later turn that finds the sandbox starts (`sandbox_ready`).
+  sandbox: {
+    rank: 0, reasons: ['sandbox', 'sandbox_ready'], allows: parksRun,
+    ready: (row, _facts) => row.endReason === 'sandbox_ready',
+    stranded: (_row, _facts) => false,
+    endReason: 'nothing_to_wait_for', endLine: nothingToWaitFor, resume: 'continue', continuation: (_row, _facts) => ({}), checkBeforeResume: false,
+    continueRefusal: (row) => row.endReason === 'sandbox_ready'
+      ? 'This work carries on by itself now that its commands can run.'
+      : "This work waits for its command sandbox. Choose Turn off sandbox for this bot, or Install what's missing, in About → Can use.",
+    waitsOnOwner: (row, _facts) => row.endReason === 'sandbox',
+    needsOwner: (row, _facts) => row.endReason === 'sandbox',
+    takesNotes: (_row) => true, noteRefusal: 'held',
+    line: (row, _facts) => ({ status: row.endReason === 'sandbox_ready' ? 'queued' : 'paused' }),
+    clearLiveChip: true, republishQuestion: false
+  },
   usage_limit: {
     rank: 0, reasons: ['usage_limit'], allows: workOnly,
     ready: (row, facts) => facts.usageResumable(row),

@@ -145,6 +145,11 @@ export interface BotAllowed {
   /** `make_image` (#1088): the owner picked an image model in Runs on. Absent: no line about pictures. */
   images?: true
   /**
+   * The command sandbox's line (`botSandboxSystemLine`), under "Run commands" when the bot may run them: on, with or
+   * without the network, off, or unable to start here. Absent: no line.
+   */
+  sandboxLine?: string
+  /**
    * Which of commands, the browser, the owner's threads, MCP, skills and the automation tools the owner switched off for
    * this bot (About → Can use): each is named as off, and the power notes (`botPowerNotes`) neither offer to ask for it
    * nor say it has it. Absent: none.
@@ -201,6 +206,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
     'What your owner allows now (current; it replaces anything said earlier in this chat)',
     `- Search the web and read pages: ${yes(allowed.web)}`,
     `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : !allowed.shell ? 'no' : allowed.fullCommands ? 'yes, any command without asking' : "yes; destructive ones wait for your owner's OK"}`,
+    ...(allowed.sandboxLine && allowed.shell && !off('shell') ? [allowed.sandboxLine] : []),
     `- Use the browser (your own): ${off('browser') ? BOT_SWITCHED_OFF_ANSWER : allowed.browser && browserOffline ? "yes, but it can't open on this run" : yes(allowed.browser)}`,
     `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : lane === 'chat' ? "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it" : "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when the work your owner asked for needs it"}`,
     `- Use apps on this computer: ${off('computer') ? BOT_SWITCHED_OFF_ANSWER : !allowed.computer ? 'no' : allowed.mcpNotHere ? 'not in this consult' : lane === 'chat' ? 'yes, in your work' : 'yes'}`,

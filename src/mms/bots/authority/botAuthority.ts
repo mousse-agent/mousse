@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { closeSync, fstatSync, openSync, readSync, realpathSync, type Stats } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotFileReadResult, BotThreadRole, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
+import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotCommandSandbox, BotFileReadResult, BotThreadRole, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import type { CounterScope } from '../../../shared/harness/counters'
 import type { SpendScope } from '../../../shared/harness/spend'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
@@ -44,6 +44,8 @@ export interface BotAuthorityInput {
   fileReads?: Map<string, BotFileReadState>
   role: BotThreadRole
   permissions: BotPermissions
+  /** What the turn's commands run with (`BotAuthority.sandbox`). */
+  sandbox: BotCommandSandbox
   /** Whether the activation waits for its owner's answer (`waiting_grant`), read at call time. */
   waiting(): boolean
   /**
@@ -90,6 +92,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
   const authority: BotAuthority = {
     activationId: input.activationId,
     role: input.role,
+    sandbox: input.sandbox,
     tools,
     appTools,
     skills,

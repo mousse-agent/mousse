@@ -1,3 +1,4 @@
+import { isBotSandboxNetwork, type BotSandboxNetwork } from '../../shared/bots/personal/sandbox'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
@@ -214,6 +215,15 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.memory.wipe':
       if (p.keep !== undefined && p.keep !== 'saved') throw new DomainRpcError('invalid_params', 'keep is saved, or left out')
       break
+    case 'bots.sandbox.get':
+      if (p.recheck !== undefined && typeof p.recheck !== 'boolean') throw new DomainRpcError('invalid_params', 'recheck must be true or false')
+      break
+    case 'bots.sandbox.set':
+      if (p.sandbox !== undefined && p.sandbox !== 'on' && p.sandbox !== 'off') throw new DomainRpcError('invalid_params', 'sandbox is on or off')
+      if (p.network !== undefined && !(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)) throw new DomainRpcError('invalid_params', 'network is { kind: blocked } or { kind: open }')
+      if (p.expectedRevision !== undefined && !(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      if (p.sandbox === undefined && p.network === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network or both')
+      break
     // The service checks the name and the description in plain words; this keeps a payload of the wrong shape out.
     case 'bots.model.setCustom':
       if (!text(p.name, 64)) throw new DomainRpcError('invalid_params', 'A slot needs a name')
@@ -240,6 +250,9 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
     case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
     case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
+    case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
+    case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+    case 'bots.sandbox.install': return bots.sandboxInstall(botId)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)

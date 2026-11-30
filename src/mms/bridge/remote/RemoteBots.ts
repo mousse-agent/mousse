@@ -12,6 +12,7 @@ import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
+import { isBotSandboxNetwork, type BotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -348,6 +349,19 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.systemInstructions.get':
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', 'Only a person at a Mousse window reads or edits this.', { details: { reason: 'person_only' } })
+      break
+    // About → Can use → Sandbox commands: a person at a Mousse window only, as for the system instructions.
+    case 'bots.sandbox.set':
+      if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
+      if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
+      if (p.expectedRevision !== undefined) ok(whole(p.expectedRevision, 1))
+    // falls through: both need the person
+    case 'bots.sandbox.install':
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's command sandbox.", { details: { reason: 'person_only' } })
+      break
+    case 'bots.sandbox.get':
+      if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -1392,6 +1406,9 @@ export function remoteBotMethods(options: {
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
+    method('bots.sandbox.get', async (p, port) => port.sandboxGet(botId(p), p.recheck === true)),
+    method('bots.sandbox.set', async (p, port) => port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })),
+    method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p))),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

@@ -1,3 +1,4 @@
+import type { BotSandboxNetwork, BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
@@ -419,6 +420,24 @@ export class BotChatService {
   /** `bots.systemInstructions.set`: the owner's edit of it, or `null` to go back to Mousse's text (`BotEngine.setSystemInstructions`). */
   systemInstructionsSet(botId: string, text: string | null): BotSystemInstructions {
     return this.engine.setSystemInstructions(botId, text)
+  }
+
+  /** `bots.sandbox.get`: the bot's command sandbox setting and what its work's commands run with now (`BotEngine.sandboxView`). */
+  async sandboxGet(botId: string, recheck = false): Promise<BotSandboxView> {
+    this.engine.definitionOf(botId)
+    return this.engine.sandboxView(botId, { recheck })
+  }
+
+  /** `bots.sandbox.set`: the owner's change, from a Mousse window (`BotEngine.setSandbox`). */
+  async sandboxSet(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }): Promise<BotSandboxView> {
+    this.engine.definitionOf(botId)
+    return this.engine.setSandbox(botId, change)
+  }
+
+  /** `bots.sandbox.install`: the command that adds what the sandbox misses here, for the window to type in a terminal. */
+  async sandboxInstall(botId: string): Promise<{ command?: string }> {
+    this.engine.definitionOf(botId)
+    return this.engine.sandboxInstallCommand(botId)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */
