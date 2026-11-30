@@ -1,6 +1,5 @@
 import type { ParsedArgs } from '../parseArgs'
 import {
-  SPACE_ARCHIVE_HELP,
   SPACE_ARCHIVE_SUBCOMMANDS,
   runSpaceArchiveCommand
 } from './spaceArchive'
@@ -14,6 +13,7 @@ import type {
 } from '../../shared/spaces/local'
 import { validateSpacesLocal } from '../../mms/spaces/registerMethods'
 import { netCliFailure, parseInviteTtl, readInviteSecret } from './net'
+import { SPACES_HELP } from '../help'
 
 export const SPACES_SUBCOMMANDS = [
   'create',
@@ -27,25 +27,6 @@ export const SPACES_SUBCOMMANDS = [
   'leave',
   'outbox'
 ] as const
-export const SPACES_HELP = `Usage:
-  mousse-cli spaces create <name> [--channel <name>]
-  mousse-cli spaces invite <space-id> [--role member|admin] [--uses <count>] [--ttl 1d] [--joiner <user-id>]
-  mousse-cli spaces join [sj1_<payload>] [--name <name>]
-  mousse-cli spaces list
-  mousse-cli spaces channels <space-id> [--name <new-channel-name>]
-  mousse-cli spaces post <stream-id> <text> [--mentions <bot-id,bot-id>]
-  mousse-cli spaces tail <stream-id> [--after <epoch:seq>] [--limit <count>] [--follow]
-  mousse-cli spaces members <space-id>
-  mousse-cli spaces leave <space-id>
-  mousse-cli spaces outbox <stream-id> [--id <event-id> | --after <local-cursor>] [--limit <count>]
-
-Use --profile <profile> for the local daemon profile. Initialize and protect each
-profile before joining. Invite output is a secret; join without an argument reads
-hidden or piped stdin. Posts retain their original event IDs and delivery states.
-Offline posts stay queued. Leave fences new writes and retains local history;
-its receipt shows whether the signed leave was delivered. Tail --follow polls
-bounded verified public history until interrupted.
-${SPACE_ARCHIVE_HELP}`
 export interface SpacesCliRequest {
   method: SpacesLocalMethod
   params: SpacesLocalParams[SpacesLocalMethod]

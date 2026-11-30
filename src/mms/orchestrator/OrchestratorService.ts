@@ -413,6 +413,7 @@ import {
 import {
   completeClaimDurable,
   mutateDurableQueue,
+  peekUnchangedDurableQueue,
   readDurableQueue,
   reclaimAbandonedClaimsDurable,
   releaseClaimDurable,
@@ -11105,9 +11106,16 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** Reload durable queue into the session under the mutation lock. */
-  private refreshSessionQueueFromDisk(session: ThreadSession): void {
+  private refreshSessionQueueFromDisk(session: ThreadSession, { poll = false }: { poll?: boolean } = {}): void {
     if (!this.threadStore || session.threadId === '__unbound__') return
     try {
+      // The steer poll of every running turn reads the queue ten times a second. While the queue is unchanged since
+      // its last full read it takes those items again, without finding the thread's folder (`peekUnchangedDurableQueue`).
+      const unchanged = poll ? peekUnchangedDurableQueue(session.threadId) : undefined
+      if (unchanged) {
+        session.queue = unchanged
+        return
+      }
       if (!this.threadStore.getThread(session.threadId)) return
       session.queue = readDurableQueue(this.threadStore, session.threadId)
     } catch {
@@ -18139,7 +18147,7 @@ export class OrchestratorService extends EventEmitter {
         logDebug('OrchestratorService', 'a pending Send now could not be finished by the held poll', error, { threadId: session.threadId })
       }
     }
-    this.refreshSessionQueueFromDisk(session)
+    this.refreshSessionQueueFromDisk(session, { poll: true })
     const disk = listPendingQueue(session.queue).filter(
       (item) =>
         item.intent === 'steer' &&

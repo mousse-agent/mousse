@@ -1,6 +1,6 @@
 import { spawn } from 'child_process'
 import { join } from 'path'
-import { fileURLToPath } from 'url'
+import { cliEntryScript } from '../cliLaunch'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -387,7 +387,7 @@ async function startDaemon(
     )
   }
 
-  const host = resolveDaemonHostInvocation(fileURLToPath(import.meta.url))
+  const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   const child = spawn(
     host.command,
     [...host.argsPrefix, 'service', 'run', '--home', homeDir],
@@ -484,7 +484,7 @@ async function showStatus(
   const platform = await detectStartupPlatform()
 
   const owner = resolveOwnerStatus(homeDir)
-  const host = resolveDaemonHostInvocation(fileURLToPath(import.meta.url))
+  const host = resolveDaemonHostInvocation(cliEntryScript(import.meta.url))
   writeOutput(mode, {
     running: status.running || owner.owned,
     ready: Boolean(status.record),
@@ -526,7 +526,7 @@ async function installService(
   await installServiceEntry({
     homeDir,
     headless,
-    scriptPath: process.argv[1] ?? fileURLToPath(import.meta.url)
+    scriptPath: process.argv[1] ?? cliEntryScript(import.meta.url)
   })
   const status = await getMmsStartupStatus()
   writeOutput(mode, { ...status, installed: true })

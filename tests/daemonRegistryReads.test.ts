@@ -1,14 +1,17 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createInstallationPaths, ProfileManager } from '../src/mms/profiles'
+import { ProfilePathError } from '../src/shared/profiles/errors'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
 import { FileLockBusyError, withFileLock } from '../src/mms/scheduled/fileLock'
 import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
+import { getThreadDataMutationLockPath, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -75,6 +78,28 @@ describe('profile registry reads', () => {
     })
     expect(manager.get(alice.id).status).toBe('archived')
     expect(manager.list().filter((profile) => profile.status === 'active')).toHaveLength(1)
+  })
+
+  it('finds a profile folder once, and in full again when the folder is replaced by a link', () => {
+    const { home, manager, alice } = installation()
+    manager.list()
+    const resolves = vi.spyOn(fs.realpathSync, 'native')
+    expect(manager.get(alice.id).slug).toBe('alice')
+    expect(manager.list()).toHaveLength(2)
+    expect(resolves).not.toHaveBeenCalled()
+
+    // The folder moves outside the home and a link takes its place: the next read checks the path again and refuses it.
+    const folder = join(home, 'profiles', alice.id)
+    const outside = join(tempDir('mousse-registry-outside-'), alice.id)
+    renameSync(folder, outside)
+    symlinkSync(outside, folder, 'junction')
+    expect(() => manager.get(alice.id)).toThrow(ProfilePathError)
+    expect(resolves).toHaveBeenCalled()
+
+    rmSync(folder, { recursive: false, force: true })
+    renameSync(outside, folder)
+    expect(manager.get(alice.id).slug).toBe('alice')
+    resolves.mockRestore()
   })
 
   it('reads again under the lock when the two files of one change disagree', () => {
@@ -154,6 +179,19 @@ describe('lifecycle record reads', () => {
 })
 
 describe('file lock release', () => {
+  it('removes its own thread save lock, but not one that replaced it', () => {
+    const thread = tempDir('mousse-thread-lock-')
+    const lock = getThreadDataMutationLockPath(thread)
+    withThreadDataMutationLock(thread, () => expect(existsSync(lock)).toBe(true))
+    expect(existsSync(lock)).toBe(false)
+
+    withThreadDataMutationLock(thread, () => {
+      unlinkSync(lock)
+      heldByAnotherOwner(lock)
+    })
+    expect(JSON.parse(readFileSync(lock, 'utf8')).token).toBe('another-owner')
+  })
+
   it('removes its own lock, but not one that replaced it', () => {
     const lock = join(tempDir('mousse-file-lock-'), 'registry.lock')
     withFileLock(lock, () => expect(existsSync(lock)).toBe(true))

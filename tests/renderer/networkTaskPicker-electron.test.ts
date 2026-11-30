@@ -26,7 +26,7 @@ it('rediscoveries durable tasks and separates read/start/retrieve actions in the
     })
     const result=JSON.parse(readFileSync(evidence,'utf8'))
     expect(result.ok,JSON.stringify(result)+'\n'+exited.stderr).toBe(true);expect(exited.code).toBe(0)
-    expect(result.initialCalls.map((call:any)=>call.method).sort()).toEqual(['bridge.nodes','chats.tasks'])
+    expect(result.initialCalls.map((call:any)=>call.method).sort()).toEqual(['bridge.nodes','chats.tasks','net.status','netEngine.status'])
     const dispatch=result.durableCalls.filter((call:any)=>call.method==='chats.dispatch')
     expect(dispatch).toEqual([{method:'chats.dispatch',params:{chatId:'chat-fixture',taskId:'rpc_durable'}}])
     expect(result.durableCalls.some((call:any)=>call.method==='chats.assignDevice')).toBe(false)

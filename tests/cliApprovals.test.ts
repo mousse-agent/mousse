@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { commandHelp, ROOT_HELP } from '../src/cli/help'
+import { APPROVALS_HELP, commandHelp, ROOT_HELP } from '../src/cli/help'
 import { parseArgs } from '../src/cli/parseArgs'
 import {
   answerApproval,
@@ -10,7 +10,7 @@ import {
   type AnswerResult,
   type PendingApproval
 } from '../src/cli/interactive/approvals'
-import { APPROVALS_HELP, runApprovals } from '../src/cli/commands/approvals'
+import { runApprovals } from '../src/cli/commands/approvals'
 import { openMms } from '../src/cli/mmsContext'
 
 vi.mock('../src/cli/mmsContext', () => ({ openMms: vi.fn(), closeMmsContext: vi.fn(async () => undefined) }))

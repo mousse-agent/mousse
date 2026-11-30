@@ -14,22 +14,6 @@ export const SPACE_ARCHIVE_SUBCOMMANDS = [
   'activate',
   'archive-status'
 ] as const
-export const SPACE_ARCHIVE_HELP = `
-  mousse-cli spaces freeze <space-id> <reason>
-  mousse-cli spaces export <space-id> <archive-directory>
-  mousse-cli spaces retire <space-id>
-  mousse-cli spaces import <archive-directory> [--archive-mode restore|move]
-  mousse-cli spaces activate <space-id>
-  mousse-cli spaces archive-status [space-id] [--after <space-id>] [--limit <count>]
-
-Archive operations are owner-local and require the protected root-authority
-profile. Freeze stops new work; export requires actual jobs and streams drained.
-Import keeps history hidden until explicit higher-epoch activation. Move requires
-retirement.json beside the archive. Retire removes the selected local authority.
-Private activation creates fresh keys and controls; a foreign controller or
-missing current recipient evidence is unsupported. Provider receipt histories
-remain unsupported by this archive front door.
-`
 export interface SpaceArchiveCliRequest {
   method: SpaceArchiveMethod
   params: SpaceArchiveParams[SpaceArchiveMethod]
