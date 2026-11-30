@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { ProviderAddOption } from '../../../shared/harness/types'
@@ -110,6 +110,10 @@ function Onboarding() {
   const step = steps[at]
   const last = at === steps.length - 1
   const art = ART[step]
+  // What a first chat still needs, each named with the page that sets it.
+  const needs: { step: Step; label: string }[] = []
+  if (!anyReady) needs.push({ step: 'connect', label: 'connect an AI' })
+  if (!project) needs.push({ step: 'project', label: 'pick a project' })
   const done = () => finish(project)
   return (
     <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
@@ -130,6 +134,22 @@ function Onboarding() {
             {step === 'connect' && <ConnectSection snapshots={snapshots} />}
             {step === 'project' && <ProjectSection project={project} />}
             {step === 'phone' && <PhoneSection />}
+            {last && needs.length > 0 && (
+              <p className="onb-needs">
+                To start chatting,{' '}
+                {needs.map((need, position) => (
+                  <Fragment key={need.step}>
+                    {position > 0 && ' and '}
+                    {need.step === step ? need.label : (
+                      <button type="button" className="onb-link" onClick={() => setIndex(steps.indexOf(need.step))}>
+                        {need.label}
+                      </button>
+                    )}
+                  </Fragment>
+                ))}{' '}
+                first.
+              </p>
+            )}
           </div>
           <footer className="onb-footer">
             <div className="onb-footer-start">
@@ -142,13 +162,15 @@ function Onboarding() {
             </div>
             <StepDots count={steps.length} at={at} />
             <div className="onb-footer-end">
-              <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip</button>
+              {/* Once a first chat can start, the last page's main button does what Skip would. */}
+              {!(last && needs.length === 0) && (
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip</button>
+              )}
               {last ? (
                 <button
                   type="button"
                   className="btn btn-primary onb-btn onb-btn-primary"
-                  disabled={!anyReady || !project}
-                  title={anyReady && project ? undefined : 'Connect an AI and pick a project first'}
+                  disabled={needs.length > 0}
                   onClick={done}
                 >
                   Continue

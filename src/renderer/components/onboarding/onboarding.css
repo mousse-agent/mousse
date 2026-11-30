@@ -217,6 +217,36 @@
   min-width: 112px;
 }
 
+/* Why the last page's main button waits, with a way back to each missing page. */
+.onb-needs {
+  margin: 0;
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.onb-link {
+  padding: 0 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.onb-link:hover {
+  text-decoration-thickness: 2px;
+}
+
+.onb-link:focus-visible {
+  outline: none;
+  background: var(--ui-focus-layer);
+}
+
 .onb-error {
   margin: 0;
   color: var(--danger);
