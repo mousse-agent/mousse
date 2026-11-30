@@ -18,7 +18,7 @@ const report = (what: string) => (error: unknown) => console.error(`The pill cou
  * drag region, which would take the face's clicks. A press that does not move is the face's click.
  */
 export function useFaceDrag(enabled: boolean, onClick: () => void) {
-  const press = useRef<{ pointerId: number; x: number; y: number; dragging: boolean } | null>(null)
+  const press = useRef<{ x: number; y: number; dragging: boolean } | null>(null)
   // The click that follows a drag's release is the drag's, not the face's.
   const dragged = useRef(false)
 
@@ -35,13 +35,14 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       dragged.current = false
       if (!enabled || event.button !== 0 || !event.isPrimary) return
-      press.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, dragging: false }
+      press.current = { x: event.clientX, y: event.clientY, dragging: false }
       // The window moves under the pointer; holding it keeps the moves and the release coming here.
       event.currentTarget.setPointerCapture?.(event.pointerId)
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const held = press.current
-      if (!held || held.pointerId !== event.pointerId) return
+      // Not the pressed pointer's id: under Xwayland, Chromium gives the moves of one held mouse a new id part way.
+      if (!held || !event.isPrimary) return
       if (!held.dragging) {
         // Until the drag starts the window stays put, so the page's coordinates measure the pointer's own move.
         if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < FACE_DRAG_THRESHOLD) return
