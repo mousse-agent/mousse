@@ -34,6 +34,8 @@ export interface QuickChatToast {
 export interface QuickChatState {
   /** The composer is open. */
   open: boolean
+  /** Voice chat is talking in this Quick chat (C5): its toast shows as it does under the composer. */
+  voice: boolean
   /** What is typed in the composer. */
   draft: string
   /** The thread, once the first Send made it. */
@@ -56,6 +58,7 @@ export interface QuickChatState {
 
 const initial = (): Omit<QuickChatState, 'setDraft'> => ({
   open: false,
+  voice: false,
   draft: '',
   threadId: null,
   botId: null,
@@ -117,7 +120,7 @@ let session = 0
 function forgetThread(): void {
   session += 1
   const { threadId } = quick()
-  useQuickChatStore.setState({ ...initial(), open: quick().open, draft: quick().draft })
+  useQuickChatStore.setState({ ...initial(), open: quick().open, voice: quick().voice, draft: quick().draft })
   usePillStore.getState().setPanel({ toastHeight: 0 })
   if (threadId) void window.mousse.pill.setCurrentThread(null).catch(report('stop following its thread'))
 }
@@ -149,6 +152,8 @@ function threadNeedsPill(): boolean {
  * toast (with Open in Mousse) stays above it until its first Send lets that thread go.
  */
 export function openQuickChat(): void {
+  // Voice chat gives way to the composer; what it said stays in its thread.
+  endQuickChatVoice()
   if (quick().open) {
     void window.mousse.pill.focusForTyping(true).catch(report('take focus'))
     return
@@ -174,6 +179,34 @@ export function closeQuickChat(): void {
   void window.mousse.pill.focusForTyping(false).catch(report('give focus back'))
   if (threadNeedsPill()) {
     // An open question stays on screen beside the bead until it is answered; a reply on its way shows when it comes.
+    if (!quick().toast?.ask) patchToast({ shown: 'hidden' })
+  } else forgetThread()
+}
+
+/**
+ * Voice chat (C5) starts talking in a Quick chat. An open composer gives way, and focus goes back to the app behind:
+ * nothing is typed (rule 10). As when Quick chat opens, it is a new Quick chat, made by its first spoken message,
+ * unless the last one still needs the pill, which comes back instead.
+ */
+export function startQuickChatVoice(): void {
+  if (quick().open) closeQuickChat()
+  if (threadNeedsPill()) {
+    if (quick().toast) patchToast({ shown: 'shown' })
+  } else if (quick().threadId) forgetThread()
+  useQuickChatStore.setState({ voice: true })
+  usePillStore.getState().setSigns({ replyReady: false })
+}
+
+/**
+ * Voice chat stopped talking in its Quick chat (End, Esc, the shortcut, a change of bot). As when Quick chat closes, the
+ * conversation is over and its thread stays as it is (rule 6); one that still needs the pill is kept, and its reply
+ * comes beside the bead. A composer opened meanwhile has taken the Quick chat over.
+ */
+export function endQuickChatVoice(): void {
+  if (!quick().voice) return
+  useQuickChatStore.setState({ voice: false })
+  if (quick().open) return
+  if (threadNeedsPill()) {
     if (!quick().toast?.ask) patchToast({ shown: 'hidden' })
   } else forgetThread()
 }
@@ -230,7 +263,7 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
   useQuickChatStore.setState((current) => ({
     before: new Set(current.messages.map((message) => message.id)),
     turnSeen: false,
-    toast: { question: text, reply: '', status: 'working', shown: current.open ? 'shown' : 'hidden' }
+    toast: { question: text, reply: '', status: 'working', shown: current.open || current.voice ? 'shown' : 'hidden' }
   }))
   let response: OrchestratorResponse
   try {
@@ -295,6 +328,7 @@ export function openQuickChatInMousse(): void {
   void window.mousse.pill.openThread(threadId).catch(report('open its thread in Mousse'))
   usePillStore.getState().setSigns({ replyReady: false })
   if (quick().open) closeQuickChat()
+  else if (quick().voice) endQuickChatVoice()
   else if (!threadNeedsPill()) forgetThread()
   else patchToast({ shown: 'hidden' })
 }
@@ -324,14 +358,15 @@ export function recallQuickChatToast(): void {
 
 /** With Quick chat closed and nothing left to show or answer, the pill lets the thread go. */
 function afterToastChange(): void {
-  const { open, toast } = quick()
-  if (!open && toast?.shown !== 'shown' && !threadNeedsPill()) forgetThread()
+  const { open, voice, toast } = quick()
+  if (!open && !voice && toast?.shown !== 'shown' && !threadNeedsPill()) forgetThread()
 }
 
 /** The thread's turn changed. Its end before the latest Send was seen running is an older turn's, and is ignored. */
 function onTurnState(turn: TurnState): void {
   if (turn.threadId && turn.threadId === quick().threadId) useQuickChatStore.setState({ turn })
-  const { threadId, toast, turnSeen, open } = quick()
+  const { threadId, toast, turnSeen } = quick()
+  const open = quick().open || quick().voice
   if (!threadId || turn.threadId !== threadId || !toast || (toast.status !== 'working' && toast.status !== 'paused')) return
   if (turnGoing(turn.phase)) {
     if (!turnSeen) useQuickChatStore.setState({ turnSeen: true })
@@ -405,11 +440,12 @@ export function startQuickChat(): () => void {
     // answered as the new bot.
     usePillStore.subscribe((pill, previous) => {
       if (pill.look.botId === previous.look.botId && pill.bots === previous.bots) return
-      const { open, botId } = quick()
+      const { open, voice, botId } = quick()
       const now = currentPillBot(pill.bots, pill.look.botId)?.id
-      if (!open || !botId || !now || now === botId) return
+      if ((!open && !voice) || !botId || !now || now === botId) return
       // A run still going carries on, as when Quick chat is closed by hand.
-      closeQuickChat()
+      if (open) closeQuickChat()
+      else endQuickChatVoice()
     })
   ]
   return () => {
