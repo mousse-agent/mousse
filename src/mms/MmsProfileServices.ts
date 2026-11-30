@@ -587,7 +587,8 @@ export class MmsProfileServices {
     this.events = new MmsEventBus()
     this.settings = new SettingsStore(config)
     // Before any bot reads it: a profile without the record gets it once, from its old username as the file holds it.
-    this.ownerAddress = new OwnerAddress(config)
+    // A bot's turn taking or spending the chat ask shows in every window at once (their setup fields hide).
+    this.ownerAddress = new OwnerAddress(config, undefined, () => this.ownerAddressChanged())
     this.ownerAddress.migrate()
     // Before anything reads or moves a worktree: the folders this profile chose for them are Mousse's (`worktreeLayout`).
     setWorktreeFolders(homeDir, this.settings.get().storage)
@@ -979,9 +980,10 @@ export class MmsProfileServices {
       // What bots call the owner: a name saved from a chat shows at once in every window's Settings.
       ownerAddress: {
         asking: (activationId) => this.ownerAddress.asking(activationId),
+        spend: (activationId) => this.ownerAddress.spend(activationId),
         setName: (name) => {
           const saved = this.ownerAddress.setName(name)
-          this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings: this.settings.get() } } })
+          this.ownerAddressChanged()
           return saved
         }
       },
@@ -1135,8 +1137,8 @@ export class MmsProfileServices {
       return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
-    // Where the one chat ask stands: the reply that carries it is a bot message of the activation that holds it.
-    if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store))
+    // Whether the chat turn that holds the one ask can still post its name question.
+    if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store, (activationId) => opened.engine.replyPending(activationId)))
     let pillBotsEnsured = false
     const ensurePillBots = (): void => {
       if (!opened) return
@@ -2798,6 +2800,11 @@ export class MmsProfileServices {
   /** Finishes the deletes a crash or a lock cut short (see `ThreadDeleter.finishCutShort`); run at start, after the move above is done. */
   finishCutShortDeletes(skip?: ReadonlySet<string>): ReturnType<ThreadDeleter['finishCutShort']> {
     return this.threadDeletes.finishCutShort(skip)
+  }
+
+  /** What bots call the owner changed outside a window's request (a bot's chat): every window reads the settings again. */
+  private ownerAddressChanged(): void {
+    this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings: this.settings.get() } } })
   }
 
   /** What a bot's context pack says about the present (bot-context.md §5.1): the owner's name, open asks and schedules. */

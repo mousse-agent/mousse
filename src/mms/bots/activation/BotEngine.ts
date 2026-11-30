@@ -121,7 +121,7 @@ import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyO
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
-import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION } from '../../../shared/ownerAddress'
+import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
@@ -264,10 +264,11 @@ export interface BotEngineHost {
   settings?: Pick<SettingsStore, 'get' | 'set'>
   settingsChanged?(settings: ReturnType<SettingsStore['get']>): void
   /**
-   * What bots call the owner (docs/plans/what-bots-call-you.md), the profile's `OwnerAddress`: whether a chat reply about
-   * to be posted carries the one ask, and saving a name `save_owner_name` checked. Absent: neither here.
+   * What bots call the owner (docs/plans/what-bots-call-you.md), the profile's `OwnerAddress`: whether a chat turn's
+   * reply carries the name question, spending the one ask as that question is posted, and saving a name
+   * `save_owner_name` checked. Absent: none of these here.
    */
-  ownerAddress?: { asking(activationId: string): boolean; setName(name: string): unknown }
+  ownerAddress?: { asking(activationId: string): boolean; spend(activationId: string): boolean; setName(name: string): unknown }
   store: BotStore
   definitions: BotDefinitionStore
   threads: {
@@ -6871,12 +6872,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
     const spoken = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
-    // The first reply of the one chat turn that holds the ask for what to call the owner carries the question: when the
-    // bot left it out (no question in its words), Mousse adds it at the end. Posting that reply spends the ask.
-    const askOwnerName = row.lane === 'chat' && !silent && Boolean(spoken.trim() || chips.length || asks.length || cards) &&
-      !/[?？؟]/.test(spoken) && this.host.ownerAddress?.asking(row.id) === true
-    const body = askOwnerName ? (spoken.trim() ? `${spoken}\n\n${OWNER_NAME_FALLBACK_QUESTION}` : OWNER_NAME_FALLBACK_QUESTION) : spoken
-    if (!body && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
+    // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
+    // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
+    // reply without words (a card or a question alone) or at a wall carries no unmarked one; a later reply of the turn
+    // may. The ask is spent as the question is posted. A marked line never shows in a reply, whatever the turn.
+    const named = row.lane === 'chat' ? takeNameQuestion(spoken) : { text: spoken }
+    const body = named.text
+    const askOwnerName = row.lane === 'chat' && !silent && (named.question !== undefined || (Boolean(body.trim()) && !atWall)) && this.host.ownerAddress?.asking(row.id) === true
+    const nameQuestion = askOwnerName && this.host.ownerAddress!.spend(row.id) ? named.question ?? OWNER_NAME_FALLBACK_QUESTION : undefined
+    if (!body && !nameQuestion && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
       // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
       const draft = this.chatDraft(row)
       if (draft && draft.n === dispatch.n && readSilentReply(draft.text).marked && !readSilentReply(draft.text).text) this.clearChatDraft(row)
@@ -6908,6 +6912,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ...(transcriptMessageId ? { transcriptMessageId } : {})
         })
         if (reply && row.lane === 'chat') this.clearChatDraft(row)
+        // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
+        if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
         for (const ask of more)
           this.chat.post({ botId: row.botId, author: 'bot', kind: 'notice', text: askNoticeText(name, this.chat.card(ask).title), askId: ask.id, activationId: row.id, lane: row.lane, threadId: dispatch.threadId })
         // Each question as a bubble of its own under the reply, carrying its answers (its id is the question's place in
@@ -10888,8 +10894,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       this.host.ownerAddress.setName(read.name)
     } catch (failure) {
-      const why = failure instanceof Error ? failure.message.replace(/^Not saved: /, '').replace(/\.$/, '') : String(failure)
-      return { refused: `it couldn't be written (${why})` }
+      return { refused: `it couldn't be written (${failure instanceof Error ? failure.message : String(failure)})` }
     }
     return { saved: true }
   }
@@ -12844,10 +12849,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.markCompletedScheduleRemoved(row)
   }
 
+  /** Whether a reply of `activationId` waits for its final words (at most `REPLY_WAIT_MS`): it may still post. */
+  replyPending(activationId: string): boolean {
+    return [...this.pendingReplies.keys()].some((key) => key.startsWith(`${activationId}:`))
+  }
+
   private postScheduleCompleted(row: BotActivationRow): void {
     if (row.trigger.kind !== 'schedule' || !row.trigger.completed || !ENDED_ACTIVATION_STATUSES.has(row.status)) return
     // A late final message still gets its report first. Its bounded reply timer finishes this settlement.
-    if ([...this.pendingReplies.keys()].some(key => key.startsWith(`${row.id}:`))) return
+    if (this.replyPending(row.id)) return
     const id = `bm_schedule_done_${row.id}`
     if (this.store.message(id)) return
     this.removeCompletedSchedule(row)

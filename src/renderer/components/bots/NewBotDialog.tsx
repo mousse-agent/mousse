@@ -16,7 +16,7 @@ import { BotLookPicker } from './face/BotLookPicker'
 import { BOT_DEVICES_TIP } from '../../../shared/bots/personal/deviceAccess'
 import { BotDeviceSwitches, accessOf } from './BotDevices'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
-import { markOwnerNameShown, ownerNameFailure, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
+import { claimOwnerNameField, ownerNameRefusal, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -114,16 +114,19 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     setNewBotDraft({ node: next, slots: null, image: null, model: null, devices: [] })
   }
 
-  // What should bots call you? (docs/plans/what-bots-call-you.md): on What it does while no name is set and no bot asked
-  // yet, once per profile (a draft that showed it keeps it). Not for a bot that lives on another computer: its bots read
-  // that computer's name.
+  // What should bots call you? (docs/plans/what-bots-call-you.md): on What it does, in the one window that claims it,
+  // while no name is set and no bot asked yet, once per profile. Only for a bot sure to live on this computer (a bot on
+  // another computer reads that computer's name): with another computer to pick under Lives on, which comes after this
+  // step, it is not asked here, and never used up.
   const owner = useOwnerAddress()
-  const askName = !node && Boolean(owner && owner.name === null && !owner.invitation) && (draft.ownerNameAsked || ownerNameFieldDue(owner ?? undefined, 'newBot'))
+  const listed = useBotsStore((s) => s.loaded)
+  const homeHere = listed && !livesOn.some((computer) => !computer.offline)
+  const [nameClaimed, setNameClaimed] = useState(false)
+  const askName = nameClaimed && !node && owner?.name === null && !owner.invitation?.spentAt
   useEffect(() => {
-    if (draft.step !== 'about' || draft.ownerNameAsked || node || !ownerNameFieldDue(owner ?? undefined, 'newBot')) return
-    useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, ownerNameAsked: true } }))
-    markOwnerNameShown('newBot')
-  }, [draft.step, draft.ownerNameAsked, node, owner])
+    if (nameClaimed || draft.step !== 'about' || !homeHere || owner === undefined) return
+    void claimOwnerNameField('newBot', ownerNameFieldDue(owner ?? undefined, 'newBot')).then((claimed) => { if (claimed) setNameClaimed(true) })
+  }, [nameClaimed, draft.step, homeHere, owner])
 
   // Devices only when the owner has another device (phones too) and the service can save the choice. On another
   // computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
@@ -167,13 +170,14 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     // that are still offered.
     const offered = new Set(otherDevices.map((device) => device.node))
     const access = choices?.reachOnCreate ? accessOf(state.newBotDraft.devices.filter((node) => offered.has(node))) : null
-    // The name first, so the new bot's greeting already uses it. The bot is made whether or not it was saved; a name not
+    // The name first, so the new bot's greeting already uses it, and only while the field shows: the service saves it
+    // only while no name is set, so a name saved since stays. The bot is made whether or not it was saved; a name not
     // saved is said in the new chat.
-    const ownerName = !node && state.newBotDraft.ownerNameAsked ? state.newBotDraft.ownerName.trim() : ''
+    const ownerName = askName ? state.newBotDraft.ownerName.trim() : ''
     let nameNotSaved: string | undefined
-    if (ownerName) await saveOwnerName(ownerName).catch((failure: unknown) => {
-      const why = ownerNameFailure(failure)
-      nameNotSaved = why.startsWith('Not saved: ') ? `: ${why.slice('Not saved: '.length).replace(/\.$/, '')}` : ''
+    if (ownerName) await saveSetupOwnerName(ownerName).catch((failure: unknown) => {
+      const refused = ownerNameRefusal(failure)
+      nameNotSaved = refused ? `: ${refused}` : ''
     })
     const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })
     if (bot && onCreated) onCreated(bot)

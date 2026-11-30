@@ -243,7 +243,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 45,
     date: '2026-11-30',
-    text: 'Mousse used to tell you a made-up name for your owner. From now on, use only the name in your situation. If none is set, use no name.'
+    text: "Your owner's name now comes only from your situation. If none is set, use no name, even if you used one before."
   }
 ]
 

@@ -18,7 +18,7 @@ import { openAddProvider, openSettingsSection } from '../../lib/settingsNavigati
 import { listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
-import { markOwnerNameShown, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
+import { claimOwnerNameField, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { CommandBox } from '../providers/parts'
@@ -114,23 +114,23 @@ function Onboarding() {
   const needs: { step: Step; label: string }[] = []
   if (!anyReady) needs.push({ step: 'connect', label: 'connect an AI' })
   if (!project) needs.push({ step: 'project', label: 'pick a project' })
-  // What should bots call you? (docs/plans/what-bots-call-you.md): on Welcome while no name is set and no bot asked yet,
-  // once per profile. Once shown it stays for this setup, its words kept across Back. Leaving Welcome saves a name typed
-  // there, without waiting: a save that fails says so and offers Retry, and setup goes on either way.
+  // What should bots call you? (docs/plans/what-bots-call-you.md): on Welcome, in the one window that claims it, while no
+  // name is set and no bot asked yet, once per profile. Once shown it stays for this setup, its words kept across Back.
+  // Leaving Welcome saves a name typed there, without waiting, and only while no name is set (one saved since stays): a
+  // save that fails says so and offers Retry, and setup goes on either way.
   const owner = useOwnerAddress()
   const [askName, setAskName] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
   const savedName = useRef('')
   useEffect(() => {
-    if (askName || step !== 'welcome' || !ownerNameFieldDue(owner ?? undefined, 'setup')) return
-    setAskName(true)
-    markOwnerNameShown('setup')
+    if (askName || step !== 'welcome' || owner === undefined) return
+    void claimOwnerNameField('setup', ownerNameFieldDue(owner ?? undefined, 'setup')).then((claimed) => { if (claimed) setAskName(true) })
   }, [askName, step, owner])
   const keepName = () => {
     const name = nameDraft.trim()
     if (!askName || !name || name === savedName.current) return
     savedName.current = name
-    void runWithToast('save what bots call you', () => saveOwnerName(name), { retry: true })
+    void runWithToast('save what bots call you', () => saveSetupOwnerName(name), { retry: true })
   }
   const done = () => { if (step === 'welcome') keepName(); finish(project) }
   const body = useRef<HTMLDivElement>(null)

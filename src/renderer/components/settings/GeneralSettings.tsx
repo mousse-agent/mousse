@@ -6,7 +6,7 @@ import { InstallConfirm, restartToUpdate } from '../updates/InstallConfirm'
 import { UpdateErrorNotice } from '../updates/UpdateErrorNotice'
 import { AlertTriangle, Check, Copy, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck, User } from '../../lib/icons'
 import { OWNER_NAME_MAX } from '../../../shared/ownerAddress'
-import { ownerNameFailure, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
+import { ownerNameRefusal, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import { normalizeErrorReportSettings } from '../../../shared/bugReports'
 import { FiledReportsList } from '../bugReports/FiledReports'
 import { describePermissionMode, PERMISSION_MODES } from '../../../shared/permissionMode'
@@ -80,7 +80,8 @@ function YouGroup() {
       await saveOwnerName(next || null)
       setError(null)
     } catch (failure) {
-      setError(ownerNameFailure(failure))
+      const refused = ownerNameRefusal(failure)
+      setError(refused ? `Not saved: ${refused}.` : "Couldn't save the name. Try again.")
     } finally {
       // Saved, the field shows the saved name; not saved, it goes back to what is saved.
       setDraft(null)

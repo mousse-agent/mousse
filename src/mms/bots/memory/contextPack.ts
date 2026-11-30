@@ -25,6 +25,7 @@ import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, 
 import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
 import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs, trackReplyPromises } from './items'
+import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
 
 /**
  * The context packs (docs/plans/bot-context.md §5): Mousse builds every bot turn from `bots.db`, so
@@ -83,8 +84,17 @@ interface SituationFact {
 /** The situation's `owner` line while no name is set (docs/plans/what-bots-call-you.md). */
 export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set, so use none.'
 
-/** What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). */
-export const OWNER_NAME_INVITATION_LINE = 'Ask in your own words what your owner would like you to call them. Keep it brief and easy to skip.'
+/**
+ * What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). Its marked line is posted
+ * as a message of its own (`takeNameQuestion`).
+ */
+export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with ${OWNER_NAME_QUESTION_MARKER}.`
+
+/**
+ * The format of the packs frozen per activation. One frozen before what bots call the owner changed may name a made-up
+ * owner ("The owner is Wobbly Pickle."), so a pack without this version is built again (a waiting run's next turn too).
+ */
+const FROZEN_PACK_VERSION = 2
 
 /** The situation of a running epoch's later turn (`situationUpdate`): what is not listed still holds. */
 export const SITUATION_UPDATE_HEADING = 'Situation (what changed since your last turn; the rest still holds):'
@@ -484,11 +494,11 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   /** A pack built once per activation: the frozen text, or `build`'s, frozen now. */
   const frozen = (botId: string, activationId: string, build: () => string): string => {
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string }>(botId, key)
-    if (saved?.text) return saved.text
+    const saved = store.getState<{ text: string; v?: number }>(botId, key)
+    if (saved?.text && saved.v === FROZEN_PACK_VERSION) return saved.text
     const text = build()
     store.write(() => {
-      store.setState(botId, key, { text, at: store.now() })
+      store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at: store.now() })
       store.pruneState(botId, 'pack:', 16)
     })
     return text
@@ -775,14 +785,15 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const chatContext = (input: BotChatContextInput): BotChatContext => {
     const { botId, activationId } = input
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean }>(botId, key)
-    // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds.
-    if (saved?.text && saved.epochId) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
+    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number }>(botId, key)
+    // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
+    // in an older format is built again: a running epoch's update then says what changed (the owner line among it).
+    if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
     readPromises(botId, activationId)
     const freeze = (result: BotChatContext): BotChatContext => {
       store.write(() => {
-        store.setState(botId, key, { text: result.text, epochId: result.epochId, fresh: result.fresh, at: store.now() })
+        store.setState(botId, key, { text: result.text, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at: store.now() })
         store.pruneState(botId, 'pack:', 16)
       })
       return result

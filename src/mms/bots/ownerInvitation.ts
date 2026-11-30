@@ -4,17 +4,15 @@ import { ownerInvitationTurn } from './activation/turnKinds'
 import type { BotStore } from './store/BotStore'
 
 /**
- * Where the one chat ask for what to call the owner stands, read from `bots.db` (docs/plans/what-bots-call-you.md): its
- * delivery id is the chat activation that holds it, and it is spent once a reply of that activation is in the chat (a
- * `text` row the bot wrote: an error or a notice is no reply). The reply's id is the dispatch's, so posting it again
- * after a restart writes nothing new.
+ * Whether a chat turn that holds the one ask for what to call the owner (docs/plans/what-bots-call-you.md) can still
+ * post its name question: its activation runs or waits, or it ended and its reply waits for its final words
+ * (`replyPending`, at most a few seconds). An activation that is gone (its bot removed) can't.
  */
-export function botInvitationLedger(store: Pick<BotStore, 'get' | 'activation'>): OwnerInvitationLedger {
+export function botInvitationLedger(store: Pick<BotStore, 'activation'>, replyPending: (activationId: string) => boolean): OwnerInvitationLedger {
   return {
-    posted: (deliveryId) => Boolean(store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' LIMIT 1", deliveryId)),
-    open: (deliveryId) => {
+    live: (deliveryId) => {
       const row = store.activation(deliveryId)
-      return Boolean(row && !ENDED_ACTIVATION_STATUSES.has(row.status))
+      return Boolean(row && (!ENDED_ACTIVATION_STATUSES.has(row.status) || replyPending(deliveryId)))
     }
   }
 }

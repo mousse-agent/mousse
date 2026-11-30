@@ -29,23 +29,48 @@ export function useOwnerAddress(): OwnerAddressRecord | null | undefined {
   return record
 }
 
-async function send(method: 'ownerAddress.set' | 'ownerAddress.shown', params: Record<string, unknown>): Promise<void> {
-  const answer = await window.mousse.platformRequest.request<{ settings?: MousseSettings }>(method, params)
+async function send<T extends { settings?: MousseSettings }>(method: 'ownerAddress.set' | 'ownerAddress.shown', params: Record<string, unknown>): Promise<T> {
+  const answer = await window.mousse.platformRequest.request<T>(method, params)
   if (answer?.settings) for (const listener of listeners) listener(recordOf(answer.settings))
+  return answer
 }
 
-/** Saves the name every bot uses; null or blank clears it. Rejects with why when it is not saved. */
+/** Saves the name every bot uses (Settings); null or blank clears it. Rejects when it is not saved. */
 export async function saveOwnerName(name: string | null): Promise<void> {
   await send('ownerAddress.set', { name: name?.trim() ? name.trim() : null })
 }
 
-/** A setup surface showed its field: it does not show it again for this profile. Best effort. */
-export function markOwnerNameShown(surface: OwnerAddressSurface): void {
-  void send('ownerAddress.shown', { surface }).catch(() => undefined)
+/**
+ * Saves a name typed in a setup field (Set up Mousse, New bot), only while no name is set: one saved since, in Settings
+ * or from a bot's chat, stays. Rejects when it can't be saved.
+ */
+export async function saveSetupOwnerName(name: string): Promise<void> {
+  await send('ownerAddress.set', { name: name.trim(), setup: true })
 }
 
-/** One plain line for a save that failed. */
-export function ownerNameFailure(error: unknown): string {
-  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
-  return /^Not saved:/.test(message) ? message : "Couldn't save the name. Try again."
+/** This window's claims, asked once each: a remount (or React's second effect) gets the same answer. */
+const claims = new Map<OwnerAddressSurface, Promise<boolean>>()
+
+/**
+ * Claims a setup surface's field for this window, asked only while it is `due` (`ownerNameFieldDue`): true only for the
+ * one window the service gives it to; that window shows it each time the surface opens. A failed ask is no claim.
+ */
+export function claimOwnerNameField(surface: OwnerAddressSurface, due: boolean): Promise<boolean> {
+  const held = claims.get(surface)
+  if (held) return held
+  if (!due) return Promise.resolve(false)
+  const claim = send<{ claimed?: boolean; settings?: MousseSettings }>('ownerAddress.shown', { surface }).then((answer) => answer?.claimed === true, () => false)
+  claims.set(surface, claim)
+  return claim
+}
+
+/** A window that starts again holds no claims (tests stand for a new window with it). */
+export function forgetOwnerNameClaims(): void {
+  claims.clear()
+}
+
+/** Why a name was refused, in a few plain words; undefined when it could not be written (or anything else failed). */
+export function ownerNameRefusal(error: unknown): string | undefined {
+  const shape = error && typeof error === 'object' ? error as { code?: unknown; message?: unknown } : undefined
+  return shape?.code === 'invalid_params' && typeof shape.message === 'string' && shape.message ? shape.message : undefined
 }
