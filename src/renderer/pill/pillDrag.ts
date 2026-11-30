@@ -1,13 +1,11 @@
 import { useRef, type PointerEvent } from 'react'
 import { usePillStore } from './pillStore'
 
-/**
- * How far the pointer moves on the bot's face, in the page's CSS pixels, before a press becomes a drag: about 4 DIP at
- * the page's usual zoom. A shorter press is a click.
- */
+/** How far the pointer moves on the bot's face, in DIPs, before a press becomes a drag. A shorter press is a click. */
 export const FACE_DRAG_THRESHOLD = 4
 
-// Where the pointer is on screen. Main reads it from here: under Xwayland its own cursor point stays put during a drag.
+// Where the pointer is on screen, in DIPs whatever the page's zoom. Main reads it from here: under Xwayland its own
+// cursor point stays put during a drag.
 const screenPoint = (event: PointerEvent) => ({ x: event.screenX, y: event.screenY })
 
 const report = (what: string) => (error: unknown) => console.error(`The pill could not ${what}:`, error)
@@ -18,7 +16,7 @@ const report = (what: string) => (error: unknown) => console.error(`The pill cou
  * drag region, which would take the face's clicks. A press that does not move is the face's click.
  */
 export function useFaceDrag(enabled: boolean, onClick: () => void) {
-  const press = useRef<{ x: number; y: number; screen: { x: number; y: number }; dragging: boolean } | null>(null)
+  const press = useRef<{ screen: { x: number; y: number }; dragging: boolean } | null>(null)
   // The click that follows a drag's release is the drag's, not the face's.
   const dragged = useRef(false)
 
@@ -35,7 +33,7 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       dragged.current = false
       if (!enabled || event.button !== 0 || !event.isPrimary) return
-      press.current = { x: event.clientX, y: event.clientY, screen: screenPoint(event), dragging: false }
+      press.current = { screen: screenPoint(event), dragging: false }
       // The window moves under the pointer; holding it keeps the moves and the release coming here.
       event.currentTarget.setPointerCapture?.(event.pointerId)
     },
@@ -44,8 +42,7 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
       // Not the pressed pointer's id: under Xwayland, Chromium gives the moves of one held mouse a new id part way.
       if (!held || !event.isPrimary) return
       if (!held.dragging) {
-        // Until the drag starts the window stays put, so the page's coordinates measure the pointer's own move.
-        if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < FACE_DRAG_THRESHOLD) return
+        if (Math.hypot(event.screenX - held.screen.x, event.screenY - held.screen.y) < FACE_DRAG_THRESHOLD) return
         held.dragging = true
         dragged.current = true
         // Main holds the bead where it was pressed, so it catches up with the pointer at once.
