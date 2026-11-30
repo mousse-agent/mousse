@@ -305,4 +305,10 @@ describe('the words for what a device did', () => {
     )
     expect(describeActivityEntry({ method: 'something.new', kind: 'change', outcome: 'ok' })).toBe('Made a change')
   })
+
+  it('tells a project moved to another folder from its other changes', () => {
+    // A new folder also trusts that repository's Git settings.
+    expect(describeActivityEntry({ method: 'projects.setPath', kind: 'change', outcome: 'ok' })).toBe('Changed a project’s folder')
+    expect(describeActivityEntry({ method: 'projects.setIcon', kind: 'change', outcome: 'ok' })).toBe('Changed a project')
+  })
 })
