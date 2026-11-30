@@ -41,6 +41,11 @@ export interface BotCommandAsk {
   rule: string
   /** Why, in plain words. */
   reason: string
+  /**
+   * A digest of the whole command and its folder (`commandKey`): what Allow once lets through and what one card is per.
+   * `command` may be cut short for the card; this never is.
+   */
+  key?: string
 }
 
 /** How long Allow once lets the command it answered run again. */
@@ -98,6 +103,7 @@ export function isSpecialAsk(request: BotAskRequest): request is BotSpecialAsk {
 export function askFingerprint(request: BotAskRequest): string {
   if ('mcp' in request) return stableStringify({ mcp: { serverId: request.mcp.serverId } })
   // A command is asked about once per command and folder, whatever its reason says.
+  if (isCommandAsk(request) && request.command.key) return stableStringify({ tool: request.tool, command: { key: request.command.key } })
   if (isCommandAsk(request)) return stableStringify({ tool: request.tool, command: { command: request.command.command, ...(request.command.cwd !== undefined ? { cwd: request.command.cwd } : {}) } })
   return stableStringify(request)
 }

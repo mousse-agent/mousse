@@ -699,10 +699,19 @@ function botCommandAskedText(reason: string): string {
   return `Not run: this command needs your owner's OK. ${reason} You asked them. Carry on without it; if they allow it, you'll be told, and then run it again exactly as it was.`
 }
 
-/** One command in one folder, as Allow once remembers it. */
-function commandKey(command: string, cwd: string | undefined): string {
-  return JSON.stringify([command, cwd ?? null])
+/** One command in one folder, as Allow once remembers it: a digest of the whole command and its folder. */
+export function commandKey(command: string, cwd: string | undefined): string {
+  return createHash('sha256').update(JSON.stringify([command, cwd ?? null])).digest('hex')
 }
+
+/**
+ * How long, after Allow once was used, the same call may be checked again by the same activation: one call is checked
+ * at several points (Claude Code's PreToolUse and canUseTool, the registry), and each must see the same answer.
+ */
+const COMMAND_RECHECK_MS = 5_000
+
+/** An Allow once: unused until `until`, then gone; once used, only that call's own checks see it. */
+interface CommandApproval { until: number; used?: { activationId: string; at: number } }
 
 export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly live = new Map<string, LiveDispatch>()
@@ -985,10 +994,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private readonly refusedAsks = new Map<string, Map<string, BotAskRequest>>()
   /**
-   * The destructive commands the owner answered with Allow once, per bot: the command and its folder (`commandKey`) and
-   * until when (`BOT_COMMAND_ONCE_MS`). In memory only: after a restart the bot asks again.
+   * The destructive commands the owner answered with Allow once, per bot, by `commandKey`: unused until when
+   * (`BOT_COMMAND_ONCE_MS`), and which call used it. In memory only: after a restart the bot asks again.
    */
-  private readonly approvedCommands = new Map<string, Map<string, number>>()
+  private readonly approvedCommands = new Map<string, Map<string, CommandApproval>>()
   /** Activations whose main dispatch settled and whose `advance` has not run yet (capture is copying it). */
   private readonly settling = new Set<string>()
   /**
@@ -4317,18 +4326,30 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** Whether the owner answered `command` in `cwd` with Allow once and its window has not ended. */
-  private commandApproved(botId: string, command: string, cwd: string | undefined): boolean {
+  /**
+   * Whether `activationId` may run `command` in `cwd` on its Allow once, taking it: the first check uses it up (one
+   * call), and after that only the same activation's checks of that call, for `COMMAND_RECHECK_MS`, see it again.
+   */
+  private commandApproved(botId: string, activationId: string, command: string, cwd: string | undefined): boolean {
     const approved = this.approvedCommands.get(botId)
-    const until = approved?.get(commandKey(command, cwd))
-    if (until === undefined) return false
-    if (until > this.now()) return true
-    approved!.delete(commandKey(command, cwd))
-    return false
+    const key = commandKey(command, cwd)
+    const approval = approved?.get(key)
+    if (!approval) return false
+    const now = this.now()
+    if (approval.used) {
+      if (now - approval.used.at > COMMAND_RECHECK_MS) { approved!.delete(key); return false }
+      return approval.used.activationId === activationId
+    }
+    if (approval.until <= now) { approved!.delete(key); return false }
+    approval.used = { activationId, at: now }
+    return true
   }
 
-  /** Whether `asked` is a command's ask the owner answered with Allow once, still in its window. */
+  /** Whether `asked` is a command's ask whose Allow once waits, unused and in its window (it takes nothing). */
   private commandAskApproved(botId: string, asked: BotAskRequest): boolean {
-    return isCommandAsk(asked) && this.commandApproved(botId, asked.command.command, asked.command.cwd)
+    if (!isCommandAsk(asked)) return false
+    const approval = this.approvedCommands.get(botId)?.get(asked.command.key ?? commandKey(asked.command.command, asked.command.cwd))
+    return approval !== undefined && !approval.used && approval.until > this.now()
   }
 
   /** A turn was refused `asked`: if the owner allows it before the turn ends, the activation continues with it. */
@@ -4436,7 +4457,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd) => this.commandApproved(row.botId, command, cwd) })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd) => this.commandApproved(row.botId, row.id, command, cwd) })
         }
       }
       return { authority: regranted.authority }
@@ -4482,7 +4503,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return !now || now.check(call).ok ? undefined : BOT_PERMISSION_REMOVED_TEXT
       },
       // A destructive command the owner answered with Allow once, for this folder, within its window.
-      commandApproved: (command, cwd) => this.commandApproved(row.botId, command, cwd)
+      commandApproved: (command, cwd) => this.commandApproved(row.botId, row.id, command, cwd)
     })
     const effectKey = `${row.id}:${input.mainN}`
     if (input.role === 'activation' && !this.replyEffects.has(effectKey)) this.replyEffects.set(effectKey, false)
@@ -5827,8 +5848,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return true
     })
     if (!answered) throw new BotEngineError('ask_answered', 'This was already answered.')
-    const approved = this.approvedCommands.get(escalation.botId) ?? new Map<string, number>()
-    approved.set(commandKey(permission.command.command, permission.command.cwd), this.now() + BOT_COMMAND_ONCE_MS)
+    const approved = this.approvedCommands.get(escalation.botId) ?? new Map<string, CommandApproval>()
+    approved.set(permission.command.key ?? commandKey(permission.command.command, permission.command.cwd), { until: this.now() + BOT_COMMAND_ONCE_MS })
     this.approvedCommands.set(escalation.botId, approved)
     const message = this.republishAsk(escalation.id)
     this.changed({ botId: escalation.botId, activationId: escalation.activationId })
@@ -13090,7 +13111,8 @@ function permissionOfWall(call: NormalisedCall, wall: WallReason): BotPermission
     case 'mcp': return { mcp: { serverId: wall.server, tool: wall.tool } }
     // A destructive command: its own card, whose Allow gives Full commands and Allow once this command now.
     case 'command_needs_approval':
-      return { tool: FULL_COMMANDS_TOOL, command: { command: wall.command.slice(0, 4000), ...(wall.cwd !== undefined ? { cwd: wall.cwd } : {}), rule: wall.rule, reason: wall.reason } }
+      // The card shows at most 4,000 characters; the approval is the digest of the whole command and its folder.
+      return { tool: FULL_COMMANDS_TOOL, command: { command: wall.command.slice(0, 4000), ...(wall.cwd !== undefined ? { cwd: wall.cwd } : {}), rule: wall.rule, reason: wall.reason, key: commandKey(wall.command, wall.cwd) } }
     case 'tool':
       if (call.kind === 'builtin') return { tool: call.tool }
       // A browser tool asks for the browser as a whole.

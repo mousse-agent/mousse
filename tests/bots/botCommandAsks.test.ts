@@ -68,7 +68,31 @@ describe('a new bot runs commands in auto mode', () => {
     expect(continued.payload.threadId).toBe(work.payload.threadId)
     expect(continued.prepared.prompt).toContain(outside('project'))
     expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
+    // The same call checked again at once (a runtime checks one call at several points) still passes.
+    expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
     expect(continued.prepared.authority.check(command(outside('third')))).toMatchObject({ ok: false })
+    // It was one call: run again later, it asks again.
+    f.clock.now += 10_000
+    expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+  })
+
+  it('Allow once is used by the first call that takes it: another piece of work gets no second run', async () => {
+    const first = await workStarted('Clean up', 'm1')
+    first.prepared.authority.check(command(outside('project')))
+    const second = await workStarted('Clean up again', 'm2')
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    expect(second.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
+    expect(first.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+  })
+
+  it('Allow once lets through the whole command it was asked for, not another that only starts the same way', async () => {
+    const work = await workStarted('Clean up', 'm1')
+    const long = `${outside('project')} ${'a'.repeat(5000)}`
+    work.prepared.authority.check(command(long))
+    expect(f.store.openAsks(botId)[0]!.permission).toMatchObject({ command: { command: long.slice(0, 4000) } })
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    expect(work.prepared.authority.check(command(`${long.slice(0, 4000)} b`))).toMatchObject({ ok: false })
+    expect(work.prepared.authority.check(command(long))).toEqual({ ok: true })
   })
 
   it('Allow gives Full commands: every command runs from the next turn', async () => {
