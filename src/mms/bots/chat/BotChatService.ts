@@ -14,7 +14,7 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
@@ -33,6 +33,9 @@ import {
 } from '../../../shared/bots/personal/deviceAccess'
 import { lateAnsweringLine, plainChoices, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
+import { replyWebImage } from '../../../shared/replyImages'
+import { WebPictureError } from '../../net-public/publicImageFetch'
+import type { WebPictures } from '../../webPictures/WebPictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -270,6 +273,8 @@ export class BotChatService {
     deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
     /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
     devices?(): Promise<BotDeviceChoice[] | undefined>
+    /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
+    webPictures?(): WebPictures
   }) {}
 
   private get store(): BotStore {
@@ -999,6 +1004,36 @@ export class BotChatService {
     const applet = (row.attachments ?? []).find((file) => file.applet?.reference.appletId === appletId && file.applet.reference.revisionId === revisionId)?.applet
     if (!applet?.threadId) throw new BotEngineError('applet_not_found', 'This applet is no longer in the chat.')
     return applet.threadId
+  }
+
+  /**
+   * `bots.chat.webPicture`: a piece of a picture from the web that a message of the bot shows (`![…](https://…)`),
+   * fetched and kept by this computer's service, for this computer's window and the owner's other devices alike. Only an
+   * address the named message of this bot, written by the bot, shows as a picture is ever fetched: a window or another
+   * device names a picture of the chat, never an address of its own. The message is looked up again once the picture is
+   * read, so a chat cleared meanwhile hands nothing over.
+   */
+  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number): Promise<BotWebPicturePiece> {
+    const shownBy = () => {
+      this.engine.definitionOf(botId)
+      const row = this.store.message(messageId)
+      const address = row && row.botId === botId && row.author === 'bot' ? replyWebImage(row.text, src) : null
+      if (!address) throw new BotEngineError('image_not_found', 'That message shows no such picture.')
+      return address
+    }
+    const address = shownBy()
+    const pictures = this.options.webPictures?.()
+    if (!pictures) throw new BotEngineError('web_picture_failed', 'Pictures from the web are not available here.', { reason: 'web_unreachable' })
+    let kept
+    try {
+      kept = await pictures.get({ kind: 'bot', id: botId }, address)
+    } catch (error) {
+      if (error instanceof WebPictureError) throw new BotEngineError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+      throw error
+    }
+    shownBy()
+    const piece = await pictures.readPiece(kept, offset, length)
+    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64') }
   }
 
   /**

@@ -4,8 +4,9 @@ import { botImageSource, fileNameOf } from "../../../components/bots/imageSource
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
 import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
 import { UNKNOWN_COMPUTER_NAME, useComputer } from "../../../lib/computers";
-import { pictureFailureLine } from "../../../lib/pictureLoad";
-import { PictureNotShown } from "./picture-not-shown";
+import { pictureFailureLine, webPictureFailureLine } from "../../../lib/pictureLoad";
+import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPictures";
+import { PictureNotShown, WebPictureLoading, WebPictureNotShown } from "./picture-not-shown";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
@@ -19,8 +20,9 @@ export const ReplyImageMessage = createContext<string | null>(null);
  * Images in a thread's reply. An image file written as a full path or a `file:` URL shows from wherever it is: in a
  * thread of this computer it is read through the Files panel's preview path (`fs.readAsset`); in a thread of another
  * computer that computer reads it, for the reply that shows it (`thread.replyImage`). Only PNG, JPEG, GIF and WebP
- * become a picture, never SVG. A `data:` image of those types shows as it is, and a web image as it did before.
- * Anything else shows its alt text, marked as not shown.
+ * become a picture, never SVG. A `data:` image of those types shows as it is. A picture from the web (`https:`) is
+ * fetched and kept by the thread's computer, for the reply that shows it (`thread.replyImage` again), never by the
+ * window; an `http:` one shows as a link. Anything else shows its alt text, marked as not shown.
  */
 export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const threadId = useContext(ReplyImageThread);
@@ -32,11 +34,26 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
     return <PictureNotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
   }
   if (source.kind === "data") return <MessageImage src={source.url} alt={alt} />;
-  if (source.kind === "link") {
+  if (source.kind === "web" && threadId && messageId) return <ThreadWebImage threadId={threadId} messageId={messageId} src={source.url} alt={alt} />;
+  if (source.kind === "web" || source.kind === "link") {
     const url = safeMarkdownUrl(source.url);
-    if (url) return <MessageImage src={url} alt={alt} />;
+    if (url) return <WebPictureNotShown label={alt} href={url} />;
   }
   return <PictureNotShown label={alt} />;
+}
+
+/** A picture from the web a reply shows: read from the thread's computer, which fetched and kept it. */
+function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; messageId: string; src: string; alt?: string }) {
+  const image = useWebPicture({ kind: "thread", id: threadId }, messageId, src, () => window.mousse.threads.replyImage(threadId, messageId, src));
+  const node = isQualifiedId(threadId) ? parseQualifiedId(threadId)?.node : undefined;
+  const computer = useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME;
+  const link = webPictureLink(src);
+  if (image.step === "ready") return <MessageImage src={image.url} alt={alt} title={src} />;
+  if (image.step === "failed") {
+    const why = webPictureFailureLine(image.reason, computer);
+    return link ? <WebPictureNotShown label={alt} href={link} why={why} /> : <PictureNotShown label={alt} why={why} />;
+  }
+  return <WebPictureLoading label={alt} />;
 }
 
 function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
@@ -70,5 +87,7 @@ export function threadImageUrl(src: string, messageId?: string, threadId?: strin
     return messageId ? replyImageUrl(threadId, messageId, src) : undefined;
   }
   if (source.kind === "data") return source.url;
-  return safeMarkdownUrl(src) || null;
+  // A picture from the web opens as the bytes its thread's computer handed over, once they are here.
+  if (source.kind === "web") return messageId && threadId ? webPictureUrl({ kind: "thread", id: threadId }, messageId, src) : undefined;
+  return null;
 }

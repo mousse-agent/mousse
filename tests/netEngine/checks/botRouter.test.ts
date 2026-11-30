@@ -33,6 +33,8 @@ import type { BotStore } from '../../../src/mms/bots/store/BotStore'
 import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors'
 import { Fabric, codeOf, type Computer } from './harness'
+import { WebPictures } from '../../../src/mms/webPictures/WebPictures'
+import { WebPictureError } from '../../../src/mms/net-public/publicImageFetch'
 
 describe('a window’s calls about a bot of another computer', () => {
   const fabric = new Fabric()
@@ -422,6 +424,58 @@ describe('a window’s calls about a bot of another computer', () => {
     try {
       const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
       expect(pictureFailure(refusal)).toBe('missing')
+    } finally {
+      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    }
+  }, 60_000)
+
+  it('shows a picture from the web the bot’s words show, fetched and kept by the bot’s computer alone; this device gets nothing once taken off the bot', async () => {
+    const picture = png(50 * 1024, 5)
+    const fetched: string[] = []
+    // The web, scripted on the bot's computer; this computer must never fetch at all.
+    ;(owner.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
+      folder: join(owner.home, 'web-pictures-test'),
+      fetch: async (url) => {
+        fetched.push(url)
+        if (url.includes('inside.example')) throw new WebPictureError('blocked_address', 'private')
+        return { bytes: picture, mimeType: 'image/png' }
+      }
+    })
+    ;(viewer.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
+      folder: join(viewer.home, 'web-pictures-test'),
+      fetch: async () => { throw new Error('The viewing computer fetched from the web.') }
+    })
+    const tower = 'https://upload.example/Tower_(1889).png'
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `Found it:
+
+![Tower](${tower})
+![Router](https://inside.example/a.png)` })
+    const page = await viewer.dispatch('bots.chat.list', { botId: q })
+    const message = page.messages.find((row: { text: string }) => row.text.startsWith('Found it:'))
+    const read = (src: string, offset?: number) => viewer.dispatch('bots.chat.webPicture', { botId: q, messageId: message.id, src, ...(offset ? { offset } : {}) })
+
+    const before = fabric.crossed.length
+    // In pages, joined here; only the one call crosses, and the web is asked once, there.
+    const first = await read(tower)
+    const bytes = [Buffer.from(first.dataB64, 'base64')]
+    let received = bytes[0]!.length
+    while (received < first.size) {
+      const piece = await read(tower, received)
+      bytes.push(Buffer.from(piece.dataB64, 'base64'))
+      received += bytes.at(-1)!.length
+    }
+    expect(Buffer.concat(bytes).equals(picture)).toBe(true)
+    expect(new Set(sent(before))).toEqual(new Set(['bots.chat.webPicture']))
+    expect(fetched).toEqual([tower])
+
+    // Why one could not be read crosses as a reason the window words; an address the words don't show is never fetched.
+    expect(pictureFailure(await refused(read('https://inside.example/a.png')))).toBe('blocked')
+    expect(pictureFailure(await refused(read('https://evil.example/leak?k=1')))).toBe('missing')
+    expect(fetched).toEqual([tower, 'https://inside.example/a.png'])
+
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    try {
+      expect(pictureFailure(await refused(read(tower)))).toBe('missing')
     } finally {
       owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
     }

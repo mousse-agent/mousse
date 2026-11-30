@@ -163,9 +163,17 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save'] as const
+  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.chat.webPicture'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
+
+/**
+ * A piece of a picture from the web a bot's message shows (`bots.chat.webPicture`), as the bot's computer fetched and
+ * kept it: its type by its bytes, its whole size, where the piece starts, and the piece in base64.
+ */
+export interface BotWebPicturePiece { mime: string; size: number; offset: number; dataB64: string }
+/** One piece of `bots.chat.webPicture` for this computer's window; another device reads 40 KiB pages. */
+export const BOT_WEB_PICTURE_PIECE_BYTES = 1024 * 1024
 
 /** Most messages one `bots.chat.list` page returns. */
 export const MAX_BOT_CHAT_PAGE = 100
@@ -226,6 +234,7 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
+  'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number }; result: BotWebPicturePiece }
   'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
    * The owner taps one of a question's answers (`choice`, its label): their reply to its bubble, which starts or continues

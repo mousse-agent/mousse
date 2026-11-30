@@ -159,7 +159,7 @@ describe('the set of images', () => {
 describe('in a thread', () => {
   const thread = [
     { id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Two screenshots' }, { type: 'file', mediaType: 'image/png', filename: 'first.png', url: 'data:image/png;base64,AAAA' }, { type: 'file', mediaType: 'image/png', filename: 'second.png', url: 'data:image/png;base64,BBBB' }] },
-    { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Compare with ![third](https://example.com/third.png) and ![fourth](https://example.com/fourth.png).' }] }
+    { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Compare with ![third](data:image/png;base64,CCCC) and ![fourth](data:image/png;base64,DDDD).' }] }
   ] as unknown as UIMessage[]
 
   it('an attachment opens a preview that steps on into the reply images', async () => {
@@ -168,7 +168,7 @@ describe('in a thread', () => {
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
     expect(counter()).toBe('2 / 4')
     press('ArrowRight')
-    expect(shownSrc()).toBe('https://example.com/third.png')
+    expect(shownSrc()).toBe('data:image/png;base64,CCCC')
     click(next())
     expect(counter()).toBe('4 / 4')
     expect(next()).toBeNull()
@@ -272,5 +272,46 @@ describe("an image file a reply of another computer's thread shows", () => {
     root = createRoot(host)
     await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
     expect(replyImage).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("a picture from the web a thread's reply shows", () => {
+  const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  let replyImage: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    replyImage = vi.fn(async () => ({ data: new Uint8Array([7, 8, 9]), mimeType: 'image/jpeg', size: 3 }))
+    ;(window as unknown as { mousse: unknown }).mousse = { threads: { replyImage } }
+    URL.createObjectURL = vi.fn(() => 'blob:web-1')
+    URL.revokeObjectURL = vi.fn()
+    resetReplyImages()
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  it("is handed over by the thread's computer for the reply that shows it, never loaded by the window, and opens in the preview", async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('The ferry: ![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    expect(replyImage.mock.calls).toEqual([['thread-1', 'a1', 'https://example.com/ferry.jpg']])
+    expect([...host.querySelectorAll('img')].map((image) => image.getAttribute('src'))).toEqual(['blob:web-1'])
+    click(host.querySelector('button[aria-label="Open image: Ferry"]'))
+    expect(shownSrc()).toBe('blob:web-1')
+  })
+
+  it("says why it couldn't load beside its link, and loads no address itself", async () => {
+    replyImage.mockRejectedValue({ code: 'web_picture_failed', message: 'slow', details: { reason: 'web_too_slow' } })
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
+    await act(async () => {})
+    expect(host.querySelector('img')).toBeNull()
+    const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
+    expect(link.getAttribute('href')).toBe('https://example.com/ferry.jpg')
+    expect(link.getAttribute('aria-label')).toBe("Ferry (Couldn’t load, open link)")
+  })
+
+  it('shows as its link where no thread can hand it over', async () => {
+    await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready' })))
+    expect(replyImage).not.toHaveBeenCalled()
+    expect(host.querySelector('img')).toBeNull()
+    expect(host.querySelector('a.an-md-image-web')?.getAttribute('href')).toBe('https://example.com/ferry.jpg')
   })
 })

@@ -30,7 +30,7 @@ const FILE_LINK = /\]\(mousse-file:\/\/open\?path=([^)\s]+)\)/g
 /**
  * The reply's pictures, in the order they come (its words first, then its files; each once), and its words without
  * the Markdown images that now show above them. A path to a picture stays in the words as its chip; a web image
- * stays as its link (it never loads); fenced code is left as written. `remote`: the bot `botId` lives on another
+ * stays in the words, where it shows inline (fetched by the bot's computer, `BotMarkdownImage`); fenced code is left as written. `remote`: the bot `botId` lives on another
  * computer, so a path in its words is a file there, never read here: a picture in its files folder there shows from
  * that computer (`remote`, its place), one elsewhere stays in the words (it can't show here); its files (their copies
  * here) and `data:` images show too.

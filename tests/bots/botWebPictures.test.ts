@@ -1,0 +1,93 @@
+/**
+ * `bots.chat.webPicture` on the bot's computer: a real engine and `bots.db`, a real keep, the web scripted. The claim:
+ * a window or another device gets a picture from the web only for an address a stored message of that bot, written by
+ * the bot, shows as a picture; and nothing once the chat is cleared. Inputs, one case each: the bot's message showing
+ * it; an address it does not show (or shows only as a link, or in code); the owner's message; another bot's message;
+ * a fetch that fails; the chat cleared before and during the read.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { join } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { botFixture, chatOf, createBot, type BotFixture } from './botFixture'
+import { WebPictures } from '../../src/mms/webPictures/WebPictures'
+import { WebPictureError } from '../../src/mms/net-public/publicImageFetch'
+import { BOT_WEB_PICTURE_PIECE_BYTES } from '../../src/shared/bots/personal/methods'
+
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)])
+const TOWER = 'https://upload.example/Tower_(1889).png'
+
+let f: BotFixture | undefined
+afterEach(() => f?.close())
+
+async function setUp(answer: () => Promise<Buffer> | Buffer = () => PNG) {
+  const asked: string[] = []
+  let pictures!: WebPictures
+  f = botFixture({ webPictures: () => pictures })
+  pictures = new WebPictures({ folder: join(f.profile, 'web-pictures'), fetch: async (url) => { asked.push(url); return { bytes: await answer(), mimeType: 'image/png' } } })
+  await f.bots.reconcileOnStartup()
+  return { f, asked }
+}
+
+const failure = async (promise: Promise<unknown>) => promise.then(() => 'ok', (error: { code?: string; details?: { reason?: string } }) => `${error.code}${error.details?.reason ? `:${error.details.reason}` : ''}`)
+
+describe("a bot's pictures from the web", () => {
+  it('hands over a picture its message shows, fetched once by this computer', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: `Here:\n\n![Eiffel Tower](${TOWER})` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    const piece = await f.bots.service.webPicture(botId, message.id, TOWER, 0, BOT_WEB_PICTURE_PIECE_BYTES)
+    expect(piece).toMatchObject({ mime: 'image/png', size: PNG.length, offset: 0 })
+    expect(Buffer.from(piece.dataB64, 'base64').equals(PNG)).toBe(true)
+    await f.bots.service.webPicture(botId, message.id, TOWER, 8, 16)
+    expect(asked).toEqual([TOWER])
+  })
+
+  it.each([
+    ['an address the message does not show', (id: string) => ({ text: `![x](${TOWER})`, src: 'https://evil.example/leak?key=1', id })],
+    ['an address the message shows only as a link', (id: string) => ({ text: `[the tower](${TOWER})`, src: TOWER, id })],
+    ['an address the message shows only in code', (id: string) => ({ text: '```\n![x](' + TOWER + ')\n```', src: TOWER, id })]
+  ])('refuses %s, fetching nothing', async (_label, made) => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: made('').text })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    expect(await failure(f.bots.service.webPicture(botId, message.id, made('').src, 0, 1024))).toBe('image_not_found')
+    expect(asked).toEqual([])
+  })
+
+  it("refuses a picture in the owner's words, and a message of another bot", async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: `![x](${TOWER})` })
+    const other = await createBot(f, { name: 'Other', reply: 'hi' })
+    const mine = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    f.store.insertMessage({ id: 'owner-1', botId, at: new Date().toISOString(), author: 'owner', kind: 'message', text: `![x](${TOWER})`, chips: [], askId: null, error: null, activationId: null, clientRequestId: 'owner-1' } as never)
+    expect(await failure(f.bots.service.webPicture(botId, 'owner-1', TOWER, 0, 1024))).toBe('image_not_found')
+    expect(await failure(f.bots.service.webPicture(other.botId, mine.id, TOWER, 0, 1024))).toBe('image_not_found')
+    expect(asked).toEqual([])
+  })
+
+  it('says why a picture could not be read, as a code the window words', async () => {
+    const { f } = await setUp(() => { throw new WebPictureError('blocked_address', 'private') })
+    const { botId } = await createBot(f, { reply: `![x](${TOWER})` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    expect(await failure(f.bots.service.webPicture(botId, message.id, TOWER, 0, 1024))).toBe('web_picture_failed:web_blocked_address')
+  })
+
+  it('hands nothing over once the chat is cleared, even for a read under way, and drops the copies', async () => {
+    let release: (() => void) | undefined
+    let slow = false
+    const { f } = await setUp(() => (slow ? new Promise<Buffer>((done) => { release = () => done(PNG) }) : PNG))
+    const { botId } = await createBot(f, { reply: `![a](${TOWER}) and ![b](https://upload.example/b.png)` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    await f.bots.service.webPicture(botId, message.id, TOWER, 0, 1024)
+    slow = true
+    const late = f.bots.service.webPicture(botId, message.id, 'https://upload.example/b.png', 0, 1024)
+    await new Promise((done) => setTimeout(done, 20))
+    await f.bots.service.chatClear(botId)
+    release?.()
+    expect(await failure(late)).not.toBe('ok')
+    expect(await failure(f.bots.service.webPicture(botId, message.id, TOWER, 0, 1024))).toBe('image_not_found')
+    await new Promise((done) => setTimeout(done, 20))
+    const kept = join(f!.profile, 'web-pictures', 'bot')
+    expect(existsSync(kept) ? readdirSync(kept) : []).toEqual([])
+  })
+})

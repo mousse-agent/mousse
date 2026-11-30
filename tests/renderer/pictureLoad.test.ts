@@ -99,7 +99,14 @@ describe('why a picture of another computer could not be read', () => {
     ['bytes that are no picture', { code: 'not_an_image' }, 'not_picture', 'Not a picture'],
     ['a file with other names', { code: 'conflict', details: { reason: 'linked' } }, 'unreadable', 'Can’t be read'],
     ['too large', { code: 'image_too_large' }, 'too_large', 'Too large to show'],
-    ['an error without a code, whatever its words', new Error('Update Mousse on Laptop to do this.'), 'unreadable', 'Can’t be read']
+    ['an error without a code, whatever its words', new Error('Update Mousse on Laptop to do this.'), 'unreadable', 'Can’t be read'],
+    // A picture from the web, as the computer that fetched it says why: here (`web_picture_failed`), or the bot's
+    // computer through its plain refusal (`conflict`).
+    ['a web picture at a private address', { code: 'web_picture_failed', details: { reason: 'web_blocked_address' } }, 'blocked', 'Private address'],
+    ['a web picture from another computer that is no picture', { code: 'conflict', details: { reason: 'web_not_picture' } }, 'not_picture', 'Not a picture'],
+    ['a web picture too large', { code: 'conflict', details: { reason: 'web_too_large' } }, 'too_large', 'Too large to show'],
+    ['a web picture too slow', { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }, 'unreachable', 'Couldn’t load'],
+    ['a web picture with an unknown reason', { code: 'conflict', details: { reason: 'web_something_new' } }, 'unreachable', 'Couldn’t load']
   ])('%s', (_name, error, reason, line) => {
     const kind = pictureFailure(error)
     expect(kind).toBe(reason)

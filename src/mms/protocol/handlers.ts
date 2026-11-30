@@ -184,7 +184,8 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
-import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath, replyWebImage, webImageAddress } from '../../shared/replyImages'
+import { WebPictureError } from '../net-public/publicImageFetch'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
@@ -3162,6 +3163,33 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const reply = unloaded
         ? await ctx.mms.threads.readMessage(threadId, messageId)
         : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+      // A picture from the web the reply shows: fetched and kept by this service (`WebPictures`), never by a window, and
+      // only an address the reply's own text shows as a picture. The reply is read again once the picture is read, so a
+      // thread deleted or cleared meanwhile hands nothing over.
+      if (webImageAddress(src)) {
+        const shown = async () => {
+          const now = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+            ? await ctx.mms.threads.readMessage(threadId, messageId)
+            : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+          const address = now?.role === 'assistant' && ctx.mms.threads.getThread(threadId)
+            ? replyTexts(now).map((text) => replyWebImage(text, src)).find((found) => found !== null) ?? null
+            : null
+          if (!address) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+          return address
+        }
+        const address = await shown()
+        let kept
+        try {
+          kept = await ctx.mms.webPictures.get({ kind: 'thread', id: threadId }, address)
+        } catch (error) {
+          if (error instanceof WebPictureError) throw new DomainRpcError('web_picture_failed', error.message, { reason: `web_${error.code}` })
+          throw error
+        }
+        await shown()
+        if (offset > kept.size) throw new DomainRpcError('invalid_params', 'offset is outside the picture.')
+        const piece = await ctx.mms.webPictures.readPiece(kept, offset, length)
+        return { mimeType: piece.mimeType, size: piece.size, offset, data: piece.data.toString('base64') }
+      }
       const path = reply?.role === 'assistant'
         ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
         : null

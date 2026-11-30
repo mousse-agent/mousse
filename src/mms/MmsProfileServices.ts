@@ -8,6 +8,7 @@ import { onSettingsSaved } from './settings/SettingsStore'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { BugReportService } from './bugReports/BugReportService'
+import { WebPictures } from './webPictures/WebPictures'
 import { createGhFallbackRunner, execRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
 import { SecretRequests } from './secrets/SecretRequests'
@@ -886,6 +887,7 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      webPictures: () => this.webPictures,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
@@ -2248,7 +2250,10 @@ export class MmsProfileServices {
     this.threads.assertLifecycleMutationAvailable()
     // After the start's lifecycle pass, which finishes the deletes a crash cut short and reads the same records.
     await this.startupLifecycleDone
-    return this.threadDeletes.delete(taskId, options)
+    const record = await this.threadDeletes.delete(taskId, options)
+    // The copies of web pictures its replies showed go with it; nothing could ask for them again.
+    if (this.webPicturesKept) void this.webPicturesKept.drop({ kind: 'thread', id: taskId }).catch(() => undefined)
+    return record
   }
 
   /** `threads.delete` before its admission: see `ThreadDeleter.stopBeforeDelete`. */
@@ -2595,6 +2600,13 @@ export class MmsProfileServices {
 
   getProfileHomeDir(): string {
     return this.homeDir
+  }
+
+  private webPicturesKept?: WebPictures
+  /** The pictures from the web that replies show, fetched and kept by this service for its bots' chats and threads. */
+  get webPictures(): WebPictures {
+    this.webPicturesKept ??= new WebPictures({ folder: join(this.homeDir, 'web-pictures') })
+    return this.webPicturesKept
   }
 
   getProfileId(): string {

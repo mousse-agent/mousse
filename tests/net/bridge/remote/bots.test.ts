@@ -126,6 +126,12 @@ describe('bot method params', () => {
       bad('bots.chat.file', { botId: BOT, path })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', offset: -1 })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', messageId: 'm1' })
+    // A picture from the web names the message that shows it and its address as written; never a path.
+    expect(validateRemoteBotParams('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', offset: 40_960 })).toBeTruthy()
+    bad('bots.chat.webPicture', { botId: BOT, src: 'https://example.com/a.png' })
+    bad('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: '' })
+    bad('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', offset: -1 })
+    bad('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', path: 'a.png' })
     bad('bots.memory.list', { botId: BOT, history: true })
     bad('bots.update', { botId: BOT })
     bad('bots.update', { botId: BOT, name: ' ' })

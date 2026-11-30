@@ -12,7 +12,8 @@ export const SHOWN_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/png', 'ima
 export const REPLY_IMAGE_MAX_BYTES = 25 * 1024 * 1024
 
 const CODE = /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]*`/g
-const IMAGE = /!\[([^\]\n]*)\]\(\s*(?:<([^>\n]*)>|([^\s()]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
+/** A Markdown image; its address may hold balanced parentheses, as CommonMark allows (`…/Tower_(1889).jpg`). */
+const IMAGE = /!\[([^\]\n]*)\]\(\s*(?:<([^>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
 
 /** The images a Markdown text shows (`![alt](src)`), in order, leaving out examples in code. */
 export function markdownImages(text: string): Array<{ src: string; alt?: string }> {
@@ -77,6 +78,31 @@ export function replyImagePath(text: string, src: string): string | null {
   const path = localImagePath(src)
   if (!path) return null
   return markdownImages(text).some((image) => localImagePath(image.src) === path) ? path : null
+}
+
+/** The web address an image's `src` names: `https:` only, as one spelling (`URL.href`, without its `#` part); else null. */
+export function webImageAddress(src: string): string | null {
+  const value = src.trim()
+  if (!/^https:\/\//i.test(value)) return null
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.username || url.password) return null
+    url.hash = ''
+    return url.href
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The web address `src` names when a reply's text shows that address as an image, outside code; null otherwise. The
+ * only way a service agrees to fetch a picture from the web: a window, or another computer, can ask for what a reply
+ * shows, never for an address of its own choosing.
+ */
+export function replyWebImage(text: string, src: string): string | null {
+  const address = webImageAddress(src)
+  if (!address) return null
+  return markdownImages(text).some((image) => webImageAddress(image.src) === address) ? address : null
 }
 
 /** The picture type the first bytes of a file say it is, or undefined when they are no picture a chat shows. */
