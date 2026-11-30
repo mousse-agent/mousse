@@ -9732,6 +9732,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ask = this.ownerAsks.forWork(botId, from)
       ?? (row.idempotencyKey.startsWith('work:') ? this.ownerAsks.byKey(botId, row.idempotencyKey.slice(5)) : undefined)
     if (ask) asks.add(ask)
+    if (row.provenance === 'owner_tap') {
+      const answer = this.ownerMessageOf(from)
+      const question = answer ? this.store.get('SELECT q.activation_id FROM bot_messages m JOIN bot_questions q ON q.id = m.question_id AND q.bot_id = m.bot_id WHERE m.bot_id = ? AND m.id = ?', botId, answer) : undefined
+      if (typeof question?.activation_id === 'string')
+        for (const ask of this.ownerAsks.forActivation(botId, question.activation_id)) asks.add(ask)
+    }
     if (!ask && row.trigger.kind === 'work') {
       const parent = this.store.activation(row.trigger.from)
       if (parent && parent.botId === botId && unattendedChatTurn(parent))
@@ -9779,6 +9785,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.ownerAsks.limit(botId, key)
   }
 
+  /** A resumed remote effect is held to the original device and to the grant the owner currently allows. */
+  ownerAskRemoteAllowed(botId: string, key: string, mode: PermissionMode): boolean {
+    const from = this.ownerAsks.launchActivation(botId, key)
+    const row = from ? this.store.activation(from) : undefined
+    if (!row || row.botId !== botId || this.store.registry(botId)?.deletedAt ||
+        this.permissionOff(botId, { tool: BOT_THREADS_PERMISSION }) ||
+        !this.store.activeGrant(botId)?.manifest.appTools.includes(BOT_THREADS_PERMISSION)) return false
+    const limit = this.deviceLimitNow(row)
+    return limit !== null && (!limit || !isStricter(limit, mode))
+  }
+
   private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
     attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
     save: (botId, from, texts, memory) => {
@@ -9793,13 +9810,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const owner = ownerChatTurn(row)
       const scope = this.assignedOwnerWork(botId, from)
       if (!input.ask) {
+        if (input.kind === 'send') {
+          const job = this.store.openJobOn(botId, input.destination)
+          const tracked = this.ownerAsks.forThread(botId, input.destination)
+          if (!tracked && (scope.threads.has(input.destination) || (owner && job))) return undefined
+          if (tracked) throw new Error('Send a note to the active run, or use the saved ask for an owner-requested retry.')
+        }
         if (owner) throw new Error('Save this message’s asks with asks_save first, then use the returned ask.')
         if (scope.limited) throw new Error('This turn can continue only its assigned work.')
         return undefined
       }
       if (!owner && !scope.asks.has(input.ask)) throw new Error('This ask is not assigned to this turn.')
-      const message = owner ? this.answeredOwnerMessageOf(from) : undefined
-      const mayStart = owner && (input.retryFrom !== undefined || Boolean(message && this.ownerAsks.forMessage(botId, message).includes(input.ask)))
+      const mayStart = owner || (row.provenance === 'owner_tap' && input.retryFrom === undefined && scope.asks.has(input.ask))
+      if (input.kind === 'send') {
+        const current = this.ownerAsks.forThread(botId, input.destination)
+        if (current !== input.ask && this.store.openJobOn(botId, input.destination))
+          throw new Error('That thread is already working on a different ask.')
+      }
       return this.ownerAsks.reserve({
         ...input, ask: input.ask, mayStart, botId, from, caller, limit: this.deviceOfId(botId, from)?.limit,
         workEnded: (id) => {
@@ -9811,7 +9838,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     settle: (botId, from, launch, result) => {
       const job = this.store.db.transaction(() => {
         if (!this.ownerAsks.settle(botId, launch.key, result)) return undefined
-        if (result.uncertain) return undefined
+        if (result.uncertain || result.failure) return undefined
         const memory = this.host.ownerAskMemory
         if (memory) this.ownerAsks.linkItem(memory, botId, launch.ask, result.threadId)
         if (!result.threadId || !result.sent || launch.threadId) return undefined
@@ -9825,8 +9852,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     checkThread: (botId, from, threadId) => {
       const scope = this.assignedOwnerWork(botId, from)
       const ask = this.ownerAsks.forThread(botId, threadId)
-      if (scope.limited && !scope.threads.has(threadId) && !(ask && scope.asks.has(ask)) && ![...scope.asks].some((ask) => this.ownerAsks.workThread(botId, ask) === threadId))
+      if (ask && !this.ownerAsks.isCurrentThread(botId, ask, threadId))
+        throw new Error('This thread belongs to an earlier attempt.')
+      if (scope.limited && !(ask ? scope.asks.has(ask) : scope.threads.has(threadId)) && ![...scope.asks].some((ask) => this.ownerAsks.workThread(botId, ask) === threadId))
         throw new Error('This thread is not assigned to this turn.')
+    },
+    trackedThread: (botId, threadId) => this.ownerAsks.forThread(botId, threadId),
+    remoteEnded: (botId, threadId, runId, status) => {
+      const job = this.store.openJobOn(botId, threadId)
+      if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
+        this.stepJob(job, { status, title: job.title })
     },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)

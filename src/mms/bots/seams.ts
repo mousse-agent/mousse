@@ -12,7 +12,7 @@ import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResu
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
-import type { OwnerAskLaunch, OwnerAskLaunchKind } from './ownerAsks'
+import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult } from './ownerAsks'
 
 /**
  * The seams between Bot Phase 1's work packages (docs/plans/bot-architecture.md §7.1). `BotEngine`
@@ -78,10 +78,12 @@ export interface BotToolHost {
     reserve<T>(botId: string, from: string, caller: string, input: {
       ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string
     }): OwnerAskLaunch<T> | undefined
-    settle(botId: string, from: string, launch: OwnerAskLaunch, result: {
-      threadId?: string; workId?: string; title?: string; project?: string; sent?: string; uncertain?: true
+    settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
+      title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
     checkThread(botId: string, from: string, threadId: string): void
+    trackedThread(botId: string, threadId: string): string | undefined
+    remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped'): void
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }

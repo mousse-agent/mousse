@@ -3335,6 +3335,9 @@ export class OrchestratorService extends EventEmitter {
     this.remoteLaunches = new RemoteThreadLaunches({
       records: engine.remoteLaunches,
       port: () => this.remoteComputers,
+      mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
+        (record.senderBot !== undefined &&
+          this.botThreads?.ownerAskRemoteAllowed?.(record.senderBot.id, record.creationKey, record.permissionMode) === true),
       launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
@@ -5620,7 +5623,9 @@ export class OrchestratorService extends EventEmitter {
     const engine = this.requireRunEngine()
     // A bot's thread sends only as the owner's bot, with "use your threads" held by the turn that sends (or, for a thread
     // it just started, by the creation that carries it, whose mode was already held to the turn's device).
-    const turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    let turnBot = options.bot || options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
+    const savedSend = !options.bot && !options.actor.remote && this.assertOwnerAskLaunch(options.clientRequestId, turnBot)
+    if (savedSend && turnBot) turnBot = this.limitOwnerAskLaunch(options.clientRequestId, turnBot)
     const bot = options.bot ?? turnBot
     // A turn another device's message started runs no wider than that device may: a message into a thread that runs
     // wider is refused, so a phone held to Ask never gets a Full access turn through its bot.
@@ -5632,7 +5637,7 @@ export class OrchestratorService extends EventEmitter {
     const sender = bot ? botSenderHops(options.actor) : this.withAgentHops(options.actor)
     const letter = bot ? this.botLetter(sender, bot, input.content) : this.agentLetter(sender, input.content, true, options.hidePreamble)
     this.assertQueueOpen(threadId)
-    if (turnBot) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
+    if (turnBot && !savedSend) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
     const mode = bot ? undefined : this.senderMode(sender)
     // A key that held a message names that message: used for another, it is a conflict, and it never joins anything.
     const heldUnder = bot || options.chainHold ? null : engine.chains.holdByRequestKey(options.clientRequestId)
@@ -6147,7 +6152,7 @@ export class OrchestratorService extends EventEmitter {
         target = undefined
       }
       const refusal = target ? await this.localModelRefusal({ kind: 'project', projectId: input.projectId }, { instanceId: target, model: input.model, ...(input.effort ? { effort: input.effort } : {}) }) : undefined
-      if (refusal) throw new Error(refusal.message.replace('Nothing was started.', 'No thread was created.'))
+      if (refusal) throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
     }
     const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
     const stored = engine.store.getReceipt(key)
@@ -6161,7 +6166,12 @@ export class OrchestratorService extends EventEmitter {
     } else {
       // Everything that can refuse does so here, before anything is recorded or made.
       if (bot && !ownerAskLaunch) this.assertBotRequestKey('thread_create', key, options.actor, bot)
-      intent = this.planAgentThread(input, { ...options, ...(bot ? { bot } : {}) }, gitBacked)
+      try {
+        intent = this.planAgentThread(input, { ...options, ...(bot ? { bot } : {}) }, gitBacked)
+      } catch (error) {
+        if (!ownerAskLaunch) throw error
+        throw this.launchPrerequisiteFailed(error instanceof Error ? error.message : String(error), ownerAskLaunch)
+      }
       engine.store.putReceipt({
         clientRequestId: key,
         threadId: options.actor.threadId,
@@ -6179,6 +6189,10 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** The launch an agent asked for, checked against the project, the profile and the caller's own limits. Throws what it refuses. */
+  private launchPrerequisiteFailed(message: string, saved: boolean): Error {
+    return saved ? new McpToolError('mousse_conflict', message, { noEffect: true }) : new Error(message)
+  }
+
   /** Whether a project's folder is a Git repository a worktree can be made in; false for an unknown project or one Git cannot read. */
   private async projectGitBacked(projectId: string): Promise<boolean> {
     const project = this.projectManager?.getProject(projectId)
@@ -6389,7 +6403,7 @@ export class OrchestratorService extends EventEmitter {
     const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
     if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     const refuse = (code: string, message: string, extra: Omit<Extract<AgentRemoteThreadResult, { status: 'refused' }>, 'status' | 'code' | 'message'> = {}): AgentRemoteThreadResult =>
-      ({ status: 'refused', code, message, ...extra })
+      ({ status: 'refused', code, message, noEffect: true, ...extra })
     // Read at every call, a retry's too: a computer the user turned off since is not reached again.
     if (this.isLocalOnly(callerThreadId)) return refuse('private_thread', 'This is a private thread: it stays on this computer, so it cannot start threads on other computers.')
     const launches = this.remoteLaunches

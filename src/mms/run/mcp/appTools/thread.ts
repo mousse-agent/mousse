@@ -1234,7 +1234,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const policy = deps?.host.ownerAsks
     return activation && policy ? { ...activation, policy } : undefined
   }
-  const reserveOwnerAsk = <T,>(ctx: ToolCallContext, args: Record<string, unknown>, kind: 'thread' | 'remote', destination: string, payload: T) => {
+  const reserveOwnerAsk = <T,>(ctx: ToolCallContext, args: Record<string, unknown>, kind: 'thread' | 'remote' | 'send', destination: string, payload: T) => {
     const owner = ownerAskTools(ctx)
     if (!owner) return undefined
     try {
@@ -1256,6 +1256,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     } catch (error) {
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
     }
+  }
+  const trackedOwnerThread = (ctx: ToolCallContext, threadId: string) => {
+    const owner = ownerAskTools(ctx)
+    return owner?.policy.trackedThread(owner.botId, threadId)
   }
   /**
    * The thread another tool names for a personal bot: one of its owner's threads it may reach, never its own (a bot's
@@ -1350,6 +1354,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw sendConflict(error) ?? error
     }
     if (result.status === 'refused') {
+      if (saved && result.noEffect) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
       const { status: _status, code, message, ...rest } = result
       return remoteRefused(code, `${message} No thread was created.`, rest)
     }
@@ -1359,8 +1364,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     const { status: _status, ...launched } = result
     const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
-      threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage,
-      ...(launched.firstMessage === 'sent' ? {} : { uncertain: true })
+      threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage, runId: launched.runId,
+      ...(launched.firstMessage === 'failed' ? { failure: 'failed' } : launched.firstMessage === 'sent' ? {} : { uncertain: true })
     })
     // A personal bot's chat gets a chip for the thread it started there, with the first line of what it asked.
     if (bot && !launched.replayed) botChip(bot, 'thread_create', launched.threadId, launched.title, args.firstMessage)
@@ -1510,6 +1515,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (ctx.signal.aborted) return json({ status: 'caller_ended', threadId: target.threadId })
     const result = await host.remoteThreads!.wait(target, { ...(typeof args.runId === 'string' ? { runId: args.runId } : {}), timeoutMs, signal: ctx.signal })
     if (result.callerEnded) return json({ status: 'caller_ended', threadId: target.threadId })
+    if (result.status === 'finished' && result.run) {
+      const owner = ownerAskTools(ctx)
+      const status = result.run.status === 'completed' ? 'done' : result.run.status === 'failed' ? 'failed' : 'stopped'
+      owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status)
+    }
     return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result))
   })
   /**
@@ -1526,10 +1536,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw new Error(`A message to another computer is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; this one has ${args.content.length.toLocaleString('en-US')}. Nothing was sent.`)
     const target = remoteTarget(threadId, ctx, 'thread_send')
     const actor = actorOf(ctx)
-    const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+    const saved = reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content })
+    const requestKey = saved?.launch.key ?? `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+    if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: requestKey, replayed: true })
     let sent: Awaited<ReturnType<NonNullable<AppToolHost['remoteThreads']>['send']>>
     try {
-      sent = await host.remoteThreads!.send(target, { content: args.content }, { clientRequestId: requestKey, actor, ...(notify ? { notify: true } : {}) })
+      sent = await host.remoteThreads!.send(target, saved?.launch.payload ?? { content: args.content }, { clientRequestId: requestKey, actor, ...(notify ? { notify: true } : {}) })
     } catch (error) {
       throw sendConflict(error) ?? error
     }
@@ -1543,11 +1555,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         note: `${sent.note} The person decides on ${target.computer}; Mousse tells this thread if they choose Stop or Continue fails${notify ? ', and notify tells it when the work Continue starts settles' : ''}.`
       })
     const bot = botThreadCall(bots, ctx)
+    if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
+      threadId, runId: sent.runId, sent: saved.launch.payload.content
+    })
     if (bot && !sent.replayed) botChip(bot, 'thread_send', target.threadId, undefined, args.content)
     const { status: _status, ...rest } = sent
     // Watched there: Mousse follows that computer's run with reads and tells this thread when it settles.
     const watched = notify && sent.runId ? watchSent(target.remoteThreadId, requestKey, actor, sent.runId, ctx, { node: target.node }) : {}
-    return json({ threadId: target.threadId, computer: target.computer, ...rest, delivery: deliveryOf(sent), ...watched })
+    return json({ threadId: target.threadId, computer: target.computer, ...rest, delivery: deliveryOf(sent), ...watched,
+      ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
   })
   /** A note (`thread_send` intent note) into the running turn of a thread this thread launched on another computer. */
   const steerOnComputer = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => onComputer(async () => {
@@ -1944,6 +1960,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /** Runs one queue command as the caller: journaled under a request key scoped to the caller's thread, so a retry returns the first result. */
   const queueCommand = (tool: string, args: Record<string, unknown>, ctx: ToolCallContext, threadId: string, command: AgentQueueCommand, summary: string | ((result: AgentQueueResult) => string)): ToolOutcome => {
     checkAssignedThread(ctx, threadId)
+    if (command.op === 'enqueue' && trackedOwnerThread(ctx, threadId))
+      throw new McpToolError('mousse_scope_denied', 'Send a note to the active run, or use the saved ask for an owner-requested retry.')
     if (!host.queueCommand) return notAvailable(tool)
     const actor = actorOf(ctx)
     let result
@@ -2236,6 +2254,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         properties: {
           threadId: { type: 'string', description: 'The thread to send to: one of your owner\'s threads (thread_list).' },
           content: { type: 'string' },
+          ask: { type: 'string', description: 'The saved ask for a new job in this thread.' },
+          retryFrom: { type: 'string', description: 'Previous attempt ID for an owner-requested retry.' },
           queue: { type: 'boolean', description: 'true: wait behind the turn the thread is running instead of joining it. Leave it out to join the running turn.' },
           expectedRevision: { type: 'string', description: 'The queue revision you read (queue_list): the message is added to the end of that thread\'s queue, and is refused if the queue changed since.' },
           intent: { type: 'string', enum: ['work', 'note'], description: 'Leave it out for a message. note: information rather than a task.' },
@@ -2270,9 +2290,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
-        checkAssignedThread(ctx, threadId)
+        if (args.ask === undefined || args.intent === 'note') checkAssignedThread(ctx, threadId)
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
-        if (args.intent === 'note') return sendNote(threadId, args, ctx)
+        if (args.intent === 'note') {
+          if (trackedOwnerThread(ctx, threadId) && (!args.runId || args.interrupt === true))
+            throw new McpToolError('mousse_scope_denied', 'Name the active run of this ask to send it a note.')
+          return sendNote(threadId, args, ctx)
+        }
         for (const key of ['attention', 'runId', 'interrupt'] as const)
           if (args[key] !== undefined) throw new Error(`${key} applies to notes only (intent "note")`)
         if (args.queue !== undefined && typeof args.queue !== 'boolean') throw new Error('queue must be true or false')
@@ -2297,14 +2321,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is a subagent of another tree; it takes work from its own tree, so send it through its parent.`)
         }
         assertNotBotThread(host, threadId, 'thread_send')
+        const saved = reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content })
+        if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true })
         // An archived thread is unarchived by the message, as a person's message unarchives it (`unarchiveOnSend`).
         // A bot's key names its chat turn.
-        const requestKey = ctx.turn.bot
+        const requestKey = saved?.launch.key ?? (ctx.turn.bot
           ? `${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}${toolRequestId(args, ctx)}`
-          : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+          : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         // A personal bot's message joins the turn the thread is running, unless it asks to queue (queue: true).
         let notJoined: string | undefined
-        if (ctx.turn.bot && args.queue !== true && host.steerRun) {
+        if (!saved && ctx.turn.bot && args.queue !== true && host.steerRun) {
           const joined = await botJoinRunning(threadId, args.content, requestKey, args, ctx)
           if ('outcome' in joined) return joined.outcome
           notJoined = joined.notJoined
@@ -2316,7 +2342,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         let sent
         try {
           // A message held for the person keeps its notify watch: Continue makes it when it sends the message.
-          sent = await host.sendToThread(threadId, { content: args.content }, { clientRequestId: sendKey, actor, ...(notify && !ctx.turn.bot ? { notify: { messageKey: requestKey } } : {}) })
+          sent = await host.sendToThread(threadId, saved?.launch.payload ?? { content: args.content }, { clientRequestId: sendKey, actor, ...(notify && !ctx.turn.bot ? { notify: { messageKey: requestKey } } : {}) })
         } catch (error) {
           // Past its chain's budget the message waits for the person's Continue or Stop: nothing was dropped.
           if (isAgentMessageHeld(error)) return json(heldResult(threadId, 'work', error))
@@ -2329,9 +2355,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const title = titleOf(threadId)
           if (!sent.replayed) botChip(bot, 'thread_send', threadId, title, args.content)
           // The ledger follows the thread and tells the bot: `notify` is then not a second wake.
-          const job = sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx)
+          const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
+            threadId, runId: sent.runId, title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined,
+            sent: saved.launch.payload.content
+          })
+          const job = saved
+            ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
+            : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx)
           const told = job ?? (notify && !sent.replayed ? await botNotify(threadId, title, args.content, ctx) : {})
-          return json({ threadId, title: title ?? null, ...sent, delivery: deliveryOf(sent), ...(notJoined ? { notJoined } : {}), ...told, ...await setupOf(host, threadId, sent), note: 'It runs in that thread\'s own mode. Approvals and questions there wait for your owner, never for you.' })
+          return json({ threadId, title: title ?? null, ...sent, delivery: deliveryOf(sent), ...(notJoined ? { notJoined } : {}), ...told, ...await setupOf(host, threadId, sent),
+            ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}), note: 'It runs in that thread\'s own mode. Approvals and questions there wait for your owner, never for you.' })
         }
         return json({ threadId, ...sent, delivery: deliveryOf(sent), ...(notify ? watchSent(threadId, requestKey, actor, sent.runId, ctx) : {}), ...await setupOf(host, threadId, sent), ...(sent.joined ? { note: JOINED_NOTE } : {}) })
       }
@@ -2906,6 +2939,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         try {
           created = await host.createThread(saved?.launch.payload ?? request, { clientRequestId: requestKey, actor, ...(notify && !bot ? { notify: { messageKey: requestKey } } : {}) })
         } catch (error) {
+          if (saved && error instanceof McpToolError && error.details?.noEffect)
+            saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
           throw sendConflict(error) ?? error
         }
         // A personal bot: the new thread says the bot started it, and the bot's chat gets a chip that opens it, with the
@@ -2920,7 +2955,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const firstSent = !created.replayed && created.firstMessage?.sent === true
           // The ledger follows the thread and tells the bot: `notify` is then not a second wake.
           const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
-            threadId: created.threadId, title: created.title, project: projectName(created.projectId) ?? undefined,
+            threadId: created.threadId, runId: created.firstMessage?.sent ? created.firstMessage.runId : undefined,
+            title: created.title, project: projectName(created.projectId) ?? undefined,
             sent: saved.launch.payload.firstMessage, ...(created.firstMessage?.sent === true ? {} : { uncertain: true })
           })
           const job = saved

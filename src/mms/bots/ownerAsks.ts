@@ -9,13 +9,23 @@ import type { PermissionMode } from '../../shared/permissionMode'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
 
-export type OwnerAskLaunchKind = 'thread' | 'remote' | 'work'
+export type OwnerAskLaunchKind = 'thread' | 'remote' | 'work' | 'send'
+
+export interface OwnerAskLaunchResult {
+  threadId?: string
+  runId?: string
+  workId?: string
+  uncertain?: true
+  /** Refused before an effect, or a known failure of the first message after creation. */
+  failure?: 'refused' | 'failed'
+}
 
 export interface OwnerAskLaunch<T = unknown> {
   ask: string
   key: string
   payload: T
   threadId?: string
+  runId?: string
   workId?: string
 }
 
@@ -67,10 +77,19 @@ export class OwnerAsks {
     return typeof id === 'string' ? id : undefined
   }
 
-  forMessage(botId: string, messageId: string): string[] {
-    return this.store.all(
-      'SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ? ORDER BY ordinal', botId, messageId
-    ).map((row) => String(row.ask_id))
+  forActivation(botId: string, activationId: string): string[] {
+    return this.store.all('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND activation_id = ?', botId, activationId)
+      .map((row) => String(row.ask_id))
+  }
+
+  isCurrentThread(botId: string, ask: string, threadId: string): boolean {
+    const row = this.store.get('SELECT thread_id FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask)
+    return row?.thread_id === threadId
+  }
+
+  remoteRunMatches(botId: string, ask: string, threadId: string, runId: string): boolean {
+    const row = this.store.get('SELECT thread_id, run_id FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask)
+    return row?.thread_id === threadId && row.run_id === runId
   }
 
   forThread(botId: string, threadId: string): string | undefined {
@@ -111,24 +130,35 @@ export class OwnerAsks {
       )
       if (previous) {
         if (previous.state === 'transferred') throw new Error('Check this launch on the computer that started it.')
-        if (retryFrom === undefined || previous.request_key !== retryFrom) {
+        if (previous.state === 'refused' && !mayStart) throw new Error('Only the owner’s request can retry this refused launch.')
+        if (previous.state === 'refused' && mayStart && (retryFrom === undefined || previous.request_key === retryFrom)) {
+          // No worker or effect exists, so correct the refused request with a fresh operation key.
+        } else if (retryFrom === undefined || previous.request_key !== retryFrom) {
+          if (kind === 'send' && previous.state === 'launched' && previous.thread_id === destination && previous.kind !== 'send')
+            throw new Error('This ask already has a thread. Send a note to its active run.')
           if (previous.kind !== kind || previous.destination !== destination)
             throw new Error('This ask already has a launch. Use its original kind and destination.')
           return {
             ask, key: String(previous.request_key), payload: JSON.parse(String(previous.payload_json)) as T,
             ...(previous.state === 'launched' && typeof previous.thread_id === 'string' ? { threadId: previous.thread_id } : {}),
+            ...(typeof previous.run_id === 'string' ? { runId: previous.run_id } : {}),
             ...(typeof previous.work_id === 'string' ? { workId: previous.work_id } : {})
           }
+        } else {
+          const latestJob = this.store.jobsOfOwnerAsk(botId, ask)[0]
+          const ended = typeof previous.work_id === 'string'
+            ? previous.work_ended === 1 || workEnded(previous.work_id)
+            : latestJob?.threadId === previous.thread_id && Boolean(latestJob && latestJob.state !== 'gone' && BOT_JOB_ENDED.has(latestJob.state))
+          if (!mayStart || (previous.state !== 'failed' && !(ended && previous.state === 'launched')))
+            throw new Error('Mousse must know the previous attempt has ended before starting another.')
         }
-        const latestJob = this.store.jobsOfOwnerAsk(botId, ask)[0]
-        const ended = typeof previous.work_id === 'string'
-          ? workEnded(previous.work_id)
-          : latestJob?.threadId === previous.thread_id && Boolean(latestJob && latestJob.state !== 'gone' && BOT_JOB_ENDED.has(latestJob.state))
-        if (!mayStart || !ended || previous.state !== 'launched')
-          throw new Error('Mousse must know the previous attempt has ended before starting another.')
       } else if (!mayStart || retryFrom !== undefined) {
         throw new Error('Only the owner’s request can start this saved ask.')
       }
+      if (kind === 'send' && this.store.get(
+        "SELECT 1 FROM bot_owner_ask_launches WHERE bot_id = ? AND kind = 'send' AND destination = ? AND state IN ('reserved', 'uncertain')",
+        botId, destination
+      )) throw new Error('Another ask has a pending send to this thread.')
       const attempt = Number(previous?.attempt ?? 0) + 1
       const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
       const now = this.store.now()
@@ -150,11 +180,11 @@ export class OwnerAsks {
     return typeof value === 'string' ? value as PermissionMode : undefined
   }
 
-  settle(botId: string, key: string, result: { threadId?: string; workId?: string; uncertain?: true }) {
+  settle(botId: string, key: string, result: OwnerAskLaunchResult) {
     return this.store.run(
-      `UPDATE bot_owner_ask_launches SET state = ?, thread_id = COALESCE(?, thread_id), work_id = COALESCE(?, work_id), updated_at = ?
-       WHERE bot_id = ? AND request_key = ? AND state != 'launched'`,
-      result.uncertain ? 'uncertain' : 'launched', result.threadId ?? null, result.workId ?? null, this.store.now(), botId, key
+      `UPDATE bot_owner_ask_launches SET state = ?, thread_id = COALESCE(?, thread_id), run_id = COALESCE(?, run_id), work_id = COALESCE(?, work_id), updated_at = ?
+       WHERE bot_id = ? AND request_key = ? AND state IN ('reserved', 'uncertain')`,
+      result.failure ?? (result.uncertain ? 'uncertain' : 'launched'), result.threadId ?? null, result.runId ?? null, result.workId ?? null, this.store.now(), botId, key
     ) !== 0
   }
 

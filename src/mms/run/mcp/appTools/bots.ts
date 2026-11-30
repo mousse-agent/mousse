@@ -1006,6 +1006,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             ask: typeof args.ask === 'string' ? args.ask : undefined,
             retryFrom: typeof args.retryFrom === 'string' ? args.retryFrom : undefined
           })
+          if (launch?.workId) return json({
+            workId: launch.workId, runId: launch.workId, ask: launch.ask, attempt: launch.key, replayed: true
+          })
           const started = await host.work.start(call.botId, call.activationId, {
             ...(launch?.payload ?? request), key: launch?.key ?? `${call.activationId}:${requestKey}`
           })

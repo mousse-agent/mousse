@@ -861,12 +861,16 @@ export class BotTransferService {
       ask: String(row.ask_id), messageId: String(row.message_id), ordinal: Number(row.ordinal),
       activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at)
     }))
-    const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all('SELECT * FROM bot_owner_ask_launches WHERE bot_id = ?', botId).map((row) => ({
+    const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all(
+      "SELECT l.*, a.status AS work_status FROM bot_owner_ask_launches l LEFT JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ?", botId
+    ).map((row) => ({
       ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
-      callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work',
+      callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
       key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
-      state: row.state === 'launched' ? 'launched' : 'transferred',
-      threadId: typeof row.thread_id === 'string' ? row.thread_id : null, workId: typeof row.work_id === 'string' ? row.work_id : null,
+      state: row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+      threadId: typeof row.thread_id === 'string' ? row.thread_id : null, runId: typeof row.run_id === 'string' ? row.run_id : null,
+      workId: typeof row.work_id === 'string' ? row.work_id : null,
+      workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
       createdAt: String(row.created_at), updatedAt: String(row.updated_at)
     }))
 
@@ -1418,10 +1422,11 @@ export class BotTransferService {
         for (const row of bundle.ownerLaunches ?? []) {
           // The original computer owns the create/send receipts. No request payload moves with the bot.
           store.run(
-            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, work_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination, row.limit,
-            row.state === 'launched' ? 'launched' : 'transferred', row.threadId, row.workId, row.createdAt, row.updatedAt
+            row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+            row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )
         }
 

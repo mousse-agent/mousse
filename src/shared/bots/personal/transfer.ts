@@ -268,13 +268,15 @@ export interface BotTransferOwnerLaunchRow {
   attempt: number
   activationId: string
   callerThreadId: string
-  kind: 'thread' | 'remote' | 'work'
+  kind: 'thread' | 'remote' | 'work' | 'send'
   key: string
   destination: string
   limit: string | null
-  state: 'launched' | 'transferred'
+  state: 'launched' | 'refused' | 'failed' | 'transferred'
   threadId: string | null
+  runId: string | null
   workId: string | null
+  workEnded: boolean
   createdAt: string
   updatedAt: string
 }

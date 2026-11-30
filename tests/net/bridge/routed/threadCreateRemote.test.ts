@@ -224,14 +224,19 @@ describe('thread_create on another computer (issue #1160)', () => {
     // A restart: the old service is gone, a new one reads the launch from the run database alone.
     launchesOf().close()
     const notes: string[] = []
+    let allowed = false
     const fresh = new RemoteThreadLaunches({
       records: t.caller.runEngine.remoteLaunches,
       port: () => port,
-      allowed: () => true,
+      mayAdvance: () => allowed,
       launched: (record) => notes.push(record.creationKey)
     })
     fresh.start()
     fresh.pause()
+    await fresh.pass()
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'created', firstMessageState: 'pending' })
+    expect(t.owner.runEngine.listRuns(far!.id, { limit: 5 })).toHaveLength(0)
+    allowed = true
     await fresh.pass()
     expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'launched', firstMessageState: 'sent', remoteThreadId: far!.id, remoteMode: 'accept_edits' })
     expect(notes).toEqual([key])

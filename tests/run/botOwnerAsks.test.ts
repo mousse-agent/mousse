@@ -13,6 +13,42 @@ let fixture: BotFixture | undefined
 afterEach(() => fixture?.close())
 
 describe('personal bot owner asks', () => {
+  it('carries a saved ask through a clarification and fences off its old worker after retry', async () => {
+    const f = fixture = botFixture()
+    const memory = new BotMemoryStore({ db: f.store.db })
+    f.host.ownerAskMemory = memory
+    await f.bots.reconcileOnStartup()
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Start the project job.', clientRequestId: 'ask-project' })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const initial = await start(f, owner.id)
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const policy = f.bots.tools.ownerAsks!
+    const [ask] = policy.save(botId, owner.id, ['Start the project job'], memory)
+    const q = f.bots.askOwner(botId, owner.id, [{ spec: { question: 'Which project?', choices: [{ label: 'A' }, { label: 'B' }], other: false } }])
+    expect(q.asked).toBe(true)
+    await finish(f, initial.payload, 'completed', { text: 'Which project?' })
+    await f.bots.service.answerQuestion({ botId, questionId: q.questionIds![0]!, choice: 'A', clientRequestId: 'project-answer' })
+    const tap = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.provenance === 'owner_tap')!
+    const answer = await start(f, tap.id)
+    const launchInput = { ask: ask!.ask, kind: 'remote' as const, destination: 'laptop', payload: { title: 'Project work' } }
+    const launch = policy.reserve(botId, tap.id, answer.payload.threadId, launchInput)!
+    const thread = 'nod_laptop:worker-a'
+    const job = policy.settle(botId, tap.id, launch, { threadId: thread, runId: 'run-a', sent: 'Build it.', title: 'Project work' })!
+    policy.remoteEnded(botId, thread, 'another-run', 'done')
+    expect(f.store.job(job.jobId)?.state).toBe('running')
+    policy.remoteEnded(botId, thread, 'run-a', 'done')
+    await flush()
+    expect(f.store.job(job.jobId)?.state).toBe('done')
+    await finish(f, answer.payload, 'completed', { text: 'The work ran in project A.' })
+    await f.bots.service.chatSend({ botId, text: 'Please retry that job.', clientRequestId: 'retry-project' })
+    const retry = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === 'chat:retry-project')!
+    const second = policy.reserve(botId, retry.id, initial.payload.threadId, { ...launchInput, retryFrom: launch.key })!
+    expect(second.key).not.toBe(launch.key)
+    const completion = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith(`job:${job.jobId}:`))!
+    expect(() => policy.checkThread(botId, completion.id, thread)).toThrow('earlier attempt')
+  })
+
   it('reopens the committed list and frozen launches after the store restarts', () => {
     const f = fixture = botFixture()
     const botId = 'example'
@@ -31,7 +67,11 @@ describe('personal bot owner asks', () => {
       expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
       expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(intent)
       expect(() => after.reserve({ ...request, retryFrom: intent.key })).toThrow('must know the previous attempt has ended')
-      expect(after.reserve({ ...request, ask: asks[1]!.ask }).key).not.toBe(intent.key)
+      const other = after.reserve({ ...request, ask: asks[1]!.ask })
+      expect(other.key).not.toBe(intent.key)
+      after.settle(botId, other.key, { failure: 'refused' })
+      expect(after.reserve({ ...request, ask: asks[1]!.ask, payload: { title: 'Corrected after refusal' } }))
+        .toMatchObject({ key: expect.not.stringMatching(other.key), payload: { title: 'Corrected after refusal' } })
     } finally {
       reopened.close()
     }
@@ -130,6 +170,7 @@ describe('personal bot owner asks', () => {
         kind: 'thread', title: 'Another title', message: text, projectId: 'project'
       }))).toBeTruthy()
       expect(refusalOf(await fromNotice('thread_create', { ...launch, clientRequestId: 'different-call' }))).toBeTruthy()
+      expect(refusalOf(await fromNotice('thread_send', { threadId: 'thread-1', content: text }))).toBeTruthy()
       expect(await fromNotice('item_save', { text: 'A newly worded item', source: `j${source}` })).toMatchObject({ isError: true })
       expect(await fromNotice('asks_save', { asks: [text] })).toMatchObject({ isError: true })
       if (job) {
@@ -149,8 +190,31 @@ describe('personal bot owner asks', () => {
     const update = await fromOwner('item_save', { ask: ask.ask, text: 'Reworded item', state: 'building' })
     expect(JSON.parse(update.text)).toMatchObject({ id: 'i1', open: 1 })
     expect(await fromOwner('item_save', { text: 'Another way to word this owner ask' })).toMatchObject({ isError: true })
+    expect(refusalOf(await fromOwner('thread_send', { threadId: priorThread, ask: ask.ask, content: text }))).toBeTruthy()
     expect(started.size).toBe(1)
     expect(f.store.jobsOfOwnerAsk(botId, ask.ask)).toHaveLength(1)
     expect(botItems(memory, botId)).toMatchObject([{ id: 'i1', ownerAsk: ask.ask, links: ['mousse://thread/thread-1'] }])
+    if (trigger === 'wake') {
+      await finish(f, ownerTurn.payload, 'completed', { text: 'Started.' })
+      const followUp = await f.bots.service.chatSend({
+        botId, text: 'Give the old thread a separate job.', clientRequestId: 'existing-thread-request'
+      })
+      const next = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === 'chat:existing-thread-request')!
+      const nextTurn = await start(f, next.id)
+      memory.append({
+        botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: next.id,
+        sourceKey: `bm:${followUp.message.id}`, text: followUp.message.text
+      })
+      const toExisting = bind(nextTurn)
+      const plan = JSON.parse((await toExisting('asks_save', { asks: ['Give the old thread a separate job'] })).text).asks[0]
+      expect(await toExisting('thread_send', { threadId: priorThread, content: 'Start now.' })).toMatchObject({ isError: true })
+      const handoff = await toExisting('thread_send', { threadId: priorThread, ask: plan.ask, content: 'Start now.' })
+      expect(handoff.isError).toBeFalsy()
+      const again = await toExisting('thread_send', { threadId: priorThread, ask: plan.ask, content: 'Different wording.' })
+      expect(JSON.parse(again.text)).toMatchObject({ threadId: priorThread, runId: 'follow-up', replayed: true })
+      expect(sent).toHaveBeenCalledTimes(1)
+      expect(f.store.jobsOfOwnerAsk(botId, plan.ask)).toHaveLength(1)
+      expect(botItems(memory, botId).find((item) => item.id === plan.item)?.links).toEqual([`mousse://thread/${priorThread}`])
+    }
   })
 })

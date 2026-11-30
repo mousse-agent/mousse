@@ -139,7 +139,7 @@ export type AgentRemoteThreadResult =
     }
   /** That computer did not confirm whether it made the thread; Mousse keeps trying under the same key. */
   | { status: 'uncertain'; computer: string; message: string }
-  | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }> }
+  | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }>; noEffect?: true }
 
 /**
  * The thread tools on a thread this computer's agents launched on another computer (issue #1160), named by its qualified
