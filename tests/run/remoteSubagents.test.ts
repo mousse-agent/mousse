@@ -19,7 +19,7 @@ const MAC = 'node-mac'
 class FakeComputer implements RemoteComputersPort {
   readonly calls: Array<{ method: string; params: Record<string, unknown>; idem?: string }> = []
   online = true
-  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', online: true }]
+  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', status: 'online' }]
   farRun: Json = { status: 'running', userMessageId: 'far-user-1' }
   /** What the thread there still runs (`threads.backgroundWork`), and its runs newest first (`runs.list`). */
   farWork: Json = { items: [], providerWork: false, busy: false }
@@ -43,7 +43,7 @@ class FakeComputer implements RemoteComputersPort {
   private runs = 0
 
   computers(): RemoteComputer[] {
-    return this.allowed.map((computer) => ({ ...computer, online: this.online && computer.online }))
+    return this.allowed.map((computer) => ({ ...computer, status: this.online ? computer.status : 'offline' }))
   }
 
   async matchProject(): Promise<{ projectId: string; weak: boolean } | null> {
@@ -618,12 +618,12 @@ describe('remote subagents (issue #469)', () => {
 
   it('computer_list says which computers can take a subagent', async () => {
     const { steps, out, say, mac } = remoteWorld()
-    mac.allowed.push({ node: 'node-win', name: 'Windows box', online: false })
+    mac.allowed.push({ node: 'node-win', name: 'Windows box', status: 'offline' })
     steps['go'] = async (tools) => { out.list = await tools.listComputers() as Json }
     await say('go')
     expect(out.list.computers).toEqual([
-      { id: MAC, name: 'Studio Mac', online: true, allowed: true, repository: 'no_project' },
-      { id: 'node-win', name: 'Windows box', online: false, allowed: false, repository: 'no_project' }
+      { id: MAC, name: 'Studio Mac', online: true, status: 'online', allowed: true, repository: 'no_project' },
+      { id: 'node-win', name: 'Windows box', online: false, status: 'offline', allowed: false, repository: 'no_project' }
     ])
   })
 

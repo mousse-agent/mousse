@@ -56,6 +56,8 @@ const FROM_REFERENCE = `${NODE}:thr_reference`
 const AS_CARD = `${NODE}:thr_card`
 const EMPTY_BEFORE = `${NODE}:thr_empty_before`
 const EMPTY_VIEW = `${NODE}:thr_empty_view`
+/** A thread of another computer opened only by the status cases, so no earlier case left a copy of it here. */
+const BY_STATUS = `${NODE}:thr_by_status`
 const now = new Date().toISOString()
 const started = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `Thread ${id}`, createdAt: now, updatedAt: now, startedAt: now, order: 0, ...extra })
 const message = (id: string, content: string) => ({ id, role: 'user', content, timestamp: now })
@@ -175,7 +177,7 @@ beforeEach(async () => {
     transcriptFailed: null, openingCueThreadId: null, projects: [],
     threads: [started('thread-a'), started('thread-local'), started('thread-quick'), started(REMOTE, { node: NODE, name: 'Remote work' }), started(UNREACHABLE, { node: NODE, name: 'Far work' }), started(BUSY, { node: NODE, name: 'Busy work' }),
       started('thread-between'),
-      ...[REOPENED, FAILED_FIRST, OPENED_AFTER, WITH_MEDIA, FROM_REFERENCE, AS_CARD, EMPTY_BEFORE, EMPTY_VIEW].map((id) => started(id, { node: NODE }))] as never,
+      ...[REOPENED, FAILED_FIRST, OPENED_AFTER, WITH_MEDIA, FROM_REFERENCE, AS_CARD, EMPTY_BEFORE, EMPTY_VIEW, BY_STATUS].map((id) => started(id, { node: NODE }))] as never,
     turnStates: {},
     messages: [message('a-1', 'First thread')] as never
   })
@@ -335,6 +337,46 @@ describe('opening a thread that is slow to show', () => {
     expect(host.querySelector('.chat [role="alert"]')?.textContent).toContain("Couldn't reach Mac mini")
     expect(host.querySelector('.chat--empty')).toBeNull()
     expect(frames.some((frame) => frame.thread === EMPTY_BEFORE && frame.empty)).toBe(false)
+  })
+
+  // Its computer's status (#2287 stage 2) decides what the view says while the read is still out: one that can't be
+  // reached says so with Retry instead of "Loading from…", one connecting is loading.
+  const withStatus = async (kind: 'offline' | 'update' | 'denied' | 'connecting') => {
+    const { useComputersStore } = await import('../../src/renderer/lib/computers')
+    const status = { kind, since: 1, links: { out: 'down', in: kind === 'connecting' }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side: 'there' } : {}) }
+    useComputersStore.setState({ byNode: { [NODE]: { node: NODE, name: 'Mac mini', online: false, status } as never } })
+  }
+  it.each([
+    ['offline', "Couldn't reach Mac mini"],
+    ['update', 'Update needed'],
+    ['denied', 'Access denied on Mac mini']
+  ] as const)('says a computer whose status is %s cannot be reached, with Retry, while its read is still out', async (kind, line) => {
+    await withStatus(kind)
+    threads.select = vi.fn(() => new Promise(() => undefined))
+    await mount()
+    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
+    await click(BY_STATUS)
+    await wait(OPENING_CUE_MS + 30)
+    expect(shownThread()).toBe(BY_STATUS)
+    const alert = host.querySelector('.chat [role="alert"]')
+    expect(alert?.textContent).toContain(line)
+    expect([...(alert?.querySelectorAll('button') ?? [])].map((button) => button.textContent?.trim())).toEqual(['Retry'])
+    // One Retry only: the computer bar above leaves it to this view.
+    expect([...host.querySelectorAll('.chat button')].filter((button) => button.textContent?.trim() === 'Retry')).toHaveLength(1)
+    expect(chatText()).not.toContain('Loading from')
+    expect(host.querySelector('.chat--empty')).toBeNull()
+  })
+
+  it('shows a thread of a computer that is connecting as loading', async () => {
+    await withStatus('connecting')
+    threads.select = vi.fn(() => new Promise(() => undefined))
+    await mount()
+    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
+    await click(BY_STATUS)
+    await wait(OPENING_CUE_MS + 30)
+    expect(shownThread()).toBe(BY_STATUS)
+    expect(chatText()).toContain('Loading from Mac mini')
+    expect(host.querySelector('.chat [role="alert"]')).toBeNull()
   })
 
   it('shows a thread of an offline computer whose view has no messages as that thread, not the new-thread page', async () => {
