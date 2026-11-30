@@ -281,7 +281,7 @@ export class PillWindow {
   }
 
   private place(position: PillPosition) {
-    return placePill(position, this.size, screen.getAllDisplays().map(({ workArea }) => workArea))
+    return placePill(position, this.size, screen.getAllDisplays().map(({ workArea, scaleFactor }) => ({ ...workArea, scaleFactor })))
   }
 
   private reposition(position: PillPosition): void {
