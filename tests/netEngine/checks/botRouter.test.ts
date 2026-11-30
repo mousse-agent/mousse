@@ -22,7 +22,10 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
-import { qualifyId } from '../../../src/shared/threadRef'
+import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
+import { botFileRef } from '../../../src/shared/bots/personal/remoteFiles'
+import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
+import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { BotRouter } from '../../../src/mms/bridge/routed/BotRouter'
 import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBotRegistry'
@@ -391,6 +394,37 @@ describe('a window’s calls about a bot of another computer', () => {
     const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: 'images/chart.png' })
     expect(readFileSync(copy.path).equals(made)).toBe(true)
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
+  }, 60_000)
+
+  it('shows a picture the bot’s words name by its full path there, read from its files folder by its place; one elsewhere, one gone and one this device may no longer use say why', async () => {
+    const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
+    const made = png(60 * 1024, 3)
+    mkdirSync(join(folder, 'mocks', 'system instructions'), { recursive: true })
+    writeFileSync(join(folder, 'mocks', 'system instructions', 'panel.png'), made)
+    const inside = join(folder, 'mocks', 'system instructions', 'panel.png')
+    const gone = join(folder, 'mocks', 'gone.png')
+    const elsewhere = join(owner.home, 'Desktop', 'panel.png')
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: `The mocks:\n\n![Panel](<${inside}>)\n![Gone](<${gone}>)\n![Desktop](<${elsewhere}>)` })
+    // The window has the bot's words as the bot wrote them: full paths of that computer.
+    const page = await viewer.dispatch('bots.chat.list', { botId: q })
+    const words = page.messages.find((row: { text: string }) => row.text.startsWith('The mocks:')).text as string
+    const [panel, missing, outside] = markdownImages(words).map((image) => botFileRef(localImagePath(image.src)!, parseQualifiedId(q)!.id))
+    expect([panel, missing, outside]).toEqual(['mocks/system instructions/panel.png', 'mocks/gone.png', undefined])
+
+    const before = fabric.crossed.length
+    const copy = await viewer.dispatch('bots.remote.file', { botId: q, path: panel })
+    expect(readFileSync(copy.path).equals(made)).toBe(true)
+    expect(sent(before).every((method) => method === 'bots.chat.file')).toBe(true)
+    expect(pictureFailure(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: missing })))).toBe('missing')
+
+    // Taking the bot out of this device's reach hides it, including files it has already read.
+    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
+    try {
+      const refusal = await refused(viewer.dispatch('bots.remote.file', { botId: q, path: panel }))
+      expect(pictureFailure(refusal)).toBe('missing')
+    } finally {
+      owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    }
   }, 60_000)
 
   it('refuses an SVG by its name here, never sends one back, and refuses a way out of the bot’s files and a link out of them', async () => {

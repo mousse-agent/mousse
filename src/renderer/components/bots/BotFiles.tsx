@@ -22,8 +22,8 @@ import { readMathClass } from '../../markdown/math/math-markup'
 
 export { useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, remote, computer, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
