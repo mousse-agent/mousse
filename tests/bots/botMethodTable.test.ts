@@ -72,6 +72,8 @@ describe('the bot method table', () => {
       'bots.reminders.snooze': 'use',
       // A reaction is the owner's feeling about a message: it grants nothing.
       'bots.chat.react': 'use',
+      // A picture from the web a message shows: reading the chat.
+      'bots.chat.webPicture': 'use',
       'bots.actions.answer': 'use',
       // Continue sends only what the bot already sent: it grants nothing.
       'bots.chainHold.answer': 'use',

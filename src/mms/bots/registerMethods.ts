@@ -1,4 +1,4 @@
-import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
+import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
 import { MAX_CHOICE_LABEL_CHARS } from '../../shared/bots/personal/questions'
@@ -13,6 +13,7 @@ import { assertLocalCaller } from './localCallers'
 import { localBotMethod, localBotMethods } from '../../shared/bots/personal/methodTable'
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
+import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -151,6 +152,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.chat.markRead':
       if (!whole(p.seq, 0)) throw new DomainRpcError('invalid_params', 'seq must be a whole number')
       break
+    case 'bots.chat.webPicture':
+      if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
+      if (!text(p.src, 4096)) throw new DomainRpcError('invalid_params', 'A picture address is required')
+      if (p.offset !== undefined && (!whole(p.offset, 0) || p.offset > WEB_PICTURE_MAX_BYTES)) throw new DomainRpcError('invalid_params', 'offset is outside the picture')
+      break
     case 'bots.chat.react':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       // One emoji (a flag or a family is several code points), or null to remove it.
@@ -245,6 +251,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
     case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })

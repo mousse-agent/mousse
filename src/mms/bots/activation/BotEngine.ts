@@ -165,6 +165,7 @@ import { tellMeNotifies } from '../../../shared/automations'
 import type { RunLevel } from '../../../shared/automationInbox'
 import { statusLineOf } from '../activity/statusLine'
 import type { ChatMessage } from '../../../shared/types'
+import type { WebPictures } from '../../webPictures/WebPictures'
 import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, type BotBrowserHost, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from './dispatcher'
 
 /**
@@ -254,6 +255,8 @@ export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
   profileHome: string
+  /** The pictures from the web the bots' chats show, kept by the profile's service; their copies go with a chat. */
+  webPictures?(): WebPictures
   settings?: Pick<SettingsStore, 'get' | 'set'>
   settingsChanged?(settings: ReturnType<SettingsStore['get']>): void
   store: BotStore
@@ -1171,7 +1174,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
       ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
-      ...(host.devices ? { devices: host.devices } : {})
+      ...(host.devices ? { devices: host.devices } : {}),
+      ...(host.webPictures ? { webPictures: host.webPictures } : {})
     })
     this.transfer = new BotTransferService({
       profileHome: host.profileHome,
@@ -1528,6 +1532,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.host.schedules?.removeAll(botId)
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
+      this.dropWebPictures(botId)
       // The rows its schedules were moved from (`bot_schedules`), kept until now.
       this.store.deleteSchedules(botId)
       // Its asks, activations (their inputs and results), dispatches, grants and context generations go too.
@@ -1629,6 +1634,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
+      this.dropWebPictures(botId)
       this.store.deleteSchedules(botId)
       this.store.deleteBotRows(botId)
       this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
@@ -1657,6 +1663,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.host.schedules?.removeAll(botId)
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
+      this.dropWebPictures(botId)
       this.store.deleteSchedules(botId)
       this.store.deleteBotRows(botId)
       this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
@@ -10249,6 +10256,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** The copies of web pictures a bot's chat showed go: its messages are gone, so nothing could show them again. */
+  private dropWebPictures(botId: string): void {
+    void this.host.webPictures?.().drop({ kind: 'bot', id: botId }).catch(() => undefined)
+  }
+
   /**
    * `bots.chat.clear` (`/clear`): the chat's turns end (one that waits its turn too), and so does work that waits for the
    * owner's answer (at a wall, or on its question): its card goes with the chat, so nothing could answer it. Every open
@@ -10269,6 +10281,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
     // Deleted once the turns stopped, so a turn ending meanwhile adds no row to the cleared chat.
     this.store.deleteMessages(botId)
+    this.dropWebPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
       this.host.context?.endChatEpoch?.(botId, 'cleared')
@@ -10330,6 +10343,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const limited = Object.values(this.store.registry(botId)?.model?.limits ?? {}).map((limit) => limit.instanceId)
     this.store.db.transaction(() => {
       this.store.deleteMessages(botId)
+      this.dropWebPictures(botId)
       // A fresh start holds nothing for its owner: the card goes, and a Continue already on its way sends nothing.
       this.store.dropChainHolds(botId)
       this.store.setPaused(botId, null)

@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { REPLY_IMAGE_MAX_BYTES } from '../../../../src/shared/replyImages'
 import { cleanup } from '../hub/fixture'
 import { routedOwner } from './routedFixture'
+import { WebPictures } from '../../../../src/mms/webPictures/WebPictures'
+import { WebPictureError } from '../../../../src/mms/net-public/publicImageFetch'
 
 let folder: string | undefined
 afterEach(async () => {
@@ -110,5 +112,49 @@ describe('a picture a reply shows by its path, read from another computer', () =
     policy.set(f.callerNode, { work: false })
     const result = await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: file('shot.png') })
     expect(Buffer.from(result.data as string, 'base64')).toEqual(PNG)
+  }, 120_000)
+})
+
+describe('a picture from the web a reply shows, read from another computer', () => {
+  const TOWER = 'https://upload.example/Tower_(1889).png'
+  async function webOwner(answer: (url: string) => Buffer = () => PNG) {
+    const routed = await routedOwner()
+    folder = await mkdtemp(join(tmpdir(), 'web pictures '))
+    const asked: string[] = []
+    // The thread's computer fetches it; the web is scripted here.
+    ;(routed.f.mms as unknown as { webPicturesKept: WebPictures }).webPicturesKept = new WebPictures({
+      folder,
+      fetch: async (url) => { asked.push(url); return { bytes: answer(url), mimeType: 'image/png' } }
+    })
+    const t = routed.thread()
+    routed.f.mms.orchestrator.getOrCreateSession(t.id).messages = [
+      { id: 'm-0', role: 'user', content: '![mine](https://upload.example/mine.png)' },
+      { id: 'm-1', role: 'assistant', content: `The tower: ![tower](${TOWER})
+
+[a link](https://upload.example/linked.png)
+
+![blocked](https://inside.example/a.png)` }
+    ].map((message, index) => ({ ...message, timestamp: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() })) as never
+    return { ...routed, t, asked }
+  }
+
+  it('is fetched and kept by the thread’s computer, only for an address the named reply shows as a picture', async () => {
+    const { ok, call, t, asked } = await webOwner((url) => {
+      if (url.includes('inside.example')) throw new WebPictureError('blocked_address', 'private')
+      return PNG
+    })
+    const read = (messageId: string, src: string) => call('thread.replyImage', { threadId: t.id, messageId, src })
+    const result = await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: TOWER })
+    expect(Buffer.from(result.data as string, 'base64')).toEqual(PNG)
+    // Shown again: from the copy, not the web.
+    await ok('thread.replyImage', { threadId: t.id, messageId: 'm-1', src: TOWER })
+    expect(asked).toEqual([TOWER])
+    for (const [why, messageId, src] of [
+      ['a person’s prompt shows it', 'm-0', 'https://upload.example/mine.png'],
+      ['the reply only links it', 'm-1', 'https://upload.example/linked.png'],
+      ['the reply never names it', 'm-1', 'https://evil.example/leak?secret=1']
+    ]) expect(await read(messageId!, src!), why).toMatchObject({ ok: false, error: { code: 'image_not_found' } })
+    expect(asked).toEqual([TOWER])
+    expect(await read('m-1', 'https://inside.example/a.png')).toMatchObject({ ok: false, error: { code: 'web_picture_failed' } })
   }, 120_000)
 })

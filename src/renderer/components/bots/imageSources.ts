@@ -8,7 +8,8 @@ export { isImageFile, SHOWN_IMAGE_TYPES } from '../../../shared/replyImages'
  * The images of a bot's chat: the owner's attached photos and screenshots, files from the bot's work and images in
  * its replies. Only raster types show (PNG, JPEG, GIF, WebP): never SVG, which can carry scripts. A file on this
  * computer is read through the Files panel's own preview path (`fs.readAsset`); a `data:` image shows as it is. A
- * remote image never loads (it would tell its server who read the chat and when): it shows as a link instead.
+ * picture on the web (`https:`) is never loaded by the window: the computer that has the message fetches and keeps it
+ * and hands its bytes over (`webPictures.ts`); an `http:` one shows as a link.
  */
 
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i
@@ -16,6 +17,7 @@ const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+
 export type BotImageSource =
   | { kind: 'data'; url: string }
   | { kind: 'file'; path: string }
+  | { kind: 'web'; url: string }
   | { kind: 'link'; url: string }
   | { kind: 'blocked' }
 
@@ -27,6 +29,7 @@ export function botImageSource(src: string | undefined | null): BotImageSource {
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value)
+      if (url.protocol === 'https:' && !url.username && !url.password) return { kind: 'web', url: url.toString() }
       return url.protocol === 'http:' || url.protocol === 'https:' ? { kind: 'link', url: url.toString() } : { kind: 'blocked' }
     } catch {
       return { kind: 'blocked' }
@@ -57,7 +60,9 @@ export function botChatImages(
   fileUrl: (path: string) => string | undefined,
   remote = false,
   /** A bot of another computer: a picture its words name there, once read from there, as its tile opens it. */
-  remoteImage?: (path: string) => { id: string; url: string } | undefined
+  remoteImage?: (path: string) => { id: string; url: string } | undefined,
+  /** A picture from the web a bot's message shows, once its computer handed it over, as its tile opens it. */
+  webImage?: (messageId: string, src: string) => { id: string; url: string } | undefined
 ): LightboxImage[] {
   const images: LightboxImage[] = []
   const fromFiles = (message: BotChatMessage) => {
@@ -71,6 +76,10 @@ export function botChatImages(
     for (const { src, alt } of markdownImages(message.text)) {
       const source = botImageSource(src)
       if (source.kind === 'data') images.push({ id: source.url, url: source.url, filename: alt })
+      else if (source.kind === 'web') {
+        const shown = message.author === 'bot' ? webImage?.(message.id, source.url) : undefined
+        if (shown) images.push({ ...shown, filename: alt })
+      }
       // A bot of another computer names files there, never here: they show as read from there.
       else if (source.kind === 'file' && remote) {
         const shown = remoteImage?.(source.path)

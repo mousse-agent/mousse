@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppletCard } from '../../src/renderer/components/applets/AppletCard'
 import { DocumentPanel } from '../../src/renderer/components/DocumentPanel'
 import { Markdown } from '../../src/renderer/chat/components/agent-elements/markdown'
+import { THREAD_IMAGES } from '../../src/renderer/chat/components/agent-elements/thread-images'
 import { FileAttachment } from '../../src/renderer/chat/components/agent-elements/input/file-attachment'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { AppletReference } from '../../src/shared/applets'
@@ -107,7 +108,7 @@ describe('inline applets', () => {
 
 describe('images in messages', () => {
   it('open large from a reply image and close with Esc', async () => {
-    await act(async () => root.render(createElement(Markdown, { content: 'Here:\n\n![Chart](https://example.com/chart.png)\n' })))
+    await act(async () => root.render(createElement(Markdown, { images: THREAD_IMAGES, content: 'Here:\n\n![Chart](data:image/png;base64,iVBORw0KGgo=)\n' })))
     const open = host.querySelector<HTMLButtonElement>('button[aria-label="Open image: Chart"]')
     expect(open).not.toBeNull()
     // A native button: Enter on the focused image activates it like a click.
@@ -116,7 +117,7 @@ describe('images in messages', () => {
     act(() => open!.click())
     const dialog = lightbox()
     expect(dialog).not.toBeNull()
-    expect(dialog!.querySelector('img')!.getAttribute('src')).toBe('https://example.com/chart.png')
+    expect(dialog!.querySelector('img')!.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
     expect(document.activeElement?.getAttribute('aria-label')).toBe('Close fullscreen (Esc)')
     press('Escape')
     expect(lightbox()).toBeNull()

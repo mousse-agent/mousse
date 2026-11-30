@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Pictures in a bot's chat: the owner's attached images as thumbnails that open the chat's preview with Previous and
- * Next, `data:` images and image files in the bot's replies, and what stays out (SVG, web images, other files).
+ * Next, `data:` images, image files and pictures from the web in the bot's replies, and what stays out (SVG, other files).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -23,6 +23,7 @@ const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { resetBotFileImages } = await import('../../src/renderer/components/bots/BotImages')
+const { resetRemotePictures } = await import('../../src/renderer/lib/remotePictures')
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo='
 const SVG = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')}`
@@ -61,6 +62,7 @@ beforeEach(() => {
   URL.createObjectURL = vi.fn(() => `blob:image-${++blobs}`)
   URL.revokeObjectURL = vi.fn()
   resetBotFileImages()
+  resetRemotePictures()
   setBotsClient(fake.client)
   host = document.createElement('div')
   document.body.append(host)
@@ -229,19 +231,42 @@ describe('images in the bot’s replies', () => {
     expect(readAsset).not.toHaveBeenCalled()
   })
 
-  it('keeps web images blocked: a link that opens in the browser, never loaded', async () => {
-    const opened = vi.spyOn(window, 'open').mockImplementation(() => null)
-    // In Chats a web link opens in the person's own browser.
-    useAppStore.setState({ sidebarMode: 'chats' })
+  it("shows a picture from the web in the bot's reply, handed over by the bot's computer and never loaded by the window", async () => {
     fake.chats.trip = [message(1, { text: 'The ferry: ![Ferry](https://example.com/ferry.jpg) and ![](http://tracker.example/pixel.gif)' })]
     await open()
     const reply = transcript().querySelector('.from-agent')!
+    // Asked of the bot's computer for this message, never of the web.
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([['webPicture', 'trip', 'm1', 'https://example.com/ferry.jpg', 0]])
+    const pictures = [...reply.querySelectorAll<HTMLImageElement>('img')]
+    expect(pictures.map((image) => image.getAttribute('src'))).toEqual(['blob:image-1'])
+    expect(reply.innerHTML).not.toMatch(/src="https?:/)
+    // An http picture stays a link.
+    expect([...reply.querySelectorAll<HTMLAnchorElement>('a.bot-image-link')].map((link) => link.title)).toEqual(['http://tracker.example/pixel.gif'])
+    await click(reply.querySelector('button[aria-label="Open image: Ferry"]'))
+    expect(shown().label).toContain('Ferry')
+  })
+
+  it("says why a picture from the web couldn't load, beside a link that opens it in the browser", async () => {
+    const opened = vi.spyOn(window, 'open').mockImplementation(() => null)
+    useAppStore.setState({ sidebarMode: 'chats' })
+    vi.mocked(fake.client.webPicture).mockRejectedValue(Object.assign(new Error('private'), { code: 'web_picture_failed', details: { reason: 'web_blocked_address' } }))
+    fake.chats.trip = [message(1, { text: '![Router](https://router.example/admin.png)' })]
+    await open()
+    const reply = transcript().querySelector('.from-agent')!
     expect(reply.querySelector('img')).toBeNull()
-    const links = [...reply.querySelectorAll<HTMLAnchorElement>('a.bot-image-link')]
-    expect(links.map((link) => [link.textContent, link.title])).toEqual([['Ferry', 'https://example.com/ferry.jpg'], ['tracker.example', 'http://tracker.example/pixel.gif']])
-    await click(links[0])
-    expect(opened).toHaveBeenCalledWith('https://example.com/ferry.jpg', '_blank', 'noopener,noreferrer')
+    const link = reply.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
+    expect(link.textContent).toContain('Router')
+    expect(link.textContent).toContain('Private address')
+    await click(link)
+    expect(opened).toHaveBeenCalledWith('https://router.example/admin.png', '_blank', 'noopener,noreferrer')
     opened.mockRestore()
+  })
+
+  it("keeps a picture from the web in the owner's own words a link, never asked for", async () => {
+    fake.chats.trip = [message(1, { author: 'owner', text: 'Like this? ![Mine](https://example.com/mine.jpg)' })]
+    await open()
+    expect(fake.calls.some(([name]) => name === 'webPicture')).toBe(false)
+    expect(transcript().querySelector('img')).toBeNull()
   })
 
   it('shows files the bot sends: images as its pictures, the rest as pills', async () => {
@@ -261,7 +286,8 @@ describe('image sources', () => {
     expect(botImageSource('data:text/html;base64,PGgxPg==')).toEqual({ kind: 'blocked' })
     expect(botImageSource('data:image/png,<svg onload=x>')).toEqual({ kind: 'blocked' })
     expect(botImageSource('javascript:alert(1)')).toEqual({ kind: 'blocked' })
-    expect(botImageSource('https://example.com/a.png')).toEqual({ kind: 'link', url: 'https://example.com/a.png' })
+    expect(botImageSource('https://example.com/a.png')).toEqual({ kind: 'web', url: 'https://example.com/a.png' })
+    expect(botImageSource('http://example.com/a.png')).toEqual({ kind: 'link', url: 'http://example.com/a.png' })
     expect(botImageSource('/home/me/My%20photo.png')).toEqual({ kind: 'file', path: '/home/me/My photo.png' })
     expect(botImageSource('file:///home/me/a.jpg')).toEqual({ kind: 'file', path: '/home/me/a.jpg' })
     expect(botImageSource('file://server/share/a.jpg')).toEqual({ kind: 'blocked' })
