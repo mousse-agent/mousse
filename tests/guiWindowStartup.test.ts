@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { readStartupAppearanceArgument } from '../src/shared/startupAppearance'
 import type { ShortcutOverrides } from '../src/shared/commands'
+import { MmsProtocolError } from '../src/mms/protocol/client'
 
 const startup = vi.hoisted(() => {
   let ready!: (value: unknown) => void
@@ -377,6 +378,16 @@ it('keeps the pill visible on the tray, shortcut, and launch-command routes whil
       ['pill:action', 'toggle-pill'], ['pill:action', 'toggle-pill']
     ]))
     expect(pill.isVisible()).toBe(true)
+
+    for (const error of [new Error('Connection closed'), new MmsProtocolError('invalid_request', 'Unknown method')]) {
+      startup.controller.request.mockRejectedValueOnce(error)
+      pill.webContents.send.mockClear()
+      toggleFromCommand()
+      await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith(
+        'pill:hideRefused', 'Could not check whether a meeting is recording. You can still quit Mousse.'
+      ))
+      expect(pill.isVisible()).toBe(true)
+    }
   } finally {
     startup.meetingActive = false
     startup.readSettings = undefined

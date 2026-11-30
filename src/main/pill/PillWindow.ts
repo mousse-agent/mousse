@@ -184,7 +184,7 @@ export class PillWindow {
       }
     } catch (error) {
       console.error('Could not check whether a meeting is recording:', error)
-      this.notifyHideRefused('Could not check whether a meeting is recording')
+      this.notifyHideRefused('Could not check whether a meeting is recording. You can still quit Mousse.')
       return false
     }
     if (this.window.isDestroyed()) return false
