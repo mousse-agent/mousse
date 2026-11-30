@@ -2606,10 +2606,13 @@ describe('a bot turn on Codex', () => {
     expect(asked).toEqual([])
   })
 
-  it('on macOS, a Codex installed by its standalone installer (a link to a link) starts by its resolved path, the one its bot profile reads; the entry keeps the link', async () => {
+  it.each([
+    ['darwin', 'on macOS starts by its release\'s executable, inside the package its bot profile reads'],
+    ['linux', 'on Linux starts by the link as before (Codex resolves its own path there), with the same package read']
+  ] as const)('a Codex installed by its standalone installer (a link to a link) %s: %s; the entry keeps the link', async (platform) => {
     // Codex's installer: ~/.local/bin/codex -> ~/.codex/packages/standalone/current/bin/codex, current -> releases/<v>.
     // Codex starts its sandboxed helpers by the path it was started from, and Seatbelt follows no link the profile
-    // can't read, so the bot's thread failed to load AGENTS.md (sandbox-exec exit 71) when started by the link.
+    // can't read, so on macOS the bot's thread failed to load AGENTS.md (sandbox-exec exit 71) when started by the link.
     const { bot, files, docs, scratch } = realBot(['read', 'shell'])
     const standalone = join(home, '.codex', 'packages', 'standalone')
     const release = join(standalone, 'releases', '0.172.0-aarch64-apple-darwin')
@@ -2639,11 +2642,11 @@ describe('a bot turn on Codex', () => {
     writeFileSync(settingsPath(), JSON.stringify({ binaryPath: link, models: [{ id: 'gpt-x', label: 'GPT X' }] }))
     const spawned: string[] = []
     const replayed = replayCodexAppServer(replay)
-    const codex = createCodexProviderService(home, questions, { launch: (spec) => (spawned.push(spec.binary), replayed(spec)), platform: 'darwin' }, { env, launch: () => ({ binaryPath: link }) })
+    const codex = createCodexProviderService(home, questions, { launch: (spec) => (spawned.push(spec.binary), replayed(spec)), platform }, { env, launch: () => ({ binaryPath: link }) })
     services.push(codex)
     await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
-    expect(spawned).toEqual([join(realRelease, 'bin', 'codex')])
+    expect(spawned).toEqual([platform === 'darwin' ? join(realRelease, 'bin', 'codex') : link])
     expect(JSON.parse(readFileSync(settingsPath(), 'utf8'))).toMatchObject({ binaryPath: link })
   })
 

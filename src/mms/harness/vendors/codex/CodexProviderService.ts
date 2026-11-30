@@ -2884,7 +2884,7 @@ export class CodexProviderService {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
         terminalAuth = { home, atLaunch: terminalAuthState(home) }
       }
-      // Its native executable by its resolved path, so a bot's sandbox can start it again (`codexProgram`).
+      // On macOS a standalone install starts by its release's executable, so a bot's sandbox can start it again (`codexProgram`).
       program = codexProgram(target, this.dependencies.platform)
       const { launch } = program
       spawnAt = performance.now()

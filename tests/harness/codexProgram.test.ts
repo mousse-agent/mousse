@@ -1,8 +1,9 @@
 /**
- * Which Codex executable an app-server starts by (`codexProgram`): its native executable by its resolved path on Linux
- * and macOS, so the path Codex starts its sandboxed helpers by is inside the package a bot's profile reads. Every other
- * launch keeps what the entry gave.
+ * Which Codex executable an app-server starts by (`codexProgram`): on macOS, a Codex installed by its standalone
+ * installer starts by its release's executable, so the path Codex starts its sandboxed helpers by is inside the package
+ * a bot's profile reads. Every other launch keeps what the entry gave, with the package as before.
  */
+import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -17,7 +18,7 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-function file(path: string, content: Buffer | string): string {
+function file(path: string, content: Buffer | string = MACH_O): string {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, content)
   chmodSync(path, 0o755)
@@ -30,40 +31,67 @@ function link(target: string, path: string, type: 'file' | 'dir' = 'file'): stri
 }
 const direct = (path: string) => ({ path, command: path, args: [] as string[] })
 
+/** The standalone installer's layout under `codexHome`: the release, `current` and the link on the PATH. */
+function standalone(codexHome: string, executable: (path: string) => void = (path) => file(path), type: 'file' | 'dir' = 'file') {
+  const release = join(codexHome, 'packages', 'standalone', 'releases', '0.172.0-aarch64-apple-darwin')
+  const real = join(release, 'bin', 'codex')
+  mkdirSync(dirname(real), { recursive: true })
+  executable(real)
+  link(release, join(codexHome, 'packages', 'standalone', 'current'), 'dir')
+  const entry = link(join(codexHome, 'packages', 'standalone', 'current', 'bin', 'codex'), join(root, '.local', 'bin', 'codex'), type)
+  return { release, real, entry }
+}
+
 describe('codexProgram', () => {
-  it.each(['darwin', 'linux'] as const)('%s: the standalone installer\'s link to a link starts the release\'s executable, whose package the profile reads', (platform) => {
-    const release = join(root, '.codex', 'packages', 'standalone', 'releases', '0.172.0')
-    const real = file(join(release, 'bin', 'codex'), MACH_O)
-    link(release, join(root, '.codex', 'packages', 'standalone', 'current'), 'dir')
-    const entry = link(join(root, '.codex', 'packages', 'standalone', 'current', 'bin', 'codex'), join(root, '.local', 'bin', 'codex'))
-    expect(codexProgram(direct(entry), platform)).toEqual({ launch: direct(real), codexPackage: release })
+  it('macOS: the standalone installer\'s link to a link starts the release\'s executable, whose package the profile reads', () => {
+    const { release, real, entry } = standalone(join(root, '.codex'))
+    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(real), codexPackage: release })
   })
 
-  it('an executable that is no link starts as it is', () => {
-    const real = file(join(root, 'pkg', 'bin', 'codex'), MACH_O)
-    expect(codexProgram(direct(real), 'darwin')).toEqual({ launch: direct(real), codexPackage: join(root, 'pkg') })
+  it('macOS: the same under another CODEX_HOME', () => {
+    const { release, real, entry } = standalone(join(root, 'elsewhere', 'codex-home'))
+    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(real), codexPackage: release })
   })
 
-  it('a link to a script (npm\'s codex.js) keeps the link: its interpreter starts Codex by its own path', () => {
+  it.each(['linux', 'win32'] as const)('%s: the standalone install starts by the link, with the same package', (platform) => {
+    const { release, entry } = standalone(join(root, '.codex'))
+    expect(codexProgram(direct(entry), platform)).toEqual({ launch: direct(entry), codexPackage: release })
+  })
+
+  it('macOS: the release\'s executable named directly starts as it is', () => {
+    const { release, real } = standalone(join(root, '.codex'))
+    expect(codexProgram(direct(real), 'darwin')).toEqual({ launch: direct(real), codexPackage: release })
+  })
+
+  it('macOS: mise\'s shim keeps its link: it leads to mise\'s multi-call executable, which reads the name it was started by', () => {
+    const mise = file(join(root, '.local', 'share', 'mise', 'bin', 'mise'))
+    const shim = link(mise, join(root, '.local', 'share', 'mise', 'shims', 'codex'))
+    expect(codexProgram(direct(shim), 'darwin')).toEqual({ launch: direct(shim), codexPackage: join(root, '.local', 'share', 'mise') })
+  })
+
+  it('macOS: npm\'s link to codex.js keeps its link', () => {
     const script = file(join(root, 'lib', 'node_modules', '@openai', 'codex', 'bin', 'codex.js'), '#!/usr/bin/env node\n')
     const entry = link(script, join(root, 'bin', 'codex'))
     expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(entry), codexPackage: join(root, 'lib', 'node_modules', '@openai', 'codex') })
   })
 
-  it('an entry script node runs starts as the entry gave it', () => {
+  it('macOS: an entry script node runs starts as the entry gave it', () => {
     const script = file(join(root, 'pkg', 'bin', 'codex.js'), '#!/usr/bin/env node\n')
     const target = { path: script, command: join(root, 'node'), args: [script] }
     expect(codexProgram(target, 'darwin')).toEqual({ launch: target, codexPackage: join(root, 'pkg') })
   })
 
-  it('Windows starts the path it was given', () => {
-    const release = join(root, 'releases', '0.172.0')
-    file(join(release, 'bin', 'codex'), MACH_O)
-    const entry = link(join(release, 'bin', 'codex'), join(root, 'bin', 'codex'))
-    expect(codexProgram(direct(entry), 'win32')).toEqual({ launch: direct(entry), codexPackage: release })
+  it('macOS: a link to a folder at the release\'s place keeps its link', () => {
+    const { release, entry } = standalone(join(root, '.codex'), (path) => mkdirSync(path), 'dir')
+    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(entry), codexPackage: release })
   })
 
-  it('a link that leads nowhere starts as it is, with no package to read', () => {
+  it.skipIf(process.platform === 'win32')('macOS: a link to a FIFO at the release\'s place keeps its link, and nothing opens it (an open would wait for a writer)', () => {
+    const { release, entry } = standalone(join(root, '.codex'), (path) => execFileSync('mkfifo', [path]))
+    expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(entry), codexPackage: release })
+  })
+
+  it('macOS: a link that leads nowhere starts as it is, with no package to read', () => {
     const entry = link(join(root, 'gone', 'bin', 'codex'), join(root, 'bin', 'codex'))
     expect(codexProgram(direct(entry), 'darwin')).toEqual({ launch: direct(entry), codexPackage: undefined })
   })
