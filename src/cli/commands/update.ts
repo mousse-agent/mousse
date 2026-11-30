@@ -1,7 +1,7 @@
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createInterface } from 'node:readline/promises'
 import type { ParsedArgs } from '../parseArgs'
-import { exitWithError, writeOutput } from '../output'
+import { writeOutput } from '../output'
 import { resolveMousseHome } from '../paths'
 import { canonicalizeHome } from '../mmsRuntime'
 import { UPDATE_HELP } from '../help'
@@ -47,7 +47,7 @@ export async function runUpdate(args: ParsedArgs): Promise<void> {
     case 'handoff':
       return handoff(home, args)
     default:
-      exitWithError(`Unknown update subcommand: ${subcommand}`, mode)
+      throw new Error(`Unknown update subcommand: ${subcommand}`)
   }
 }
 
@@ -125,7 +125,7 @@ async function check(mode: Mode): Promise<void> {
   try {
     latest = await newest()
   } catch (error) {
-    exitWithError(`Checking failed: ${messageOf(error)}`, mode)
+    throw new Error(`Checking failed: ${messageOf(error)}`)
   }
   const available = !refuseTarget(version, latest)
   writeOutput(mode, { version, latest, available }, () => (available ? `Update available: ${version} → ${latest}` : `Up to date (${version}; newest ${latest}).`))
@@ -134,7 +134,7 @@ async function check(mode: Mode): Promise<void> {
 async function confirmTurns(turns: number, yes: boolean, mode: Mode): Promise<boolean> {
   if (turns <= 0 || yes) return true
   const what = `${turns} turn${turns === 1 ? ' is' : 's are'} running; the restart stops ${turns === 1 ? 'it' : 'them'}.`
-  if (mode === 'json' || !process.stdin.isTTY) exitWithError(`${what} Run again with --yes to restart anyway.`, mode)
+  if (mode === 'json' || !process.stdin.isTTY) throw new Error(`${what} Run again with --yes to restart anyway.`)
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   try {
     return /^y(es)?$/iu.test((await rl.question(`${what} Continue? [y/N] `)).trim())
@@ -155,28 +155,28 @@ const STEP_TEXT: Record<string, string> = {
 
 async function install(home: string, wanted: string | undefined, yes: boolean, mode: Mode): Promise<void> {
   const current = mousseVersion()
-  if (wanted !== undefined && !isReleaseVersion(wanted)) exitWithError(`${wanted} is not a release version.`, mode)
+  if (wanted !== undefined && !isReleaseVersion(wanted)) throw new Error(`${wanted} is not a release version.`)
   let target = wanted
   if (!target) {
     say(mode, 'Checking for updates…')
     try {
       target = await newest()
     } catch (error) {
-      exitWithError(`Checking failed: ${messageOf(error)}`, mode)
+      throw new Error(`Checking failed: ${messageOf(error)}`)
     }
   }
   const refused = refuseTarget(current, target)
   if (refused) {
     if (!wanted) return writeOutput(mode, { version: current, latest: target, updated: false }, () => `Up to date (${current}).`)
-    exitWithError(refused, mode)
+    throw new Error(refused)
   }
   if (readyService(home)) return installThroughService(home, target, yes, mode)
   const found = await support()
-  if ('reason' in found) exitWithError(found.reason, mode)
+  if ('reason' in found) throw new Error(found.reason)
   // No service runs: install here; it starts on the new version next time.
   const { installer } = found
   const result = await installer.prepare(target, { step: stepPrinter(mode) })
-  if (!result.ok) exitWithError(`Failed: ${result.detail}`, mode)
+  if (!result.ok) throw new Error(`Failed: ${result.detail}`)
   const done = await switchOutside(home, installer, target, 'update', { kind: 'none' }, mode)
   writeOutput(mode, { version: target, from: installer.current, updated: done, service: 'not running' }, () =>
     done
@@ -222,7 +222,7 @@ async function switchOutside(home: string, installer: BaseInstaller, target: str
     if (!installer.switchesAtActivate || (await pointsAt(installer.target, switched.from)))
       settleSwitch(installer.root, switched.from, `The handoff could not start: ${messageOf(error)}`, [pointerVersion(installer.target)])
     switched.release()
-    exitWithError(`Failed: the handoff could not start: ${messageOf(error)}`, mode)
+    throw new Error(`Failed: the handoff could not start: ${messageOf(error)}`)
   }
   // The handoff takes the install lock over from this command; it is never let go here.
   if (process.platform === 'win32') return false
@@ -233,10 +233,10 @@ async function switchOutside(home: string, installer: BaseInstaller, target: str
     const last = journal.last
     if (!journal.pending && last && last.to === target && last.at >= started - 1000) {
       if (last.result === 'updated') return true
-      exitWithError(`Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/u, '.')} ${last.from} runs again.`, mode)
+      throw new Error(`Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/u, '.')} ${last.from} runs again.`)
     }
-    if (journal.pending?.failure) exitWithError(`Failed: ${journal.pending.failure} Both versions are kept; run mousse-cli update status.`, mode)
-    if (Date.now() > deadline) exitWithError('The switch did not settle in time; run mousse-cli update status.', mode)
+    if (journal.pending?.failure) throw new Error(`Failed: ${journal.pending.failure} Both versions are kept; run mousse-cli update status.`)
+    if (Date.now() > deadline) throw new Error('The switch did not settle in time; run mousse-cli update status.')
     await sleep(POLL_MS * 5)
   }
 }
@@ -252,7 +252,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
   try {
     const info = await client.request<SelfUpdateInfo>(SELF_UPDATE_METHODS.info, {})
     root = info.install?.root
-    if (info.installer === 'none') exitWithError(info.reason ?? 'This computer does not install updates now.', mode)
+    if (info.installer === 'none') throw new Error(info.reason ?? 'This computer does not install updates now.')
     if (info.installer === 'app') say(mode, 'The desktop app installs this update.')
     let state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.prepare, { version: target })
     job = state.job
@@ -272,10 +272,10 @@ async function installThroughService(home: string, target: string, yes: boolean,
       await sleep(POLL_MS)
       state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.status, { job })
     }
-    if (state.phase !== 'ready') fail(state, mode)
+    if (state.phase !== 'ready') fail(state)
     if (!(await confirmTurns(state.runningTurns, yes, mode))) {
       await client.request(SELF_UPDATE_METHODS.cancel, { job }).catch(() => undefined)
-      exitWithError('Cancelled; nothing was installed.', mode)
+      throw new Error('Cancelled; nothing was installed.')
     }
     state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.install, { job, runningTurns: state.runningTurns })
     // Until the service stops for the restart.
@@ -288,7 +288,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
         break
       }
     }
-    if (state.phase === 'failed' || state.phase === 'cancelled') fail(state, mode)
+    if (state.phase === 'failed' || state.phase === 'cancelled') fail(state)
     show({ ...state, step: 'restarting' })
   } finally {
     await client.close().catch(() => undefined)
@@ -306,33 +306,32 @@ async function installThroughService(home: string, target: string, yes: boolean,
   })
   if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `Mousse ${target} is running (pid ${pid}).`)
   const last = settled()
-  exitWithError(
+  throw new Error(
     last && last.to === target && last.result !== 'updated'
       ? `Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/, '.')} ${last.from} runs again.`
-      : `Mousse ${target} did not report ready; run mousse-cli update status.`,
-    mode
+      : `Mousse ${target} did not report ready; run mousse-cli update status.`
   )
 }
 
-function fail(state: RemoteUpdateStatus, mode: Mode): never {
-  exitWithError(`Failed: ${state.detail ?? state.error ?? state.phase}`, mode)
+function fail(state: RemoteUpdateStatus): never {
+  throw new Error(`Failed: ${state.detail ?? state.error ?? state.phase}`)
 }
 
 async function rollback(home: string, yes: boolean, mode: Mode): Promise<void> {
   const found = await support()
-  if ('reason' in found) exitWithError(found.reason, mode)
+  if ('reason' in found) throw new Error(found.reason)
   const { installer } = found
   const target = installer.rollbackVersion()
-  if (!target) exitWithError(`No previous version is kept in ${installer.root}.`, mode)
+  if (!target) throw new Error(`No previous version is kept in ${installer.root}.`)
   const supervisor = await detectSupervisor(home, installer.target)
   if (supervisor.kind !== 'none') {
     const turns = await runningTurns(home)
-    if (!(await confirmTurns(turns, yes, mode))) exitWithError('Cancelled; nothing changed.', mode)
+    if (!(await confirmTurns(turns, yes, mode))) throw new Error('Cancelled; nothing changed.')
   }
   say(mode, `Rolling back ${installer.current} → ${target}…`)
   // The kept version is used only while it still matches its release; otherwise it is downloaded and checked again.
   const prepared = await installer.prepare(target, { step: stepPrinter(mode) }, undefined, { rollback: true })
-  if (!prepared.ok) exitWithError(`Failed: ${prepared.detail}`, mode)
+  if (!prepared.ok) throw new Error(`Failed: ${prepared.detail}`)
   say(mode, `Switching to ${target} (${describeSupervisor(supervisor)}).`)
   const done = await switchOutside(home, installer, target, 'rollback', supervisor, mode)
   writeOutput(mode, { version: target, from: installer.current, rolledBack: done, supervisor: supervisor.kind }, () =>
