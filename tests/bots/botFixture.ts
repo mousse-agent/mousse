@@ -12,6 +12,7 @@ import { BotEngine, type BotEngineHost } from '../../src/mms/bots/activation/Bot
 import { BotDefinitionStore } from '../../src/mms/bots/definitions/BotDefinitionStore'
 import type { BotActivityCalls, BotDispatchEnd, BotJournalInput, BotModelProblem, BotPickMiss } from '../../src/mms/bots/seams'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { EffectOutbox } from '../../src/mms/run/EffectOutbox'
@@ -349,12 +350,23 @@ export async function runDispatch(f: BotFixture, activationId: string, n = 1, op
   return prepared
 }
 
-/** A new bot through `bots.create`, its first chat message answered with `reply`. */
-export async function createBot(f: BotFixture, options: { name?: string; description?: string; reply?: string; access?: BotDeviceAccess; clientRequestId?: string } = {}): Promise<{ botId: string; firstActivation: string }> {
+/**
+ * A new bot through `bots.create`, its first chat message answered with `reply`. `commands: false`: a bot without Run
+ * commands (removed in About), for tests that ask for them.
+ */
+export async function createBot(f: BotFixture, options: { name?: string; description?: string; reply?: string; access?: BotDeviceAccess; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
   const { bot } = await f.bots.service.create({ look: { colour: 'teal', accessory: 'cap' }, ...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}`, ...(options.access ? { access: options.access } : {}) })
   const first = f.store.listActivations(bot.id).find((activation) => activation.lane === 'chat')!
   if (options.reply !== undefined) await runDispatch(f, first.id, 1, { text: options.reply })
+  if (options.commands === false) removeCommands(f, bot.id)
   return { botId: bot.id, firstActivation: first.id }
+}
+
+/** The bot's Run commands taken away, as About's Remove would: for tests that ask for them. */
+export function removeCommands(f: BotFixture, botId: string): void {
+  const entry = f.bots.get(botId)
+  const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, tools: entry.published!.permissions.tools.filter((tool) => tool !== 'shell') } }, entry.draftHash)
+  f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
 }
 
 /** The bot's chat as rows. */

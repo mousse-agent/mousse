@@ -45,7 +45,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
-  botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => f.close())

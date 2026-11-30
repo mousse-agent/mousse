@@ -38,7 +38,7 @@ describe('a bot\'s permission switches', () => {
     }
     f.host.browser = browser
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 
