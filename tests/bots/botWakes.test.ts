@@ -6,7 +6,7 @@
  * wake starts when it is due, at any hour.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
+import { NO_ANSWER_REPLY, ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import { MAX_SAME_WAKES, wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
@@ -460,8 +460,14 @@ describe('a wake-up with nothing to say', () => {
     const work = await start(f, workId)
     await finish(f, work.payload, 'completed', { text: 'No response requested.\n\n[SILENT]' })
     expect(f.store.activation(workId)?.status).toBe('done')
-    // Work the owner asked for always reports; the marker itself never shows.
-    expect(postedBy(workId).map((message) => message.text)).toEqual(fromWake ? [] : ['Done.'])
+    // Work the owner asked for always reports: one that wrote nothing else says so, and the marker itself never shows.
+    expect(postedBy(workId).map((message) => message.text)).toEqual(fromWake ? [] : [NO_ANSWER_REPLY])
+  })
+
+  it("an owner's own turn that says only the marker says it wrote no answer, never nothing", async () => {
+    const turn = await chat('Is the build green?', 'm4')
+    await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual([NO_ANSWER_REPLY])
   })
 
   it('a reply saved with the marker before it was taken out shows without it', async () => {

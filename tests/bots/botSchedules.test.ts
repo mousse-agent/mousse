@@ -5,6 +5,7 @@
  * its own rules: skipped while it is paused or its last run of the schedule still waits, at most once a minute, missed occurrences collapse into one, and nothing runs before the bot startup pass.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
 import { botJobId, botScheduleProblem, scheduleProblem, type BotJobWhen } from '../../src/mms/scheduled/botJobs'
 import { nextOccurrenceAfter } from '../../src/mms/scheduled/computeNextRun'
@@ -370,8 +371,8 @@ describe('bot schedules in the shared scheduler', () => {
     await finish(f, asked.payload, 'completed', { text: 'On it.' })
     if (work.status !== 'started') throw new Error(`work did not start: ${work.status}`)
     await runDispatch(f, work.workId, 1, { text: '[SILENT]' })
-    // It reports, without the marker.
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'Done.' })
+    // It reports, without the marker: having written nothing else, it says so.
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: NO_ANSWER_REPLY })
   })
 
   it('a model picked by hand for an owner\'s automation is its runs\' pick, on its entry; one saved by name only is matched by name (#673)', async () => {

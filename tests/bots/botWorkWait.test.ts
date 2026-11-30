@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BOT_JOURNAL_ERROR, BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_JOURNAL_ERROR, BotEngine, NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 import type { BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 let f: BotFixture
@@ -41,6 +41,32 @@ it('parks without a slot, survives restart and resumes once in its own thread, w
   expect(f.store.listActivations(botId).some(a => a.idempotencyKey.startsWith('wake:'))).toBe(false)
   await f.bots.deliverDueReminders()
   expect(f.store.dispatches(workId)).toHaveLength(2)
+})
+/**
+ * Work the owner asked for reports before it waits: its turn's last words go out as an update that answers their
+ * message, so a turn after the wait that says only [SILENT] never loses them (it adds "Done."). Its words were lost
+ * before, and the owner got a bare [SILENT] after a 29-minute job. A turn that says only the marker before it waits
+ * posts nothing then, and the work says it wrote no answer.
+ */
+it.each([
+  ['a report', 'Review posted: https://github.com/acme/app/pull/12#pullrequestreview-1', ['Review posted: https://github.com/acme/app/pull/12#pullrequestreview-1', 'Done.']],
+  ['only the marker', '[SILENT]', [NO_ANSWER_REPLY]]
+] as const)('owner-asked work that waits after %s keeps it in the chat', async (_case, before, posted) => {
+  const { workId, turn } = await work()
+  const asked = f.store.activation(workId)!.trigger
+  await wait(workId)
+  await finish(f, turn.payload, 'completed', { text: before })
+  expect(f.store.activation(workId)).toMatchObject({ status: 'blocked', endReason: 'waiting' })
+  f.clock.now += 2 * 60 * 60_000
+  await f.bots.deliverDueReminders()
+  await flush()
+  await finish(f, (await start(f, workId, 2)).payload, 'completed', { text: '[SILENT]' })
+  expect(f.store.activation(workId)?.status).toBe('done')
+  const mine = chatOf(f, botId).filter((message) => message.activationId === workId && message.author === 'bot')
+  expect(mine.map((message) => message.text)).toEqual(posted)
+  // Each answers the owner's message that asked for the work.
+  expect(asked.kind === 'work' && asked.replyTo).toBeTruthy()
+  for (const message of mine) expect(f.store.message(message.id)?.replyTo).toBe(asked.kind === 'work' ? asked.replyTo : undefined)
 })
 it.each(['thread', 'merged', 'checks', 'review'] as const)('resumes after %s with the shared event reader', async (kind) => {
   let done = false
