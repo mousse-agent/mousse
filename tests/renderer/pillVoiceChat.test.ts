@@ -194,6 +194,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  delete (document as { visibilityState?: unknown }).visibilityState
   act(() => root.unmount())
   stop()
   resetPillVoice()
@@ -228,6 +229,10 @@ const click = async (element: Element | null | undefined) => {
   expect(element).toBeTruthy()
   await act(async () => { (element as HTMLElement).click() })
   await settle()
+}
+/** The pill's window hidden or shown, as the page sees it. */
+const setVisibility = (state: DocumentVisibilityState) => {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
 }
 const listening = () => vi.waitFor(() => expect(bar()?.dataset.voiceState).toBe('listening'))
 const startVoice = async () => {
@@ -276,6 +281,18 @@ describe('starting voice chat', () => {
     await click(button('Voice chat'))
     await listening()
     expect(bridge.pill.focusForTyping).not.toHaveBeenCalled()
+  })
+
+  it('does not start while the pill is hidden, so the microphone never opens unseen', async () => {
+    await mount()
+    setVisibility('hidden')
+    await bridge.action('voice-chat')
+    await settle()
+    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
+    expect(mocks.openMicrophone).not.toHaveBeenCalled()
+    expect(usePillStore.getState().mode).toBe('rest')
+    setVisibility('visible')
+    await startVoice()
   })
 
   it('loads nothing and claims no microphone before it starts', async () => {
