@@ -66,6 +66,9 @@ describe('promises in a reply', () => {
     ['something it will send', "I'll send you the signed invoice tomorrow.", "I'll send you the signed invoice tomorrow."],
     ['work named in code', "I'll fix `loadProfile`.", "I'll fix loadProfile."],
     ['work that waits on an item', "Once i12 lands, I'll send the signed invoice.", "Once i12 lands, I'll send the signed invoice."],
+    ['work that waits on an item being merged', "Once i12 is merged, I'll send the signed invoice.", "Once i12 is merged, I'll send the signed invoice."],
+    ['work it has left', 'I have one thing left to do: add CSV export.', 'I have one thing left to do: add CSV export.'],
+    ['work after a size in inches', `The 27" display bug is fixed. I'll add the 32" profile next.`, `I'll add the 32" profile next.`],
     ['its own words after a quote', `The owner said "great", and I'll fix the login screen.`, `The owner said "great", and I'll fix the login screen.`],
     ['merging two things into one', "I'll merge the two address books tomorrow.", "I'll merge the two address books tomorrow."],
     ['a tab put next', 'The broken Files tab is next.', 'The broken Files tab is next.']
@@ -81,8 +84,11 @@ describe('promises in a reply', () => {
 })
 
 describe('whether an item names a promise', () => {
-  it('a short promise is named by an item that holds its work', () => {
-    expect(namesPromise("I'll still remove the gate first so Codex works today, and add the rollback right after", ROLLBACK_NEXT)).toBe(true)
+  it('a short promise is named only by an item that holds all of its work', () => {
+    expect(namesPromise('Add the rollback button to Settings', ROLLBACK_NEXT)).toBe(true)
+    expect(namesPromise("I'll still remove the gate first so Codex works today, and add the rollback right after", ROLLBACK_NEXT)).toBe(false)
+    expect(namesPromise('Fix billing address', "I'll fix billing history.")).toBe(false)
+    expect(namesPromise('Fix billing address', "I'll fix billing history.", true)).toBe(false)
   })
 
   it('two pieces of work in one promise are named only when both are', () => {
@@ -90,6 +96,10 @@ describe('whether an item names a promise', () => {
     expect(namesPromise('Compare SSD prices', "I'm comparing prices now, and I'll fix the table after.")).toBe(false)
     expect(namesPromise('Fix the login screen', "I'll fix the login screen and send the invoice.")).toBe(false)
     expect(namesPromise('Fix the login screen', "I'll fix the login screen and email Sam.")).toBe(false)
+    // What someone else then does, telling, and what the work acts on are no second piece of the bot's work.
+    for (const promise of ["I'll fix the login screen and you can test it afterward.", "I'll fix the login screen, and I'll tell you once it's merged.", "I'll fix the login screen and report back.", "I'll fix the login screen and show you the result."])
+      expect(namesPromise('Fix the login screen', promise)).toBe(true)
+    expect(namesPromise('Compare the versions on the PC and laptop', "I'll compare the versions your PC and laptop are running.")).toBe(true)
     expect(namesPromise('Fix the login screen and add CSV export', "I'll fix the login screen and add CSV export.")).toBe(true)
   })
 
@@ -103,6 +113,7 @@ describe('whether an item names a promise', () => {
     expect(namesPromise('Rollback button', "I'll add the rollback after the gate removal so a broken version can be undone.")).toBe(false)
     expect(namesPromise('Add export button', ROLLBACK_NEXT, true)).toBe(false)
     expect(namesPromise('Fix logout screen', "I'll fix the login screen after reviewing account access.", true)).toBe(false)
+    expect(namesPromise('Fix logout screen', "I'll fix the mobile login screen.", true)).toBe(false)
   })
 
   it('a long promise is not named by an item that shares a word or two', () => {

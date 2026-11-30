@@ -363,8 +363,8 @@ describe("promises in the bot's own replies", () => {
     owner(fx, 'o2', 'And bot commands should be on by default, with an auto mode.', 'a2')
     await turn('a2')
     const auto = posted('a2', AUTO_MODE)
-    // A thread's notice: nobody wrote, and the rollback is listed already.
-    posted('a3', ROLLBACK_NEXT)
+    // A thread's notice: nobody wrote. A rollback is listed, but not its button.
+    const next = posted('a3', ROLLBACK_NEXT)
     // A job's result: the turn closed both items, with the slow spots left in a note.
     saved(saveBotItem(fx.store, 'ada', { id: 'i2', state: 'done', note: 'still 1.7 s to reach Claude', ...chat('a4') }))
     saved(saveBotItem(fx.store, 'ada', { id: 'i3', state: 'done', note: 'freeze at turn start and end left', ...chat('a4') }))
@@ -375,11 +375,12 @@ describe("promises in the bot's own replies", () => {
     expect(added).toMatchObject([
       { id: 'i4', state: 'todo', source: rollback, text: expect.stringMatching(/add the rollback right after/) },
       { id: 'i5', state: 'building', source: auto, text: expect.stringMatching(/"auto" mode/) },
-      { id: 'i6', state: 'building', source: slow, text: expect.stringMatching(/snapshot work/) },
-      { id: 'i7', state: 'todo', source: slow, text: expect.stringMatching(/needs a design first/) }
+      { id: 'i6', state: 'todo', source: next, text: ROLLBACK_NEXT },
+      { id: 'i7', state: 'building', source: slow, text: expect.stringMatching(/snapshot work/) },
+      { id: 'i8', state: 'todo', source: slow, text: expect.stringMatching(/needs a design first/) }
     ])
     owner(fx, 'o3', 'What is still open?', 'a5')
-    expect((await turn('a5')).text).toMatch(/- i7 · todo · There's also a short .* added by Mousse from your own reply/)
+    expect((await turn('a5')).text).toMatch(/- i8 · todo · There's also a short .* added by Mousse from your own reply/)
   })
 
   it('a turn that handed work off: the handed work names what its reply says of it, and any other promise is listed', async () => {

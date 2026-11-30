@@ -28,14 +28,14 @@ const NEXT = /\b(?:is|are|comes|come|goes|go)\s+(?:in\s+)?next(?=\s*(?:[.!;:,)]|
 // Work left over that the bot owns: "fixing that properly needs a design first", "I still need to fix the table". Work
 // left over that nobody took on ("The API migration is not done yet", "I checked it and it's not done yet") is a status.
 const LEFTOVER = /\b(?:needs?|requires?)\s+(?:a\s+|an\s+|its own\s+|more\s+)?(?:design|redesign|fix|follow-?up|investigation|rework|separate (?:pr|pull request|fix|pass|task))\b.*\b(?:first|before)\b|\bstill needs?\s+(?:a\s+|to\s+(?:be\s+)?)?(?:fix|fixed|design|work|done|built)\b|\bleft to (?:do|fix|build|finish)\b|\bnot (?:fixed|done|built|shipped|wired) yet\b/
-const OWNED = /\b(?:i'll|i'm|i still|i've still|we still|we'll|we're|my|our)\b|\b(?:fixing|making|adding|building|getting|solving|doing|finishing) (?:that|this|it|those|them)\b/
+const OWNED = /\b(?:i'll|i'm|i still|i've still|i have|i've got|i need|we still|we have|we need|we'll|we're|my|our)\b|\b(?:fixing|making|adding|building|getting|solving|doing|finishing) (?:that|this|it|those|them)\b/
 // Directions through a screen, not work: "The rollback button is next in the walkthrough", "click Save next".
 const STEPS = /\b(?:walkthrough|click|tap|press|scroll|step \d+|on the (?:screen|page))\b/
 // Asking, offering, or a promise that hangs on something that may not happen: "Want me to add it next?", "If you want,
 // I'll look into it", "If one is already fixed, I'll tell you which", "Send me any message and I'll pick them back up".
 const OFFER = /\b(?:want me to|should i|shall i|would you like|do you want|if you (?:want|like|'d like|prefer)|i can|i could|i might|i may)\b|^(?:if|unless|until|send me|tell me)\b/
-// A line of the list ("i7 · done · …", "i12 is building") is the list, not a new promise; "Once i12 lands, I'll…" is one.
-const ITEM_LINE = /^\W*i\d+\b|\bi\d+\s*(?:·|is\b|was\b|has\b|stays\b)/
+// A line of the list ("i7 · done · …", "i12 is building") is the list, not a new promise; "Once i12 is merged, I'll…" is one.
+const ITEM_LINE = /^\W*i\d+\b|\bi\d+\s*·/
 // A sentence that points back to the work the one before it named: "It goes in right after the gate removal."
 const ANAPHORA = /^(?:it|that|this|they|those|these)\b/
 
@@ -66,7 +66,8 @@ function ownWords(text: string): string {
 const blank = (match: string) => match[0] + ' '.repeat(Math.max(0, match.length - 2)) + match[match.length - 1]
 function masked(line: string): string {
   return line
-    .replace(/"[^"]*"/g, blank)
+    // A quote opens after a space or a mark, never after a digit: 27" is a size.
+    .replace(/(?<![\w])"[^"]*"/g, blank)
     .replace(/(\b(?:said|says|wrote|writes|asked|asks)\b[,:]?\s*)('(?:(?!'(?:[\s.,!?;:]|$)).)*')/gi, (_all, lead: string, quote: string) => lead + blank(quote))
 }
 
@@ -109,23 +110,27 @@ export function workWords(text: string): Set<string> {
   return words
 }
 
-// Where one promise holds a second piece of work: "and" or "then" before a new action ("I'll fix the login screen and
-// email Sam", "…, and I'll add the rollback"), never before what the first one acts on ("and the settings page").
-const PARTS = /,?\s+(?:and then|and|then|plus)\s+(?=(?:(?:i'll|i will|we'll|we will|i'm|i am)\s+)?(?:also\s+|then\s+|still\s+)?(?!(?:the|a|an|my|your|its|their|our|his|her|this|that|these|those|all|some|other|more|it|them|so|if|when|once|after|before|because|while|there|here|now|its|is|are|was|were|be)\b)[a-z]{3,}\b)|;\s+/i
+// Where one promise holds a second piece of work: "and" or "then" before a new action, said with the bot as its subject
+// ("…, and I'll add the rollback") or with a verb of work ("I'll fix the login screen and email Sam"). Never before what
+// the first one acts on ("your PC and laptop", "the image and machine-list fixes"), nor before only telling or showing
+// ("…, and I'll tell you once it's merged", "and show you those"): that is no piece of work an item must name.
+const PARTS = /,?\s+(?:and then|and|then|plus)\s+(?=(?:i'll|i will|we'll|we will|i'm|i am)\s+(?:also\s+|then\s+|still\s+)?(?!(?:tell|show|let|report|get back|keep|ping|update you|ask|see|merge (?:it|them)|run the tests)\b)[a-z]{3,}\b|(?:also\s+|then\s+|still\s+)?(?:add|fix|build|remove|make|write|wire|ship|design|redesign|replace|change|move|set up|look into|update|finish|start|email|send|call|book|buy|order|draft|review|deploy|release|publish|clean up|delete|rename|refactor|migrate|investigate|measure|compare|plan|schedule)\b)|;\s+/i
 
 /** The pieces of work one promise names: each needs an item of its own words, or the promise is listed. */
 export function promiseParts(promise: string): string[] {
-  const parts = promise.split(PARTS).filter((part) => workWords(part).size)
+  // "…, and I'll tell you once it's merged" only tells of the work: its words name nothing an item must hold.
+  const work = promise.replace(/,?\s+(?:and|then|and then)\s+(?:i'll|i will|we'll|we will)\s+(?:also\s+|then\s+)?(?:tell|show|let you know|report back|get back|keep you|ping|update you)\b[^.;]*/gi, '')
+  const parts = work.split(PARTS).filter((part) => workWords(part).size)
   return parts.length ? parts : [promise]
 }
 
 /**
  * Whether an item's words already name a promise: at least half of the words that name each piece of the promised work
- * are in it, and for a short one its first ("The rollback button is next" is named by "Add a rollback to the last version
- * that worked", not by "Add an export button"). A long promise needs more than a word or two in common, so a shared
+ * are in it, and all of them for a short one ("The rollback button is next" is named by "Add the rollback button", not
+ * by "Add an export button" or by a rollback with no button). A long promise needs more than a word or two in common, so a shared
  * "Codex" does not make two pieces of work one; and "fix the login screen and add CSV export" is not named by an item
  * about the login screen alone. `loose`: an item the reply's own turn saved, worded by the bot for the same work, names
- * it when it holds the first word of the work, or a third of its words.
+ * it when it holds the first word of the work, or a third of the words of a longer one.
  */
 export function namesPromise(itemText: string, promise: string, loose = false): boolean {
   return promiseParts(promise).every((part) => namesWork(itemText, part, loose))
@@ -136,8 +141,10 @@ function namesWork(itemText: string, promise: string, loose: boolean): boolean {
   if (!wanted.length) return true
   const have = workWords(itemText)
   const shared = wanted.filter((word) => have.has(word)).length
-  if (loose) return have.has(wanted[0]!) || (wanted.length > 2 && shared >= Math.ceil(wanted.length / 3))
-  return shared >= Math.ceil(wanted.length / 2) && (wanted.length > 2 || have.has(wanted[0]!))
+  // A promise of one or two words is named only by an item that holds them all: "billing address" is not "billing history".
+  if (wanted.length <= 2) return shared === wanted.length
+  if (loose) return have.has(wanted[0]!) || (wanted.length > 3 && shared >= Math.ceil(wanted.length / 3))
+  return shared >= Math.ceil(wanted.length / 2)
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
