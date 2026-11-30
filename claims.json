@@ -59,20 +59,6 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
-      "task": "fix-signed-owned-process-hash",
-      "session": "Animatrix-f8c0b7",
-      "machine": "Animatrix",
-      "branch": "fix-signed-owned-process-hash",
-      "paths": [
-        "scripts/build-owned-process.mjs",
-        "src/mms/terminals/darwinProcess.ts",
-        "src/mms/terminals/processLifecycle.ts",
-        "src/mms/terminals/machoContentHash.mjs"
-      ],
-      "claimedAt": "2026-11-30T17:26:54.203Z",
-      "expiresAt": "2026-11-30T19:26:54.203Z"
-    },
-    {
       "task": "headless-self-update",
       "session": "Animatrix-0cadf2",
       "machine": "Animatrix",
