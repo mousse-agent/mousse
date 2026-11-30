@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 import type { BotChatMessage, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotReplyEvent } from '../../shared/bots/personal/methods'
 import { liveSilentText } from '../../shared/bots/personal/wakes'
+import { withoutNameQuestion } from '../../shared/ownerAddress'
 import type { ChatMessage } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 
@@ -96,7 +97,9 @@ function botOfThread(threadId: string): BotSummary | undefined {
 export function liveReplyText(content: string): string {
   // The silent marker never shows, wherever it stands, nor its first characters while it is being written; a reply the
   // marker makes silent shows nothing (`liveSilentText`).
-  let text = liveSilentText(assistantDisplayText(content))
+  // Nor the name question a bot marks for its chat, from its marker on (the service takes it out too; a service of
+  // another computer, or an older one, may not): the posted reply shows it as a message of its own.
+  let text = withoutNameQuestion(liveSilentText(assistantDisplayText(content)))
   // An applet is shown from what the turn published, once its message is posted: its source never shows.
   const applet = text.search(/^ {0,3}(`{3,}|~{3,})[ \t]*mousse-applet/m)
   if (applet >= 0) text = text.slice(0, applet)

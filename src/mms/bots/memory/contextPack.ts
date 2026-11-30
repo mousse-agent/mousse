@@ -88,13 +88,16 @@ export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set, so
  * What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). Its marked line is posted
  * as a message of its own (`takeNameQuestion`).
  */
-export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with ${OWNER_NAME_QUESTION_MARKER}.`
+export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with ${OWNER_NAME_QUESTION_MARKER}. Mousse removes the marker and shows that line as its own message, so don't ask it anywhere else.`
 
 /**
  * The format of the packs frozen per activation. One frozen before what bots call the owner changed may name a made-up
  * owner ("The owner is Wobbly Pickle."), so a pack without this version is built again (a waiting run's next turn too).
  */
 const FROZEN_PACK_VERSION = 2
+
+/** Heads the chat rows a running epoch's later turn reads (`chatDelta`), each `[j<seq> · <time>] …`, oldest first. */
+const DELTA_ROWS_HEADING = 'New in the chat since your last turn (oldest first):'
 
 /** The situation of a running epoch's later turn (`situationUpdate`): what is not listed still holds. */
 export const SITUATION_UPDATE_HEADING = 'Situation (what changed since your last turn; the rest still holds):'
@@ -592,7 +595,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       const { core, runNotes } = memoryBlocks(botId)
       blocks.push('Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.', core, runNotes)
     }
-    if (rows.length) blocks.push(`New in the chat since your last turn (oldest first):\n${rows.map(windowLine).join('\n')}`)
+    if (rows.length) blocks.push(`${DELTA_ROWS_HEADING}\n${rows.map(windowLine).join('\n')}`)
     // The jobs that changed since the base or the last update: the ledger stays in the conversation, kept current.
     const jobs = ledger(botId, epoch.jobsAt ?? epoch.startedAt)
     if (jobs.text) blocks.push(jobs.text)
@@ -799,7 +802,16 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       return result
     }
     const epochKey = chatEpochKey(input.side)
-    const current = epochOf(botId, input.side)
+    let current = epochOf(botId, input.side)
+    // One an older build froze for this turn on the running epoch was never sent (the service stopped first), and moved
+    // the epoch's cursor past what it listed: it is built again from where it started, so the chat rows it held (a work
+    // report) still reach the conversation; an epoch it was the start of starts again.
+    const older = saved?.text && saved.epochId && current && !current.ended && current.id === saved.epochId ? saved : undefined
+    if (older?.fresh) current = { ...current!, ended: 'reload' }
+    else if (older) {
+      const from = /^\[j(\d+) ·/m.exec(older.text.split(`${DELTA_ROWS_HEADING}\n`)[1] ?? '')?.[1]
+      if (from !== undefined && Number(from) <= current!.deliveredSeq) current = { ...current!, deliveredSeq: Number(from) - 1 }
+    }
     const delta = (epoch: BotChatEpoch): BotChatContext => {
       const next = chatDelta(botId, activationId, epoch)
       store.write(() => store.setState(botId, epochKey, next.epoch))

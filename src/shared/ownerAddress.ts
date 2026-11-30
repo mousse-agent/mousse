@@ -38,23 +38,58 @@ export const OWNER_NAME_FALLBACK_QUESTION = 'What should I call you?'
 /** Starts the line a bot writes its name question on, on the one turn that holds the ask. */
 export const OWNER_NAME_QUESTION_MARKER = '[[ask-name]]'
 
+// What may stand before the marker at the start of its line: spaces, a list bullet, a quote, and emphasis or a code span.
+const LEAD = '[ \\t]*(?:(?:[-*+]|\\d{1,3}[.)])[ \\t]+)?(?:>[ \\t]*)*[*_`~]*[ \\t]*'
+// The marker in any case, with spaces inside it.
+const MARK = '\\[\\[[ \\t]*ask[ \\t]*-[ \\t]*name[ \\t]*\\]\\]'
+/** A line that starts with the marker (inline, as in a quotation, it is only words); the rest is its question. */
+const MARKED_LINE = new RegExp(`^${LEAD}${MARK}[*_\`~]*[ \\t]*(.*)$`, 'i')
+const LEADING = new RegExp(`^${LEAD}`)
+/** The emphasis or code marks left around a question. */
+const unwrap = (text: string) => text.replace(/^[*_`~]+|[*_`~]+$/g, '').trim()
+
+/** Whether a last line being written could still become the marker (`[[ask-`), so it shows only once it can't. */
+function markerPrefix(line: string): boolean {
+  const rest = line.replace(LEADING, '').replace(/[ \t]/g, '').toLowerCase()
+  return rest.startsWith('[') && OWNER_NAME_QUESTION_MARKER.startsWith(rest)
+}
+
 /**
- * A reply's words without the bot's marked name question, and that question: the words after the last
- * `OWNER_NAME_QUESTION_MARKER`, to the end of its line. Every marker is taken out, on any turn, so none ever shows.
+ * A reply's words without the bot's marked name question, and that question: the words after the last line that starts
+ * with `OWNER_NAME_QUESTION_MARKER` (any case, spaces inside it, Markdown marks around it), or the next line when the
+ * marker stands alone. A marker inside a line is only words, left as written.
  */
 export function takeNameQuestion(text: string): { text: string; question?: string } {
-  if (!text.includes(OWNER_NAME_QUESTION_MARKER)) return { text }
+  if (!/\[\[/.test(text)) return { text }
+  const lines = text.split('\n')
+  if (!lines.some((line) => MARKED_LINE.test(line))) return { text }
   let question: string | undefined
   const kept: string[] = []
-  for (const line of text.split('\n')) {
-    const at = line.indexOf(OWNER_NAME_QUESTION_MARKER)
-    if (at === -1) { kept.push(line); continue }
-    const before = line.slice(0, at).trimEnd()
-    const after = line.slice(at + OWNER_NAME_QUESTION_MARKER.length).replaceAll(OWNER_NAME_QUESTION_MARKER, '').trim()
-    if (before) kept.push(before)
-    if (after) question = after
+  for (let at = 0; at < lines.length; at++) {
+    const marked = MARKED_LINE.exec(lines[at]!)
+    if (!marked) { kept.push(lines[at]!); continue }
+    let asked = unwrap(marked[1]!)
+    // The marker alone on its line: the question is the next line with words.
+    if (!asked) {
+      while (at + 1 < lines.length && !lines[at + 1]!.trim()) at++
+      if (at + 1 < lines.length && !MARKED_LINE.test(lines[at + 1]!)) asked = unwrap(lines[++at]!.trim())
+    }
+    if (asked) question = asked
   }
   return { text: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(), ...(question ? { question } : {}) }
+}
+
+/**
+ * A reply as it is being written, for every live view (the chat's bubble, voice, another computer or a phone, the home
+ * thread): without the marked name question from its marked line on, and without the marker's first characters on the
+ * last line while they are written. The posted reply shows the question as a message of its own.
+ */
+export function withoutNameQuestion(text: string): string {
+  if (!text.includes('[')) return text
+  const lines = text.split('\n')
+  const marked = lines.findIndex((line) => MARKED_LINE.test(line))
+  if (marked >= 0) return lines.slice(0, marked).join('\n')
+  return markerPrefix(lines.at(-1)!) ? lines.slice(0, -1).join('\n') : text
 }
 
 /** A name as the owner gave it, without the spaces around it; why it can't be saved, or the name. */

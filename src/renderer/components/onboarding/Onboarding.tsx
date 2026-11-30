@@ -26,6 +26,7 @@ import { formatVersion, iconIdOf, isApiInstance } from '../providers/providerVie
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Spinner } from '../ui/Spinner'
+import { showToast } from '../ui/Toast'
 import { WindowCaptionButtons } from '../WindowCaptionButtons'
 import '../../styles/settings.css'
 import '../../styles/providers.css'
@@ -116,21 +117,28 @@ function Onboarding() {
   if (!project) needs.push({ step: 'project', label: 'pick a project' })
   // What should bots call you? (docs/plans/what-bots-call-you.md): on Welcome, in the one window that claims it, while no
   // name is set and no bot asked yet, once per profile. Once shown it stays for this setup, its words kept across Back.
-  // Leaving Welcome saves a name typed there, without waiting, and only while no name is set (one saved since stays): a
-  // save that fails says so and offers Retry, and setup goes on either way.
+  // Leaving Welcome saves a name typed there, without waiting, while no name is set or it is still the one this field
+  // saved (a correction after Back); one saved elsewhere since stays, and the page says it wasn't saved. A save that
+  // fails says so and offers Retry, and setup goes on either way.
+  const profileId = useAppStore((state) => state.profileId)
   const owner = useOwnerAddress()
   const [askName, setAskName] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
+  // The name last sent, and the one this field last saved.
+  const sentName = useRef('')
   const savedName = useRef('')
   useEffect(() => {
     if (askName || step !== 'welcome' || owner === undefined) return
-    void claimOwnerNameField('setup', ownerNameFieldDue(owner ?? undefined, 'setup')).then((claimed) => { if (claimed) setAskName(true) })
-  }, [askName, step, owner])
+    void claimOwnerNameField(profileId, 'setup', ownerNameFieldDue(owner ?? undefined, 'setup')).then((claimed) => { if (claimed) setAskName(true) })
+  }, [askName, step, owner, profileId])
   const keepName = () => {
     const name = nameDraft.trim()
-    if (!askName || !name || name === savedName.current) return
-    savedName.current = name
-    void runWithToast('save what bots call you', () => saveSetupOwnerName(name), { retry: true })
+    if (!askName || !name || name === sentName.current) return
+    sentName.current = name
+    void runWithToast('save what bots call you', async () => {
+      if (await saveSetupOwnerName(name, savedName.current || undefined)) savedName.current = name
+      else showToast({ message: 'Not saved: bots already use another name. Change it in Settings.', tone: 'error' })
+    }, { retry: true })
   }
   const done = () => { if (step === 'welcome') keepName(); finish(project) }
   const body = useRef<HTMLDivElement>(null)

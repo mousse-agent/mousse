@@ -59,14 +59,15 @@ export class OwnerAddress {
   /**
    * The owner's own action (Settings, Set up Mousse, New bot) or their own words in a chat (`save_owner_name`, which
    * checked them). A name is saved as given, without the spaces around it. `null` (or blank) clears it, and opens the
-   * chat ask again, once. `setup` (Set up Mousse and New bot): saved only while no name is set, so a draft never
-   * overwrites a name saved since; a blank one saves nothing. Whether it was saved. Throws `OwnerNameRefused` for a
-   * name it can't take, and the write's error when the file can't be written, the old value still in effect.
+   * chat ask again, once. `setup` (Set up Mousse and New bot): saved only while no name is set, or while it is still
+   * `replaces`, the name that field saved itself before (a correction after Back), so a draft never overwrites a name
+   * saved elsewhere since; a blank one saves nothing. Whether it was saved. Throws `OwnerNameRefused` for a name it
+   * can't take, and the write's error when the file can't be written, the old value still in effect.
    */
-  setName(given: string | null, setup = false): boolean {
+  setName(given: string | null, setup = false, replaces?: string): boolean {
     const current = this.get()
     const blank = given === null || !given.trim()
-    if (setup && (blank || current.name !== null)) return false
+    if (setup && (blank || (current.name !== null && current.name !== replaces))) return false
     if (blank) {
       this.config.replaceProfileKey(KEY, { ...current, name: null, invitation: null })
       return true

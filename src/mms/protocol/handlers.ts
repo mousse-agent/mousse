@@ -4668,13 +4668,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'ownerAddress.set': {
       if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer sets what bots call you')
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['name', 'setup'])
+      rejectUnknownKeys(p, ['name', 'setup', 'replaces'])
       if (p.name !== null && typeof p.name !== 'string') throw new DomainRpcError('invalid_params', 'name is text, or null to clear it')
       if (p.setup !== undefined && typeof p.setup !== 'boolean') throw new DomainRpcError('invalid_params', 'setup is true or false')
+      if (p.replaces !== undefined && (typeof p.replaces !== 'string' || p.setup !== true)) throw new DomainRpcError('invalid_params', 'replaces is the name a setup field saved before')
       let saved: boolean
       try {
-        // A blank name clears it, as null does, and opens the chat ask again. From setup: only while no name is set.
-        saved = ctx.mms.ownerAddress.setName(typeof p.name === 'string' && p.name.trim() ? p.name : null, p.setup === true)
+        // A blank name clears it, as null does, and opens the chat ask again. From setup: only while no name is set, or
+        // while it is still the name that field saved (`replaces`).
+        saved = ctx.mms.ownerAddress.setName(typeof p.name === 'string' && p.name.trim() ? p.name : null, p.setup === true, typeof p.replaces === 'string' ? p.replaces : undefined)
       } catch (error) {
         if (error instanceof OwnerNameRefused) throw new DomainRpcError('invalid_params', error.message)
         throw new DomainRpcError('owner_name_not_saved', error instanceof Error ? error.message : String(error))

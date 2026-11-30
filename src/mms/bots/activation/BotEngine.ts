@@ -6875,11 +6875,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // What to call the owner (docs/plans/what-bots-call-you.md): the one chat turn that holds the ask posts its name
     // question as a message of its own after its reply, the line the bot marked or, when it marked none, Mousse's. A
     // reply without words (a card or a question alone) or at a wall carries no unmarked one; a later reply of the turn
-    // may. The ask is spent as the question is posted. A marked line never shows in a reply, whatever the turn.
+    // may. The ask is spent as the question is posted. On any other turn a marked line's question goes, unless it is all
+    // the reply says: then it is the reply, without its marker.
     const named = row.lane === 'chat' ? takeNameQuestion(spoken) : { text: spoken }
-    const body = named.text
-    const askOwnerName = row.lane === 'chat' && !silent && (named.question !== undefined || (Boolean(body.trim()) && !atWall)) && this.host.ownerAddress?.asking(row.id) === true
+    const askOwnerName = row.lane === 'chat' && !silent && (named.question !== undefined || (Boolean(named.text.trim()) && !atWall)) && this.host.ownerAddress?.asking(row.id) === true
     const nameQuestion = askOwnerName && this.host.ownerAddress!.spend(row.id) ? named.question ?? OWNER_NAME_FALLBACK_QUESTION : undefined
+    const body = nameQuestion || named.text.trim() ? named.text : named.question ?? named.text
     if (!body && !nameQuestion && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
       // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
       const draft = this.chatDraft(row)

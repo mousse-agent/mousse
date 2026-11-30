@@ -7,6 +7,7 @@ import type { BotRunsOnChoices, BotShownRows, BotsPersonalV2Result } from '../..
 import { isPinned } from '../../../shared/bots/personal/modelSlots'
 import { botsClient, useBotsStore, type NewBotStep } from '../../stores/botsStore'
 import { useChatsStore } from '../../stores/chatsStore'
+import { useAppStore } from '../../stores/appStore'
 import { WizardSteps } from '../ui/WizardSteps'
 import { ReportButton } from '../bugReports/ReportButton'
 import { BotDialogFrame } from './BotDialogs'
@@ -117,16 +118,19 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // What should bots call you? (docs/plans/what-bots-call-you.md): on What it does, in the one window that claims it,
   // while no name is set and no bot asked yet, once per profile. Only for a bot sure to live on this computer (a bot on
   // another computer reads that computer's name): with another computer to pick under Lives on, which comes after this
-  // step, it is not asked here, and never used up.
+  // step, it is not asked here, and never used up. A field this window holds comes back on any step (New bot closed and
+  // opened again on Runs on), with the name the draft keeps, which Create saves.
+  const profileId = useAppStore((s) => s.profileId)
   const owner = useOwnerAddress()
   const listed = useBotsStore((s) => s.loaded)
   const homeHere = listed && !livesOn.some((computer) => !computer.offline)
-  const [nameClaimed, setNameClaimed] = useState(false)
-  const askName = nameClaimed && !node && owner?.name === null && !owner.invitation?.spentAt
+  const [claimedOn, setClaimedOn] = useState<string | null>(null)
+  const askName = claimedOn === profileId && !node && owner?.name === null && !owner.invitation?.spentAt
   useEffect(() => {
-    if (nameClaimed || draft.step !== 'about' || !homeHere || owner === undefined) return
-    void claimOwnerNameField('newBot', ownerNameFieldDue(owner ?? undefined, 'newBot')).then((claimed) => { if (claimed) setNameClaimed(true) })
-  }, [nameClaimed, draft.step, homeHere, owner])
+    if (claimedOn === profileId || owner === undefined) return
+    const due = draft.step === 'about' && homeHere && ownerNameFieldDue(owner ?? undefined, 'newBot')
+    void claimOwnerNameField(profileId, 'newBot', due).then((claimed) => { if (claimed) setClaimedOn(profileId) })
+  }, [claimedOn, profileId, draft.step, homeHere, owner])
 
   // Devices only when the owner has another device (phones too) and the service can save the choice. On another
   // computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
@@ -172,10 +176,10 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     const access = choices?.reachOnCreate ? accessOf(state.newBotDraft.devices.filter((node) => offered.has(node))) : null
     // The name first, so the new bot's greeting already uses it, and only while the field shows: the service saves it
     // only while no name is set, so a name saved since stays. The bot is made whether or not it was saved; a name not
-    // saved is said in the new chat.
+    // saved (refused, or a name set elsewhere meanwhile) is said in the new chat.
     const ownerName = askName ? state.newBotDraft.ownerName.trim() : ''
     let nameNotSaved: string | undefined
-    if (ownerName) await saveSetupOwnerName(ownerName).catch((failure: unknown) => {
+    if (ownerName) await saveSetupOwnerName(ownerName).then((saved) => { if (!saved) nameNotSaved = '' }, (failure: unknown) => {
       const refused = ownerNameRefusal(failure)
       nameNotSaved = refused ? `: ${refused}` : ''
     })

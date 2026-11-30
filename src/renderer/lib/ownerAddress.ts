@@ -41,26 +41,33 @@ export async function saveOwnerName(name: string | null): Promise<void> {
 }
 
 /**
- * Saves a name typed in a setup field (Set up Mousse, New bot), only while no name is set: one saved since, in Settings
- * or from a bot's chat, stays. Rejects when it can't be saved.
+ * Saves a name typed in a setup field (Set up Mousse, New bot), only while no name is set, or while it is still
+ * `replaces` (the name this field saved before): one saved elsewhere since, in Settings or from a bot's chat, stays.
+ * Whether it was saved; rejects when it can't be.
  */
-export async function saveSetupOwnerName(name: string): Promise<void> {
-  await send('ownerAddress.set', { name: name.trim(), setup: true })
+export async function saveSetupOwnerName(name: string, replaces?: string): Promise<boolean> {
+  const answer = await send<{ saved?: boolean; settings?: MousseSettings }>('ownerAddress.set', { name: name.trim(), setup: true, ...(replaces ? { replaces } : {}) })
+  return answer?.saved !== false
 }
 
-/** This window's claims, asked once each: a remount (or React's second effect) gets the same answer. */
-const claims = new Map<OwnerAddressSurface, Promise<boolean>>()
+/**
+ * This window's claims for the profile it shows, asked once each: a remount (or React's second effect) gets the same
+ * answer, and another profile in the same window asks its own.
+ */
+const claims = new Map<string, Promise<boolean>>()
 
 /**
- * Claims a setup surface's field for this window, asked only while it is `due` (`ownerNameFieldDue`): true only for the
- * one window the service gives it to; that window shows it each time the surface opens. A failed ask is no claim.
+ * Claims a setup surface's field for this window on `profileId`, asked only while it is `due` (`ownerNameFieldDue`):
+ * true only for the one window the service gives it to; that window shows it each time the surface opens. A failed ask
+ * is no claim.
  */
-export function claimOwnerNameField(surface: OwnerAddressSurface, due: boolean): Promise<boolean> {
-  const held = claims.get(surface)
+export function claimOwnerNameField(profileId: string, surface: OwnerAddressSurface, due: boolean): Promise<boolean> {
+  const key = `${profileId}\n${surface}`
+  const held = claims.get(key)
   if (held) return held
   if (!due) return Promise.resolve(false)
   const claim = send<{ claimed?: boolean; settings?: MousseSettings }>('ownerAddress.shown', { surface }).then((answer) => answer?.claimed === true, () => false)
-  claims.set(surface, claim)
+  claims.set(key, claim)
   return claim
 }
 
