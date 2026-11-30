@@ -329,6 +329,51 @@ describe('workers that are slow or die', () => {
   }, 30_000)
 })
 
+describe('a write worker that answers before it rings', () => {
+  it('takes every answer, whatever the doorbell says, without calling itself', async () => {
+    const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-doorbell-')))
+    const script = join(out, 'late-bell.mjs')
+    // Speaks the write worker's protocol, but after answering "late" it waits 600 ms before ringing the doorbell: the
+    // daemon can take that answer off the port while the doorbell still counts one answer fewer.
+    const { writeFileSync } = await import('node:fs')
+    writeFileSync(script, `
+      import { parentPort, workerData } from 'node:worker_threads'
+      const { role, flag, port } = workerData
+      if (role === 'write') parentPort.on('message', (request) => {
+        port.postMessage({ id: request.id, ok: true, value: request.op })
+        if (request.op === 'late') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600)
+        Atomics.add(flag, 0, 1)
+        Atomics.notify(flag, 0)
+      })
+    `)
+    const client = new ThreadDbClient({ script })
+    const failures: unknown[] = []
+    const onFailure = (error: unknown) => { failures.push(error) }
+    process.on('unhandledRejection', onFailure)
+    try {
+      const first = client.writeInBackground('first' as never)
+      const late = client.writeInBackground('late' as never)
+      const third = client.writeInBackground('third' as never)
+      // The loop is busy while the worker answers "first" and "late" (not yet rung): both answers wait on the port.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+      const answers = await Promise.race([
+        Promise.all([first.done, late.done, third.done]),
+        new Promise((resolve) => setTimeout(() => resolve('stalled'), 5_000))
+      ])
+      expect(answers).toEqual(['first', 'late', 'third'])
+      // A synchronous request in the same state takes its own answer too.
+      const again = client.writeInBackground('late' as never)
+      expect(client.callSync('info' as never)).toBe('info')
+      expect(again.settled()).toEqual({ ok: true, value: 'late' })
+      expect(failures).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onFailure)
+      await client.close()
+      rmSync(out, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a write worker that does not answer in time', () => {
   it('is replaced, and its late reply never answers the next request', async () => {
     const out = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-slow-')))

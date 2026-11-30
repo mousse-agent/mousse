@@ -276,6 +276,7 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
 }
 
 .pill-page .pill-composer-face {
+  position: relative;
   display: block;
   flex: none;
   margin: calc((var(--pill-composer-min) - var(--pill-bead)) / 2) 0;
@@ -286,9 +287,19 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   cursor: pointer;
 }
 
+/* Keyboard focus is the app's focus fill, laid over the bead: the face covers the button, so a background would not show. */
 .pill-page .pill-composer-face:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.5);
+}
+
+.pill-page .pill-composer-face:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: 50%;
+  background-image: var(--ui-focus-layer);
+  pointer-events: none;
 }
 
 /* The bot composer's field: 14.5/22 px, one line at the bead's height, then one line more per line, up to seven. */

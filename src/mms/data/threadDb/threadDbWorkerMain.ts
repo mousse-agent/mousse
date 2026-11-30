@@ -37,7 +37,7 @@ if (data.role === 'write') {
     } catch (error) {
       reply = { id: request.id, ok: false, error: toWireError(error) }
     }
-    // The answer first, then the count of answers sent: a count above what the daemon took means an answer is waiting.
+    // The answer first, then the doorbell: the daemon matches answers by id and only waits on the doorbell (`threadDbClient`).
     data.port.postMessage(reply)
     Atomics.add(data.flag, 0, 1)
     Atomics.notify(data.flag, 0)

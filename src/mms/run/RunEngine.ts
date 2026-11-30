@@ -345,6 +345,8 @@ export interface RemoteDelegationTarget {
   prompt: string
   permissionMode: PermissionMode
   worktree: boolean
+  /** The subagent is held read-only there (`threads.create` `readOnly`), in that computer's project folder. */
+  readOnly?: boolean
   projectId: string | null
   instanceId: string | null
   model: string | null

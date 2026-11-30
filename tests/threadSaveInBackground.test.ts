@@ -3,9 +3,11 @@
  * keeps the thread's data lock until the write is done, and everything else in this process that writes the thread
  * finishes it first, so writes keep their order. Each kind of work that relies on "saved before" is a row below.
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
 import type { ChatMessage, ThreadData } from '../src/shared/types'
@@ -102,6 +104,52 @@ describe('the timed save, written in the background', () => {
       expect(existsSync(getThreadDataMutationLockPath(dir)), row.case).toBe(false)
     })
   }
+
+  it('keeps a rename another process makes while the save updates the thread metadata', async () => {
+    // A thread with no messages yet: its first saved message writes `meta.json` (its start time) at once.
+    const renamed = mms.threads.createThread('Before').id
+    const metaPath = join(mms.threads.getThreadDir(renamed), 'meta.json')
+    const gate = join(mms.threads.lifecycleStore.root, 'gates', renamed, 'gate.lock')
+    /** What another process does to rename the thread: take its task gate (an exclusive lock file), rewrite the name. */
+    const renameElsewhere = (): 'renamed' | 'refused' => {
+      mkdirSync(dirname(gate), { recursive: true })
+      let fd: number
+      try { fd = openSync(gate, 'wx') } catch { return 'refused' }
+      try {
+        const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { name: string }
+        writeFileSync(`${metaPath}.other`, JSON.stringify({ ...meta, name: 'Renamed elsewhere' }))
+        renameSync(`${metaPath}.other`, metaPath)
+      } finally {
+        closeSync(fd)
+        unlinkSync(gate)
+      }
+      return 'renamed'
+    }
+    const sent = sentToWorker()
+    const saving = mms.threads.mutateThreadDataInBackground(renamed, () => ({ messages: [message('m1')] }))
+    await sent
+    // The other process tries its rename right after the save read the metadata, before the save writes it back.
+    let attempt: 'renamed' | 'refused' | undefined
+    const read = fs.readFileSync
+    const reads = vi.spyOn(fs, 'readFileSync').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const value = (read as (...a: unknown[]) => unknown).apply(this, args)
+      if (attempt === undefined && String(args[0]) === metaPath && new Error().stack?.includes('touchAfterSave')) attempt = renameElsewhere()
+      return value as never
+    })
+    // Named imports of `fs` follow its default export only once told to.
+    syncBuiltinESMExports()
+    try {
+      await saving
+    } finally {
+      reads.mockRestore()
+      syncBuiltinESMExports()
+    }
+    // The save held the gate while it read and wrote the metadata: the rename waited, then went through.
+    expect(attempt).toBe('refused')
+    expect(renameElsewhere()).toBe('renamed')
+    expect((JSON.parse(readFileSync(metaPath, 'utf8')) as { name: string }).name).toBe('Renamed elsewhere')
+    expect((JSON.parse(readFileSync(metaPath, 'utf8')) as { startedAt?: string }).startedAt).toBeTruthy()
+  })
 
   it('is on disk after the service stops', async () => {
     void mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))

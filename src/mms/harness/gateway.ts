@@ -37,7 +37,7 @@ import { agentModelId, upgradeSelection, type ModelPick } from '../../shared/mod
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
 import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
-import { mcpAttachable, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
+import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
 import type { ProviderRef } from '../run/types'
@@ -269,7 +269,7 @@ export interface HarnessGateway {
    * Issue #142: the instance's look at the user's own setup before a delegated child runs on it
    * (`ProviderAdapter.childPreflight`); null when nothing stands in the way. Reads, never changes.
    */
-  childPreflight(instanceId: string, context: ChildPreflightContext): Promise<SubagentRefusal | null>
+  childPreflight(instanceId: string, context: ChildPreflightContext): Promise<ChildPreflight>
   /** Stops a native session by its ref (an instance disabled since can still be stopped). */
   interrupt(ref: ProviderRef): Promise<'interrupted' | 'not_active'>
   /** A native fork of `ref` after `atTurnOrdinal`, or null when the instance cannot branch it. */
@@ -2204,7 +2204,7 @@ export class Harness implements HarnessGateway {
     return drain
   }
 
-  async childPreflight(instanceId: string, context: ChildPreflightContext): Promise<SubagentRefusal | null> {
+  async childPreflight(instanceId: string, context: ChildPreflightContext): Promise<ChildPreflight> {
     const record = this.record(instanceId, { allowDisabled: true })
     return (await record.runtime.adapter.childPreflight?.(context)) ?? null
   }
