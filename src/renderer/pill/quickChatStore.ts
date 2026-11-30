@@ -56,8 +56,8 @@ export interface QuickChatState {
   /** The ids the thread had when the message the toast answers was sent: none of them is its reply. */
   before: ReadonlySet<string>
   /**
-   * The messages sent whose turns have not ended, oldest first. The toast follows the first. Voice chat can send while a
-   * reply runs (the thread queues it as a turn of its own); typed Quick chat cannot.
+   * The messages sent whose turns have not ended, oldest first. The toast follows the first. A message sent while a
+   * reply runs waits its turn (the thread queues it as a turn of its own); typed Quick chat sends only after it ends.
    */
   unanswered: Array<{ question: string; before: ReadonlySet<string>; acked: boolean }>
   /** The turn of the first unanswered message has been seen running, or its send was taken, so its end is that turn's end. */
@@ -174,7 +174,7 @@ function threadNeedsPill(): boolean {
 export function openQuickChat(): void {
   // A meeting recording keeps the pill until it stops (rule 8): the pill says so and the composer does not open.
   if (meetingHoldsPill('Quick chat')) return
-  // Voice chat gives way to the composer; what it said stays in its thread.
+  // Voice chat gives way to the composer; what it said stays in the bot's chat.
   endQuickChatVoice()
   if (quick().open) {
     void window.mousse.pill.focusForTyping(true).catch(report('take focus'))
@@ -297,7 +297,7 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
     useQuickChatStore.setState({ creating: false, threadId, botId: bot.id })
   }
   // Closed while the thread was being made, the message still goes: its reply comes beside the bead. Sent while an
-  // earlier reply runs (voice chat), it waits its turn: the toast keeps answering the earlier one until its turn ends.
+  // earlier reply runs, it waits its turn: the toast keeps answering the earlier one until its turn ends.
   // `acked` is set once the thread has taken it, which is when its end may come with only an idle state.
   const sent = { question: text, before: new Set(quick().messages.map((message) => message.id)) as ReadonlySet<string>, acked: false }
   useQuickChatStore.setState((current) => {
