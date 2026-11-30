@@ -80,6 +80,7 @@ let sequence: number
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
+const dragPill = { dragStart: vi.fn(), dragMove: vi.fn(), dragEnd: vi.fn(() => ({ width: 68, height: 68, beadX: 0, beadY: 0 })) }
 const hidePill = vi.fn(async () => {})
 const notifyHideRefused = vi.fn()
 const recordingStarted = vi.fn()
@@ -132,7 +133,7 @@ beforeEach(() => {
     browserView: { init() {} },
     warmStart: { observe },
     pill: {
-      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted }),
+      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted, ...dragPill }),
       hide: hidePill,
       openMousse,
       shortcutStatus: () => shortcuts.getStatus()
@@ -369,6 +370,18 @@ it('resizes the pill for a menu and returns the menu side', async () => {
   const size = { layout: 'menu', width: 236, height: 141, beadSize: 56 }
   await expect(invoke('pill:resize', pill, size)).resolves.toMatchObject({ menuSide: 'below' })
   expect(resizePill).toHaveBeenCalledWith(size)
+})
+
+it('lets only the pill page drag the pill', async () => {
+  for (const channel of ['pill:dragStart', 'pill:dragMove', 'pill:dragEnd']) {
+    await expect(invoke(channel, main)).rejects.toThrow('only available in the pill')
+  }
+  expect(dragPill.dragStart).not.toHaveBeenCalled()
+  await invoke('pill:dragStart', pill)
+  await invoke('pill:dragMove', pill)
+  await expect(invoke('pill:dragEnd', pill)).resolves.toEqual({ width: 68, height: 68, beadX: 0, beadY: 0 })
+  expect(dragPill.dragStart).toHaveBeenCalledOnce()
+  expect(dragPill.dragMove).toHaveBeenCalledOnce()
 })
 
 it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {
