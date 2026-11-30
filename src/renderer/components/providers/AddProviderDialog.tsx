@@ -13,7 +13,7 @@ import { Segmented, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { BrowseButton, useAsyncAction } from './parts'
 import { commandLabel, DRIVER_INFO, isApiInstance, nextInstanceLabel, parseArgs, parseEnvLines, registrySourceOf } from './providerView'
 import { LocalModelsStep } from './LocalModelsStep'
-import { RegistryAgentList } from './RegistryAgents'
+import { RegistryAgentList, RegistryConfirmStep } from './RegistryAgents'
 
 type ConnectKind = 'subscription' | 'api_key' | 'cloud'
 export type CodexSetup = 'managed' | 'existing'
@@ -250,48 +250,6 @@ export function signInPathOf(choice: AddChoice): string | undefined {
   return unrunnable && !choice.setups ? undefined : info.signInLabel
 }
 
-/** Whether Mousse found the agent's CLI missing: it then installs it after adding, or needs an executable. */
-export function agentInstallOf(choice: Extract<AddChoice, { kind: 'new' }>): { installsLater: boolean; missing: boolean } {
-  const known = choice.existing
-  const checked = Boolean(known && (known.checkedAt || known.stale))
-  const notFound = checked && known?.install.state === 'not_installed'
-  const installsLater = notFound && known?.install.canInstall === true
-  return { installsLater, missing: notFound && !installsLater }
-}
-
-/**
- * An agent added in one click from the Provider step: no sign-in of its own from Mousse, no setup or
- * command to choose, and a CLI Mousse found or installs after adding. Configure manually still
- * leads to the executable field.
- */
-export function addsInOneClick(choice: AddChoice): choice is Extract<AddChoice, { kind: 'new' }> {
-  if (choice.kind !== 'new' || choice.setups || DRIVER_INFO[choice.driver].customCommand || signInPathOf(choice)) return false
-  return !agentInstallOf(choice).missing
-}
-
-/** What one-click Add does, for its tooltip: the CLI Mousse found, the install after adding, or a key to paste. */
-function readyHint(choice: Extract<AddChoice, { kind: 'new' }>): string {
-  const info = DRIVER_INFO[choice.driver]
-  const label = info.label
-  if (choice.target) return `${label} runs on your API key, in a home of its own. Your own ${label} setup stays as it is. Paste the key after adding.`
-  const known = choice.existing
-  const detected = known?.binary?.source === 'override' ? undefined : known?.binary?.path
-  const version = known?.binary?.version
-  if (info.bundled) return `${label} ships with Mousse. Sign in after adding.`
-  if (detected) return `Mousse found ${label}${version ? ` ${version}` : ''} on this computer.`
-  if (agentInstallOf(choice).installsLater) return 'Not on this computer yet. Mousse installs it after adding.'
-  return info.addHint ?? `Mousse uses the ${label} it finds on this computer.`
-}
-
-/** The name a new entry of `choice` gets unless the person types another. */
-function defaultLabel(choice: Extract<AddChoice, { kind: 'new' }>, snapshots: readonly InstanceSnapshot[]): string {
-  if (choice.target) {
-    const base = choice.target.displayName
-    return snapshots.some((snapshot) => snapshot.displayName.trim().toLowerCase() === base.toLowerCase()) ? nextInstanceLabel(base, snapshots) : base
-  }
-  return choice.another ? choice.label : DRIVER_INFO[choice.driver].label
-}
-
 function matches(query: string, ...fields: Array<string | undefined>): boolean {
   const q = query.trim().toLowerCase()
   return !q || fields.some((field) => field?.toLowerCase().includes(q))
@@ -347,7 +305,7 @@ export function AddProviderDialog({
   const [label, setLabel] = useState('')
   const [method, setMethod] = useState('')
   const [setup, setSetup] = useState<CodexSetup>('managed')
-  /** The registry step: its search, the agent last added from it, and an entry already added. */
+  /** The registry step: its search, the agent picked for the confirm panel, and an entry already added. */
   const [registryQuery, setRegistryQuery] = useState('')
   const [registryAgent, setRegistryAgent] = useState<RegistryAgentView | null>(null)
   const registryAdded = useRef<{ agentId: string; version: string; instanceId: string } | null>(null)
@@ -387,51 +345,13 @@ export function AddProviderDialog({
     setRegistryAgent(null)
     setMethod(choice.kind === 'api' ? choice.methods[0]! : '')
     if (choice.kind === 'new' && choice.setups) setSetup(choice.setups[0]!)
-    if (choice.kind === 'new') setLabel(defaultLabel(choice, snapshots))
+    if (choice.kind === 'new' && choice.target) {
+      const base = choice.target.displayName
+      setLabel(snapshots.some((snapshot) => snapshot.displayName.trim().toLowerCase() === base.toLowerCase()) ? nextInstanceLabel(base, snapshots) : base)
+    } else if (choice.kind === 'new') {
+      setLabel(choice.another ? choice.label : DRIVER_INFO[choice.driver].label)
+    }
   }
-
-  /**
-   * Starts the install of an entry just added when its CLI is missing and Mousse can install it. An agent not added
-   * before has not been looked for yet: the new entry is checked first. A failed check installs nothing; the
-   * entry's editor still offers Install.
-   */
-  const installIfMissing = async (choice: Extract<AddChoice, { kind: 'new' }>, instanceId: string) => {
-    const { instances } = api
-    if (agentInstallOf(choice).installsLater) return instances.install(instanceId)
-    const known = choice.existing
-    if (known && (known.checkedAt || known.stale)) return undefined
-    const checked = await instances.recheck(instanceId).catch(() => undefined)
-    return checked?.install.state === 'not_installed' && checked.install.canInstall ? instances.install(instanceId) : undefined
-  }
-
-  /**
-   * Adds an agent on its CLI: on a model API's key in a home of its own, or on the CLI Mousse found (or `binaryPath`).
-   * When its CLI is missing and Mousse can install it, the install starts at once. A further entry (`another`) then
-   * starts its sign-in, after that install when there is one.
-   */
-  const addAgent = (choice: Extract<AddChoice, { kind: 'new' }>, name: string, binaryPath?: string) =>
-    void run(choice.key, async () => {
-      const target = choice.target
-      const config: InstanceConfigPatch = {
-        displayName: name.trim() || target?.displayName || DRIVER_INFO[choice.driver].label,
-        ...(binaryPath ? { binaryPath } : {})
-      }
-      if (target) {
-        // On the key, always in a home of its own (the gateway holds it to that too).
-        config.home = 'private'
-        config.loginMethod = target.loginMethod
-      } else if (DRIVER_INFO[choice.driver].multiInstance) {
-        // A second instance of an agent is another account, so it gets its own home.
-        config.home = choice.existing ? 'private' : 'default'
-      }
-      const instanceId = target ? await handlers.add(choice.driver, config, target.slug) : await handlers.add(choice.driver, config)
-      const install = binaryPath ? undefined : await installIfMissing(choice, instanceId)
-      finish(instanceId)
-      if (!choice.another || target) return
-      const displayName = config.displayName ?? choice.label
-      if (!install) handlers.signIn(instanceId, displayName)
-      else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, displayName) })
-    })
 
   /**
    * The sign-in path: adds the agent with its defaults under its name and starts its sign-in, with no step in between.
@@ -503,14 +423,20 @@ export function AddProviderDialog({
     onClose()
   }
 
+  /** Back from the registry's confirm panel returns to its list, not to the Provider step. */
+  const inRegistryConfirm = step === last && selected?.kind === 'registry' && registryAgent !== null
   const back = () => {
     if (step === 0) return onClose()
+    if (inRegistryConfirm) {
+      setError(null)
+      setRegistryAgent(null)
+      return
+    }
     goTo(step - 1)
   }
 
   /** Adds the registry agent (once, even when the install is retried), then starts its install. */
-  const addRegistryAgent = (choice: Extract<AddChoice, { kind: 'registry' }>, agent: RegistryAgentView) => {
-    setRegistryAgent(agent)
+  const addRegistryAgent = (choice: Extract<AddChoice, { kind: 'registry' }>, agent: RegistryAgentView) =>
     void run(choice.key, async () => {
       const source = registrySourceOf(agent)
       if (!source) throw new Error(agent.unsupported ?? `Mousse cannot install ${agent.name} on this computer.`)
@@ -523,16 +449,11 @@ export function AddProviderDialog({
       await api.instances.install(instanceId)
       finish(instanceId)
     })
-  }
 
   if (!open) return null
 
-  /**
-   * On the first step, a provider that signs in from Mousse offers that as its primary path, and an agent
-   * on a CLI Mousse found or installs offers Add; Configure manually leads to the rest.
-   */
+  /** On the first step, a provider that signs in from Mousse offers that as its primary path, beside Configure manually. */
   const signInPath = step === 0 && selected ? signInPathOf(selected) : null
-  const oneClick = step === 0 && selected && !signInPath && addsInOneClick(selected) ? selected : null
   const startSignIn = (choice: AddChoice) => {
     if (choice.kind === 'new') addAndSignIn(choice)
     else if (choice.kind === 'api') connectAndSignIn(choice)
@@ -544,13 +465,8 @@ export function AddProviderDialog({
         {step === 0 ? 'Cancel' : 'Back'}
       </button>
       {step < last && (
-        <button type="button" className={signInPath || oneClick ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
-          {signInPath || oneClick ? 'Configure manually' : 'Next'}
-        </button>
-      )}
-      {oneClick && (
-        <button type="button" className="btn btn-primary" title={readyHint(oneClick)} disabled={busy !== null} onClick={() => addAgent(oneClick, label)}>
-          {busy === oneClick.key ? 'Adding…' : 'Add'}
+        <button type="button" className={signInPath ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
+          {signInPath ? 'Configure manually' : 'Next'}
         </button>
       )}
       {signInPath && selected && (
@@ -600,7 +516,6 @@ export function AddProviderDialog({
                         onDoubleClick={() => {
                           choose(choice)
                           if (signInPathOf(choice)) startSignIn(choice)
-                          else if (addsInOneClick(choice)) addAgent(choice, defaultLabel(choice, snapshots))
                           else setStep(1)
                         }}
                       >
@@ -658,14 +573,29 @@ export function AddProviderDialog({
 
         {step === last && selected?.kind === 'registry' && (
           <div className="prov-wizard-panel">
-            <RegistryAgentList
-              query={registryQuery}
-              onQuery={setRegistryQuery}
-              busyId={busy === selected.key ? (registryAgent?.id ?? null) : null}
-              disabled={busy !== null}
-              error={error && registryAgent ? { agentId: registryAgent.id, message: error } : null}
-              onAdd={(agent) => addRegistryAgent(selected, agent)}
-            />
+            {registryAgent ? (
+              <SettingsGroup>
+                <RegistryConfirmStep
+                  key={`${registryAgent.id}@${registryAgent.version}`}
+                  agent={registryAgent}
+                  busy={busy === selected.key}
+                  disabled={busy !== null}
+                  error={error}
+                  onConfirm={() => addRegistryAgent(selected, registryAgent)}
+                />
+              </SettingsGroup>
+            ) : (
+              <RegistryAgentList
+                query={registryQuery}
+                onQuery={setRegistryQuery}
+                selectedId={null}
+                disabled={busy !== null}
+                onSelect={(agent) => {
+                  setError(null)
+                  setRegistryAgent(agent)
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -756,12 +686,30 @@ export function AddProviderDialog({
               <AgentConnectStep
                 choice={selected}
                 cliLabel={selected.target ? DRIVER_INFO[selected.driver].label : undefined}
-                // Add on the Provider step already adds it as found: this step is for another executable.
-                manualFirst={addsInOneClick(selected)}
                 busy={busy === selected.key}
                 disabled={busy !== null}
                 error={error}
-                onAdd={(binaryPath) => addAgent(selected, label, binaryPath)}
+                onAdd={(binaryPath) =>
+                  void run(selected.key, async () => {
+                    const target = selected.target
+                    const config: InstanceConfigPatch = {
+                      displayName: label.trim() || target?.displayName || DRIVER_INFO[selected.driver].label,
+                      ...(binaryPath ? { binaryPath } : {})
+                    }
+                    if (target) {
+                      // On the key, always in a home of its own (the gateway holds it to that too).
+                      config.home = 'private'
+                      config.loginMethod = target.loginMethod
+                      finish(await handlers.add(selected.driver, config, target.slug))
+                      return
+                    }
+                    // A second instance of an agent is another account, so it gets its own home.
+                    if (DRIVER_INFO[selected.driver].multiInstance) config.home = selected.existing ? 'private' : 'default'
+                    const instanceId = await handlers.add(selected.driver, config)
+                    finish(instanceId)
+                    if (selected.another) handlers.signIn(instanceId, config.displayName ?? selected.label)
+                  })
+                }
               />
             </SettingsGroup>
           </div>
@@ -803,8 +751,8 @@ export function AddProviderDialog({
 
 /**
  * The Add step of an agent: "Ready to add" when Mousse found the CLI, with a different executable
- * on request (at once with `manualFirst`). When it was not found, the executable is required, unless
- * Mousse can install the agent: it then installs it after adding.
+ * on request. When it was not found, the executable is required, unless Mousse can install the
+ * agent: Install is then offered in its editor once added.
  */
 export function AgentConnectStep({
   choice,
@@ -812,12 +760,9 @@ export function AgentConnectStep({
   disabled,
   error,
   cliLabel,
-  manualFirst = false,
   onAdd
 }: {
   choice: Extract<AddChoice, { kind: 'new' }>
-  /** Opens on the executable field: the agent as found is added from the Provider step. */
-  manualFirst?: boolean
   /** The CLI's name when the entry's label names something else ("Claude Code (API key)" runs Claude Code). */
   cliLabel?: string
   busy: boolean
@@ -826,11 +771,14 @@ export function AgentConnectStep({
   onAdd: (binaryPath?: string) => void
 }) {
   const [path, setPath] = useState('')
-  const [manual, setManual] = useState(manualFirst)
+  const [manual, setManual] = useState(false)
   const known = choice.existing
   const detected = known?.binary?.source === 'override' ? undefined : known?.binary?.path
+  const checked = Boolean(known && (known.checkedAt || known.stale))
+  const notFound = checked && known?.install.state === 'not_installed'
   // Mousse installs it after adding; otherwise nothing runs without an executable.
-  const { installsLater, missing } = agentInstallOf(choice)
+  const installsLater = notFound && known?.install.canInstall === true
+  const missing = notFound && !installsLater
   // Most people never need the executable field: it shows only when nothing was found or on request.
   const showPath = missing || manual
   const version = known?.binary?.version
@@ -857,7 +805,7 @@ export function AgentConnectStep({
             ) : detected ? (
               `Mousse found ${label}${version ? ` ${version}` : ''} on this computer.`
             ) : installsLater ? (
-              'Not on this computer yet. Mousse installs it after adding.'
+              'Not on this computer yet. Install it after adding.'
             ) : (
               DRIVER_INFO[choice.driver].addHint ?? `Mousse uses the ${label} it finds on this computer.`
             )

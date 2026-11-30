@@ -1226,7 +1226,7 @@ html[data-theme='high-contrast'] .prov-update-chip {
   color: var(--accent-contrast, #fff);
 }
 
-/* ACP registry agents: the Add dialog's agent list and the editor's source rows. */
+/* ACP registry agents: the Add dialog's agent list, confirm panel and the editor's source rows. */
 
 .prov-registry-list {
   display: flex;
@@ -1234,31 +1234,9 @@ html[data-theme='high-contrast'] .prov-update-chip {
   gap: var(--space-4);
 }
 
-/* A row of facts with its own Add; the rest of what the registry says is in its tooltip. */
-.prov-registry-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8);
-  padding: var(--space-8) var(--space-12);
-  border-radius: var(--ui-card-radius);
-  background: var(--settings-surface, var(--ui-hover));
-  color: var(--text-secondary);
-}
-
-.prov-registry-row.is-disabled {
-  opacity: 0.6;
-}
-
-.prov-registry-main {
-  display: flex;
+.prov-choice.prov-registry-row {
   align-items: flex-start;
-  gap: var(--space-12);
-  min-width: 0;
-}
-
-.prov-registry-main > .settings-btn {
-  flex-shrink: 0;
-  align-self: center;
+  padding: var(--space-8) var(--space-12);
 }
 
 .prov-choice:disabled {
@@ -1288,6 +1266,13 @@ html[data-theme='high-contrast'] .prov-update-chip {
 .prov-registry-meta {
   font-size: var(--settings-fs-small);
   color: var(--text-secondary);
+}
+
+.prov-registry-code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .prov-source {

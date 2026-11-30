@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
- * Add MCP server, in Skills & MCP: a server is on once added (no switch to leave it off), its connection is checked at
- * once, and one on OAuth starts its sign-in instead. Mounted with the isolated integration client.
+ * Add MCP server, in Skills & MCP: a server added on ("Turn on after saving", on by default) has its connection checked
+ * at once, and one on OAuth starts its sign-in instead; one added off is left alone. Mounted with the isolated integration client.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -49,12 +49,12 @@ afterEach(() => {
 })
 
 describe('Add MCP server', () => {
-  it('has no switch to leave the server off, adds it on and checks its connection at once', async () => {
+  it('adds a server on by default and checks its connection at once', async () => {
     const test = vi.spyOn(client, 'testMcp')
     const create = vi.spyOn(client, 'createMcp')
     await click(document.body.querySelector('[data-action="add-mcp"]'))
     expect(dialog()).not.toBeNull()
-    expect(dialog()?.textContent).not.toContain('Turn on')
+    expect(document.body.querySelector('#mcp-enable')?.getAttribute('aria-checked')).toBe('true')
     await type('Name', 'Fixture')
     await type('Command', 'node')
     await click(button('Add server'))
@@ -75,5 +75,16 @@ describe('Add MCP server', () => {
     await click(button('Add server'))
     expect(dialog()).toBeNull()
     expect(begin).toHaveBeenCalledOnce()
+  })
+  it('leaves a server added off unchecked', async () => {
+    const test = vi.spyOn(client, 'testMcp')
+    const create = vi.spyOn(client, 'createMcp')
+    await click(document.body.querySelector('[data-action="add-mcp"]'))
+    await type('Name', 'Fixture')
+    await type('Command', 'node')
+    await click(document.body.querySelector('#mcp-enable'))
+    await click(button('Add server'))
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ name: 'Fixture', enable: false }))
+    expect(test).not.toHaveBeenCalled()
   })
 })

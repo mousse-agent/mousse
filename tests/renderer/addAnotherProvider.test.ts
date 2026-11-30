@@ -2,17 +2,15 @@
 /**
  * Add provider, once a provider is picked: one that signs in from Mousse offers that as its primary path
  * ("Continue with ChatGPT"), which adds it with its defaults and starts its sign-in with no step between, beside
- * Configure manually (the usual settings steps). An agent on a CLI with no sign-in from Mousse offers Add, which adds
- * it as found and installs it when it is missing; the others offer only Next. An agent already added is offered
- * again as "<Label> 2": another account, with a home of its own.
+ * Configure manually (the usual settings steps). One with no sign-in offers only Next. An agent already added is
+ * offered again as "<Label> 2": another account, with a home of its own.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AddProviderDialog, type AddProviderHandlers } from '../../src/renderer/components/providers/AddProviderDialog'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
-import type { ProviderAddOption, ProviderOperationEvent, RegistryAgentView } from '../../src/shared/harness/types'
-import { UNVERIFIED_NOTE } from '../../src/renderer/components/providers/providerView'
+import type { ProviderAddOption, ProviderOperationEvent } from '../../src/shared/harness/types'
 import { applyOperationEvent } from '../../src/renderer/lib/providerSnapshots'
 import { ProvidersComputerContext } from '../../src/renderer/lib/providersComputer'
 import { snapshot } from '../providerSnapshotFixture'
@@ -22,19 +20,12 @@ import { snapshot } from '../providerSnapshotFixture'
 let container: HTMLDivElement
 let root: Root
 const install = vi.fn(async (_instanceId: string): Promise<{ operationId: string; instanceId: string; kind: 'install' }> => ({ operationId: 'install', instanceId: 'x', kind: 'install' }))
-/** What checking an entry just added finds; set per test. */
-let rechecked: InstanceSnapshot | undefined
-const recheck = vi.fn(async (_instanceId: string) => rechecked)
-let registry: RegistryAgentView[] = []
 beforeEach(() => {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
   install.mockClear()
-  recheck.mockClear()
-  rechecked = undefined
-  registry = []
-  ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install, recheck }, registry: { search: async () => registry } } }
+  ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install } } }
 })
 afterEach(() => {
   act(() => root.unmount())
@@ -76,52 +67,10 @@ describe('the sign-in path of a picked provider', () => {
     expect(footer()).toEqual(['Cancel', 'Configure manually', signIn])
   })
 
-  it.each(['OpenCode', 'Claude Code (API key)'])('offers %s, an agent CLI with no sign-in from Mousse, with Add beside Configure manually', async (label) => {
-    open([snapshot()])
-    await click(choice(label))
-    expect(footer()).toEqual(['Cancel', 'Configure manually', 'Add'])
-  })
-
-  it.each(['Custom command', 'Local models'])('offers %s, which has no sign-in from Mousse, with Next only', async (label) => {
+  it.each(['OpenCode', 'Custom command', 'Claude Code (API key)', 'Local models'])('offers %s, which has no sign-in from Mousse, with Next only', async (label) => {
     open([snapshot()])
     await click(choice(label))
     expect(footer()).toEqual(['Cancel', 'Next'])
-  })
-
-  it.each([
-    ['found on this computer', { state: 'installed', canInstall: true }, false],
-    ['missing, and Mousse can install it', { state: 'not_installed', canInstall: true }, true],
-    ['missing, with nothing to install', { state: 'not_installed', canInstall: false }, false]
-  ] as const)('adds OpenCode %s from the Provider step in one click, installing it only when missing', async (_name, found, installs) => {
-    rechecked = snapshot({ instanceId: 'opencode:added', driver: 'opencode', displayName: 'OpenCode', install: found })
-    const { handlers, onFinished } = open([snapshot()])
-    await click(choice('OpenCode'))
-    await click(button('Add'))
-    expect(handlers.add).toHaveBeenCalledExactlyOnceWith('opencode', { displayName: 'OpenCode' })
-    expect(recheck).toHaveBeenCalledWith('opencode:added')
-    expect(onFinished).toHaveBeenCalledWith('opencode:added')
-    if (installs) expect(install).toHaveBeenCalledExactlyOnceWith('opencode:added')
-    else expect(install).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    ['found', {}, false],
-    ['missing, and Mousse can install it', { install: { state: 'not_installed' as const, canInstall: true }, binary: undefined }, true]
-  ])('adds Claude Code (API key) on a Claude Code Mousse already checked (%s) without checking again', async (_name, patch, installs) => {
-    const { handlers } = open([snapshot(patch)])
-    await click(choice('Claude Code (API key)'))
-    await click(button('Add'))
-    expect(handlers.add).toHaveBeenCalledOnce()
-    expect(recheck).not.toHaveBeenCalled()
-    expect(install).toHaveBeenCalledTimes(installs ? 1 : 0)
-  })
-
-  it('Configure manually on OpenCode opens on the executable field', async () => {
-    const { handlers } = open([snapshot()])
-    await click(choice('OpenCode'))
-    await click(button('Configure manually'))
-    expect(handlers.add).not.toHaveBeenCalled()
-    expect(document.querySelector('[aria-label="OpenCode executable path"]')).not.toBeNull()
   })
 
   it('adds the first Codex as Mousse-managed: its download starts and its sign-in opens', async () => {
@@ -300,41 +249,5 @@ describe('adding another account of an agent', () => {
     await act(async () => { applyOperationEvent({ ...started, ...end } as ProviderOperationEvent) })
     if (signsIn) expect(handlers.signIn).toHaveBeenCalledExactlyOnceWith('antigravity:added', 'Antigravity 2', undefined)
     else expect(handlers.signIn).not.toHaveBeenCalled()
-  })
-})
-
-describe('adding an agent from the ACP registry', () => {
-  const listed = (patch: Partial<RegistryAgentView> = {}): RegistryAgentView => ({
-    id: 'gemini', name: 'Gemini CLI', version: '1.2.0', description: '', authors: [], license: 'Apache-2.0',
-    distribution: 'binary', checksum: 'registry', artifactUrl: 'https://example.com/gemini.tar.gz', args: [], env: {}, ...patch
-  })
-  const toList = async () => {
-    await click(choice('More ACP agents…'))
-    await click(button('Next'))
-    await act(async () => { await new Promise((done) => setTimeout(done, 300)) })
-  }
-
-  it('adds and installs an agent from its own row, in one click', async () => {
-    registry = [listed()]
-    const { handlers, onFinished } = open([snapshot()])
-    await toList()
-    await click(document.querySelector<HTMLButtonElement>('[aria-label="Add Gemini CLI"]') ?? undefined)
-    expect(handlers.add).toHaveBeenCalledExactlyOnceWith('acp', { displayName: 'Gemini CLI', source: { kind: 'registry', agentId: 'gemini', version: '1.2.0', distribution: 'binary' } })
-    expect(install).toHaveBeenCalledWith('acp:added')
-    expect(onFinished).toHaveBeenCalledWith('acp:added')
-  })
-
-  it('asks for its own yes in the row before adding a download without a checksum', async () => {
-    registry = [listed({ checksum: 'none' })]
-    const { handlers } = open([snapshot()])
-    await toList()
-    await click(document.querySelector<HTMLButtonElement>('[aria-label="Add Gemini CLI"]') ?? undefined)
-    expect(handlers.add).not.toHaveBeenCalled()
-    expect(document.body.textContent).toContain(UNVERIFIED_NOTE)
-    expect(button('Add and install')?.disabled).toBe(true)
-    await click(document.querySelector<HTMLInputElement>('.prov-check input') ?? undefined)
-    await click(button('Add and install'))
-    expect(handlers.add).toHaveBeenCalledOnce()
-    expect(install).toHaveBeenCalledWith('acp:added')
   })
 })
