@@ -1,36 +1,51 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, resolve } from 'node:path'
 import { Type, type Tool } from '@earendil-works/pi-ai'
-import { APPLET_SOURCE_LIMIT } from '../../../../shared/applets'
-import { BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL } from '../../../../shared/bots/personal/manifest'
+import { APPLET_SOURCE_LIMIT, type AppletSubmission } from '../../../../shared/applets'
+import { APPLET_APPEARANCE_TOKENS, type AppletAppearance } from '../../../../shared/appletAppearance'
+import { DEFAULT_APPLET_APPEARANCE } from '../../../../shared/appletAppearanceStyles'
+import {
+  APPLET_PREVIEW_DEFAULT_FRAMES,
+  APPLET_PREVIEW_FRAME_NAMES,
+  formatAppletPreview,
+  type AppletPreviewFrameName,
+  type AppletPreviewRequest
+} from '../../../../shared/appletPreview'
+import { buildAccentCssVars } from '../../../../shared/accentPalette'
+import type { AppearanceSettings } from '../../../../shared/settings'
+import { BOT_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_READ_APPLET_TOOL } from '../../../../shared/bots/personal/manifest'
+import type { AppletPreviewOutcome } from '../../../applets/preview/AppletPreviewService'
 import { refused } from './refusal'
 import { plainSchema, type MousseTool } from './types'
+
+/** `publish_applet`'s arguments, which `preview_applet` takes too. */
+const PUBLISH_APPLET_ARGUMENTS = {
+  schemaVersion: Type.Literal(1),
+  title: Type.Optional(Type.String({ maxLength: 120, description: 'Required for a new applet; a revision with edits keeps its title when omitted.' })),
+  description: Type.Optional(Type.String({ maxLength: 1000, description: 'Required for a new applet; a revision with edits keeps its description when omitted.' })),
+  html: Type.Optional(Type.String()),
+  css: Type.Optional(Type.String()),
+  js: Type.Optional(Type.String()),
+  htmlPath: Type.Optional(Type.String({ description: "An HTML file in this thread's folder, instead of html." })),
+  cssPath: Type.Optional(Type.String({ description: "A CSS file in this thread's folder, instead of css." })),
+  jsPath: Type.Optional(Type.String({ description: "A JavaScript file in this thread's folder, instead of js." })),
+  data: Type.Optional(Type.Unknown()),
+  stateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
+  appletId: Type.Optional(Type.String()),
+  expectedRevision: Type.Optional(Type.String()),
+  edits: Type.Optional(Type.Array(Type.Object({
+    part: Type.Union([Type.Literal('html'), Type.Literal('css'), Type.Literal('js')]),
+    old_str: Type.String({ description: 'Text that occurs exactly once in the part.' }),
+    new_str: Type.String({ description: 'Its replacement; empty deletes it.' })
+  }), { description: 'Revise appletId at expectedRevision: applied in order, all or none. Not with html, css, js or their paths.' }))
+}
 
 /** `publish_applet`: stages an offline HTML/CSS/JS applet for the response (SPEC: applets). */
 export const PUBLISH_APPLET_TOOL: Tool = {
   name: 'publish_applet',
   description:
     'Publish a complete offline HTML/CSS/JS illustration or interactive dashboard in this thread. This stages presentation until the response completes; never performs workspace or network actions. Give each part inline (html, css, js) or as a file in this thread\'s folder (htmlPath, cssPath, jsPath); when the page is already on disk, prefer the path over retyping it. A part not given is empty. To revise a published applet, give its appletId and expectedRevision with edits (exact old_str/new_str replacements in its stored parts, read with read_applet) instead of resending the source; fields not given keep their values.',
-  parameters: Type.Object({
-    schemaVersion: Type.Literal(1),
-    title: Type.Optional(Type.String({ maxLength: 120, description: 'Required for a new applet; a revision with edits keeps its title when omitted.' })),
-    description: Type.Optional(Type.String({ maxLength: 1000, description: 'Required for a new applet; a revision with edits keeps its description when omitted.' })),
-    html: Type.Optional(Type.String()),
-    css: Type.Optional(Type.String()),
-    js: Type.Optional(Type.String()),
-    htmlPath: Type.Optional(Type.String({ description: 'An HTML file in this thread\'s folder, instead of html.' })),
-    cssPath: Type.Optional(Type.String({ description: 'A CSS file in this thread\'s folder, instead of css.' })),
-    jsPath: Type.Optional(Type.String({ description: 'A JavaScript file in this thread\'s folder, instead of js.' })),
-    data: Type.Optional(Type.Unknown()),
-    stateVersion: Type.Optional(Type.Integer({ minimum: 1 })),
-    appletId: Type.Optional(Type.String()),
-    expectedRevision: Type.Optional(Type.String()),
-    edits: Type.Optional(Type.Array(Type.Object({
-      part: Type.Union([Type.Literal('html'), Type.Literal('css'), Type.Literal('js')]),
-      old_str: Type.String({ description: 'Text that occurs exactly once in the part.' }),
-      new_str: Type.String({ description: 'Its replacement; empty deletes it.' })
-    }), { description: 'Revise appletId at expectedRevision: applied in order, all or none. Not with html, css, js or their paths.' }))
-  })
+  parameters: Type.Object(PUBLISH_APPLET_ARGUMENTS)
 }
 
 /** `read_applet`: one bounded page of a published applet's stored source, so revising never needs it in context. */
@@ -46,6 +61,44 @@ export const READ_APPLET_TOOL: Tool = {
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 65536 })),
     search: Type.Optional(Type.String({ description: 'Text to find in the part; returns the lines that contain it, with line numbers.' }))
   })
+}
+
+const FRAME = Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(name)))
+
+/** `preview_applet`: renders an applet before it is published and reports what is wrong with it; publishes nothing. */
+export const PREVIEW_APPLET_TOOL: Tool = {
+  name: 'preview_applet',
+  description:
+    'Optional check before publish_applet: renders the applet off screen in the same host, sandbox and frames the app uses, in the profile\'s light or dark theme, and returns a short text report: each frame\'s height, findings (! lines: overflow, clipped, zero-size or off-screen elements, resize loops and height jitter, script errors, blocked loads) and an outline of the page with its visible text. Takes publish_applet\'s arguments (inline parts, file paths, or appletId, expectedRevision and edits) and publishes nothing. frames: chat (736 px inline), panel (440 px side panel) or narrow (320 px); default chat and panel. Ask for a screenshot of one frame only when the report is not enough. Never required: publish anyway when it is unavailable.',
+  parameters: Type.Object({
+    ...PUBLISH_APPLET_ARGUMENTS,
+    frames: Type.Optional(Type.Array(FRAME, { minItems: 1, maxItems: 3, description: 'The frames to render in; default chat and panel.' })),
+    screenshot: Type.Optional(Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(name)), { description: 'Also return an image of the page in this frame.' })),
+    detail: Type.Optional(Type.Union([Type.Literal('brief'), Type.Literal('full')], { description: 'full lists every finding and more of the outline; default brief.' }))
+  })
+}
+
+/** What `preview_applet` renders with; absent when this service cannot render previews. */
+export interface AppletPreviewer {
+  preview(request: AppletPreviewRequest, signal?: AbortSignal): Promise<AppletPreviewOutcome>
+}
+
+/**
+ * The appearance a preview renders with, from the profile's settings: light or dark surfaces and the accent colour.
+ * The app's exact values are resolved from a window's styles, which the service does not have, so a theme other than
+ * light or dark is named as approximated, and a user theme's own colours are not followed.
+ */
+export function previewAppearance(settings: Pick<AppearanceSettings, 'theme' | 'accentColor'> | undefined): { appearance: AppletAppearance; label: string } {
+  const theme = settings?.theme ?? 'dark'
+  const light = theme === 'light'
+  const tokens: AppletAppearance['tokens'] = light ? {} : { ...DEFAULT_APPLET_APPEARANCE.tokens }
+  if (settings?.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor))
+    for (const [name, value] of Object.entries(buildAccentCssVars(settings.accentColor)))
+      if ((APPLET_APPEARANCE_TOKENS as readonly string[]).includes(name)) tokens[name as keyof AppletAppearance['tokens']] = value
+  return {
+    appearance: { ...DEFAULT_APPLET_APPEARANCE, theme: light ? 'light' : 'dark', colorScheme: light ? 'light' : 'dark', tokens },
+    label: `${light ? 'light' : 'dark'}${theme === 'light' || theme === 'dark' ? '' : ` (approximating ${theme})`}`
+  }
 }
 
 const PARTS = ['html', 'css', 'js'] as const
@@ -93,7 +146,7 @@ export function appletFromFiles(args: Record<string, unknown>, folder: string | 
  * them, a subagent's included (its applet shows in its own thread, docs/plans/tool-api.md §1.5). A personal bot's turn publishes as a thread's does when it
  * holds the tool (its main turns, never a consult: `compileBotThread`); its chat shows them (`replyApplets`).
  */
-export function appletTools(): MousseTool[] {
+export function appletTools(host: { appletPreview?(): AppletPreviewer | undefined; appearance?(): { get(): AppearanceSettings } | undefined } = {}): MousseTool[] {
   return [{
     name: PUBLISH_APPLET_TOOL.name,
     description: PUBLISH_APPLET_TOOL.description,
@@ -137,6 +190,54 @@ export function appletTools(): MousseTool[] {
       } catch (error) {
         return { text: error instanceof Error ? error.message : 'The applet could not be read.', isError: true }
       }
+    }
+  }, {
+    name: PREVIEW_APPLET_TOOL.name,
+    description: PREVIEW_APPLET_TOOL.description,
+    inputSchema: plainSchema(PREVIEW_APPLET_TOOL),
+    definition: () => PREVIEW_APPLET_TOOL,
+    // Declared as publish_applet is, so it is held exactly where publish_applet is (a read-only subagent lacks both); a
+    // bot's applet grant gives both (`compileBotThread`).
+    access: 'actsAsCaller',
+    class: 'read',
+    listed: (listing) => !listing.botRole || (listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_PREVIEW_APPLET_TOOL))),
+    available: (turn) => (turn.onPrepareApplet && (!turn.bot || turn.bot.appTools.has(BOT_PREVIEW_APPLET_TOOL)) ? true : 'Applets are off for this turn.'),
+    offered: (turn) => Boolean(turn.onPrepareApplet) && (!turn.bot || turn.bot.appTools.has(BOT_PREVIEW_APPLET_TOOL)),
+    describe: (args) => `Preview applet${typeof args.title === 'string' ? ` ${args.title}` : ''}`,
+    handler: async (args, ctx) => {
+      const prepare = ctx.turn.onPrepareApplet
+      if (!prepare) throw new Error('Unknown tool: preview_applet')
+      const { frames: framesArg, screenshot, detail, ...candidate } = args
+      const frames = framesArg === undefined ? [...APPLET_PREVIEW_DEFAULT_FRAMES] : framesArg
+      if (!Array.isArray(frames) || !frames.length || frames.length > 3 || !frames.every((name) => (APPLET_PREVIEW_FRAME_NAMES as unknown[]).includes(name)))
+        return refused('invalid_arguments', `frames must name one to three of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
+      if (screenshot !== undefined && !(APPLET_PREVIEW_FRAME_NAMES as unknown[]).includes(screenshot))
+        return refused('invalid_arguments', `screenshot must be one of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
+      if (detail !== undefined && detail !== 'brief' && detail !== 'full') return refused('invalid_arguments', 'detail must be brief or full.')
+      const names = [...new Set([...(frames as AppletPreviewFrameName[]), ...(screenshot ? [screenshot as AppletPreviewFrameName] : [])])]
+      // The same reading and checks as publishing, so a draft refused here is refused there with the same words.
+      const read = candidate.edits !== undefined ? { args: candidate } : appletFromFiles(candidate, ctx.turn.projectPath)
+      if ('refused' in read) return refused('invalid_arguments', read.refused)
+      let submission: AppletSubmission
+      try {
+        submission = prepare(read.args)
+      } catch (error) {
+        return { text: error instanceof Error ? error.message : 'Invalid applet.', isError: true }
+      }
+      const previewer = host.appletPreview?.()
+      if (!previewer) return { text: 'Preview is not available here. Publish without it.' }
+      if (screenshot !== undefined && !ctx.turn.toolImages) return { text: 'Your model cannot read images in tool results here, so there is no screenshot. Ask again without screenshot for the text report.' }
+      const { appearance, label } = previewAppearance(host.appearance?.()?.get())
+      const outcome = await previewer.preview({
+        source: { html: submission.html, css: submission.css, js: submission.js, ...(submission.data !== undefined ? { data: submission.data } : {}) },
+        appearance,
+        frames: names,
+        ...(screenshot ? { screenshot: screenshot as AppletPreviewFrameName } : {})
+      }, ctx.signal)
+      if ('unavailable' in outcome) return { text: outcome.unavailable }
+      const text = formatAppletPreview(outcome.result, { title: submission.title, theme: label, detail: detail === 'full' ? 'full' : 'brief' })
+      const image = outcome.result.image
+      return { text, ...(image && screenshot !== undefined ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }
   }]
 }

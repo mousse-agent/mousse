@@ -47,6 +47,7 @@ const VERBS = {
   message: ["messaging", "messaged"],
   open: ["opening", "opened"],
   pause: ["pausing", "paused"],
+  preview: ["previewing", "previewed"],
   publish: ["publishing", "published"],
   queue: ["queueing", "queued"],
   read: ["reading", "read"],
@@ -174,6 +175,7 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   create_quick_action: ["create", "a quick action in Mousse"],
   publish_applet: ["publish", "an applet"],
   read_applet: ["read", "an applet"],
+  preview_applet: ["preview", "an applet"],
   // The web, the browser, the look, Git and the profiler
   web_search: ["search", "the web"],
   web_fetch: ["read", "a web page"],

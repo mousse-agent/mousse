@@ -106,6 +106,8 @@ export const BOT_IMAGE_TOOL = 'make_image'
 export const BOT_APPLET_TOOL = 'publish_applet'
 /** Reading the stored source of an applet its thread shows (`read_applet`), to revise it: with `publish_applet`, always. */
 export const BOT_READ_APPLET_TOOL = 'read_applet'
+/** Rendering an applet off screen before publishing it (`preview_applet`), to catch layout faults and errors: with `publish_applet`, always. */
+export const BOT_PREVIEW_APPLET_TOOL = 'preview_applet'
 
 /**
  * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
@@ -388,6 +390,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
   BOT_READ_APPLET_TOOL,
+  BOT_PREVIEW_APPLET_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
   BOT_QUESTION_WITHDRAW_TOOL,

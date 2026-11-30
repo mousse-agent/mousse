@@ -1,0 +1,85 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { build } from 'esbuild'
+import electron from 'electron'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import { AppletPreviewService } from '../src/mms/applets/preview/AppletPreviewService'
+import { appletPreviewFlags, formatAppletPreview, type AppletPreviewFrameName, type AppletPreviewHostResult } from '../src/shared/appletPreview'
+
+/**
+ * `preview_applet` end to end below the tool: the daemon's preview service starts the production preview host (the
+ * fixture is its entry, as `Mousse --applet-preview-host` runs it), which renders real applet pages in the production
+ * runtime manager off screen and reports what it found.
+ */
+let directory: string
+let service: AppletPreviewService
+
+beforeAll(async () => {
+  directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-applet-preview-'))
+  const entry = join(directory, 'main.mjs')
+  await build({ entryPoints: [resolve('tests/fixtures/applet-preview/main.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
+  service = new AppletPreviewService(() => ({ command: electron as unknown as string, args: [entry], env }), { queueMs: 60_000, deadlineMs: 40_000 })
+}, 60_000)
+
+afterAll(() => {
+  const resolved = resolve(directory)
+  const temp = realpathSync(tmpdir())
+  if (!resolved.startsWith(temp + '\\') && !resolved.startsWith(temp + '/')) throw new Error('Unexpected applet preview fixture cleanup path')
+  rmSync(resolved, { recursive: true, force: true })
+})
+
+async function preview(page: { html: string; css?: string; js?: string }, frames: AppletPreviewFrameName[], screenshot?: AppletPreviewFrameName): Promise<AppletPreviewHostResult> {
+  const outcome = await service.preview({ source: { html: page.html, css: page.css ?? '', js: page.js ?? '' }, frames, ...(screenshot ? { screenshot } : {}) })
+  if ('unavailable' in outcome) throw new Error(outcome.unavailable)
+  return outcome.result
+}
+const codes = (result: AppletPreviewHostResult, name: AppletPreviewFrameName) => appletPreviewFlags(result.frames.find((frame) => frame.name === name)!).map((flag) => flag.code)
+
+it('reports a clean page as clean, with its height, its outline and its visible text', async () => {
+  const result = await preview({
+    html: '<main><h2>Monthly budget</h2><label>Income <input id="income" type="range" min="0" max="10" value="4"></label><output id="total">$4,000</output><canvas id="trend" width="400" height="120"></canvas></main>',
+    css: 'main{padding:16px}canvas{width:400px;height:120px;display:block}'
+  }, ['chat', 'panel'])
+  expect(codes(result, 'chat')).toEqual([])
+  expect(codes(result, 'panel')).toEqual([])
+  const chat = result.frames[0]
+  expect(chat.ready).toBe(true)
+  expect(chat.heights.at(-1)!.height).toBeGreaterThan(150)
+  expect(chat.heights.at(-1)!.height).toBeLessThan(320)
+  const report = formatAppletPreview(result, { title: 'Budget', theme: 'dark' })
+  expect(report).toContain('flags: none')
+  expect(report).toContain('"Monthly budget"')
+  expect(report).toContain('input#income')
+  expect(report).toContain('canvas#trend 400×120')
+}, 60_000)
+
+it('names what overflows, what a script broke, what never runs and what is stretched', async () => {
+  const result = await preview({
+    html: '<h2>Costs</h2><table id="costs" style="width:900px"><tr><td>Item</td><td>May</td></tr></table><button onclick="go()">Go</button><span data-mousse-icon="no-such-icon"></span><canvas id="blurry" style="width:600px;height:300px"></canvas><img id="logo" src="https://example.com/logo.png" width="40" height="40">',
+    js: 'null.go()'
+  }, ['chat', 'narrow'])
+  const chat = codes(result, 'chat')
+  expect(chat).toEqual(expect.arrayContaining(['error', 'overflow-x', 'inline-handler', 'icon-unknown', 'canvas-size', 'image-failed']))
+  const report = formatAppletPreview(result, { theme: 'dark' })
+  expect(report).toMatch(/! overflow-x @all: table#costs \d+px wide, \d+px past the right edge/)
+  expect(report).toMatch(/! error @all: .*null/i)
+  expect(report).toContain('onclick never runs')
+}, 60_000)
+
+it('reports a page that keeps growing its frame, and one that blocks, as the app would stop it', async () => {
+  const loop = await preview({ html: '<div id="box" style="height:100px"></div>', js: 'addEventListener("resize",()=>{document.getElementById("box").style.height=(innerHeight+40)+"px"})' }, ['chat'])
+  expect(codes(loop, 'chat')).toContain('resize-loop')
+  const blocked = await preview({ html: '<p>Busy</p>', js: 'setTimeout(()=>{for(;;){}},200)' }, ['chat'])
+  expect(blocked.frames[0].stopped).toMatch(/stopped responding/)
+  expect(codes(blocked, 'chat')[0]).toBe('stopped')
+}, 90_000)
+
+it('returns a screenshot of one frame only when asked, and a panel frame keeps its stage height', async () => {
+  const result = await preview({ html: '<div style="height:900px;background:#123456">Tall</div>' }, ['panel'], 'panel')
+  expect(result.image).toMatchObject({ width: 440, height: 600, cropped: false })
+  expect(Buffer.from(result.image!.png, 'base64').subarray(1, 4).toString()).toBe('PNG')
+  expect(formatAppletPreview(result, { theme: 'dark' })).toContain('panel 440×600: content 900, scrolls inside')
+}, 60_000)

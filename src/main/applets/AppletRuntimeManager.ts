@@ -92,9 +92,14 @@ export class AppletRuntimeManager {
   private destroyed = false
   private readonly onOwnerClosed = () => this.destroy()
   private readonly watchdog: ReturnType<typeof setInterval>
+  /**
+   * `watchUnshown`: watch the pages of an owner that is never shown (the preview host draws into an off-screen window
+   * nobody sees). In the app a hidden or minimized window's pages are exempt.
+   */
   constructor(
     private readonly owner: BrowserWindow,
-    private readonly emit: (event: AppletRuntimeEvent) => void
+    private readonly emit: (event: AppletRuntimeEvent) => void,
+    options: { watchUnshown?: boolean } = {}
   ) {
     this.partitionPrefix = `mousse-applet-owner-${owner.webContents.id}`
     owner.once('closed', this.onOwnerClosed)
@@ -103,7 +108,7 @@ export class AppletRuntimeManager {
     this.watchdog = setInterval(() => {
       const now = Date.now()
       for (const runtime of [...this.runtimes.values()]) {
-        if (!runtime.guest || !runtime.visible || owner.isDestroyed() || !owner.isVisible() || owner.isMinimized()) {
+        if (!runtime.guest || !runtime.visible || owner.isDestroyed() || (!options.watchUnshown && (!owner.isVisible() || owner.isMinimized()))) {
           runtime.heartbeat = now
           continue
         }
