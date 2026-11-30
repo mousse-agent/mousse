@@ -568,6 +568,8 @@ export class OwnerRoutes {
         method: routedNetMethod('stage.open'),
         capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
         mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
         validate: validateStageOpen,
         handle: (params, context) =>
           track(
@@ -582,6 +584,8 @@ export class OwnerRoutes {
         method: routedNetMethod('send.open'),
         capability: ROUTED_TRANSPORT_METHODS['send.open'].capability,
         mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
         validate: validateSendOpen,
         handle: (params, context) =>
           track(
@@ -596,6 +600,8 @@ export class OwnerRoutes {
         method: routedNetMethod('stage.part'),
         capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
         mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
         validate: validateStagePart,
         handle: (params, context) => {
           const part = params as ReturnType<typeof validateStagePart>
