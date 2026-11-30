@@ -456,7 +456,10 @@ describe('the pictures of a watched tab', () => {
     const commit = ask(captures, TAB_A, 'w1', moved)
     await vi.advanceTimersByTimeAsync(0)
     captures.committed('cdp-a', 'https://a.example/next')
+    // The previous cast can send one more event before its stop command answers.
+    paint('cdp-a', 'OLD-CAST')
     const committed = await after(commit)
+    expect(committed.picture).toBeUndefined()
     expect(committed).toMatchObject({ url: 'https://a.example/next' })
     const cached = await after(captures.latest({ ...TAB_A, url: 'https://a.example/next' }, 960))
     expect(cached.picture).toMatchObject({ data: got.picture?.data, navigation: { url: TAB_A.url } })

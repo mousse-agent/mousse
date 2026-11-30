@@ -513,7 +513,7 @@ export class ManagedSession {
       // A file picker of the page before is no longer waiting.
       if (this.tabChoosers.has(navigated.cdpSessionId)) this.pageChooser(navigated.cdpSessionId, undefined)
       // Chromium may send no more screencast pictures once a new page commits: a watched tab's starts again.
-      this.viewers?.committed(navigated.cdpSessionId, navigated.url, navigated.documentId)
+      this.viewers?.committed(navigated.cdpSessionId, navigated.url, navigated.page)
       // A person watching sees a page that could not be loaded as such (Chromium's error page has no code to show).
       const unreachable = frame.unreachableUrl ? hostOf(frame.unreachableUrl) : undefined
       const known = this.tabProblems.get(navigated.cdpSessionId)
@@ -1702,7 +1702,7 @@ export class ManagedSession {
   }
 
   private viewerTab(tab: TabState): ViewerTabInfo {
-    return { cdpSessionId: tab.cdpSessionId, tabId: tab.publicId, url: tab.url, title: this.viewerTitles.get(tab.targetId) ?? boundText(tab.title, 512), page: tab.documentId }
+    return { cdpSessionId: tab.cdpSessionId, tabId: tab.publicId, url: tab.url, title: this.viewerTitles.get(tab.targetId) ?? boundText(tab.title, 512), page: tab.page }
   }
 
   private liveCursor(tab: TabState): BrowserAgentCursor | undefined {
@@ -1757,7 +1757,7 @@ export class ManagedSession {
     const navigation = { url, page }
     const { picture: painted, viewport } = await viewers.latest(this.viewerTab(tab), maxWidth)
     const cursor = this.liveCursor(tab)
-    const picture = { tabId: tab.publicId, url: tab.url, page: tab.documentId, title: this.viewerTab(tab).title, mimeType: 'image/jpeg' as const, viewport, ...(cursor ? { cursor } : {}) }
+    const picture = { tabId: tab.publicId, url: tab.url, page: tab.page, title: this.viewerTab(tab).title, mimeType: 'image/jpeg' as const, viewport, ...(cursor ? { cursor } : {}) }
     if (painted) return { ...picture, data: painted.data, width: painted.width, height: painted.height, capturedAt: new Date(painted.at).toISOString(), navigation: painted.navigation ?? navigation, ...(painted.spot ? { spot: painted.spot } : {}) }
     const sizedAt = this.sizeSeq
     const metrics = await cdp.send<{ cssVisualViewport?: { pageX?: number; pageY?: number } }>('Page.getLayoutMetrics', {}, { sessionId: tab.cdpSessionId, timeoutMs: 5_000 })

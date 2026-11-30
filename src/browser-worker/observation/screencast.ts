@@ -198,6 +198,8 @@ interface TabCapture {
   /** The screencast's width now, 0 while it is stopped. */
   width: number
   starting?: Promise<void>
+  /** A restart rejects events until the preceding screencast has stopped. */
+  castRun?: { ready: boolean }
   latest?: ViewerPicture
   /** The last screencast picture, to drop one that repeats it. */
   lastCast?: string
@@ -578,12 +580,14 @@ export class ViewerCaptures {
       return
     }
     capture.width = width
+    const castRun = { ready: false }
+    capture.castRun = castRun
     const starting = (async () => {
       if (!capture.viewportRead) {
         capture.viewportRead = true
         await this.readViewport(capture)
       }
-      await this.cast(capture)
+      if (capture.castRun === castRun) await this.cast(capture, castRun)
     })().catch(() => {
       // A tab that cannot screencast is still pictured once it is still (`settle`).
     })
@@ -600,12 +604,14 @@ export class ViewerCaptures {
    * and it refuses to start it again until it is stopped. Chromium sends the page as it is when a
    * screencast starts (a tab in front), without painting it again.
    */
-  private async cast(capture: TabCapture): Promise<void> {
+  private async cast(capture: TabCapture, castRun: { ready: boolean }): Promise<void> {
     const sessionId = capture.info.cdpSessionId
     await this.cdp.send('Page.stopScreencast', {}, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
+    if (capture.castRun !== castRun || this.captures.get(sessionId) !== capture) return
     // A new screencast counts its own pictures: the old one's are not acknowledged. At another width its pictures differ.
     capture.held = []
     this.forgetRecent(capture)
+    castRun.ready = true
     await this.cdp.send('Page.startScreencast', {
       format: 'jpeg', quality: CAST_QUALITY, maxWidth: capture.width, maxHeight: SCREENCAST_MAX_HEIGHT, everyNthFrame: 1
     }, { sessionId, timeoutMs: 5_000 })
@@ -638,7 +644,7 @@ export class ViewerCaptures {
     if (!sessionId || typeof event?.sessionId !== 'number') return
     const capture = this.captures.get(sessionId)
     const ack = () => void this.cdp.send('Page.screencastFrameAck', { sessionId: event.sessionId }, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
-    if (!capture || !capture.width || typeof event.data !== 'string') {
+    if (!capture || !capture.width || !capture.castRun?.ready || typeof event.data !== 'string') {
       ack()
       return
     }
