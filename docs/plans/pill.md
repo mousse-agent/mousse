@@ -53,7 +53,9 @@ bot at all.
    "Quick chat". The next Quick chat is a new thread.
 6. Failure paths: the agent asks a question or for an approval → the toast shows the choices and stays until
    answered. The run fails → an error toast with Open in Mousse. Quick chat is closed while a run is going → the run
-   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse.
+   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse. Opened again while that
+   thread still waits (a question, a reply on its way, a usage limit), the same Quick chat comes back; the next one
+   after it settles is new.
 7. Nothing typed → no thread is made.
 
 **Changing the bot**: click the arrow beside the face → pick a bot. If a Quick chat is open it ends; the next message
