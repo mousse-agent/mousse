@@ -9,7 +9,7 @@ import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sd
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityConnectionFactory, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
+import { antigravityConnectionFactory, NO_BROWSER_SSH_CONNECTION, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { NATIVE_AGENT_NAME } from '../src/mms/harness/acp/presets/antigravity/nativeRelease'
 import { CliVersionCache } from '../src/mms/harness/cliConfig'
@@ -609,7 +609,10 @@ describe('a sign-in started on another computer', () => {
     const signingIn = service.login(session, home)
     const call = await loginCall()
     expect(call.args).toEqual(['acp', '--gemini-dir', join(home, 'providers', 'antigravity', 'gemini-home'), '--app-data-dir', 'antigravity-acp', '--login'])
-    // agy opens the link itself as well; on Linux and macOS the opener it finds first hands the link to Mousse.
+    // agy 1.5.20 skips its own browser opener inside an SSH session (seen on Linux and macOS, and in its Windows code):
+    // this one process runs as if in one, on every system.
+    expect(call.env.SSH_CONNECTION).toBe(NO_BROWSER_SSH_CONNECTION)
+    // Where an agy opens it all the same, on Linux and macOS the opener it finds first hands the link to Mousse.
     if (process.platform !== 'win32') expect(call.env.PATH?.split(':')[0]).toBe(join(home, 'providers', 'antigravity', 'no-browser'))
     printLogin(call.stdout, 'st-1')
     await vi.waitFor(() => expect(events.some((event) => event.type === 'manual_code')).toBe(true))

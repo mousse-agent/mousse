@@ -364,11 +364,14 @@ export function antigravityLoginLauncher(options: AntigravityLaunchOptions): Ant
   return (handlers) => {
     const { binary, kind, args, env, tempDir } = prepareAntigravityLaunch(options, { purpose: 'sign_in' })
     if (kind !== 'native') throw new Error('Only the agy CLI signs in from a terminal.')
-    // `agy` opens the link itself as well, with `xdg-open` on Linux (seen on agy 1.5.20, display or not) and,
-    // presumably, `open` on macOS, both looked up on the PATH: there these print it for Mousse instead. On Windows it
-    // has no documented way to leave the browser alone (no flag, and `BROWSER` was ignored on Linux), and the opener it
-    // links (`rundll32 url.dll,FileProtocolHandler` or the shell API) has no safe stand-in: a `.cmd` on the PATH would
-    // hand the link's `&` to cmd.exe. A Google page may then open on this computer too; the dialog says it can be closed.
+    // `agy` would open the link on this computer as well (`xdg-open` on Linux, `open` on macOS, `rundll32` on Windows,
+    // looked up on the PATH), but skips that inside an SSH session: in agy 1.5.20 the terminal sign-in checks
+    // `SSH_CONNECTION` (and `SSH_CLIENT`, `SSH_TTY`) before it starts its browser opener. Seen running on Linux and
+    // macOS (the link and the paste prompt still print, nothing opens) and in the Windows executable's code. Set for
+    // this one process only. Where an `agy` opens it all the same, the openers Mousse puts first on the PATH on Linux
+    // and macOS print the link for Mousse instead; Windows has no safe stand-in (a `.cmd` would hand the link's `&` to
+    // cmd.exe).
+    setVariable(env, 'SSH_CONNECTION', NO_BROWSER_SSH_CONNECTION)
     if (process.platform !== 'win32') withoutBrowserOpeners(env, join(options.profileDir, 'no-browser'))
     const child = spawn(binary, [...args, '--login'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' })
     const tree = treeKilledChild(child)
@@ -404,6 +407,15 @@ export function antigravityLoginLauncher(options: AntigravityLaunchOptions): Ant
       stop: () => { if (!ended) tree.kill() }
     }
   }
+}
+
+/** What `SSH_CONNECTION` reads for `agy acp --login` (client address and port, then server's): any value makes agy skip its browser. */
+export const NO_BROWSER_SSH_CONNECTION = '127.0.0.1 0 127.0.0.1 0'
+
+/** Sets `name` in `env`, replacing any other spelling of it (Windows treats variable names as case-insensitive). */
+function setVariable(env: NodeJS.ProcessEnv, name: string, value: string): void {
+  for (const key of Object.keys(env)) if (key.toUpperCase() === name && key !== name) delete env[key]
+  env[name] = value
 }
 
 /**

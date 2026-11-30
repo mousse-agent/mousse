@@ -578,9 +578,7 @@ export class AntigravityProviderService {
       signal.addEventListener('abort', cancel, { once: true })
       const ask = async (link: string, expected: string) => {
         const interaction = session.createAuthCallbacks()
-        // On Windows `agy` also opens the link in a browser on this computer, and Mousse has no supported way to stop it
-        // (`antigravityLoginLauncher`): the person is told that page can be closed.
-        let instructions = `Sign in with Google in your browser. Google then shows a code: paste it here.${process.platform === 'win32' ? ' The same Google page may also open on the computer that runs Antigravity; close it there.' : ''}`
+        let instructions = 'Sign in with Google in your browser. Google then shows a code: paste it here.'
         while (!asking.aborted) {
           interaction.notify({ type: 'auth_url', url: link, instructions })
           let value: string
