@@ -41,8 +41,8 @@ export function IntegrationField({ label, children }: { label: string; children:
 export function IntegrationModal({ title, hideTitle = false, onClose, children, wide = false }: { title: string; hideTitle?: boolean; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const dialogRef = useRef<HTMLElement>(null)
   useDialogFocus(dialogRef, true, onClose)
-  return <div className="integration-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <section ref={dialogRef} tabIndex={-1} className={`integration-modal${wide ? ' wide' : ''}${hideTitle ? ' untitled' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+  return <div className="ui-modal-overlay integration-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+    <section ref={dialogRef} tabIndex={-1} className={`ui-modal-surface integration-modal${wide ? ' wide' : ''}${hideTitle ? ' untitled' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
       <header className="modal-header">{hideTitle ? null : <h2>{title}</h2>}<ModalClose onClose={onClose} /></header>
       {children}
     </section>

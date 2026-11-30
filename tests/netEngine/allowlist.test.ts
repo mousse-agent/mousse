@@ -14,6 +14,7 @@ import { NET_LOCAL_METHODS } from '../../src/shared/net/local'
 import { ENGINE_OWNER_METHODS } from '../../src/shared/netEngine/allowlist'
 import { NET_ENGINE_LOCAL_METHODS } from '../../src/shared/netEngine/local'
 import { UPDATE_NET_METHODS } from '../../src/shared/remoteUpdates'
+import { PHONE_SPEECH_METHODS } from '../../src/shared/speechRelay'
 
 describe('the engine allow-lists', () => {
   it('lets a window call every local method of the new networking', () => {
@@ -43,6 +44,8 @@ describe('the engine allow-lists', () => {
       'bridge.dispatch',
       // Held to Full control by the per-device policy (`checkNodePolicy`).
       ...UPDATE_NET_METHODS,
+      // Remote speech management and TTS/STT service calls (`speech` access class).
+      ...Object.values(PHONE_SPEECH_METHODS),
       // The owner's personal bots: every remote row and both bot streams, held to the device's bot level (`remoteBotMethods`).
       ...REMOTE_BOT_METHOD_NAMES,
       'bridge.bots.open',

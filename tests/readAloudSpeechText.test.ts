@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { CODE_BLOCK_PLACEHOLDER, markdownToSpeechText } from '../src/renderer/readAloud/speechText'
+import { CODE_BLOCK_PLACEHOLDER, createStreamSegmenter, FIRST_SENTENCE_CHARS, markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 
 describe('markdownToSpeechText', () => {
   it('keeps plain prose and collapses whitespace', () => {
@@ -48,5 +48,37 @@ describe('markdownToSpeechText', () => {
     expect(markdownToSpeechText('   \n\n')).toBe('')
     expect(markdownToSpeechText('![only](image.png)')).toBe('')
     expect(markdownToSpeechText('---')).toBe('')
+  })
+})
+
+describe('createStreamSegmenter', () => {
+  it('keeps a short first sentence whole and voices later sentences as they arrive', () => {
+    const next = createStreamSegmenter()
+    expect(next({ text: 'Sure.' })).toEqual([{ text: 'Sure.', startsMidSentence: false, endsMidSentence: false }])
+    expect(next({ text: 'Paris is the capital of France.' })).toEqual([
+      { text: 'Paris is the capital of France.', startsMidSentence: false, endsMidSentence: false }
+    ])
+  })
+
+  it('cuts a long first sentence early so audio can start, then lets later segments grow', () => {
+    const next = createStreamSegmenter()
+    const segments = next({
+      text: 'Paris is the capital of France, and it sits on the Seine in the north of the country, close to many other old towns and quiet villages.'
+    })
+    expect(segments[0]).toEqual({ text: 'Paris is the capital of France,', startsMidSentence: false, endsMidSentence: true })
+    expect(segments[0].text.length).toBeLessThanOrEqual(FIRST_SENTENCE_CHARS)
+    expect(segments.at(-1)?.endsMidSentence).toBe(false)
+    expect(segments.slice(1).every((segment) => segment.startsMidSentence)).toBe(true)
+    expect(segments.map((segment) => segment.text.replace(/,$/, '')).join(' ').replace(/,,/g, ',')).toContain('quiet villages.')
+  })
+
+  it('carries a sentence that goes on in the next piece across both pieces', () => {
+    const next = createStreamSegmenter()
+    expect(next({ text: 'Paris is lovely in spring', continues: true })).toEqual([
+      { text: 'Paris is lovely in spring,', startsMidSentence: false, endsMidSentence: true }
+    ])
+    expect(next({ text: 'when the trees bloom.' })).toEqual([
+      { text: 'when the trees bloom.', startsMidSentence: true, endsMidSentence: false }
+    ])
   })
 })

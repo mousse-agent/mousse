@@ -16,6 +16,7 @@ import type { DictationSelection } from '../../src/shared/dictation'
 import type { MicrophoneClaim } from '../../src/shared/microphone'
 import type { PillAction, PillContentBounds, PillSizeRequest, SystemAudioAvailability } from '../../src/shared/pill'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
+import { mainFrame, pillFrameApi } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -117,10 +118,9 @@ function mockBridge(options: { computerAudio?: SystemAudioAvailability; before?:
   const action = channel<PillAction>()
   const hideRefused = channel<string>()
   const pill = {
-    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
-      if (size.height === size.beadSize) return { width: size.width, height: size.height, beadX: 0, beadY: 0 }
-      return { width: size.width, height: size.height, beadX: 0, beadY: size.height - size.beadSize, menuSide: 'above' }
-    }),
+    // Main's fixed frame, with the bead at a screen's bottom edge: Quick chat and menus open above it.
+    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => mainFrame(size)),
+    ...pillFrameApi(),
     focusForTyping: vi.fn(async (typing: boolean) => typing),
     setCurrentThread: vi.fn(async () => undefined),
     openThread: vi.fn(async () => undefined),

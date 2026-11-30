@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { AudioWave, ChevronDown, MessageSquare, Mic, MoreHorizontal } from '../lib/icons'
 import { PillBead } from './PillBead'
 import { PillComposer } from './PillComposer'
@@ -16,7 +16,9 @@ import {
 } from './pillLayout'
 import { cancelPillDictation, startPillDictation, usePillDictationStore } from './pillDictation'
 import { closeMeetingCard, openMeetingCard, usePillMeetingStore } from './pillMeeting'
-import { pillMenuHeight, usePillStore } from './pillStore'
+import { useFaceDrag } from './pillDrag'
+import { pillLayoutIn, pillMenuHeight, pillSizeRequest, usePillStore } from './pillStore'
+import { usePillShape } from './pillShape'
 import { endPillVoice, startPillVoice, usePillVoiceStore } from './pillVoice'
 import { closeQuickChat, openQuickChat, timeOutQuickChatToast, useQuickChatStore, type QuickChatToast } from './quickChatStore'
 
@@ -37,6 +39,17 @@ function useToastTimer(toast: QuickChatToast | null, shown: boolean, held: boole
   }, [due, seconds])
 }
 
+/** Whether keyboard focus, not a click, is on something inside the element. */
+function keyboardIn(element: Element): boolean {
+  const active = document.activeElement
+  if (!active || !element.contains(active) || !document.hasFocus()) return false
+  try {
+    return active.matches(':focus-visible')
+  } catch {
+    return false
+  }
+}
+
 /**
  * The pill at rest: the bot's face in the bead. Hovered, the bead grows into a capsule with the arrow that opens the bot
  * list, Quick chat and More. Nothing here takes focus (rule 10), and nothing moves while it rests (rule 11). Quick chat
@@ -46,10 +59,14 @@ function useToastTimer(toast: QuickChatToast | null, shown: boolean, held: boole
  * Dictation (its hover button or its shortcut) puts the recorder there, takes no focus either, and says how it ended in
  * a toast beside the bead. Meeting notes (More, or its shortcut) opens the start card beside the bead; Start puts the
  * recording bar in the composer's place, and how it ended shows in a toast.
+ *
+ * The window is a fixed frame around the bead (main's `placeFrame`) and never moves or resizes for any of this: the page
+ * lays each state out on a stage inside the frame, on the side with room, with the bead at its spot. The window takes
+ * clicks only on what the stage draws (`usePillShape`).
  */
 export function PillApp() {
   const state = usePillStore()
-  const { look, signs, hovered, menu, bots, content, panel } = state
+  const { look, signs, hovered, menu, bots, frame, panel } = state
   const toast = useQuickChatStore((quick) => quick.toast)
   const quickChat = state.mode === 'quickChat'
   const voice = usePillVoiceStore((store) => (state.mode === 'voice' ? store.snapshot : null))
@@ -87,10 +104,13 @@ export function PillApp() {
   const diameter = beadDiameter(look.size)
   const bot = currentPillBot(bots, look.botId)
   const face = bot ?? MOUSSE_FACE
-  // Expanded parts show once main has made the window room for them, so they never draw clipped.
+  // This state's stage in the frame, laid out as main once laid out the window: the bead stays at its frame spot.
+  const stage = pillLayoutIn(frame, pillSizeRequest(state), window.devicePixelRatio || 1)
+  const content = stage.content
+  const stageRef = useRef<HTMLDivElement>(null)
+  usePillShape(stageRef)
   // The start card keeps the bead as it is: its buttons would only lead away from the card.
   const expanded = (hovered || menu !== null) && content.width > box && !meetingCard
-  // A menu shows once main has returned the window for it, which names the side it goes on.
   const menuShown = menu !== null && content.menuSide !== undefined
   const mirrored = expanded && content.beadX > 0
   // Faded at rest; solid while hovered, while a menu is open, while it waits for you, records or dictates, and while
@@ -105,6 +125,10 @@ export function PillApp() {
     return { position: 'absolute', left, top }
   }
   const closeMenu = () => state.toggleMenu(null)
+  // Pressing the face and moving it drags the pill, as the ring around it does; a press alone is the face's click.
+  const faceDrag = useFaceDrag(menu === null && !meetingCard, menu ? closeMenu : meetingCard ? closeMeetingCard : openQuickChat)
+  // The ring drags the same way. A native drag region would stop at the screen's edge with the frame, short of the bead.
+  const ringDrag = useFaceDrag(true, () => undefined)
   const openMore = (event: MouseEvent) => {
     event.preventDefault()
     state.toggleMenu('more')
@@ -148,145 +172,156 @@ export function PillApp() {
         '--pill-bead': `${diameter}px`,
         '--pill-composer-min': `${composerHeightOf(look.size, 0)}px`
       } as CSSProperties}
-      onPointerLeave={() => {
-        state.setHovered(false)
-        if (menu) closeMenu()
-      }}
-      onKeyDown={onKeyDown}
-      onFocus={() => setFocusInside(true)}
-      onBlur={onBlur}
     >
-      {/* The bead's outer ring moves the pill. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
-      {menu === null && !panelOpen && !dictating && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} />}
-      {toast && toastShown && (
-        <PillToast toast={toast} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} onHold={setToastHeld} />
-      )}
-      {notice && !panelOpen && menu === null && !dictating && !dictationToastShown && !meetingNoticeShown && (
-        <PillVoiceNotice notice={notice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
-      )}
-      {dictationToastShown && (
-        <PillDictationToast
-          toast={dictationToast}
-          kept={keptText}
-          style={toastStyle}
-          placed={toastPlaced}
-          seconds={look.toastSeconds}
-          transient={state.mode !== 'rest'}
-          onHeight={onToastHeight}
-        />
-      )}
-      {meetingNotice && meetingNoticeShown && (
-        <PillMeetingNotice notice={meetingNotice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
-      )}
-      {meetingCard && (
-        <PillMeetingCard style={{ position: 'absolute', left: cardPlace.left, top: cardPlace.top }} placed={content.menuSide !== undefined} onHeight={onCardHeight} />
-      )}
-      {quickChat ? (
-        <PillComposer
-          name={face.name}
-          look={face.look}
-          builtIn={!bot || bot.builtIn === 'mousse'}
-          signs={signs}
-          diameter={diameter}
-          height={composerHeightOf(look.size, panel.composerHeight)}
-          mirrored={content.beadX > 0}
-          alignEnd={content.menuSide === 'above'}
-          style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
-          onHeight={onComposerHeight}
-        />
-      ) : voice ? (
-        <PillVoiceBar
-          name={face.name}
-          look={face.look}
-          signs={signs}
-          diameter={diameter}
-          height={composerHeightOf(look.size, 0)}
-          mirrored={content.beadX > 0}
-          snapshot={voice}
-          style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
-        />
-      ) : dictating ? (
-        <PillDictationBar
-          name={face.name}
-          look={face.look}
-          signs={signs}
-          diameter={diameter}
-          height={composerHeightOf(look.size, 0)}
-          mirrored={content.beadX > 0}
-          style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
-        />
-      ) : meetingBar ? (
-        <PillMeetingBar
-          name={face.name}
-          look={face.look}
-          signs={signs}
-          diameter={diameter}
-          height={composerHeightOf(look.size, 0)}
-          mirrored={content.beadX > 0}
-          style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
-        />
-      ) : <div
-        className="pill-capsule"
-        data-expanded={expanded ? 'true' : undefined}
-        data-mirrored={mirrored ? 'true' : undefined}
-        style={capsuleStyle}
-        onPointerEnter={() => state.setHovered(true)}
-        onContextMenu={openMore}
+      <div
+        ref={stageRef}
+        className="pill-stage"
+        style={{ left: stage.left, top: stage.top, width: content.width, height: content.height }}
+        onPointerLeave={(event) => {
+          // A keyboard on the buttons keeps them, wherever the pointer goes.
+          if (!keyboardIn(event.currentTarget)) state.hoverOut()
+        }}
+        onKeyDown={onKeyDown}
+        onFocus={() => setFocusInside(true)}
+        onBlur={(event) => {
+          onBlur(event)
+          const root = event.currentTarget
+          if (!root.contains(event.relatedTarget as Node | null) && !root.matches(':hover')) state.hoverOut()
+        }}
       >
-        <span className="pill-face-hit" onClick={menu ? closeMenu : meetingCard ? closeMeetingCard : openQuickChat}>
-          <PillBead name={face.name} look={face.look} signs={signs} diameter={diameter} />
-        </span>
-        {expanded && (
-          <>
-            <button
-              type="button"
-              className="pill-arrow"
-              aria-label="Choose the pill's bot"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'bots'}
-              title="Choose the pill's bot"
-              onClick={() => state.toggleMenu('bots')}
-            >
-              <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
-            </button>
-            <button type="button" className="pill-button" aria-label="Quick chat" title="Quick chat" onClick={openQuickChat}>
-              <MessageSquare size={16} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-            <button type="button" className="pill-button" aria-label="Voice chat" title="Voice chat" onClick={startPillVoice}>
-              <AudioWave size={16} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-            <button type="button" className="pill-button" aria-label="Dictate" title="Dictate into the app in front" onClick={startPillDictation}>
-              <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="pill-button"
-              aria-label="More"
-              aria-haspopup="menu"
-              aria-expanded={menu === 'more'}
-              title="More"
-              onClick={() => state.toggleMenu('more')}
-            >
-              <MoreHorizontal size={16} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-          </>
+        {/* The bead's outer ring moves the pill, as the face does. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
+        {menu === null && !panelOpen && !dictating && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} {...ringDrag} />}
+        {toast && toastShown && (
+          <PillToast toast={toast} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} onHold={setToastHeld} />
         )}
-      </div>}
-      {menuShown && menu === 'bots' && (
-        <PillBotMenu bots={bots} currentId={bot?.id ?? null} style={menuStyle(BOT_MENU_WIDTH)} onChoose={(chosen) => void state.chooseBot(chosen)} onClose={closeMenu} />
-      )}
-      {menuShown && menu === 'more' && (
-        <PillMoreMenu
-          name={face.name}
-          look={face.look}
-          style={menuStyle(MORE_MENU_WIDTH)}
-          onMeetingNotes={() => { closeMenu(); openMeetingCard() }}
-          onOpenMousse={() => { closeMenu(); run(() => window.mousse.pill.openMousse(), 'open Mousse') }}
-          onHide={() => { closeMenu(); run(() => window.mousse.pill.hide(), 'hide') }}
-          onQuit={() => { closeMenu(); run(() => window.mousse.pill.quit(), 'quit Mousse') }}
-          onClose={closeMenu}
-        />
-      )}
+        {notice && !panelOpen && menu === null && !dictating && !dictationToastShown && !meetingNoticeShown && (
+          <PillVoiceNotice notice={notice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
+        )}
+        {dictationToastShown && (
+          <PillDictationToast
+            toast={dictationToast}
+            kept={keptText}
+            style={toastStyle}
+            placed={toastPlaced}
+            seconds={look.toastSeconds}
+            transient={state.mode !== 'rest'}
+            onHeight={onToastHeight}
+          />
+        )}
+        {meetingNotice && meetingNoticeShown && (
+          <PillMeetingNotice notice={meetingNotice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
+        )}
+        {meetingCard && (
+          <PillMeetingCard style={{ position: 'absolute', left: cardPlace.left, top: cardPlace.top }} placed={content.menuSide !== undefined} onHeight={onCardHeight} />
+        )}
+        {quickChat ? (
+          <PillComposer
+            name={face.name}
+            look={face.look}
+            builtIn={!bot || bot.builtIn === 'mousse'}
+            signs={signs}
+            diameter={diameter}
+            height={composerHeightOf(look.size, panel.composerHeight)}
+            mirrored={content.beadX > 0}
+            alignEnd={content.menuSide === 'above'}
+            style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
+            onHeight={onComposerHeight}
+          />
+        ) : voice ? (
+          <PillVoiceBar
+            name={face.name}
+            look={face.look}
+            signs={signs}
+            diameter={diameter}
+            height={composerHeightOf(look.size, 0)}
+            mirrored={content.beadX > 0}
+            snapshot={voice}
+            style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
+          />
+        ) : dictating ? (
+          <PillDictationBar
+            name={face.name}
+            look={face.look}
+            signs={signs}
+            diameter={diameter}
+            height={composerHeightOf(look.size, 0)}
+            mirrored={content.beadX > 0}
+            style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
+          />
+        ) : meetingBar ? (
+          <PillMeetingBar
+            name={face.name}
+            look={face.look}
+            signs={signs}
+            diameter={diameter}
+            height={composerHeightOf(look.size, 0)}
+            mirrored={content.beadX > 0}
+            style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
+          />
+        ) : <div
+          className="pill-capsule"
+          data-expanded={expanded ? 'true' : undefined}
+          data-mirrored={mirrored ? 'true' : undefined}
+          style={capsuleStyle}
+          onPointerEnter={() => state.hoverIn()}
+          onFocus={(event) => { if (keyboardIn(event.currentTarget)) state.hoverIn(true) }}
+          onContextMenu={openMore}
+        >
+          <span className="pill-face-hit" {...faceDrag}>
+            <PillBead name={face.name} look={face.look} signs={signs} diameter={diameter} />
+          </span>
+          {expanded && (
+            <>
+              <button
+                type="button"
+                className="pill-arrow"
+                aria-label="Choose the pill's bot"
+                aria-haspopup="menu"
+                aria-expanded={menu === 'bots'}
+                title="Choose the pill's bot"
+                onClick={() => state.toggleMenu('bots')}
+              >
+                <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
+              </button>
+              <button type="button" className="pill-button" aria-label="Quick chat" title="Quick chat" onClick={openQuickChat}>
+                <MessageSquare size={16} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              <button type="button" className="pill-button" aria-label="Voice chat" title="Voice chat" onClick={startPillVoice}>
+                <AudioWave size={16} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              <button type="button" className="pill-button" aria-label="Dictate" title="Dictate into the app in front" onClick={startPillDictation}>
+                <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="pill-button"
+                aria-label="More"
+                aria-haspopup="menu"
+                aria-expanded={menu === 'more'}
+                title="More"
+                onClick={() => state.toggleMenu('more')}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.8} aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>}
+        {menuShown && menu === 'bots' && (
+          <PillBotMenu bots={bots} currentId={bot?.id ?? null} style={menuStyle(BOT_MENU_WIDTH)} onChoose={(chosen) => void state.chooseBot(chosen)} onClose={closeMenu} />
+        )}
+        {menuShown && menu === 'more' && (
+          <PillMoreMenu
+            name={face.name}
+            look={face.look}
+            style={menuStyle(MORE_MENU_WIDTH)}
+            onMeetingNotes={() => { closeMenu(); openMeetingCard() }}
+            onOpenMousse={() => { closeMenu(); run(() => window.mousse.pill.openMousse(), 'open Mousse') }}
+            onHide={() => { closeMenu(); run(() => window.mousse.pill.hide(), 'hide') }}
+            onQuit={() => { closeMenu(); run(() => window.mousse.pill.quit(), 'quit Mousse') }}
+            onClose={closeMenu}
+          />
+        )}
+      </div>
     </div>
   )
 }

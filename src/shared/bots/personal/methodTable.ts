@@ -85,6 +85,8 @@ const acts = (required: readonly string[], optional?: readonly string[]): BotMet
  * `ROUTED_SEND_WINDOW_KEY`.
  */
 export const BOT_PERSON_KEY = 'window'
+/** A bot's system instructions are read and edited in a Mousse window only. */
+const SYSTEM_TEXT_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's system instructions in the Mousse window." }
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
 /**
@@ -183,6 +185,11 @@ export const BOT_METHODS = {
     local: chat(['botId', 'holdId', 'answer'], { callers: 'window', refusal: 'Answer this in a Mousse window.' }),
     remote: chats(['botId', 'holdId', 'answer', BOT_PERSON_KEY])
   },
+  // About → System instructions: Mousse's own text of the bot's chat turns, read and edited by a person at a Mousse
+  // window alone, here or on another device (its router marks a window's call with `window: person`, as for
+  // `bots.chainHold.answer`): no bot, thread it started or command line reads or rewrites a bot's instructions.
+  'bots.systemInstructions.get': { level: 'full', local: chat(['botId'], SYSTEM_TEXT_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
+  'bots.systemInstructions.set': { level: 'full', local: chat(['botId', 'text'], SYSTEM_TEXT_CALLERS), remote: writes(['botId', 'text', BOT_PERSON_KEY]) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 

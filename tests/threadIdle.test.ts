@@ -15,7 +15,7 @@ function services(stub: Stub = {}) {
       isTurnActive: (id) => stub.turn?.has(id) ?? false,
       isActiveTurnRunning: (id) => stub.running?.has(id) ?? false
     },
-    runEngine: { store: { listNonTerminalRuns: () => Object.entries(stub.runs ?? {}).map(([threadId, status]) => ({ threadId, status })) } },
+    runEngine: { store: { listNonTerminalRunsOf: (ids) => { const wanted = new Set(ids); return Object.entries(stub.runs ?? {}).filter(([threadId]) => wanted.has(threadId)).map(([threadId, status]) => ({ threadId, status })) } } },
     pendingQueueLength: (id) => stub.queue?.[id] ?? 0,
     questions: { listPendingForThread: (id) => stub.questions?.has(id) ? [{}] : [] },
     ptyManager: { list: (id) => (pty[id] ?? []).map(({ ptyId }) => ({ ptyId })), isAlive: (ptyId) => Object.values(pty).flat().find((entry) => entry.ptyId === ptyId)?.alive ?? false },

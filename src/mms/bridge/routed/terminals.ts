@@ -6,6 +6,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { Clock } from '../../net/contracts'
 import type { SqliteBridgeAudit } from '../../net/store/audit'
 import { systemClock } from '../../net/clock'
+import { terminalOwnerBot } from '../../../shared/bots/personal/terminal'
 
 /** Why a routed terminal ended; the audit keeps it. */
 export type TerminalEnd =
@@ -31,6 +32,7 @@ export type TerminalEnd =
 /** A terminal another computer opened here: who, when, and what went in and out, for its audit row. */
 interface Entry {
   node: NodeId
+  /** Its thread, or for a bot's terminal the bot's owner key (`botTerminalOwner`). */
   threadId: string
   ptyId: string
   openedAt: number
@@ -208,6 +210,7 @@ export class RoutedTerminals implements RoutedTerminalsPort {
    * while the shell is still starting is remembered: the shell is stopped the moment it exists, and is never handed back.
    */
   claim(node: NodeId, threadId: string, agentId: string): TerminalClaim {
+    // `threadId` is the terminal's owner: its thread, or a bot's owner key for a bot's terminal (`pty.bot.create`).
     const claim: { node: NodeId; ptyId?: string; cancelled?: TerminalEnd } = { node }
     this.claims.add(claim)
     // What this thread already had, so a shell the call made but never reported (a listener of the shell's creation
@@ -452,7 +455,8 @@ export class RoutedTerminals implements RoutedTerminalsPort {
     audit.record({
       node: entry.node,
       method: 'pty.close',
-      thread: entry.threadId,
+      // A bot's terminal is no thread's: its row names none.
+      ...(terminalOwnerBot(entry.threadId) === undefined ? { thread: entry.threadId } : {}),
       outcome: `${entry.end ?? 'exited'}; in ${entry.bytesIn} B; out ${entry.bytesOut} B`,
       kind: 'change'
     })

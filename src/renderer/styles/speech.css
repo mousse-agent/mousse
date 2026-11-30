@@ -177,6 +177,95 @@
   color: var(--danger);
 }
 
+.speech-settings-warn {
+  color: var(--warning);
+}
+
+/* Settings, Speech: per-computer sub-tabs. Follows Mousse's specular pill selection with no heavy chrome. */
+.speech-computer-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4, 4px);
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: calc(var(--ui-control-radius) + 2px);
+  background: var(--settings-surface);
+  box-shadow: var(--settings-surface-edge);
+}
+
+/* The tabs already separate the first group from the page title, like `.settings-section > .settings-group:first-child`. */
+.speech-computer-panel > .settings-group:first-child {
+  padding-top: var(--space-16);
+}
+
+.speech-computer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  height: var(--settings-control-h, 28px);
+  max-width: 220px;
+  padding: 0 var(--space-12, 12px);
+  border: none;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small, 12.5px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.speech-computer-tab:hover {
+  color: var(--text-primary);
+  background: var(--ui-hover);
+}
+
+.speech-computer-tab.active {
+  color: var(--text-primary);
+  background: var(--ui-selected-fill);
+  box-shadow: var(--ui-specular);
+}
+
+.speech-computer-tab:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.speech-computer-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speech-computer-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.speech-computer-dot.online {
+  background: var(--success);
+}
+
+.speech-computer-dot.offline {
+  background: var(--ui-faint);
+  opacity: 0.5;
+}
+
+.speech-remote-loading {
+  display: flex;
+  align-items: center;
+  min-height: 80px;
+}
+
+.speech-remote-banner {
+  margin: 0 0 var(--space-16, 16px);
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
 /* The model select while its models load: the shared small spinner, no words. */
 .speech-models-pending {
   display: inline-flex;

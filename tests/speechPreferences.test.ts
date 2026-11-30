@@ -13,20 +13,35 @@ const openai = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini
 describe('parseSpeechPreferences', () => {
   it('fills in defaults for missing or malformed values', () => {
     expect(parseSpeechPreferences(null)).toEqual(DEFAULT_SPEECH_PREFERENCES)
-    expect(parseSpeechPreferences({ speed: 9, voices: { a: 3, b: 'x' }, reduceNoise: 'no' })).toEqual({
+    expect(parseSpeechPreferences({ speed: 9, voices: { a: 3, b: 'x' }, reduceNoise: 'no', serveRemoteSpeech: 'yes', readAloudNode: '   ', dictationNode: 12 })).toEqual({
       speed: 1,
       voices: { b: 'x' },
       reduceNoise: true,
-      vocabulary: []
+      vocabulary: [],
+      serveRemoteSpeech: true,
+      readAloudNode: null,
+      dictationNode: null
     })
   })
 
   it('keeps supported values', () => {
-    expect(parseSpeechPreferences({ speed: 1.5, voices: { 'local:kokoro-82m': 'bm_george' }, reduceNoise: false })).toEqual({
+    expect(
+      parseSpeechPreferences({
+        speed: 1.5,
+        voices: { 'local:kokoro-82m': 'bm_george' },
+        reduceNoise: false,
+        serveRemoteSpeech: false,
+        readAloudNode: 'node_tts_1',
+        dictationNode: 'node_stt_2'
+      })
+    ).toEqual({
       speed: 1.5,
       voices: { 'local:kokoro-82m': 'bm_george' },
       reduceNoise: false,
-      vocabulary: []
+      vocabulary: [],
+      serveRemoteSpeech: false,
+      readAloudNode: 'node_tts_1',
+      dictationNode: 'node_stt_2'
     })
   })
 

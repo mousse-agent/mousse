@@ -9,6 +9,7 @@ import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useAppStore } from '../stores/appStore'
 import { openLinkedThread } from '../utils/chatLinks'
+import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
 import { ThreadCardBody } from './ThreadsSidebar'
 import { threadLinkStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
@@ -28,12 +29,14 @@ const CARD_OPEN_DELAY_MS = 350
  * it is archived, which the link only hints at: an archived thread still shows how its latest run ended). `offline` and
  * `not-shared`: it runs on another computer that is not connected, or no longer shares its threads with this one (a row
  * of the merged lists says so, or, for a thread the window never listed, the device list). `missing`: not listed here,
- * so deleted.
+ * and its service says it no longer has it, so deleted. `unknown`: not listed here, and its service has not said yet
+ * (`useUnlistedThread`), or could not: a plain link, never deleted or archived.
  */
 export type ThreadChipState =
   | { kind: 'listed'; title: string; status: ThreadLinkStatus; archived: boolean }
   | { kind: 'offline' | 'not-shared'; title?: string; computer: string }
   | { kind: 'missing' }
+  | { kind: 'unknown'; checking: boolean }
 
 /** The words a chip says for a thread's status; a quiet thread says nothing. */
 const STATUS_WORDS: Record<ThreadLinkStatus, string | null> = {
@@ -50,16 +53,19 @@ const STATUS_WORDS: Record<ThreadLinkStatus, string | null> = {
 /**
  * The state of the chip for `threadId`, from what this window holds: the thread's row if it lists one, its activity
  * and the phase of its latest turn, whether other rows of its computer say that computer stopped sharing
- * (`notSharing`), and the computers.
+ * (`notSharing`), and the computers. For a thread it does not list, `lookup` is what its service said of it: the thread
+ * it still has reads as listed, and only one it no longer has is `missing`.
  */
 export function threadChipState(
   threadId: string,
-  thread: Thread | undefined,
+  listed: Thread | undefined,
   activity: ThreadActivityState | undefined,
   notSharing: boolean,
   computers: Readonly<Record<string, Computer>>,
-  lastPhase?: TurnPhase
+  lastPhase?: TurnPhase,
+  lookup?: UnlistedThread | null
 ): ThreadChipState {
+  const thread = listed ?? (lookup?.kind === 'found' ? lookup.thread : undefined)
   const node = thread?.node ?? parseQualifiedId(threadId)?.node
   const computer = node ? computers[node] : undefined
   const computerName = computer?.name ?? UNKNOWN_COMPUTER_NAME
@@ -74,7 +80,7 @@ export function threadChipState(
     if (notSharing) return { kind: 'not-shared', computer: computerName }
     if (!computer || !computer.online) return { kind: 'offline', computer: computerName }
   }
-  return { kind: 'missing' }
+  return lookup?.kind === 'gone' ? { kind: 'missing' } : { kind: 'unknown', checking: lookup?.kind !== 'unknown' }
 }
 
 /** What the link's state says: its tooltip, and read as part of its name. */
@@ -91,6 +97,8 @@ function stateWords(state: ThreadChipState): string | null {
       return `${state.computer} is not sharing`
     case 'missing':
       return 'Deleted'
+    case 'unknown':
+      return null
   }
 }
 
@@ -163,6 +171,7 @@ function ThreadLinkCard({ id, thread, note, anchorRef }: { id: string; thread: T
 function unreachableText(state: ThreadChipState): string {
   if (state.kind === 'offline') return `${state.computer} is not connected, so this thread cannot be opened now.`
   if (state.kind === 'not-shared') return `${state.computer} no longer shares its threads with this computer.`
+  if (state.kind === 'unknown') return state.checking ? '' : 'This thread can’t be reached now. Click to try again.'
   return 'That thread is no longer here.'
 }
 
@@ -170,26 +179,35 @@ function unreachableText(state: ThreadChipState): string {
  * A link to a Mousse thread, drawn as text: a small icon tinted by the thread's status, then its title (or the
  * link's own text). Resting the pointer on it, or keyboard focus, shows the thread's card (`ThreadLinkCard`). A click
  * switches the main view to the thread in this window, and Back returns (the thread history records the switch). A
- * thread that is not listed here says why instead: deleted, or on a computer that is not connected or not sharing.
+ * thread this window does not list is read from its service (`useUnlistedThread`): one it still has reads and opens as
+ * a listed one, and one that cannot be opened says why instead: deleted, or on a computer that is not connected or not
+ * sharing.
  */
 export function ThreadChip({ threadId: linked, label }: { threadId: string; label?: ReactNode }) {
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
   const qualified = parseQualifiedId(linked)
   const self = useSelfNode(qualified !== undefined)
   const threadId = qualified && qualified.node === self ? qualified.id : linked
-  const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
+  const listed = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
-  const node = thread?.node ?? parseQualifiedId(threadId)?.node
+  const node = listed?.node ?? parseQualifiedId(threadId)?.node
   // Only a chip naming another computer asks for the device list.
   const { byNode } = useComputers(node !== undefined)
-  const notSharing = useAppStore((state) => !thread && node !== undefined && state.threads.some((entry) => entry.node === node && entry.notShared === true))
-  const state = threadChipState(threadId, thread, activity, notSharing, byNode, lastPhase)
+  const notSharing = useAppStore((state) => !listed && node !== undefined && state.threads.some((entry) => entry.node === node && entry.notShared === true))
+  // A thread this window does not list, on a computer it reaches: its service says whether it still has it. Until it
+  // answers, or when it cannot, the link is neither live nor deleted.
+  const ask = threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase).kind === 'unknown'
+  const lookup = useUnlistedThread(threadId, ask)
+  const thread = listed ?? (lookup?.kind === 'found' ? lookup.thread : undefined)
+  const state = threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, lookup)
   const title = 'title' in state && state.title !== undefined ? state.title : null
   const words = stateWords(state)
-  const shown = label ?? title ?? (state.kind === 'missing' ? 'A thread' : 'A thread on another computer')
-  const name = [typeof label === 'string' ? label : title ?? (state.kind === 'missing' ? 'Thread' : 'Thread on another computer'), words].filter(Boolean).join(', ')
-  const openable = state.kind === 'listed' || ((state.kind === 'offline' || state.kind === 'not-shared') && title !== null)
+  const remote = state.kind === 'offline' || state.kind === 'not-shared'
+  const shown = label ?? title ?? (remote ? 'A thread on another computer' : 'A thread')
+  const name = [typeof label === 'string' ? label : title ?? (remote ? 'Thread on another computer' : 'Thread'), words].filter(Boolean).join(', ')
+  // A thread its service has not answered for opens too: the click asks again.
+  const openable = state.kind === 'listed' || state.kind === 'unknown' || ((state.kind === 'offline' || state.kind === 'not-shared') && title !== null)
   // A thread this window lists has a card; one it does not says why in a plain tooltip.
   const card = thread !== undefined && state.kind !== 'missing'
   const cardId = useId()
@@ -233,7 +251,7 @@ export function ThreadChip({ threadId: linked, label }: { threadId: string; labe
       {...(state.kind === 'listed' ? { 'data-status': state.status, ...(state.archived ? { 'data-archived': '' } : {}) } : {})}
       aria-label={openable ? `Open thread ${name}` : name}
       {...(openable ? {} : { 'aria-disabled': true })}
-      {...(card ? {} : { title: unreachableText(state) })}
+      {...(card || !unreachableText(state) ? {} : { title: unreachableText(state) })}
       {...(cardOpen ? { 'aria-describedby': cardId } : {})}
       onPointerEnter={onPointerEnter}
       onPointerLeave={hideCard}

@@ -373,6 +373,483 @@
         ]
       },
       "reset": "bad_message"
+    },
+    {
+      "name": "discovery advertises lists by routed method version",
+      "label": "mousse.rpc",
+      "fixture": {
+        "info": "stream"
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "net.info",
+            "deadline": 5000,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "v": 1,
+              "version": "1.2.3",
+              "platform": "win32",
+              "arch": "x64",
+              "protoMinor": 3,
+              "routed": {
+                "stream.open": 1,
+                "threads.list": 1,
+                "projects.list": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "discovery without stream.open permits polling",
+      "label": "mousse.rpc",
+      "fixture": {
+        "info": "poll"
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "net.info",
+            "deadline": 5000,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "v": 1,
+              "version": "1.2.3",
+              "platform": "win32",
+              "arch": "x64",
+              "protoMinor": 3,
+              "routed": {
+                "threads.list": 1,
+                "projects.list": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "discovery advertised but lists access refused without polling",
+      "label": "mousse.rpc",
+      "fixture": {
+        "rpcError": {
+          "code": "forbidden"
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.stream.open",
+            "deadline": 5000,
+            "params": {
+              "kind": "lists"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "forbidden"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "record stream is refused outside its serving pairing",
+      "label": "mousse.sub",
+      "fixture": {
+        "denyRead": true
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "subscribe",
+            "stream": "str_00000000000000000000000001",
+            "after": {
+              "epoch": 1,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "end",
+            "error": {
+              "code": "forbidden"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "positive epoch subscription sends the whole growing row",
+      "label": "mousse.sub",
+      "steps": [
+        {
+          "send": {
+            "t": "subscribe",
+            "stream": "str_00000000000000000000000001",
+            "after": {
+              "epoch": 1,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "subscribed",
+            "head": {
+              "epoch": 1,
+              "seq": 0
+            },
+            "replayThrough": 0
+          }
+        },
+        {
+          "receive": {
+            "t": "caughtUp"
+          }
+        },
+        {
+          "publishDelta": {
+            "stream": "str_00000000000000000000000001",
+            "data": {
+              "threadId": "thread-1",
+              "type": "thread.message-updated",
+              "data": {
+                "message": {
+                  "id": "m-1",
+                  "role": "assistant",
+                  "content": "Hello again"
+                }
+              }
+            },
+            "key": "message:m-1"
+          }
+        },
+        {
+          "receive": {
+            "t": "delta",
+            "data": {
+              "threadId": "thread-1",
+              "type": "thread.message-updated",
+              "data": {
+                "message": {
+                  "id": "m-1",
+                  "role": "assistant",
+                  "content": "Hello again"
+                }
+              }
+            },
+            "key": "message:m-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "zero epoch cannot resume positive epoch history",
+      "label": "mousse.sub",
+      "steps": [
+        {
+          "send": {
+            "t": "subscribe",
+            "stream": "str_00000000000000000000000001",
+            "after": {
+              "epoch": 0,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "snapshotRequired",
+            "head": {
+              "epoch": 1,
+              "seq": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "send receipt after a lost reply",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.sendAccepted",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "clientRequestId": "phone-send-1"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "accepted": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "thread send refuses general file attachment field",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.send",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "clientRequestId": "phone-send-1",
+              "content": "See file",
+              "attachments": [
+                {
+                  "name": "report.pdf"
+                }
+              ]
+            },
+            "idem": "phone-send-1"
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "bad_request"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bot send uses the bot RPC lane and a stable request id",
+      "label": "mousse.botrpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "bots.chat.send",
+            "deadline": 5000,
+            "params": {
+              "botId": "bot-1",
+              "text": "Hello",
+              "clientRequestId": "phone-send-1"
+            },
+            "idem": "phone-send-1"
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "message": {
+                "id": "bot-message-1",
+                "text": "Hello"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bot send is refused on the ordinary RPC lane",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "bots.chat.send",
+            "deadline": 5000,
+            "params": {
+              "botId": "bot-1",
+              "text": "Hello",
+              "clientRequestId": "phone-send-1"
+            },
+            "idem": "phone-send-1"
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "forbidden"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "answer race loser gets the winning decision",
+      "label": "mousse.rpc",
+      "fixture": {
+        "answered": true
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.answerQuestions",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "requestId": "ask-1",
+              "answers": {
+                "approval": "reject"
+              }
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "ok": false,
+                "reason": "already_answered",
+                "answeredBy": {
+                  "kind": "user",
+                  "via": "gui"
+                },
+                "decision": "allow"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "answer cannot settle an approval above the device limit",
+      "label": "mousse.rpc",
+      "fixture": {
+        "approvalTooHigh": true
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.answerQuestions",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "requestId": "ask-1",
+              "answers": {
+                "approval": "allow"
+              }
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "ok": false
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "paired device with Use reads the saved bot face",
+      "label": "mousse.botrpc",
+      "fixture": {
+        "botFace": "saved"
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "bots.chat.file",
+            "deadline": 5000,
+            "params": {
+              "botId": "bot-1",
+              "path": "face.png"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "name": "face.png",
+              "mime": "image/png",
+              "size": 68,
+              "offset": 0,
+              "dataB64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMuoAAAAASUVORK5CYII=",
+              "image": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "bot face is unavailable before it is saved",
+      "label": "mousse.botrpc",
+      "fixture": {
+        "botFace": "missing"
+      },
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "bots.chat.file",
+            "deadline": 5000,
+            "params": {
+              "botId": "bot-1",
+              "path": "face.png"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "stream_unknown",
+            "reason": "bot_unavailable"
+            }
+          }
+        }
+      ]
     }
   ]
 }

@@ -10,10 +10,11 @@ interface ReplySnapshot {
 interface ReplySource {
   read: () => ReplySnapshot
   subscribe: (refresh: () => void) => () => void
+  conversation: VoiceTarget['conversation']
 }
 
 /** Follows one conversation while voice chat is open, ignoring the transcript already on screen. */
-export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe }: ReplySource): VoiceTarget {
+export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe, conversation }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
   const endListeners = new Set<(turnId: string, error?: string) => void>()
   let unsubscribe: (() => void) | undefined
@@ -72,5 +73,10 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe 
     }
   }
 
-  return { send, onReply: (listener) => listen(replyListeners, listener), onTurnEnd: (listener) => listen(endListeners, listener) }
+  return {
+    send,
+    onReply: (listener) => listen(replyListeners, listener),
+    onTurnEnd: (listener) => listen(endListeners, listener),
+    conversation
+  }
 }

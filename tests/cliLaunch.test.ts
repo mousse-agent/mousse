@@ -8,7 +8,8 @@ import {
   detectCliMode,
   headlessSwitchesIn,
   resolveCliInvocation,
-  stripCliModeArgs
+  stripCliModeArgs,
+  windowsServiceExe
 } from '../src/cli/cliLaunch'
 
 describe('cliLaunch', () => {
@@ -105,5 +106,16 @@ describe('the CLI a startup entry runs', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('the program the Windows service runs as', () => {
+  const dir = 'C:\Users\a\AppData\Local\Programs\Mousse'
+  it('is Mousse.exe when the console copy starts it, so the firewall sees one program however it starts', () => {
+    const at = (name: string) => join(dir, name)
+    expect(windowsServiceExe(at('mousse-cli.exe'), (path) => path === at('Mousse.exe'))).toBe(at('Mousse.exe'))
+    expect(windowsServiceExe(at('Mousse.exe'), () => true)).toBe(at('Mousse.exe'))
+    // A console copy with no app beside it (an unusual install) keeps running as itself.
+    expect(windowsServiceExe(at('mousse-cli.exe'), () => false)).toBe(at('mousse-cli.exe'))
   })
 })

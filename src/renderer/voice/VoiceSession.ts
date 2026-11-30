@@ -1,10 +1,11 @@
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
+import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { AudioLevels } from '../speech/audioLevels'
-import { claimMicrophone } from '../speech/microphoneClaim'
-import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
+import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
@@ -42,7 +43,11 @@ export class VoiceSession {
   private readonly onChange: VoiceSessionOptions['onChange']
   private readonly unsubscribers: Array<() => void> = []
   private microphone: Microphone | undefined
-  private releaseMicrophone: (() => void) | undefined
+  private microphoneHold: VoiceChatMicrophone | undefined
+  /** Keeps a local voice loaded and warm while this session runs, so replies do not wait for it. */
+  private voiceHold: (() => void) | undefined
+  /** The conversation main was last told this voice chat talks in. */
+  private toldConversation: string | undefined
   private input: VoiceInput | undefined
   private reply: Reply | undefined
   private readonly draining = new Set<StreamingSpeaker>()
@@ -97,16 +102,19 @@ export class VoiceSession {
       this.end()
       return false
     }
-    if (remoteTts || !useReadAloudStore.getState().selection) {
+    const voice = useReadAloudStore.getState().selection
+    if (remoteTts || !voice) {
       readAloud.openPicker()
       this.end()
       return false
     }
+    // Load the voice while the microphone and speech recognition start.
+    if (voice.source === 'local') this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
 
-    let release: (() => void) | undefined
+    let hold: VoiceChatMicrophone | undefined
     try {
       try {
-        release = await claimMicrophone('voice chat')
+        hold = await claimVoiceChatMicrophone()
         signal.throwIfAborted()
         const device = await openMicrophone({ reduceNoise: preferences.reduceNoise })
         if (signal.aborted) {
@@ -114,8 +122,10 @@ export class VoiceSession {
           return false
         }
         this.microphone = device
-        this.releaseMicrophone = release
-        release = undefined
+        this.microphoneHold = hold
+        hold = undefined
+        // Its replies are spoken, so main keeps their turn-finished alerts quiet while this session runs.
+        this.tellConversation()
         if (this.muted) for (const track of device.stream.getAudioTracks()) track.enabled = false
       } catch (error) {
         if (!signal.aborted) this.error = normalizeVoiceError(error).message
@@ -155,7 +165,7 @@ export class VoiceSession {
       this.end()
       return false
     } finally {
-      release?.()
+      hold?.release()
     }
   }
 
@@ -199,10 +209,21 @@ export class VoiceSession {
     this.input = undefined
     this.microphone?.stop()
     this.microphone = undefined
-    this.releaseMicrophone?.()
-    this.releaseMicrophone = undefined
+    this.microphoneHold?.release()
+    this.microphoneHold = undefined
+    this.voiceHold?.()
+    this.voiceHold = undefined
     this.partial = ''
     this.publish()
+  }
+
+  /** Tells main the conversation this voice chat talks in, when it is known and changed. */
+  private tellConversation(): void {
+    const conversation = this.target.conversation()
+    const key = conversation ? JSON.stringify(conversation) : undefined
+    if (!conversation || key === this.toldConversation) return
+    this.toldConversation = key
+    this.microphoneHold?.talkingIn(conversation)
   }
 
   private publish(): void {
@@ -253,6 +274,8 @@ export class VoiceSession {
         this.awaitingReply = true
         try {
           await this.target.send(words, { spoken: true })
+          // A Quick chat has its thread once its first spoken message was taken.
+          if (!signal.aborted) this.tellConversation()
         } catch (error) {
           this.awaitingReply = false
           throw error
