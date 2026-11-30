@@ -30,6 +30,37 @@ export interface BotQuestionSpec {
    * or carries it on in its thread when its turn has ended. Only work keeps it; a chat turn's question never waits.
    */
   wait?: false
+  /**
+   * The question of one of the owner's threads this bubble shows (`question_ask` with `threadRequest`,
+   * docs/plans/owner-answer-relay.md), filled in by Mousse from the thread's request, never by the bot: the question is
+   * the thread's, and each choice is one of its options. The owner's answer to it is the binding the bot relays.
+   */
+  relay?: BotQuestionRelay
+}
+
+/** The thread question a bot's chat question shows its owner (`BotQuestionSpec.relay`). */
+export interface BotQuestionRelay {
+  threadId: string
+  /** The thread's title when it was asked. */
+  title: string
+  requestId: string
+  questionId: string
+  /** The thread's options, by id: a tapped label stands for the option of that label. */
+  options: Array<{ id: string; label: string }>
+}
+
+/**
+ * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
+ * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
+ * and the owner answers in their own words. "Other…" is always offered.
+ */
+export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
+  const { prompt, ...kept } = relay
+  const labels = relay.options.map((option) => option.label)
+  const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
+    && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
+    && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
+  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
@@ -101,6 +132,8 @@ export interface BotChatQuestion {
   nudge?: true
   /** A later nudge carries the question's answers while it waits: this row (its bubble, or an earlier nudge) shows none. */
   nudged?: true
+  /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
+  thread?: { threadId: string; title: string }
 }
 
 export const MAX_QUESTION_CHARS = 600

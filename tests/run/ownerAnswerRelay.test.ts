@@ -1,0 +1,298 @@
+/**
+ * Owner answers a bot relays (docs/plans/owner-answer-relay.md), the thread's side: a real `OrchestratorService`, Run
+ * Engine and tool registry over a temporary profile, with the bot's threads faked as botSupervision.test.ts does and its
+ * bindings (`BotThreads.ownerReplies`, bots.db's side: tests/bots/ownerAnswerRelay.test.ts) kept in a map. The thread's
+ * agent asks with `question_ask` and the bot relays with `request_answer` `ownerReply`, both through the registry.
+ *
+ * Inputs, by the rules of the design:
+ * - what the owner gave: typed words with every kind of whitespace, a tap, typed words equal to an option id
+ * - what asked: Mousse's `question_ask` (the only origin that takes a relay), a question asked any other way (a
+ *   provider's own, or a tool approval asked as a plain question), an approval whose save failed, two questions at once,
+ *   a question asked without waiting
+ * - the binding: refused by the bot's side, bound to another request, already reserved by a call that never finished
+ * - who: the bot that started the thread, another of the owner's bots
+ * - order: the owner answers in the thread first; the same call again; another call with the same binding
+ * - after: Forget, a handoff to another provider, a fork
+ */
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import type { ApprovalTag } from '../../src/mms/orchestrator/UserQuestionService'
+import type { McpCallRequest } from '../../src/mms/run/mcp/appTools'
+import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
+import type { OwnerReplyBinding, OwnerReplyBindings, OwnerReplyState } from '../../src/shared/bots/personal/authority'
+import { botMessageLink, ownerRelayLine } from '../../src/shared/ownerRelay'
+import type { UserQuestion } from '../../src/shared/types'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { RunCounters } from '../../src/mms/harness/budget'
+import { appTurn } from './appToolsFixture'
+import { phase6Daemon, piAdapter, type Phase6Daemon } from './phase6Fixture'
+
+vi.setConfig({ testTimeout: 60_000 })
+
+const OWNER_TEXT = '  Use the\n\n  staging\tdb,   not prod.  \n'
+const DB: UserQuestion = { id: 'db', prompt: 'Which database?', options: [{ id: 'pg', label: 'Postgres' }, { id: 'sqlite', label: 'SQLite' }] }
+const APPROVAL: UserQuestion[] = [{ id: 'permission', prompt: 'Allow a command?\nnpm test', options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }] }]
+const TAG: ApprovalTag = { action: 'command', permissionKey: 'test:command', options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }], tool: { name: 'Bash', input: { command: 'npm test' }, cwd: '/work' } }
+
+/** A bot chat turn's authority, holding `appTools`. */
+const authority = (activationId: string, appTools: string[]) => createBotAuthority({
+  activationId, role: 'activation', permissions: { tools: [], appTools, mcp: [], skills: [], workspace: null },
+  waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+})
+
+describe('a bot relays its owner\'s answer to a question of a thread it started', () => {
+  const homes: string[] = []
+  const daemons: Phase6Daemon[] = []
+  let previousHome: string | undefined
+  afterEach(async () => {
+    for (const daemon of daemons.splice(0).reverse()) {
+      daemon.questions.shutdown()
+      await daemon.stop().catch(() => undefined)
+    }
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
+  })
+
+  const world = async () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-owner-relay-'))
+    previousHome ??= process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    homes.push(home)
+    const d = phase6Daemon(home, [piAdapter(() => 'done')])
+    daemons.push(d)
+    mkdirSync(join(home, 'project'))
+    const project = d.projects.openProject(join(home, 'project'))
+    const held = new Set([...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS])
+    const chats = { b1: d.store.createThread('alpha', project.id), b2: d.store.createThread('beta', project.id) }
+    const names: Record<string, string> = { b1: 'alpha', b2: 'beta' }
+    /** A run working in `threadId` now, as a turn's tools need. */
+    const running = async (threadId: string, key: string) => {
+      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'internal' })
+      if (sent.status !== 'accepted') throw new Error('send rejected')
+      d.engine.markStarting(sent.runId)
+      const run = d.engine.markRunning(sent.runId)
+      d.engine.recordExecutionBinding(run.runId, { instanceId: 'pi:openai', driver: 'pi', accountGeneration: 0, homeId: 'default', configRevision: 0, model: 'gpt-replay', policy: { mode: 'default', origin: 'interactive', approvals: 'ask', permissionMode: 'ask' } })
+      return run
+    }
+    const chatRuns: Record<string, string> = {}
+    for (const [botId, chat] of Object.entries(chats)) {
+      chatRuns[botId] = (await running(chat.id, `send-${botId}`)).runId
+      d.orch.appToolTurns.register(appTurn({ threadId: chat.id, runId: chatRuns[botId]!, bot: authority(`act-${botId}`, [...held]) }))
+    }
+    const botOfChat = (threadId: string) => Object.entries(chats).find(([, chat]) => chat.id === threadId)?.[0]
+
+    // bots.db's side, as a map: each binding, and where it stands.
+    const bindings = new Map<string, { botId: string; binding: OwnerReplyBinding | { refused: string }; state?: OwnerReplyState; target?: { threadId: string; requestId: string } }>()
+    const ownerReplies: OwnerReplyBindings = {
+      targetOf: (botId, id) => {
+        const entry = bindings.get(id)
+        if (entry?.botId !== botId) return undefined
+        return entry.target ?? ('target' in entry.binding ? { threadId: entry.binding.target.threadId, requestId: entry.binding.target.requestId } : undefined)
+      },
+      resolve: (botId, _activationId, id) => {
+        const entry = bindings.get(id)
+        return entry?.botId === botId ? entry.binding : { refused: 'no such answer' }
+      },
+      stateOf: (_botId, id) => bindings.get(id)?.state,
+      reserve: (_botId, id, key) => {
+        const entry = bindings.get(id)!
+        if (entry.state) return { fresh: false, was: entry.state }
+        entry.state = { state: 'reserved', key }
+        return { fresh: true }
+      },
+      record: (_botId, id, outcome) => {
+        const entry = bindings.get(id)!
+        if (entry.state?.state !== 'reserved') return
+        entry.state = 'delivered' in outcome
+          ? { state: 'delivered', key: entry.state.key, threadId: outcome.delivered.threadId, ...(outcome.delivered.rowId ? { rowId: outcome.delivered.rowId } : {}) }
+          : { state: 'closed', key: entry.state.key, reason: outcome.closed }
+      }
+    }
+    d.orch.setBotThreads({
+      roleOf: (threadId) => (botOfChat(threadId) ? 'activation' : undefined),
+      botOf: (threadId) => {
+        const botId = botOfChat(threadId)
+        return botId ? { botId, name: names[botId]! } : undefined
+      },
+      ownerTurn: () => ({}),
+      ownerReplies
+    })
+    d.orch.setBotSupervision((botId) => (names[botId] ? { name: names[botId]! } : undefined))
+    const job = d.store.createThread('Fix login', project.id, undefined, { createdByThreadId: chats.b1.id, startedByBot: { botId: 'b1', name: 'alpha' } })
+    d.orch.setThreadPermissionMode(job.id, 'full')
+    const run = await running(job.id, 'send-job')
+    d.orch.appToolTurns.register(appTurn({ threadId: job.id, runId: run.runId }))
+
+    const registry = d.orch.mcpToolRegistry()
+    const callAs = (threadId: string, runId: string, toolCallId: string): McpCallRequest => ({
+      credential: { threadId, runId, provider: 'codex', accessLevel: 'manage', binding: 'drained_turn', current: () => true },
+      toolCallId,
+      signal: new AbortController().signal
+    })
+    let calls = 0
+    /** The thread's agent asks with `question_ask`; the request it waits on, and the tool result it gets back. */
+    const ask = async (args: Record<string, unknown> = { questions: [DB] }) => {
+      const before = new Set(d.questions.listShownForThread(job.id).map((entry) => entry.requestId))
+      const result = registry.call('question_ask', args, callAs(job.id, run.runId, `ask-${++calls}`))
+      let requestId: string | undefined
+      await vi.waitFor(() => {
+        requestId = d.questions.listShownForThread(job.id).find((entry) => !before.has(entry.requestId))?.requestId
+        expect(requestId).toBeDefined()
+      })
+      return { requestId: requestId!, result }
+    }
+    /** The owner's answer bound in bot `botId`'s chat as `id`, to `requestId`. */
+    const bind = (id: string, requestId: string, answer: OwnerReplyBinding['answer'], botId: 'b1' | 'b2' = 'b1') =>
+      bindings.set(id, { botId, binding: { target: { threadId: job.id, requestId, questionId: 'db' }, answer, messageId: `bm_${id}`, botName: names[botId]! } })
+    /** The bot passes it on: `request_answer` with `ownerReply`, as the bot's chat turn calls it. */
+    const relay = async (ownerReply: string, requestId: string, key = `relay-${++calls}`, botId: 'b1' | 'b2' = 'b1') => {
+      const outcome = await registry.call('request_answer', { requestId, ownerReply, clientRequestId: key }, callAs(chats[botId].id, chatRuns[botId]!, key))
+      return JSON.parse(outcome.text) as Record<string, unknown>
+    }
+    const relayRows = () => d.orch.getOrCreateSession(job.id).messages.filter((message) => message.ownerRelay)
+    return { d, job, run, chats, bindings, ask, bind, relay, relayRows }
+  }
+
+  it('delivers the exact saved words, marked as the user\'s through the bot, to the asking agent and the transcript', async () => {
+    const w = await world()
+    const asked = await w.ask()
+    w.bind('q1', asked.requestId, { kind: 'typed', text: OWNER_TEXT })
+    expect(await w.relay('q1', asked.requestId, 'k1')).toMatchObject({ ok: true, answered: 'question', threadId: w.job.id })
+    const result = JSON.parse((await asked.result).text) as { answers: Record<string, string>; relayed: Record<string, Record<string, string>> }
+    expect(result.answers).toEqual({ db: OWNER_TEXT })
+    expect(result.relayed.db).toMatchObject({ from: 'user', via: 'their bot alpha', answered: 'typed', source: botMessageLink('b1', 'bm_q1') })
+    // The transcript: one system row whose words live only in `ownerRelay`, never in its text; nothing as the user.
+    const [row] = w.relayRows()
+    expect(row).toMatchObject({ role: 'system', content: ownerRelayLine('alpha'), ownerRelay: { kind: 'typed', text: OWNER_TEXT, prompt: 'Which database?', botId: 'b1', messageId: 'bm_q1' } })
+    expect(row!.content).not.toContain('staging')
+    expect(w.d.orch.getOrCreateSession(w.job.id).messages.some((message) => message.role === 'user')).toBe(false)
+    expect(w.bindings.get('q1')!.state).toEqual({ state: 'delivered', key: expect.any(String), threadId: w.job.id, rowId: row!.id })
+  })
+
+  it('a tap goes as the option it chose; typed words equal to an option id stay typed', async () => {
+    const w = await world()
+    const tapped = await w.ask()
+    w.bind('tap', tapped.requestId, { kind: 'option', optionId: 'pg', label: 'Postgres' })
+    expect(await w.relay('tap', tapped.requestId)).toMatchObject({ ok: true })
+    expect(JSON.parse((await tapped.result).text)).toMatchObject({ answers: { db: 'pg' }, relayed: { db: { answered: 'tapped an option' } } })
+    const typed = await w.ask()
+    w.bind('typed', typed.requestId, { kind: 'typed', text: 'pg' })
+    expect(await w.relay('typed', typed.requestId)).toMatchObject({ ok: true })
+    expect(JSON.parse((await typed.result).text)).toMatchObject({ answers: { db: 'pg' }, relayed: { db: { answered: 'typed' } } })
+    expect(w.relayRows().map((row) => ({ text: row.ownerRelay!.text, option: row.ownerRelay!.option?.id }))).toEqual([{ text: undefined, option: 'pg' }, { text: 'pg', option: undefined }])
+  })
+
+  it('settles only a waiting question_ask with one question; anything else stays as it was and the binding stays unused', async () => {
+    const w = await world()
+    const settledLater = vi.fn()
+    // A question asked another way (a provider's own, or a tool approval asked as a plain question, with no tag).
+    const plain = w.d.questions.requestAnswers([{ id: 'approval', prompt: 'Allow delete_repo?', options: [{ id: 'approve', label: 'Allow' }, { id: 'reject', label: 'Reject' }] }], w.job.id)
+    void plain.then(settledLater, settledLater)
+    // An approval whose save failed: the public view loses its tag; the request in memory keeps it.
+    const create = vi.spyOn(w.d.engine.approvals, 'create').mockImplementation(() => { throw new Error('disk full') })
+    const approval = w.d.questions.requestAnswers(APPROVAL, w.job.id, { approval: TAG })
+    create.mockRestore()
+    void approval.then(settledLater, settledLater)
+    const pending = w.d.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)
+    expect(w.d.questions.getRequest(pending[1]!)?.approval).toBeUndefined()
+    const two = await w.ask({ questions: [DB, { id: 'size', prompt: 'How big?', options: [{ id: 's', label: 'Small' }, { id: 'l', label: 'Large' }] }] })
+    const open = await w.ask({ questions: [DB], wait: false })
+    const cases = [
+      { name: 'untagged', requestId: pending[0]! },
+      { name: 'unsaved approval', requestId: pending[1]! },
+      { name: 'two questions', requestId: two.requestId },
+      { name: 'without waiting', requestId: open.requestId }
+    ]
+    for (const entry of cases) {
+      w.bind(entry.name, entry.requestId, { kind: 'option', optionId: 'approve', label: 'Allow' })
+      const outcome = await w.relay(entry.name, entry.requestId)
+      expect({ name: entry.name, ok: outcome.ok, state: w.bindings.get(entry.name)!.state }).toEqual({ name: entry.name, ok: false, state: undefined })
+    }
+    expect(w.d.questions.listShownForThread(w.job.id).map((entry) => entry.requestId).sort()).toEqual([...pending, two.requestId, open.requestId].sort())
+    await Promise.resolve()
+    expect(settledLater).not.toHaveBeenCalled()
+    expect(w.relayRows()).toEqual([])
+  })
+
+  it('fails closed on a source the bot side refuses, an answer bound to another request, and another bot', async () => {
+    const w = await world()
+    const asked = await w.ask()
+    w.bindings.set('gone', { botId: 'b1', binding: { refused: 'Your owner asked you to forget that answer. Nothing was sent.' }, target: { threadId: w.job.id, requestId: asked.requestId } })
+    expect(await w.relay('gone', asked.requestId)).toMatchObject({ ok: false, reason: 'source_refused', message: expect.stringContaining('forget') })
+    w.bind('other', 'req-elsewhere', { kind: 'typed', text: 'yes' })
+    expect(await w.relay('other', asked.requestId)).toMatchObject({ ok: false, reason: 'misbound' })
+    w.bind('beta', asked.requestId, { kind: 'typed', text: 'yes' }, 'b2')
+    expect(await w.relay('beta', asked.requestId, 'kb', 'b2')).toMatchObject({ ok: false, reason: 'not_supervised' })
+    expect(w.d.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([asked.requestId])
+  })
+
+  it('delivers once: the same call replays, another call is told, and one Mousse stopped in the middle of sends nothing', async () => {
+    const w = await world()
+    const asked = await w.ask()
+    w.bind('once', asked.requestId, { kind: 'typed', text: 'Postgres, please' })
+    expect(await w.relay('once', asked.requestId, 'k1')).toMatchObject({ ok: true })
+    expect(await w.relay('once', asked.requestId, 'k1')).toMatchObject({ ok: true, replayed: true })
+    expect(await w.relay('once', asked.requestId, 'k2')).toMatchObject({ ok: false, reason: 'already_relayed' })
+    expect(w.relayRows()).toHaveLength(1)
+
+    // A call reserved the binding and Mousse stopped before it recorded what happened: never sent again.
+    const next = await w.ask()
+    w.bind('cut', next.requestId, { kind: 'typed', text: 'SQLite' })
+    w.bindings.get('cut')!.state = { state: 'reserved', key: 'lost-call' }
+    expect(await w.relay('cut', next.requestId, 'k3')).toMatchObject({ ok: false, reason: 'uncertain' })
+    expect(w.d.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([next.requestId])
+  })
+
+  it('the owner answering in the thread first wins; the relay sends nothing and keeps its binding unused', async () => {
+    const w = await world()
+    const asked = await w.ask()
+    expect(w.d.questions.settle(asked.requestId, { db: 'sqlite' }, { kind: 'user', via: 'gui' })).toEqual({ ok: true })
+    w.bind('late', asked.requestId, { kind: 'typed', text: 'pg' })
+    expect(await w.relay('late', asked.requestId)).toMatchObject({ ok: false })
+    expect(JSON.parse((await asked.result).text)).toEqual({ db: 'sqlite' })
+    expect(w.bindings.get('late')!.state).toBeUndefined()
+    expect(w.relayRows()).toEqual([])
+  })
+
+  it('Forget blanks the words in the thread\'s row; a handoff and a fork never carry them', async () => {
+    const w = await world()
+    // A turn of the conversation before: what a handoff and a fork do carry.
+    w.d.orch.recordAgentDefinitionMessages(w.job.id, [
+      { id: 'u1', role: 'user', content: 'Fix the login page', timestamp: new Date().toISOString(), turnId: w.run.runId },
+      { id: 'a1', role: 'assistant', content: 'Which database should I use?', timestamp: new Date().toISOString(), turnId: w.run.runId }
+    ])
+    const asked = await w.ask()
+    w.bind('words', asked.requestId, { kind: 'typed', text: OWNER_TEXT })
+    expect(await w.relay('words', asked.requestId)).toMatchObject({ ok: true })
+    await asked.result
+    w.d.engine.markTerminal(w.run.runId, 'completed')
+
+    // A handoff to another provider: the conversation goes, the relayed words do not.
+    const sent = await w.d.engine.dispatch({ kind: 'send', threadId: w.job.id, clientRequestId: 'send-next', source: 'gui' })
+    if (sent.status !== 'accepted') throw new Error('send rejected')
+    w.d.engine.markStarting(sent.runId)
+    const target = w.d.engine.markRunning(sent.runId)
+    const plan = w.d.engine.handoffs.plan({ threadId: w.job.id, targetRunId: target.runId, from: { provider: 'openai' }, to: { provider: 'claude-subscription', model: 'sonnet' }, caps: CLAUDE_SUBSCRIPTION_CAPABILITIES })
+    expect(plan.history.map((item) => item.text)).toContain('Fix the login page')
+    expect(JSON.stringify(plan.history)).not.toContain('staging')
+    w.d.engine.markTerminal(target.runId, 'completed')
+
+    // A fork: the conversation is copied, the relayed answer stays in its thread.
+    const forked = await w.d.engine.forkThread({ sourceThreadId: w.job.id, clientRequestId: 'fork-relay' })
+    const copies = w.d.orch.getOrCreateSession(forked.threadId).messages
+    expect(copies.some((message) => message.content === 'Fix the login page')).toBe(true)
+    expect(copies.some((message) => message.ownerRelay)).toBe(false)
+
+    // Forget: the row keeps who and where, and loses the words; once more changes nothing.
+    const [row] = w.relayRows()
+    expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }, { threadId: 'gone-thread', rowId: 'x' }])).toEqual([{ threadId: w.job.id, rowId: row!.id }, { threadId: 'gone-thread', rowId: 'x' }])
+    const [blank] = w.relayRows()
+    expect(blank!.ownerRelay).toEqual({ kind: 'typed', botId: 'b1', botName: 'alpha', messageId: 'bm_words', prompt: 'Which database?', forgotten: true })
+    expect(JSON.stringify(w.d.orch.getMessagesForPersistence(w.job.id))).not.toContain('staging')
+    expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }])).toHaveLength(1)
+  })
+})

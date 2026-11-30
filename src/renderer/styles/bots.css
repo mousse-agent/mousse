@@ -273,6 +273,9 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-question-replies .bot-ask-buttons button[aria-pressed="true"] .bot-question-detail { color: inherit; }
 .bot-question-replies .bot-ask-buttons .bot-question-other { color: var(--text-secondary); font-weight: 400; }
 .bot-question-settled { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); overflow-wrap: anywhere; }
+/* The thread a question shown from it belongs to: its title, which opens it. */
+.bot-question-thread { padding: 0; border: 0; background: none; font: inherit; color: var(--text-primary); cursor: pointer; text-decoration: underline; text-decoration-color: var(--border); text-underline-offset: 2px; }
+.bot-question-thread:hover { text-decoration-color: currentColor; }
 .bot-question-replies[data-status="moved_on"] .bot-ask-buttons button,
 .bot-question-replies[data-status="defaulted"] .bot-ask-buttons button { color: var(--text-secondary); font-weight: 400; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
 

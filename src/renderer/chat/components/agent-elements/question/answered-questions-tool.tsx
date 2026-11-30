@@ -3,15 +3,19 @@ import type { AnsweredQuestion } from "../../../../../shared/types";
 import { IconMessageCircleQuestion } from "../../../../lib/icons";
 import { ReadAloudButton } from "../../../../readAloud/ReadAloudButton";
 import { MessageImage } from "../message-image";
+import { openBotMessage } from "../../../../lib/botMessageLink";
 import { ToolRowBase } from "../tools/tool-row-base";
 
 /** An image sent with the answers: its data URL, or only its name until its bytes arrive. */
 export type AnsweredQuestionImage = { name: string; url?: string };
 
+/** An answer the user gave in their chat with a bot, which the bot relayed: the bot and the user's message there. */
+export type RelayedAnswerSource = { botId: string; botName: string; messageId: string; forgotten?: boolean };
+
 export type AnsweredQuestionsPart = {
   type: string;
   toolCallId?: string;
-  input?: { questions?: AnsweredQuestion[]; images?: AnsweredQuestionImage[] };
+  input?: { questions?: AnsweredQuestion[]; images?: AnsweredQuestionImage[]; relay?: RelayedAnswerSource };
 };
 
 const PROMPT_LIMIT = 60;
@@ -59,8 +63,12 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
 }) {
   const questions = part.input?.questions ?? [];
   const images = part.input?.images ?? [];
+  const relay = part.input?.relay;
   if (questions.length === 0) return null;
-  const { label, detail } = answeredQuestionsSummary(questions);
+  const summary = answeredQuestionsSummary(questions);
+  const label = summary.label;
+  // A relayed answer the user forgot shows no words; one they gave says where.
+  const detail = relay?.forgotten ? "· Forgotten" : summary.detail;
 
   return (
     <div className="an-answered-questions">
@@ -79,8 +87,9 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
                 <dd className="text-foreground break-words">{question.chosen.join(", ")}</dd>
               )}
               {question.reply?.trim() && (
-                <dd className="text-foreground whitespace-pre-wrap break-words">“{question.reply.trim()}”</dd>
+                <dd className="text-foreground whitespace-pre-wrap break-words">“{relay ? question.reply : question.reply.trim()}”</dd>
               )}
+              {relay?.forgotten && <dd className="text-muted-foreground">Forgotten</dd>}
               {(question.images?.length ?? 0) > 0 && (
                 <dd className="an-answered-question-images flex flex-wrap gap-2">
                   {question.images!.map((index) => {
@@ -94,12 +103,24 @@ export const AnsweredQuestionsTool = memo(function AnsweredQuestionsTool({
                   })}
                 </dd>
               )}
-              {question.chosen.length === 0 && !question.reply?.trim() && !question.images?.length && (
+              {question.chosen.length === 0 && !question.reply?.trim() && !question.images?.length && !relay?.forgotten && (
                 <dd className="text-muted-foreground">No answer</dd>
               )}
             </div>
           ))}
         </dl>
+        {relay && (
+          <p className="an-answered-relay pl-[18px] pt-1 text-[13px] text-muted-foreground">
+            {`Answered by you in your chat with ${relay.botName} · `}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => openBotMessage(relay.botId, relay.messageId)}
+            >
+              Open in chat
+            </button>
+          </p>
+        )}
         {part.toolCallId && (
           <div className="pl-[14px] pt-1">
             <ReadAloudButton speechKey={`answers:${part.toolCallId}`} markdown={answeredQuestionsSpeechText(questions)} />

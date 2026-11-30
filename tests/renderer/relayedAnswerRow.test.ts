@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+/**
+ * An owner's answer a bot relayed (docs/plans/owner-answer-relay.md), as the thread's chat and the bot's chat show it: the
+ * thread's answered-question row with the exact words, who gave them and where, an Open in chat link to that message,
+ * and "Forgotten" once the owner forgot it; and the bot's bubble naming the thread its question is from.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ChatMessage } from '../../src/shared/types'
+import type { BotChatQuestion } from '../../src/shared/bots/personal/chat'
+import { ownerRelayLine, parseBotMessageLink, botMessageLink } from '../../src/shared/ownerRelay'
+import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
+import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
+import { BotQuestionReplies } from '../../src/renderer/components/bots/BotQuestionReplies'
+import { takeBotMessage } from '../../src/renderer/lib/botMessageLink'
+import { useChatsStore } from '../../src/renderer/stores/chatsStore'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root
+let host: HTMLElement
+
+beforeEach(() => {
+  ;(globalThis as { ResizeObserver?: unknown }).ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+const WORDS = 'Use the\n\n  staging\tdb,   not prod.'
+const at = (n: number) => new Date(Date.UTC(2026, 11, 1, 12, 0, n)).toISOString()
+const relayRow = (relay: Partial<NonNullable<ChatMessage['ownerRelay']>> = {}): ChatMessage => ({
+  id: 'relay-1',
+  role: 'system',
+  content: ownerRelayLine('alpha'),
+  timestamp: at(2),
+  ownerRelay: { kind: 'typed', botId: 'b1', botName: 'alpha', messageId: 'bm_1', prompt: 'Which database?', text: WORDS, ...relay }
+})
+const transcript = (row: ChatMessage): ChatMessage[] => [
+  { id: 'u1', role: 'user', content: 'Fix the login page', timestamp: at(0), turnId: 'run-1' },
+  { id: 'a1', role: 'assistant', content: 'Asking which database.', timestamp: at(1) },
+  row
+]
+const render = (messages: ChatMessage[]) =>
+  act(() => root.render(createElement(MessageList, { messages: mousseToUIMessages(messages), status: 'ready' })))
+const opened = () => {
+  const row = host.querySelector<HTMLElement>('.an-answered-questions')!
+  act(() => row.querySelector<HTMLElement>('button, [role="button"]')!.click())
+  return host.querySelector<HTMLElement>('.an-answered-questions')!
+}
+
+describe('a relayed owner answer in the thread', () => {
+  it('shows the question and the exact words, says the user gave them in their bot chat, and opens that message', () => {
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    render(transcript(relayRow()))
+    // Not a message from the user, and not Mousse's line.
+    expect(host.querySelectorAll('.chat-user-bubble')).toHaveLength(1)
+    const row = opened()
+    expect(row.textContent).toContain('Which database?')
+    expect(row.textContent).toContain(`“${WORDS}”`)
+    expect(row.textContent).toContain('Answered by you in your chat with alpha')
+    const link = [...row.querySelectorAll('button')].find((button) => button.textContent === 'Open in chat')!
+    act(() => link.click())
+    expect(openBot).toHaveBeenCalledWith('b1')
+    expect(takeBotMessage('b1')).toBe('bm_1')
+  })
+
+  it('shows a tapped option as the option, and once forgotten no words at all', () => {
+    render(transcript(relayRow({ kind: 'option', text: undefined, option: { id: 'pg', label: 'Postgres' } })))
+    expect(opened().textContent).toContain('Postgres')
+    act(() => root.render(createElement('div')))
+    render(transcript(relayRow({ text: undefined, forgotten: true })))
+    const row = opened()
+    expect(row.textContent).toContain('Forgotten')
+    expect(row.textContent).not.toContain('staging')
+  })
+
+  it('links to the exact message of the bot chat', () => {
+    expect(parseBotMessageLink(botMessageLink('b1', 'bm_1'))).toEqual({ botId: 'b1', messageId: 'bm_1' })
+    expect(parseBotMessageLink('mousse://bot/b1')).toBeNull()
+  })
+})
+
+describe('a thread question in the bot chat', () => {
+  const question = (extra: Partial<BotChatQuestion> = {}): BotChatQuestion => ({ questionId: 'q1', choices: [{ label: 'Postgres' }], other: true, status: 'open', thread: { threadId: 't1', title: 'Fix login' }, ...extra })
+  it('names the thread it is from; with no options to tap, the owner replies in words', () => {
+    act(() => root.render(createElement(BotQuestionReplies, { question: question(), onAnswer: async () => true, onOther: () => undefined })))
+    expect(host.textContent).toContain('Asked in Fix login')
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Postgres', 'Other…'])
+    act(() => root.render(createElement(BotQuestionReplies, { question: question({ choices: [] }), onAnswer: async () => true, onOther: () => undefined })))
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Reply…'])
+  })
+})

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { BotChatQuestion } from '../../../shared/bots/personal/chat'
 import { botGroupTime } from './messageGroups'
+import { openThread } from './BotSteps'
 
 /**
  * A bot's question as a messenger's quick replies under its bubble (issue #1123), in the ask's look (`BotAskReplies`):
@@ -43,7 +44,11 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
   }
   const detailed = question.choices.some((choice) => choice.detail)
   const goesAt = question.status === 'open' && question.default && question.defaultAt ? botGroupTime(question.defaultAt) : ''
+  const thread = question.thread
   return <div className={`bot-ask-replies bot-question-replies${detailed ? ' has-details' : ''}`} data-status={question.status}>
+    {thread && <p className="bot-question-settled">
+      {'Asked in '}<button type="button" className="bot-question-thread" title="Open this thread" onClick={() => openThread(thread.threadId)}>{thread.title}</button>
+    </p>}
     {defaulted && <p className="bot-question-settled">{`No answer · ${went}`}</p>}
     <div className="bot-ask-buttons" role="group" aria-label="Answers">
       {question.choices.map((choice) => (
@@ -53,7 +58,7 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
           {choice.detail && <span className="bot-question-detail">{choice.detail}</span>}
         </button>
       ))}
-      {question.other && <button type="button" className="bot-question-other" disabled={sending !== undefined} onClick={onOther}>Other…</button>}
+      {question.other && <button type="button" className="bot-question-other" disabled={sending !== undefined} onClick={onOther}>{question.choices.length ? 'Other…' : 'Reply…'}</button>}
     </div>
     {goesAt && <p className="bot-question-settled">{`Goes with ${question.default} at ${goesAt} if you don't answer`}</p>}
   </div>

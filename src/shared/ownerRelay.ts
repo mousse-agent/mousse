@@ -1,0 +1,63 @@
+/**
+ * An owner's answer a bot relays to a question of a thread it started (docs/plans/owner-answer-relay.md). The owner's
+ * words are the saved message of their chat with the bot, exactly; the bot only passes them on. Browser-safe.
+ */
+
+/** How the owner answered: their own words (typed), or a tap on one of the question's options. */
+export type OwnerRelayKind = 'typed' | 'option'
+
+/** Where the answer came from, as the asking agent and the transcript are told it. */
+export interface OwnerRelaySource {
+  kind: OwnerRelayKind
+  botId: string
+  botName: string
+  /** The owner's saved message in the bot's chat. */
+  messageId: string
+}
+
+/**
+ * The row the thread keeps for a relayed answer (`ChatMessage.ownerRelay`). Its words are here only, never in the row's
+ * `content`, so Forget can blank them and handoffs and search never carry them.
+ */
+export interface OwnerRelayRow extends OwnerRelaySource {
+  /** The question as the thread asked it. */
+  prompt: string
+  /** Typed: the owner's words, exactly as saved. */
+  text?: string
+  /** Option: the option they tapped. */
+  option?: { id: string; label: string }
+  /** The owner forgot the message: the words are gone. */
+  forgotten?: true
+}
+
+/** The prefix of a link to one message of a bot's chat. */
+const BOT_MESSAGE_LINK = /^mousse:\/\/bot\/((?:nod_[0-9a-hjkmnp-tv-z]{26}:)?[A-Za-z0-9_-]{1,200})\/message\/([A-Za-z0-9_-]{1,200})\/?$/i
+
+/** The link to message `messageId` of bot `botId`'s chat. */
+export function botMessageLink(botId: string, messageId: string): string {
+  return `mousse://bot/${botId}/message/${messageId}`
+}
+
+/** The bot and message a `mousse://bot/<id>/message/<messageId>` link names, else null. */
+export function parseBotMessageLink(href: string): { botId: string; messageId: string } | null {
+  const match = BOT_MESSAGE_LINK.exec(href.trim())
+  return match ? { botId: match[1]!, messageId: match[2]! } : null
+}
+
+/** What `question_ask` returns beside the answers, per question id, when the owner answered through their bot. */
+export function relayedNote(source: OwnerRelaySource): { from: 'user'; via: string; answered: 'typed' | 'tapped an option'; source: string; note: string } {
+  return {
+    from: 'user',
+    via: `their bot ${source.botName}`,
+    answered: source.kind === 'typed' ? 'typed' : 'tapped an option',
+    source: botMessageLink(source.botId, source.messageId),
+    note: source.kind === 'typed'
+      ? 'The user wrote this answer in their chat with their bot; Mousse copied their saved words unchanged. The bot did not write it.'
+      : 'The user tapped this option in their chat with their bot.'
+  }
+}
+
+/** The transcript row's text: who answered and where, never the words (they are in `ownerRelay`). */
+export function ownerRelayLine(botName: string): string {
+  return `Answered by the user in their chat with ${botName}.`
+}

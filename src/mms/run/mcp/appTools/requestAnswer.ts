@@ -49,6 +49,8 @@ export interface RequestKindSite {
   answered?(callerThreadId: string, keys: readonly string[]): RequestKind | undefined
   /** Whether `requestId` is a question the work of the bot that calls asked its owner. */
   botQuestion?(callerThreadId: string, requestId: string): boolean
+  /** The thread an owner's answer the calling bot passes on (`ownerReply`) is bound to, unchecked. */
+  ownerReplyThread?(callerThreadId: string, ownerReply: string): string | undefined
 }
 
 /** What a call that names no request the caller may answer is told, whether it exists or not. */
@@ -79,6 +81,8 @@ export function requestKindOf(args: Record<string, unknown>, site: VariantSite, 
   if (retried) return { kind: retried, ...(request ? { request } : {}) }
   if (request) return { kind: kinds.parentThread(request.threadId) === site.threadId ? 'subagent' : 'approval', request }
   if (site.turn.bot && kinds.botQuestion?.(site.threadId, id)) return { kind: 'relay' }
+  // An owner's answer the bot passes on is always another thread's question, even once it no longer waits (a retry).
+  if (site.turn.bot && text(args.ownerReply)) return { kind: 'approval' }
   if (text(args.thread) ?? text(args.threadId)) return { kind: 'approval' }
   const relays = args.kind === 'relay' || site.turn.bot?.appTools.has(REQUEST_ANSWER_KINDS.relay.tool)
   return site.turn.bot && relays ? { kind: 'relay' } : { refused: noSuchRequest(id) }
@@ -104,6 +108,12 @@ function variantArgs(kind: RequestKind, args: Record<string, unknown>, request: 
   }
 }
 
+/** `ownerReply` as `approval_respond` and `request_answer` take it (docs/plans/owner-answer-relay.md). */
+export const OWNER_REPLY_SCHEMA: JsonSchema = {
+  type: 'string',
+  description: 'A bot only: the id of your question_ask that showed your owner a thread\'s question and that they answered. Mousse passes on their saved answer exactly, as theirs. Give it instead of answers.'
+}
+
 const ANSWERS_SCHEMA: JsonSchema = {
   type: 'object',
   description: 'Each question id of the request mapped to the chosen option id (an array when several are allowed) or to text. On an approval, text that is no option rejects it, and a short note of it (up to 200 characters) reaches its agent, labelled as from an agent.',
@@ -122,6 +132,7 @@ const INPUT_SCHEMA: JsonSchema = {
     thread: { type: 'string', description: 'The thread that asked (optional: the id names it; checked when given).' },
     answers: ANSWERS_SCHEMA,
     answer: { type: 'string', description: 'A bot only: its owner\'s answer to a question its work asked, in their words.' },
+    ownerReply: OWNER_REPLY_SCHEMA,
     clientRequestId: CLIENT_REQUEST_ID_SCHEMA
   },
   required: ['requestId']
@@ -149,7 +160,10 @@ export function requestAnswerTool(variants: Partial<Record<RequestKind, MousseTo
         return { refused: refused('not_granted', `That request is ${REQUEST_ANSWER_KINDS[kind].is}; ${REQUEST_ANSWER_KINDS[args.kind].tool} answers only ${REQUEST_ANSWER_KINDS[args.kind].is}.`, { variant: kind }) }
       const tool = variants[kind]
       if (!tool) return { refused: refused('unavailable', `Nothing here answers ${REQUEST_ANSWER_KINDS[kind].is}.`, { variant: kind }) }
-      const { args: taken, inferred } = variantArgs(kind, args, request)
+      // An owner's answer names its thread by its binding, also once the question no longer waits (a retry).
+      const ownerReply = at.turn.bot && !text(args.threadId) && !text(args.thread) ? text(args.ownerReply) : undefined
+      const bound = ownerReply ? site.ownerReplyThread?.(at.threadId, ownerReply) : undefined
+      const { args: taken, inferred } = variantArgs(kind, bound ? { ...args, threadId: bound } : args, request)
       const id = text(args.requestId) ?? text(args.questionId) ?? ''
       return { tool, args: taken, ...(inferred ? { conceals: { threadId: inferred, refusal: noSuchRequest(id) } } : {}) }
     },

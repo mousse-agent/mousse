@@ -33,6 +33,7 @@ import {
 import { approvalFingerprint } from '../run/approvalFingerprint'
 import type { OpenQuestionCloseReason, OpenQuestionRecord, OpenQuestions } from '../run/OpenQuestions'
 import { describeQuestionAnswers } from './questionAnswers'
+import type { OwnerRelaySource } from '../../shared/ownerRelay'
 import {
   answersFor,
   type AnsweredBy,
@@ -139,7 +140,20 @@ interface PendingRequest {
   timer?: ReturnType<typeof setTimeout>
   /** Told the images sent with the answer, before the answers resolve (`requestAnswers`' `onAttachments`). */
   onAttachments?: (attachments: UserQuestionAttachments) => void
+  /**
+   * Told where a relayed answer came from, before the answers resolve (`requestAnswers`' `onOwnerRelay`). Only a request
+   * that has it takes an owner's relayed answer (`settleOwnerRelay`): its asker can tell the agent whose words they are.
+   */
+  onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
 }
+
+/** An owner's answer a bot relays to one question (`settleOwnerRelay`): their saved words, or the option they tapped. */
+export type OwnerRelayAnswer =
+  | { questionId: string; kind: 'typed'; text: string }
+  | { questionId: string; kind: 'option'; optionId: string }
+
+/** Why a relayed answer was not settled: the request is gone, takes no relay, or does not have that question or option. */
+export type OwnerRelayRefusal = 'unknown' | 'not_relayable' | 'unknown_question' | 'unknown_option'
 
 /** A saved request that was settled while its provider callback still waits for the answer. */
 interface SettledWaiter {
@@ -302,7 +316,14 @@ export class UserQuestionService extends EventEmitter {
   requestAnswers(
     questions: PendingUserQuestions['questions'],
     threadId = '__unbound__',
-    options: { timeoutMs?: number; signal?: AbortSignal; approval?: ApprovalTag; onAttachments?: (attachments: UserQuestionAttachments) => void } = {}
+    options: {
+      timeoutMs?: number
+      signal?: AbortSignal
+      approval?: ApprovalTag
+      onAttachments?: (attachments: UserQuestionAttachments) => void
+      /** The asker takes an owner's answer relayed by their bot, and is told its source (`settleOwnerRelay`). Never an approval's. */
+      onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
+    } = {}
   ): Promise<UserQuestionAnswers> {
     if (this.stopped) return Promise.reject(Object.assign(new Error('Profile questions are stopped'), { code: 'profile_draining' }))
     if (options.signal?.aborted) return Promise.reject(new Error('User did not answer before the run ended.'))
@@ -413,7 +434,8 @@ export class UserQuestionService extends EventEmitter {
         resolve,
         reject,
         ...(timer ? { timer } : {}),
-        ...(options.onAttachments && !shown.approval ? { onAttachments: options.onAttachments } : {})
+        ...(options.onAttachments && !shown.approval ? { onAttachments: options.onAttachments } : {}),
+        ...(options.onOwnerRelay && !options.approval ? { onOwnerRelay: options.onOwnerRelay } : {})
       })
       // One `pending` event per request: a client that resubscribes reads the snapshot, not a replay.
       this.emit('pending', record ? this.viewOf(record) : ({ requestId, threadId, questions: shown.questions, ...this.helperOf(requestId) } satisfies PendingUserQuestions & { threadId: string }))
@@ -489,6 +511,45 @@ export class UserQuestionService extends EventEmitter {
     if (outcome.record.answerPath === 'live' && !binding.effectDelivery()) this.deliver(requestId)
     if (outcome.continuationDue && options.continuation !== false) binding.continuationDue(outcome.continuationDue, answeredBy)
     return { ok: true, decision: outcome.decision }
+  }
+
+  /**
+   * The question an owner's relayed answer may settle, or null: a plain question its asker waits on in this process, asked
+   * by an origin that takes a relay (`onOwnerRelay`), with exactly one question. Read from the request itself, never from
+   * the public view (`getRequest` cannot tell an approval whose save failed from a question).
+   */
+  ownerRelayable(requestId: string): { threadId: string; question: PendingUserQuestions['questions'][number] } | null {
+    const pending = this.pending.get(requestId)
+    if (!pending || pending.durable || pending.approval || !pending.onOwnerRelay || pending.questions.length !== 1) return null
+    return { threadId: pending.threadId, question: pending.questions[0]! }
+  }
+
+  /**
+   * Settles a plain question with an owner's answer their bot relays (docs/plans/owner-answer-relay.md): their exact
+   * words, or the option they tapped, and where it came from, which the asker is told beside the answers. Only a request
+   * `ownerRelayable` allows; an approval, a saved request, a question asked without waiting and a multi-question request
+   * are refused. Synchronous: of this and any other answer, the first one wins.
+   */
+  settleOwnerRelay(requestId: string, threadId: string, answer: OwnerRelayAnswer, source: OwnerRelaySource): { ok: true } | { ok: false; reason: OwnerRelayRefusal } {
+    const pending = this.pending.get(requestId)
+    if (!pending || pending.threadId !== threadId) return { ok: false, reason: this.openRecord(requestId) ? 'not_relayable' : 'unknown' }
+    const relayable = this.ownerRelayable(requestId)
+    if (!relayable) return { ok: false, reason: 'not_relayable' }
+    if (relayable.question.id !== answer.questionId) return { ok: false, reason: 'unknown_question' }
+    let value: string
+    if (answer.kind === 'option') {
+      if (!relayable.question.options.some((option) => option.id === answer.optionId)) return { ok: false, reason: 'unknown_option' }
+      value = answer.optionId
+    } else {
+      if (!answer.text) return { ok: false, reason: 'unknown_question' }
+      value = answer.text
+    }
+    if (pending.timer) clearTimeout(pending.timer)
+    this.pending.delete(requestId)
+    try { pending.onOwnerRelay?.({ [answer.questionId]: source }) } catch { /* the answers still arrive */ }
+    pending.resolve({ [answer.questionId]: value })
+    this.emit('cleared', { requestId, threadId: pending.threadId })
+    return { ok: true }
   }
 
   /** `settle` for callers that only need to know whether the request was settled. */

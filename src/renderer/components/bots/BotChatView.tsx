@@ -34,6 +34,7 @@ import { RemoteProjectDialog } from '../RemoteProjectDialog'
 import { sourceControlClient } from '../../lib/sourceControl'
 import { BotReminderReplies } from './BotReminderReplies'
 import { BotQuestionReplies } from './BotQuestionReplies'
+import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
 import { BotSecretRequests } from './BotSecretRequests'
 import { ComputerUseSetupCard } from '../ComputerUseSetupCard'
 import { BotCards, galleryPaths } from './BotCards'
@@ -1026,6 +1027,15 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       if (folded) setOpenExchanges((open) => (open.has(folded.id) ? open : new Set(open).add(folded.id)))
     })
     return () => { revealers.delete(bot.id) }
+  }, [bot.id])
+  // A link to one of this chat's messages (a relayed answer's Open in chat) lands on it once the chat is drawn.
+  useEffect(() => {
+    const land = () => {
+      const id = takeBotMessage(bot.id)
+      if (id) void showMessage(bot.id, id)
+    }
+    land()
+    return onBotMessageRequest(land)
   }, [bot.id])
   // The message each reply answers, for how long its work took.
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])

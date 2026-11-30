@@ -208,7 +208,14 @@ export function messageInput(
   // the bot went ahead with its default, that it did.
   const asked = question?.(row.questionId)
   if (asked?.status === 'defaulted' && row.id && asked.answerMessage === row.id) return `${lateLineOf(asked)}\n\n${body}`
+  // A thread's question the bot showed them: it passes their answer on by the question's id (docs/plans/owner-answer-relay.md).
+  if (asked?.spec.relay) return `${relayAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
   return `${answeringLine(asked?.spec.question ?? reply.text)}\n\n${body}`
+}
+
+/** The line before the owner's answer to a thread's question the bot showed them: which thread, and how to pass it on. */
+export function relayAnsweringLine(question: string, title: string, questionId: string): string {
+  return `(Answering the question of your thread "${cutQuote(title)}" you showed them: "${cutQuote(question)}". To pass their answer on to that thread as theirs, call request_answer with ownerReply "${questionId}" and no answers.)`
 }
 
 /** The line before the owner's late answer to a question the bot went on with its default for: the question, and the default. */

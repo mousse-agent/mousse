@@ -226,7 +226,8 @@ function questionView(question: BotQuestionRow, waits: boolean, rowId: string): 
     ...(goesWith ? { default: goesWith.default!, defaultAt: question.nextAt! } : {}),
     ...(lateWords ? { late: lateWords } : {}),
     ...(nudge ? { nudge: true as const } : {}),
-    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {})
+    ...(rowId !== latestCarrier(question) ? { nudged: true as const } : {}),
+    ...(question.spec.relay ? { thread: { threadId: question.spec.relay.threadId, title: question.spec.relay.title } } : {})
   }
 }
 
