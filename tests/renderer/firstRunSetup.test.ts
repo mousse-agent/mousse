@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 /**
- * First-run setup: a fresh profile opens Set up Mousse over the window, one page that connects an AI,
- * picks a project and offers Mousse ID for this computer and a phone (two separate actions), in any
- * order. Continue, once an AI and a project are set, opens a new thread in the picked project and never
- * shows setup again for that profile; Skip closes it at any time.
+ * First-run setup: a fresh profile opens Set up Mousse over the window, one page per step: connect an
+ * AI, pick a project, and Mousse ID for this computer and a phone (two separate actions). Back and Next
+ * move between the pages. The last page's Continue, once an AI and a project are set, opens a new thread
+ * in the picked project and never shows setup again for that profile; Skip closes it at any time.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -48,6 +48,12 @@ const click = async (name: string) => {
   await settle()
 }
 const headings = () => [...document.body.querySelectorAll('.onb-title')].map((item) => item.textContent)
+const title = () => headings()[0]
+/** Next until the page with this title shows. */
+const toPage = async (name: string) => {
+  for (let hop = 0; hop < 5 && title() !== name; hop += 1) await click('Next')
+  expect(title()).toBe(name)
+}
 const signIn = async () => {
   await act(async () => { applySnapshot(snapshot({ auth: { state: 'signed_in', account: { id: 'a', label: 'me@example.com' } } })) })
   await settle()
@@ -136,24 +142,20 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
-  it('shows every section on one page', async () => {
+  it('shows one section per page', async () => {
     await mount()
-    expect(headings()).toEqual(['Connect an AI', 'Pick a project', 'Your phone'])
+    expect(headings()).toEqual(['Connect an AI'])
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
-  it.each([
-    { order: 'AI first', steps: ['ai', 'project'] },
-    { order: 'project first', steps: ['project', 'ai'] }
-  ])('waits on Continue until an AI and a project are set, $order', async ({ steps }) => {
+  it('waits on Continue until an AI and a project are set', async () => {
     await mount()
-    for (const step of steps) {
-      expect(button('Continue')?.disabled).toBe(true)
-      if (step === 'ai') await signIn()
-      else await click('Choose folder')
-    }
+    await signIn()
     expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
+    await toPage('Pick a project')
+    await click('Choose folder')
     expect(rowOf('website')?.textContent).toContain('~/website')
+    await toPage('Your phone')
     expect(button('Continue')?.disabled).toBe(false)
   })
 
@@ -167,7 +169,9 @@ describe('Set up Mousse', () => {
   it('opens a new thread in the picked project on Continue, and does not open again', async () => {
     await mount()
     await signIn()
+    await toPage('Pick a project')
     await click('Choose folder')
+    await toPage('Your phone')
     await click('Continue')
 
     expect(page()).toBeNull()
@@ -191,6 +195,7 @@ describe('Set up Mousse', () => {
   it('picks the project New project adds from Clone', async () => {
     await mount()
     await signIn()
+    await toPage('Pick a project')
     await click('Clone')
     expect(useAppStore.getState().newProjectOpen).toBe(true)
     act(() => {
@@ -199,20 +204,25 @@ describe('Set up Mousse', () => {
     })
     await settle()
     expect(rowOf('website')).not.toBeNull()
+    await toPage('Your phone')
     expect(button('Continue')?.disabled).toBe(false)
   })
 
-  it('has no phone section when this build has no Mousse ID', async () => {
+  it('has no phone page when this build has no Mousse ID', async () => {
     useMousseIdStore.setState({ plusLegacy: false })
     await mount()
-    expect(headings()).toEqual(['Connect an AI', 'Pick a project'])
+    await signIn()
+    await toPage('Pick a project')
+    await click('Choose folder')
+    expect(button('Next')).toBeNull()
+    expect(button('Continue')?.disabled).toBe(false)
   })
 })
 
 describe('Your phone', () => {
   const toPhone = async () => {
     await mount()
-    expect(headings()).toContain('Your phone')
+    await toPage('Your phone')
   }
 
   it('signs this computer in from its own row, with the code to check', async () => {

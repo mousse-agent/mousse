@@ -5,7 +5,7 @@ import type { ProviderAddOption } from '../../../shared/harness/types'
 import type { Project } from '../../../shared/types'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
-import { Check, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
+import { Check, ChevronLeft, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
 import { phonesBlocked } from '../../lib/plusEnrollment'
 import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
@@ -75,17 +75,26 @@ function finish(project: Project | undefined): void {
   if (project) void runWithToast('start a thread', () => listProjectAndStartThread(project), { retry: true })
 }
 
+type Step = 'connect' | 'project' | 'phone'
+
 /**
- * One page: Connect an AI, Pick a project and, with Mousse ID, Your phone, in any order. Continue
- * closes it once an AI and a project are set; Skip closes it at any time.
+ * One page per step: Connect an AI, Pick a project and, with Mousse ID, Your phone. Back and Next
+ * move freely; the last page's Continue closes it once an AI and a project are set; Skip closes it
+ * at any time.
  */
 function Onboarding() {
   const projectId = useOnboarding((state) => state.projectId)
   const project = useAppStore((state) => state.projects.find((entry) => entry.id === projectId))
-  // Builds without Mousse ID, or with it off in Labs, have no phone section.
+  // Builds without Mousse ID, or with it off in Labs, have no phone page.
   const phone = useMousseIdAvailable()
   const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
   const anyReady = (snapshots ?? []).some(ready)
+  const steps: Step[] = phone ? ['connect', 'project', 'phone'] : ['connect', 'project']
+  const [index, setIndex] = useState(0)
+  // Mousse ID can turn off while setup is open: stay on the last page that is left.
+  const at = Math.min(index, steps.length - 1)
+  const step = steps[at]
+  const last = at === steps.length - 1
   const done = () => finish(project)
   return (
     <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
@@ -98,27 +107,55 @@ function Onboarding() {
       </header>
       <div className="onb-body">
         <div className="onb-column">
-          <ConnectSection snapshots={snapshots} />
-          <ProjectSection project={project} />
-          {phone && <PhoneSection />}
-          <div className="onb-footer">
-            <span />
+          <div className="onb-content">
+            {step === 'connect' && <ConnectSection snapshots={snapshots} />}
+            {step === 'project' && <ProjectSection project={project} />}
+            {step === 'phone' && <PhoneSection />}
+          </div>
+          <footer className="onb-footer">
+            <div className="onb-footer-start">
+              {at > 0 && (
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={() => setIndex(at - 1)}>
+                  <ChevronLeft size={14} />
+                  Back
+                </button>
+              )}
+            </div>
+            <StepDots count={steps.length} at={at} />
             <div className="onb-footer-end">
               <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip</button>
-              <button
-                type="button"
-                className="btn btn-primary onb-btn onb-btn-primary"
-                disabled={!anyReady || !project}
-                title={anyReady && project ? undefined : 'Connect an AI and pick a project first'}
-                onClick={done}
-              >
-                Continue
-              </button>
+              {last ? (
+                <button
+                  type="button"
+                  className="btn btn-primary onb-btn onb-btn-primary"
+                  disabled={!anyReady || !project}
+                  title={anyReady && project ? undefined : 'Connect an AI and pick a project first'}
+                  onClick={done}
+                >
+                  Continue
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => setIndex(at + 1)}>
+                  Next
+                </button>
+              )}
             </div>
-          </div>
+          </footer>
         </div>
       </div>
     </section>
+  )
+}
+
+/** Where the person is: one dot per page, read out as "Step 2 of 4". */
+function StepDots({ count, at }: { count: number; at: number }) {
+  return (
+    <p className="onb-steps">
+      <span className="sr-only">Step {at + 1} of {count}</span>
+      {Array.from({ length: count }, (_, dot) => (
+        <span key={dot} aria-hidden="true" className={dot === at ? 'onb-dot onb-dot-current' : 'onb-dot'} />
+      ))}
+    </p>
   )
 }
 
