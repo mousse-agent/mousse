@@ -132,6 +132,7 @@ import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '.
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
 import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
+import type { PasteResult, UndoResult } from '../shared/pillTextDelivery'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -1797,6 +1798,8 @@ const api = {
     },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
+    deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
+    undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
     hide: (): Promise<void> => invoke('pill:hide'),
