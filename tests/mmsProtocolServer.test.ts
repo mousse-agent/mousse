@@ -54,6 +54,32 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     delete process.env.MOUSSE_HOME
   })
 
+  it('publishes meeting recording state to the profile as the recorder starts and disconnects', async () => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const recorder = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await client.connect()
+      await recorder.connect()
+      const changes: unknown[] = []
+      client.onEvent(event => {
+        if (event.type === 'meetings.activeChanged' && event.profileId === mms.profileId) changes.push(event.data)
+      })
+      await client.subscribe(0)
+      await client.request('settings.set', { partial: { pill: { enabled: true } } })
+      const { id } = await recorder.request<{ id: string }>('meetings.start', { sources: ['microphone'], recorder: true })
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: true })
+
+      await recorder.close()
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }, { active: false }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: false })
+      await expect(client.request('meetings.get', { id })).resolves.toMatchObject({ state: 'interrupted' })
+    } finally {
+      await recorder.close()
+      await client.close()
+    }
+  })
+
   it('a stop that arrives while start is still running leaves nothing listening', async () => {
     await server.stop()
     const late = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
