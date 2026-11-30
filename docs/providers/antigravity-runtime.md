@@ -69,6 +69,15 @@ The first Antigravity entry is the one above, on this computer's `agy` sign-in. 
   because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set" and a new home answered `Authentication required` while the
   keyring held a sign-in; without it, the same new home signed in from the keyring
   (`tests/live/antigravityAgy.test.ts`, `MOUSSE_LIVE_AGY=1`). A sign-in on an added entry was not run.
+- A bot's turn on an added entry reads that sign-in where it is: `--gemini-dir` is the entry's `bot-gemini-home`
+  (none of the user's hooks, MCP servers or skill links), `--app-data-dir` is a relative path to
+  `gemini-home/antigravity-acp`, and its settings are its own (`--cli_dir_name bot`), so the sign-in is never
+  copied and nothing a person's session saves in the entry's settings reaches the bot. From its own empty home the
+  bot used to answer `Authentication required`, which signed the entry out. Checked on agy 1.5.20 with an added
+  entry's sign-in file copied into a scratch home: the bot's Ask-mode turn ran, its grant refused a write outside
+  its folder, and a new process resumed the session (`tests/live/antigravityBotTurn.test.ts`,
+  `MOUSSE_LIVE_AGY_ENTRY_SIGN_IN`). An `agy` without `--cli_dir_name` runs no bot on an added entry. The first
+  entry's bot keeps its own home and signs in from the keyring.
 - A home that never signed in but opens a session anyway is read as an `agy` that ignores the variable: the
   entry refuses that sign-in and says to update `agy`, so it never runs on another entry's account.
 - Sign out deletes `gemini-home` and `bot-gemini-home` in the entry's home (the sign-in file with them) and does
