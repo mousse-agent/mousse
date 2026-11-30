@@ -56,7 +56,7 @@ Installed Mousse updates itself from these GitHub releases (`src/main/updates/`,
 - **From another computer.** Settings → Devices shows **Update** under a computer that is behind this one when its app is open and takes update requests (`net.info` says `update.requests`). Only a computer with Full control there can ask: its `update.*` calls are refused at any other access level, also over the new networking. The other computer downloads exactly this computer's version from its own feed, and the confirmation here shows how many turns run there. Install starts a 10-second countdown on its screen, "Updating from <computer> in 10 s", with Cancel. If more turns run when the countdown ends than were confirmed, it waits for them. Right before installing, it checks the asking computer's access again. Every Mousse home sharing the install stops too, and one install folder runs one update at a time. A computer this one set up over SSH is still updated over SSH. The limits are `MOUSSE_NET_UPDATE_*` (`src/shared/remoteUpdates.ts`).
 - **Update everywhere.** When another computer is behind the version this computer updates to (the one offered here, or its own when it is up to date), the update list shows this computer and each paired computer with its version change and how it updates (from here, over SSH, or downloads then restarts) or why it can't (Mousse isn't open there, paired one way, too old to update from here, its own reason, offline), with one **Update everywhere…** at the bottom; this computer keeps its own download or restart on its row. The pill always opens this list. A computer counts when it runs an older version than that target on the same channel: a computer between this one's version and the offered one counts too. Another channel is left alone. A computer whose app is closed or can't update itself is listed to update by hand, and one that is offline is listed as offline. The confirmation, "Update N computers to X?", starts every computer downloading the exact version at once, this one included. Install waits until all are ready or the prepare deadline passes, then installs the ready ones; machines this computer set up over SSH are installed from here; this computer restarts last, and only when it needs the version. The background service keeps the rollout in the profile's database (`src/mms/updates/rollout.ts`), resumes it after this computer's restart when a window reads it, and asks each computer its version itself. No answer by the reconnect deadline reads "Couldn't verify", corrected when that computer later reports the version. A computer that was offline, failed or was cancelled is updated again only by its row's retry, which asks its version and access first. Unfinished rows (`Couldn't verify`, `Update by hand`, `Offline`, `Failed`) flip to `Updated` when that computer reports the target version; once every computer is updated, the results linger briefly and clear on their own, and stale results for an older version or past the done TTL are dropped automatically. The deadlines are `MOUSSE_NET_UPDATE_ROLLOUT_PREPARE_MS` (20 min), `MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS` (10 min), `MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS` (1 min) and `MOUSSE_NET_UPDATE_ROLLOUT_DONE_TTL_MS` (24 h). An app that starts from the install folder clears an install lock whose process is gone, so a retry does not wait out the lock.
 - **macOS.** Only a build signed with the Developer ID (as official releases are) updates itself, because macOS installs an update only when the same team signed it. Ad-hoc builds, such as forks or a release built without the signing secrets, say "Updates on macOS need a signed build." A Mac on a build from before in-app updates came to macOS installs one newer disk image by hand once.
-- **Not covered.** Ad-hoc signed macOS builds, Linux builds not started from their AppImage, development builds, and the portable `mousse-cli-<version>-win-x64.exe` download. `MOUSSE_DISABLE_UPDATES=1` turns updates off.
+- **Not covered.** Ad-hoc signed macOS builds, Linux builds not started from their AppImage (a headless Linux install updates itself instead, see "Updating Mousse without its desktop app" below), development builds, and the portable `mousse-cli-<version>-win-x64.exe` download. `MOUSSE_DISABLE_UPDATES=1` turns updates off.
 
 Release files the updater reads, attached by `package.yml` and checked there:
 
@@ -68,6 +68,50 @@ Release files the updater reads, attached by `package.yml` and checked there:
 Windows on arm64 has no feed of its own: its installer is attached, and the feed names the x64 one. macOS has one feed for both architectures: each Mac build writes its own, and the `mac-feed` job joins them (`scripts/mac-update-feed.mjs`); an Apple silicon Mac takes the zip whose name has `arm64`.
 
 To try the updater from a checkout, serve a folder with a `latest.yml` (or `nightly.yml`) and its installer over HTTP and start `npm run dev` with `MOUSSE_UPDATE_FEED_URL=http://127.0.0.1:<port>/`. On Windows, checking and downloading work in a development build; on Linux, downloading needs a real AppImage. Do not install from a development build.
+
+### Updating Mousse without its desktop app
+
+A Linux computer that runs only the Mousse service (a server, WSL) installs updates itself (`src/mms/updates/selfInstall/`): from another computer's **Update**, from Update everywhere, and from `mousse-cli update`. It reports `update.self` to its other computers, so they offer it like a computer whose app is open. A desktop app that connects to the same service takes the requests over while it runs.
+
+- **Layout.** It updates in place when it runs from a versioned install with a Mousse launcher: every version unpacked under one root (`<root>/<version>/squashfs-root/mousse-cli`, or `mousse` for the full package), and a launcher script, the stable path the service unit and the shell start, that `exec`s one of them. Add over SSH installs this layout (`~/.local/share/mousse/cli`, `~/.local/bin/mousse-cli`). Anything else says why it can't, and `mousse-cli update status` names the reason. `service install` run from such an install writes the launcher into the unit, and an update points an older unit that names one version's program at the launcher.
+- **Download and checks.** Only the exact version asked for, only from the project's GitHub releases over HTTPS (redirects are held to HTTPS too), and only a file whose SHA-256 matches its one line in the same release's `SHA256SUMS-<version>.txt`. The file is the same package that runs (`mousse-cli-<version>-linux-<x86_64|arm64>.AppImage`, or `Mousse-<version>[-arm64].AppImage` for the full one). An update only goes forward, and a stable build takes stable releases only. It needs about 1.2 GB free.
+- **Install.** The file is downloaded into a private staging folder under the root (same file system), unpacked with its own `--appimage-extract` (no FUSE needed), and started once with `--version`, which must report the version asked for; a build that cannot start here (a missing library) fails now, with its message, and nothing changes. The folder then moves beside the running version, and the launcher is rewritten in one rename. The profile, settings and credentials in `MOUSSE_HOME` are not touched.
+- **Restart.** The service hands the restart to a process outside itself (`systemd-run --user` when the systemd user unit runs it, otherwise a detached process), which restarts the unit, or stops the service cleanly and starts it again through the launcher, then waits for the service to report ready on the new version. If it does not within `MOUSSE_NET_UPDATE_RESTART_MS` (3 min), the launcher goes back to the previous version, the service restarts on it, and the reason is kept. A switch the journal still holds after its handoff is long gone (the computer restarted mid-update) is settled when the service next starts.
+- **Roll back.** The previous version stays unpacked until the next update; `mousse-cli update rollback` switches back to it and restarts the service the same way. Data a newer version wrote may not read in an older one, as with any downgrade.
+- **Progress.** The request's `step` (checking, downloading, verifying, unpacking, testing, installing, restarting) and, on failure, `detail` travel with `update.status`; the asking computer's Update everywhere row shows the reason. A computer from before ignores both.
+- **Command line.** `mousse-cli update status | check | install [version] | rollback`. `install` asks the running service, so it takes the same path as a request from another computer, and asks before restarting while turns run (`--yes` skips the question). With no service running it installs, and the service starts on the new version next time. The journal (`<root>/.mousse-update.json`) keeps the version kept for Roll back and how the last switch ended.
+- **Not yet.** macOS and Windows without their desktop app, and a Linux service started from an AppImage file or a folder outside this layout. A test feed for development: `MOUSSE_UPDATE_RELEASES_URL=http://127.0.0.1:<port>` serves `/releases` (the GitHub API list) and `/download/v<version>/<file>`.
+
+To move an existing headless Linux install into this layout once (for example a full x64 AppImage unpacked by hand), as the user that runs the service, with `V` the release to install. On Ubuntu 22.04 that release must also carry the fix for the networking helper's glibc (#2450), or the computer cannot be reached after the move.
+
+```sh
+V=0.1.5-nightly.YYYYMMDD.N
+HOME_DIR=$(systemctl --user show mousse-mms -p Environment --value | tr ' ' '\n' | sed -n 's/^MOUSSE_HOME=//p')
+echo "MOUSSE_HOME stays: ${HOME_DIR:-~/.mousse}"
+F=mousse-cli-$V-linux-x86_64.AppImage
+D=~/.local/share/mousse/cli/$V
+mkdir -p "$D" ~/.local/bin && cd "$D"
+curl -fLO "https://github.com/mousse-agent/mousse/releases/download/v$V/$F"
+curl -fLO "https://github.com/mousse-agent/mousse/releases/download/v$V/SHA256SUMS-$V.txt"
+grep "  $F\$" "SHA256SUMS-$V.txt" | sha256sum -c -
+chmod +x "$F" && "./$F" --appimage-extract >/dev/null && rm "$F" "SHA256SUMS-$V.txt"
+cat > ~/.local/bin/mousse-cli <<EOF
+#!/bin/sh
+# mousse-managed manual
+export ELECTRON_DISABLE_SANDBOX=1
+if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ]; then
+  set -- "\$@" --ozone-platform=headless --disable-gpu --password-store=gnome-libsecret
+fi
+exec "$D/squashfs-root/mousse-cli" "\$@"
+EOF
+chmod 755 ~/.local/bin/mousse-cli
+~/.local/bin/mousse-cli --version
+~/.local/bin/mousse-cli service install --headless ${HOME_DIR:+--home "$HOME_DIR"}
+systemctl --user restart mousse-mms
+~/.local/bin/mousse-cli update status ${HOME_DIR:+--home "$HOME_DIR"}
+```
+
+`service install` rewrites the unit to start the launcher with the same `MOUSSE_HOME`; `update status` shows the service ready on `V` and "Installs its own updates". For the full package instead, download `Mousse-$V.AppImage` and end the launcher with `exec "$D/squashfs-root/mousse" --cli "\$@"`. Remove the old unpacked folder once the service runs on `V`.
 
 ## Contract versions, not component versions
 
