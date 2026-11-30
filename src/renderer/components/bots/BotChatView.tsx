@@ -1359,7 +1359,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {bot.state === 'paused' && <p className="bot-paused-line" role="status">{(pauseLine ?? (bot.stateText.startsWith('Paused') ? bot.stateText : 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
       </div>
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
-        {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} view={browser} anchor={composerArea} />}
+        {browser?.open && browserWork && <BotBrowserPreview key={bot.id} bot={bot} anchor={composerArea} />}
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}

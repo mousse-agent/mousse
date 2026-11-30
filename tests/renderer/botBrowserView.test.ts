@@ -216,9 +216,12 @@ describe('the bot browser preview', () => {
 describe('the pictures pushed to the view', () => {
   it('shows each pushed picture and hides the preview while the tab is behind', async () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
+    delete browser.frame
     await open()
-    await push({ frame: { data: '/9j/BBBB', mimeType: 'image/jpeg', width: 480, height: 270, at: Date.now() }, tab: { url: 'https://bank.example.com/next', title: 'Next' } })
+    expect(button("Expand Noobesh's browser")).toBeUndefined()
+    await push({ frame: { data: '/9j/BBBB', mimeType: 'image/jpeg', width: 480, height: 270, at: Date.now() } })
     expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')!.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/BBBB')
+    await push({ tab: { url: 'https://bank.example.com/next', title: 'Next' } })
     expect(host.querySelector('.bot-browser-preview figcaption')!.textContent).toContain('Next')
     await push({ cursor: null })
     expect(host.querySelector('.bot-browser-preview .agent-cursor')).toBeNull()
@@ -247,9 +250,6 @@ describe('the pictures pushed to the view', () => {
       // An update with no picture (the tab's title) does not make it live either.
       await push({ tab: { url: 'https://bank.example.com/statements', title: 'Statements (1)' } })
       expect(host.querySelector('.bot-browser-preview')).toBeNull()
-      // The picture stays meanwhile.
-      expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')).not.toBeNull()
-      expect(host.querySelector('.bot-browser-preview')!.classList.contains('is-stale')).toBe(true)
       browser = { ...browser, stalled: undefined }
       await push({ live: true, frame: { data: '/9j/CCCC', mimeType: 'image/jpeg', width: 480, height: 270, at: Date.now() } })
       expect(status()?.getAttribute('aria-label')).toBe('Live')
@@ -1249,14 +1249,20 @@ describe('the chat while pictures arrive', () => {
 describe('the browser of a bot on another computer', () => {
   const STUDIO = { node: 'n_studio', name: 'Studio' }
   const showRemote = async (lives: { node: string; name: string; level?: 'full'; offline?: true }) => {
-    const helper = summary('n_studio:b_art', { name: 'Art helper', lives })
+    const helper = summary('n_studio:b_art', { name: 'Art helper', lives, chat: { activationId: 'act1' } })
     fake.bots = [helper]
     fake.chats[helper.id] = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     await act(async () => useChatsStore.getState().activate('p1'))
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot(helper.id))
     await act(async () => {})
-    await click(button('Expand Art helper\'s browser'))
+    if (lives.offline) {
+      expect(button("Expand Art helper's browser")).toBeUndefined()
+      await click(button('Show side panel'))
+      await click(button('Browser'))
+    } else {
+      await click(button("Expand Art helper's browser"))
+    }
     return helper
   }
 

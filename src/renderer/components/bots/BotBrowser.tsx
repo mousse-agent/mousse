@@ -41,17 +41,19 @@ function PageIcon({ origin }: { origin: string }) {
 }
 
 /** A thumbnail above the composer. Expand opens the same browser in the side panel. */
-export function BotBrowserPreview({ bot, view, anchor }: {
-  bot: BotSummary; view: BotBrowserView; anchor: RefObject<HTMLDivElement | null>
+export function BotBrowserPreview({ bot, anchor }: {
+  bot: BotSummary; anchor: RefObject<HTMLDivElement | null>
 }) {
-  const page = pageAddress(view.tab?.url)
+  // The chat watches browser metadata. Only the preview re-renders for every frame and cursor move.
+  const view = useBotBrowserStore((state) => state.views[bot.id])
+  const page = pageAddress(view?.tab?.url)
   const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
   const [dismissed, setDismissed] = useState(() => dismissedBrowsers.has(bot.id))
-  const eligible = Boolean(page && view.open && !view.windowed && !view.setup && !paneOpen)
+  const eligible = page && view?.open && !view.windowed && !view.setup && !paneOpen
   // Watch the composer so pictures can recover without an empty preview on screen.
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)
-  if (!eligible || !page) return null
+  if (!eligible) return null
   if (dismissed) return <button type="button" className="bot-browser-chip" aria-label="Show browser preview" onClick={() => {
     dismissedBrowsers.delete(bot.id)
     setDismissed(false)
