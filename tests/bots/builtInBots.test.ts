@@ -107,6 +107,25 @@ it('keeps a renamed built-in bot across toggles and restart', async () => {
   }
 }, 60_000)
 
+it('names a default bot made as Mousse Voice bot on open, keeping its chat and settings', async () => {
+  const f = fixture()
+  try {
+    new SettingsStore(MousseConfigStore.load(f.home)).set({ pill: { enabled: true } })
+    const first = f.open()
+    const [bot] = first.engine.service.list().bots
+    // A profile from before Voice bot: the default bot was made as Mousse.
+    first.engine.service.update(bot.id, { name: 'Mousse', look: { kind: 'mousse', colour: 'teal', accessory: 'cap' } })
+    first.engine.service.pause(bot.id)
+    await first.profile.stop()
+    const { engine } = f.open()
+    expect(engine.service.list().bots).toMatchObject([
+      { id: bot.id, builtIn: 'mousse', name: 'Voice bot', look: { colour: 'teal', accessory: 'cap' }, state: 'paused', homeThreadId: bot.homeThreadId }
+    ])
+  } finally {
+    await f.close()
+  }
+}, 60_000)
+
 it('keeps Voice bot on this computer when the first device snapshot sees the new bot', async () => {
   const f = fixture()
   try {
