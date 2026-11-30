@@ -41,7 +41,7 @@ export function isWsl1(read: () => string = () => readFileSync('/proc/version', 
 }
 
 /** Words bubblewrap and the kernel print when user namespaces are refused (AppArmor, sysctl, a container). */
-const USERNS_REFUSED = /setting up uid map|uid map: Permission denied|No permissions to creat(e|ing) new namespace|unprivileged user namespaces|Creating new namespace failed|clone3?\(\).*(Operation not permitted|EPERM)|Operation not permitted/i
+const USERNS_REFUSED = /setting up uid map|uid map: Permission denied|No permissions to creat(e|ing) (a )?new namespace|unprivileged user namespaces|Creating new namespace failed|clone3?\(\).*(Operation not permitted|EPERM)|Operation not permitted/i
 
 /** What a failed Linux sandbox start says, as a reason (`start_failed` keeps what it printed). */
 export function linuxStartFailure(output: string, provider: string): BotSandboxUnavailable {
