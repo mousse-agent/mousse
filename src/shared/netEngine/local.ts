@@ -629,7 +629,10 @@ export interface NetEngineStatus {
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */
   relays?: NetEngineRelays
-  /** This computer's network key was lost and replaced (when, ms since 1970): its notice shows until dismissed. */
-  keyReplaced?: { at: number }
+  /**
+   * This computer's network key was lost and replaced (when, ms since 1970): its notice shows until dismissed. The
+   * old endpoint's own relays and Mousse Plus sign-in went with it, when it had them.
+   */
+  keyReplaced?: { at: number; relays?: boolean; plus?: boolean }
 }
 

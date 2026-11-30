@@ -107,7 +107,17 @@ function helperLine(status: NetEngineStatus): string | undefined {
 const NOT_IN_BUILD = "Networking isn't in this build."
 
 /** Shown once after this computer's lost network key was replaced, until dismissed. */
-export const KEY_REPLACED_NOTICE = 'This computer has a new network key. Pair your other computers with it again.'
+/** The "new network key" notice, naming the relays and the Mousse Plus sign-in that went with the old key. */
+export function keyReplacedNotice(lost: { relays?: boolean; plus?: boolean }): string {
+  const again = [
+    'pair your other computers with it again',
+    ...(lost.relays ? ['add your relays again'] : []),
+    ...(lost.plus ? ['sign in to Mousse Plus again'] : [])
+  ]
+  const last = again.pop()!
+  const steps = again.length ? `${again.join(', ')}${again.length > 1 ? ',' : ''} and ${last}` : last
+  return `This computer has a new network key. ${steps.charAt(0).toUpperCase()}${steps.slice(1)}.`
+}
 
 /** "Agigo", "Agigo or Agiro", "Agigo, Agiro or Agira". */
 function orList(names: string[]): string {
@@ -830,7 +840,7 @@ export function EngineDevicesSection() {
     status?.keyReplaced && (
       <SettingsRow
         key="key-replaced"
-        title={KEY_REPLACED_NOTICE}
+        title={keyReplacedNotice(status.keyReplaced)}
         control={
           <button
             type="button"

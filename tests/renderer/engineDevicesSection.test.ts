@@ -295,6 +295,19 @@ describe('Settings → Devices, new networking', () => {
     expect(host.textContent).not.toContain(notice)
   })
 
+  it.each([
+    [{ relays: true }, 'Pair your other computers with it again and add your relays again.'],
+    [{ plus: true }, 'Pair your other computers with it again and sign in to Mousse Plus again.'],
+    [
+      { relays: true, plus: true },
+      'Pair your other computers with it again, add your relays again, and sign in to Mousse Plus again.'
+    ]
+  ])('names the relays and Mousse Plus sign-in the old key took with it (%o)', async (lost, steps) => {
+    daemon({ keyReplaced: { at: 1, ...lost } })
+    await mount()
+    expect(host.textContent).toContain(`This computer has a new network key. ${steps}`)
+  })
+
   it('says why networking stopped when the network key can\'t be read or saved', async () => {
     daemon({ helper: { state: 'failed', text: "This build can't read this computer's network key" } })
     await mount()
