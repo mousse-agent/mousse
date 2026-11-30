@@ -123,28 +123,29 @@ function requestPinned(url: URL, hostname: string, pinned: { address: string; fa
         responded = true
         const status = res.statusCode ?? 0
         if (status >= 300 && status < 400 && typeof res.headers.location === 'string') {
-          res.destroy()
           resolve({ kind: 'redirect', location: res.headers.location })
+          res.destroy()
           return
         }
         if (status < 200 || status >= 300) {
-          res.destroy()
           reject(new WebPictureError('refused', `The picture's server answered ${status}.`))
+          res.destroy()
           return
         }
         const declared = Number(res.headers['content-length'])
         if (Number.isFinite(declared) && declared > maxBytes) {
-          res.destroy()
           reject(new WebPictureError('too_large', 'The picture is too large.'))
+          res.destroy()
           return
         }
         const chunks: Buffer[] = []
         let size = 0
         let checked = false
+        // Why it stopped is settled first: closing the response emits its own abort, which must not win.
         const fail = (error: WebPictureError) => {
+          reject(error)
           res.destroy()
           req.destroy()
-          reject(error)
         }
         res.on('data', (chunk: Buffer) => {
           size += chunk.length

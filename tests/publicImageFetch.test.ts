@@ -32,7 +32,8 @@ function serve(answers: Record<string, Answer>, resolve: Record<string, string[]
       const res = new EventEmitter() as any
       res.statusCode = answer.status
       res.headers = answer.headers ?? {}
-      res.destroy = vi.fn()
+      // As Node's response does: closing it emits its own abort.
+      res.destroy = vi.fn(() => res.emit('aborted'))
       callback(res)
       for (const chunk of answer.body ?? []) res.emit('data', chunk)
       res.emit('end')
