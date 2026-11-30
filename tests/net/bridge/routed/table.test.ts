@@ -180,12 +180,13 @@ describe('the routed method table', () => {
     expect(routedKeyForbidden({ terminal: undefined, keys: ['cwd'] }, 'cwd')).toBe(true)
     // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
     // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
-    // `projects.setPath` is held to the folder rules of `projects.open` (`containment.test.ts`).
+    // `projects.setPath` is held to the folder rules of `projects.open` (`containment.test.ts`). `thread.attachedFile`
+    // reads only a file directly in the thread's attachment folder (`threadFiles.test.ts`).
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.absolutePath)
         .map(([method]) => method)
-    ).toEqual(['review.turnFile', 'projects.setPath', 'projects.open', 'sourceControl.clone', 'folders.browse'])
+    ).toEqual(['thread.attachedFile', 'review.turnFile', 'projects.setPath', 'projects.open', 'sourceControl.clone', 'folders.browse'])
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (method.startsWith('files.') || method.startsWith('git.'))
         expect(row.target, method).toMatch(/^(thread|folder|project)$/)
@@ -299,7 +300,7 @@ describe('the routed method table', () => {
       for (const key of row.stageable!) expect(row.keys, `${method} stages ${key}`).toContain(key)
       // Only content-like values are staged, never an id, a path or a mode.
       for (const key of row.stageable!)
-        expect(['attachments', 'content', 'images', 'text'], `${method} stages ${key}`).toContain(key)
+        expect(['attachments', 'content', 'files', 'images', 'text'], `${method} stages ${key}`).toContain(key)
     }
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (!row.stageable) expect(row.keys, method).not.toContain(ROUTED_STAGED_KEY)

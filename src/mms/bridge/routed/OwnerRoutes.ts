@@ -77,6 +77,8 @@ import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type Remot
 import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
+import { checkThreadFiles, keepThreadFiles, withAttachedFiles, type KeptThreadFiles } from './threadFiles'
+import { ROUTED_FILES_KEY } from '../../../shared/bridge/threadFiles'
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -743,6 +745,8 @@ export class OwnerRoutes {
     let entered = false
     let savingLarge = false
     let marked: RemoteAgentCall | undefined
+    // The files a message brought (`files`), kept until the message is refused.
+    let keptFiles: KeptThreadFiles | undefined
     // Where the stream of this computer is before the snapshot is read, so no record is marked as already
     // applied that the snapshot does not hold.
     const head =
@@ -834,6 +838,15 @@ export class OwnerRoutes {
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
       if (method === 'pty.bot.create') slot = this.terminals.claim(node, botTerminalOwner(String(params.botId)), String(params.agentId))
       if ((method === 'pty.kill' || method === 'pty.bot.kill') && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
+      // Files sent with a message (`files`, staged or inline): checked, written to the thread's attachment folder, and
+      // named in the message's text by their paths, as the composer here names an attached file. The thread's agent
+      // reads them as files; nothing opens or runs them. A refused message takes its files back off the disk.
+      if ((method === 'orchestrator.send' || method === 'queue.enqueue') && params[ROUTED_FILES_KEY] !== undefined) {
+        const { [ROUTED_FILES_KEY]: sentFiles, ...rest } = params
+        if (typeof rest.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string.')
+        keptFiles = await keepThreadFiles(thread!, checkThreadFiles(sentFiles))
+        params = { ...rest, content: withAttachedFiles(rest.content, keptFiles.entries) }
+      }
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)
@@ -968,6 +981,8 @@ export class OwnerRoutes {
           audit.record({ node, method, thread, project, outcome: 'uncertain', kind: 'change', ...(marked ? { actor: 'agent' as const } : {}) })
         throw error
       }
+      // A message refused for certain never shows its files: they go. One whose outcome is unknown keeps them.
+      void keptFiles?.discard()
       // A refused read is only counted: a device cannot fill the audit with reads it knows will fail.
       if (row.durable)
         audit.record({ node, method, thread, project, outcome: refusal.code, kind: 'refused', ...(marked ? { actor: 'agent' as const } : {}) })

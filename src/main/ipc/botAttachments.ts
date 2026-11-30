@@ -5,14 +5,18 @@ import { join } from 'node:path'
 import { attachmentFileName, attachmentTooLargeText } from '../../shared/bots/personal/attachments'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../shared/bots/personal/methods'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../../shared/attachedFilesMarker'
+import { THREAD_ATTACHMENTS_FOLDER, THREAD_ATTACHMENTS_KEEP_MS, THREAD_ATTACHMENTS_THREAD } from '../../shared/bridge/threadFiles'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 /** How long a pasted file waits in the temporary folder; the service has copied it long before. */
 const BOT_KEEP_MS = DAY_MS
-/** A thread's agent reads a pasted file where it was staged, so it stays a week after the thread's last paste. */
-const THREAD_KEEP_MS = 7 * DAY_MS
+/**
+ * A thread's agent reads a pasted file where it was staged, so it stays a week after the thread's last paste. Files
+ * another device sends with a message are kept in the same folder, for as long (`bridge/routed/threadFiles.ts`).
+ */
+const THREAD_KEEP_MS = THREAD_ATTACHMENTS_KEEP_MS
 /** A thread id as a folder name: nothing that leaves the folder. */
-const THREAD_FOLDER = /^[A-Za-z0-9_-]{1,128}$/
+const THREAD_FOLDER = THREAD_ATTACHMENTS_THREAD
 
 /** Removes what earlier pastes left in `root` more than `keepMs` ago. Best effort. */
 function sweep(root: string, now: number, keepMs: number): void {
@@ -67,7 +71,7 @@ export async function stageThreadAttachment(temp: string, threadId: unknown, nam
   const file = pasted(name, bytes, MAX_STAGED_FILE_BYTES, stagedFileTooLargeText)
   const thread = threadId === undefined || threadId === null || threadId === '' ? 'new' : threadId
   if (typeof thread !== 'string' || !THREAD_FOLDER.test(thread)) throw new Error('A pasted file needs a thread.')
-  const root = join(temp, 'mousse-attachments')
+  const root = join(temp, THREAD_ATTACHMENTS_FOLDER)
   sweep(root, now, THREAD_KEEP_MS)
   const folder = join(root, thread)
   mkdirSync(folder, { recursive: true, mode: 0o700 })

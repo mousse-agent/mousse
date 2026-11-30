@@ -1,4 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
@@ -3210,6 +3212,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
+    }
+    case 'thread.attachedFile': {
+      // A file the thread's attachment folder keeps (pasted into its composer here, or sent with a message from another
+      // device), in pages, for another device's chips: only a file directly in that folder (`threadFiles.ts`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'path', 'offset'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const path = asString(p.path, 'path', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REMOTE_BOT_FILE_BYTES }) ?? 0
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      return await readThreadFilePage(threadId, path, offset)
     }
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
