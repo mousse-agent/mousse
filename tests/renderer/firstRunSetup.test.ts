@@ -151,16 +151,39 @@ describe('Set up Mousse', () => {
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
-  it('waits on Continue until an AI and a project are set', async () => {
+  it.each([
+    { ai: false, project: false, needs: 'To start chatting, connect an AI and pick a project first.', links: ['connect an AI', 'pick a project'] },
+    { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
+    { ai: false, project: true, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
+    { ai: true, project: true, needs: undefined, links: [] }
+  ])('on the last page with an AI $ai and a project $project, Continue waits for both and says what is missing', async ({ ai, project, needs, links }) => {
     await mount()
     await toPage('Connect an AI')
-    await signIn()
-    expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
-    await toPage('Pick a project')
-    await click('Choose folder')
-    expect(rowOf('website')?.textContent).toContain('~/website')
+    if (ai) {
+      await signIn()
+      expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
+    }
+    if (project) {
+      await toPage('Pick a project')
+      await click('Choose folder')
+      expect(rowOf('website')?.textContent).toContain('~/website')
+    }
     await toPage('Your phone')
-    expect(button('Continue')?.disabled).toBe(false)
+    expect(button('Continue')?.disabled).toBe(!(ai && project))
+    expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
+    expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
+    // Ready to finish, Skip would only repeat Continue.
+    expect(!!button('Skip')).toBe(!(ai && project))
+  })
+
+  it('goes back from the last page to the page that sets what is missing', async () => {
+    await mount()
+    await toPage('Your phone')
+    await click('pick a project')
+    expect(title()).toBe('Pick a project')
+    await toPage('Your phone')
+    await click('connect an AI')
+    expect(title()).toBe('Connect an AI')
   })
 
   it('opens Add provider from Add key', async () => {
@@ -218,8 +241,11 @@ describe('Set up Mousse', () => {
     await mount()
     await signIn()
     await toPage('Pick a project')
-    await click('Choose folder')
     expect(button('Next')).toBeNull()
+    // The missing step is this page: named, not linked.
+    expect(document.body.querySelector('.onb-needs')?.textContent).toBe('To start chatting, pick a project first.')
+    expect(document.body.querySelector('.onb-needs button')).toBeNull()
+    await click('Choose folder')
     expect(button('Continue')?.disabled).toBe(false)
   })
 })
