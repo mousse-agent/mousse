@@ -36,4 +36,4 @@ export function contentInPage(content: PillContentBounds, zoom: number): PillCon
   }
 }
 
-export { pixelGrid, placePill, type PillArea } from '../../shared/pillPlacement'
+export { pixelGrid, placeFrame, placePill, type PillArea } from '../../shared/pillPlacement'
