@@ -4,7 +4,9 @@
  * - The write worker runs saves and the small reads a save needs (`callSync`). Its caller waits for the reply
  *   synchronously (`Atomics.wait`), so a save keeps the contract it has always had: when it returns, the change is
  *   on disk, and a failure throws. A save writes only the rows that changed, so the wait does not grow with the
- *   thread.
+ *   thread. A save nothing waits on (a streaming thread's timed save) is sent with `writeInBackground` instead: the
+ *   event loop runs on while the worker commits it, and the save is done once its handle settles. The worker runs
+ *   requests in the order they were sent, so every later write or read takes the answers of the ones before it first.
  * - The read worker runs everything whose cost grows with a thread or the profile (`call`): loading a thread, pages,
  *   checks and exports. Nothing waits for it synchronously, and it never delays a save.
  * - Search index work and imports each have a worker of their own, started on first use, so neither delays a page.
@@ -16,6 +18,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MessageChannel, receiveMessageOnPort, Worker, type MessagePort } from 'node:worker_threads'
 import { ThreadDbEngine, ThreadDbError } from './threadDbEngine'
+import { finishAllBackgroundSaves } from '../backgroundSaves'
 
 export type ThreadDbOps = {
   [K in keyof ThreadDbEngine as ThreadDbEngine[K] extends (...args: never[]) => unknown ? K : never]: ThreadDbEngine[K]
@@ -130,6 +133,30 @@ type AsyncRole = 'read' | 'index' | 'import'
 interface CrashRun { crashes: number; delayMs: number; until: number; fellBack?: boolean }
 
 interface Pending { resolve: (value: unknown) => void; reject: (error: Error) => void }
+
+/**
+ * A write sent with `writeInBackground`. `done` resolves once the worker answered (the write is on disk) or rejects
+ * with its failure; `wait()` gets the same answer synchronously, for a caller that must have it now. Either way the
+ * answer is taken off the worker's port once and kept.
+ */
+export interface BackgroundWrite<T> {
+  readonly done: Promise<T>
+  /** The answer once taken off the worker's port, else undefined. */
+  settled(): { ok: true; value: T } | { ok: false; error: Error } | undefined
+  /** Waits for the answer synchronously, as `callSync` does, and returns it (or throws its failure). */
+  wait(): T
+}
+
+interface QueuedWrite {
+  id: number
+  op: string
+  args: unknown[]
+  answer?: { ok: true; value: unknown } | { ok: false; error: Error }
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+}
+
+type WriterReply = { id: number; ok: boolean; value?: unknown; error?: WireError }
 
 interface AsyncWorkerOptions {
   /** The worker reports when it has had no request for `ms`; `stop` is then called once. */
@@ -248,7 +275,14 @@ export class ThreadDbClient {
   private importer?: AsyncWorker
   private script?: string
   private syncPort?: MessagePort
+  /** How many answers the write worker sent on `syncPort`, counted by the worker after each one is posted. */
   private syncFlag?: Int32Array
+  /** How many answers were taken off `syncPort`. The worker has an answer waiting while its count is higher. */
+  private received = 0
+  /** Background writes sent and not yet answered, in the order they were sent (the worker's order). */
+  private readonly backgroundWrites: QueuedWrite[] = []
+  /** The flag an asynchronous wait for the write worker's answers is under way on; a replaced worker's does not count. */
+  private pumpingOn?: Int32Array
   private closed = false
   private readonly idleWorkerStopMs: number
   /** Index and import workers that went idle and are closing; `close` waits for them. */
@@ -301,6 +335,133 @@ export class ThreadDbClient {
     port1.unref()
     this.syncPort = port1
     this.syncFlag = flag
+    this.received = 0
+  }
+
+  /**
+   * Sends a write the caller does not wait on: the event loop runs on while the worker commits it. Its handle settles
+   * with what `callSync` would have returned or thrown. Every later `callSync` or `wait()` first takes the answers of
+   * the writes sent before it, so nothing reads or writes around a write still on its way.
+   */
+  writeInBackground<K extends Op>(op: K, ...args: Args<K>): BackgroundWrite<Result<K>> {
+    let resolve!: (value: unknown) => void
+    let reject!: (error: Error) => void
+    const done = new Promise<Result<K>>((res, rej) => { resolve = res as (value: unknown) => void; reject = rej })
+    // A failure `wait()` already threw needs no other handler.
+    done.catch(() => undefined)
+    const write: QueuedWrite = { id: this.nextSyncId++, op, args, resolve, reject }
+    noteThreadDbWrite(op, args[0])
+    if (this.closed) this.answer(write, { ok: false, error: new Error('Thread database client is closed') })
+    else if (this.inlineWrite) {
+      this.backgroundWrites.push(write)
+      // In-process mode runs it on a later turn of the loop, as a worker would answer it, unless something takes it first.
+      setImmediate(() => this.runInlineWrites(write.id))
+    } else {
+      this.backgroundWrites.push(write)
+      this.writer!.postMessage({ id: write.id, op, args })
+      this.pump()
+    }
+    return {
+      done,
+      settled: () => write.answer as ReturnType<BackgroundWrite<Result<K>>['settled']>,
+      wait: () => {
+        if (!write.answer) this.takeBackgroundAnswers(write.id)
+        const answer = write.answer!
+        if (!answer.ok) throw answer.error
+        return answer.value as Result<K>
+      }
+    }
+  }
+
+  /** Whether background writes are still on their way. */
+  get writesInBackground(): number {
+    return this.backgroundWrites.length
+  }
+
+  private answer(write: QueuedWrite, answer: NonNullable<QueuedWrite['answer']>): void {
+    if (write.answer) return
+    write.answer = answer
+    const at = this.backgroundWrites.indexOf(write)
+    if (at >= 0) this.backgroundWrites.splice(at, 1)
+    if (answer.ok) write.resolve(answer.value)
+    else write.reject(answer.error)
+  }
+
+  /** In-process mode: runs the queued background writes up to `throughId` (all of them without one), in order. */
+  private runInlineWrites(throughId = Infinity): void {
+    while (this.backgroundWrites.length && this.backgroundWrites[0]!.id <= throughId) {
+      const write = this.backgroundWrites[0]!
+      try { this.answer(write, { ok: true, value: runOp(this.inlineWrite!, write.op, write.args) }) }
+      catch (error) { this.answer(write, { ok: false, error: error as Error }) }
+    }
+  }
+
+  /** Takes the write worker's answers synchronously until the background write `throughId` (or every one) is answered. */
+  private takeBackgroundAnswers(throughId = Infinity): void {
+    if (this.inlineWrite) return this.runInlineWrites(throughId)
+    const deadline = Date.now() + this.syncTimeoutMs
+    while (this.backgroundWrites.length && this.backgroundWrites[0]!.id <= throughId) {
+      const reply = this.nextReply(deadline)
+      if (!reply) return
+      this.deliver(reply)
+    }
+  }
+
+  /** Hands an answer to the background write it belongs to; an answer no write is waiting for is dropped. */
+  private deliver(reply: WriterReply): void {
+    const write = this.backgroundWrites.find((entry) => entry.id === reply.id)
+    if (write) this.answer(write, reply.ok ? { ok: true, value: reply.value } : { ok: false, error: fromWireError(reply.error!) })
+  }
+
+  /**
+   * The write worker's next answer, waited for synchronously until `deadline`. A worker that does not answer in time is
+   * replaced with its port, so a late answer is never taken for a later request's; the background writes it had fail
+   * (each either committed or not, and the next save finds out by the sequence), and this returns undefined.
+   */
+  private nextReply(deadline: number): WriterReply | undefined {
+    for (;;) {
+      const message = receiveMessageOnPort(this.syncPort!)
+      if (message) {
+        this.received += 1
+        return message.message as WriterReply
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0 || Atomics.wait(this.syncFlag!, 0, this.received, remaining) === 'timed-out') {
+        this.replaceStuckWriter()
+        return undefined
+      }
+    }
+  }
+
+  private replaceStuckWriter(): void {
+    const stuck = this.writer!
+    const lost = this.backgroundWrites.splice(0)
+    this.startWriter()
+    void stuck.terminate()
+    for (const write of lost) this.answer(write, { ok: false, error: new Error(`Thread database ${write.op} did not finish in ${this.syncTimeoutMs / 1000} s`) })
+  }
+
+  /** Waits for the write worker's answers without blocking the loop while background writes are on their way. */
+  private pump(): void {
+    if (this.inlineWrite || this.pumpingOn === this.syncFlag) return
+    const flag = this.syncFlag!
+    this.pumpingOn = flag
+    // Typed by hand: the project's TypeScript library predates `Atomics.waitAsync`, which Node has had since 16.
+    const waiting = (Atomics as unknown as { waitAsync: (array: Int32Array, index: number, value: number, timeout: number) => { async: false; value: string } | { async: true; value: Promise<string> } }).waitAsync(flag, 0, this.received, this.syncTimeoutMs)
+    const next = (result: string): void => {
+      if (this.pumpingOn === flag) this.pumpingOn = undefined
+      // A replaced worker's flag: its writes were already failed.
+      if (this.closed || flag !== this.syncFlag) return
+      let message
+      while ((message = receiveMessageOnPort(this.syncPort!))) {
+        this.received += 1
+        this.deliver(message.message as WriterReply)
+      }
+      if (result === 'timed-out' && this.backgroundWrites.length && Atomics.load(flag, 0) === this.received) this.replaceStuckWriter()
+      if (this.backgroundWrites.length) this.pump()
+    }
+    if (waiting.async) void waiting.value.then(next)
+    else next(waiting.value)
   }
 
   /** A save or a small read, finished when this returns. */
@@ -311,26 +472,24 @@ export class ThreadDbClient {
 
   private callSyncNow<K extends Op>(op: K, ...args: Args<K>): Result<K> {
     if (this.closed) throw new Error('Thread database client is closed')
+    // The background writes sent before this are answered first, so nothing is read or written around them.
+    this.takeBackgroundAnswers()
     if (this.inlineWrite) return runOp(this.inlineWrite, op, args) as Result<K>
-    const flag = this.syncFlag!
     const id = this.nextSyncId++
-    Atomics.store(flag, 0, 0)
     this.writer!.postMessage({ id, op, args })
-    const waited = Atomics.wait(flag, 0, 0, this.syncTimeoutMs)
-    if (waited === 'timed-out') {
-      // Its reply may still come, and must never be taken for the next request's: this worker and its port are
-      // replaced. A save it was running either committed or not; the next save finds out by the sequence.
-      const stuck = this.writer!
-      this.startWriter()
-      void stuck.terminate()
-      throw new Error(`Thread database ${op} did not finish in ${this.syncTimeoutMs / 1000} s`)
+    const deadline = Date.now() + this.syncTimeoutMs
+    for (;;) {
+      // A worker that does not answer in time is replaced with its port, so a late answer is never taken for the next
+      // request's. A save it was running either committed or not; the next save finds out by the sequence.
+      const reply = this.nextReply(deadline)
+      if (!reply) throw new Error(`Thread database ${op} did not finish in ${this.syncTimeoutMs / 1000} s`)
+      if (reply.id === id) {
+        if (!reply.ok) throw fromWireError(reply.error!)
+        return reply.value as Result<K>
+      }
+      // Only a background write sent before this one can be answered first; anything else is dropped, never taken.
+      this.deliver(reply)
     }
-    // Only this request can be answered on this port; anything else is a bug, and is not taken as the answer.
-    let reply: { id: number; ok: boolean; value?: unknown; error?: WireError } | undefined
-    while ((reply = receiveMessageOnPort(this.syncPort!)?.message as typeof reply) !== undefined && reply.id !== id);
-    if (!reply) throw new Error(`Thread database ${op} sent no reply`)
-    if (!reply.ok) throw fromWireError(reply.error!)
-    return reply.value as Result<K>
   }
 
   /** Work that grows with a thread or the profile, off the event loop. */
@@ -535,6 +694,8 @@ export class ThreadDbClient {
 
   async close(): Promise<void> {
     if (this.closed) return
+    // Background saves first: each takes its answer into memory and gives its thread's lock back.
+    finishAllBackgroundSaves()
     try {
       if (this.inlineWrite) this.inlineWrite.closeAll()
       else this.callSync('closeAll')

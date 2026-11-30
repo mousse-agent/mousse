@@ -26,8 +26,8 @@ import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { compose, decompose, TRANSCRIPT, type StoredThreadData } from './collections'
 import { fromSkeleton, sameAsSkeleton, sameSkeleton, skeletonOf, type Skeleton } from './jsonSkeleton'
-import { ORD_STEP, THREAD_DB_FILE, type DbChanges, type DbInfo, type DbLoad, type SaveRequest } from './threadDbEngine'
-import type { ThreadDbClient } from './threadDbClient'
+import { ORD_STEP, THREAD_DB_FILE, type DbChanges, type DbInfo, type DbLoad, type SaveRequest, type SaveResult } from './threadDbEngine'
+import type { BackgroundWrite, ThreadDbClient } from './threadDbClient'
 import { encodeRow, type BlobPath } from './threadBlobs'
 
 interface Row {
@@ -132,6 +132,19 @@ export class ThreadDbStore {
   /** Reads of a thread's small state that did not load the thread (it was not in memory). */
   stateReads = 0
   lastSave?: SaveStats
+  /**
+   * Saves sent with `saveInBackground` and not settled yet, by thread folder: what they wrote and the entry it applies
+   * to. Anything else that uses the folder's entry settles it first (`settleBackgroundSave`), so memory always describes
+   * the database before it is read or changed. An entry with a save on its way is never dropped or replaced.
+   */
+  private readonly inFlight = new Map<string, InFlightSave>()
+  /** How each folder's last background save ended, kept until its next one, for `settleBackgroundSave` to report. */
+  private readonly backgroundResults = new Map<string, SaveStats | Error>()
+  /**
+   * What the read worker last said of a thread's database for a background save (`checkInBackground`), by folder. The
+   * save that follows trusts it instead of asking the write worker, which may be busy writing another thread.
+   */
+  private readonly checkedInBackground = new Map<string, DbInfo>()
   private cachedBytes = 0
   /** The clock a use is stamped with; the idle sweep passes the same clock to `dropIdle`. */
   now: () => number = Date.now
@@ -196,7 +209,7 @@ export class ThreadDbStore {
     for (const dir of [...this.entries.keys()]) {
       const overCount = this.entries.size > this.limits.threads
       if (!overCount && this.cachedBytes <= this.limits.bytes) return
-      if (dir === keep) continue
+      if (dir === keep || this.inFlight.has(dir)) continue
       if (overCount || !this.pinned?.(dir)) this.drop(dir)
     }
   }
@@ -242,9 +255,19 @@ export class ThreadDbStore {
     entry.info = changes.info
   }
 
-  /** The thread's current rows: from memory when no other writer moved it, otherwise caught up first. */
-  private fresh(dir: string): Entry {
+  /**
+   * The thread's current rows: from memory when no other writer moved it, otherwise caught up first. `checked`: a
+   * background save's, which trusts what `checkInBackground` found when memory is still at that point; another
+   * process's write since then makes its save conflict, and it is redone as `save` redoes one.
+   */
+  private fresh(dir: string, checked = false): Entry {
+    this.settleBackgroundSave(dir)
     const entry = this.entries.get(dir)
+    const seen = checked ? this.checkedInBackground.get(dir) : undefined
+    if (entry && seen && seen.dbId === entry.info.dbId && seen.seq === entry.info.seq && seen.epoch === entry.info.epoch) {
+      entry.usedAt = this.now()
+      return entry
+    }
     if (!entry) {
       this.coldLoads += 1
       return this.remember(dir, this.entryFrom(dir, this.client.callSync('load', dir)))
@@ -271,12 +294,14 @@ export class ThreadDbStore {
   async warm(dir: string): Promise<void> {
     if (this.entries.has(dir)) return
     const load = await this.client.call('load', dir)
+    if (this.inFlight.has(dir)) return
     const current = this.entries.get(dir)
     if (current && current.info.dbId === load.info.dbId && current.info.seq >= load.info.seq) return
     this.remember(dir, this.entryFrom(dir, load))
   }
 
   forget(dir: string): void {
+    this.settleBackgroundSave(dir)
     this.drop(dir)
   }
 
@@ -287,7 +312,7 @@ export class ThreadDbStore {
   dropIdle(idleMs: number, now = this.now()): string[] {
     const dropped: string[] = []
     for (const [dir, entry] of [...this.entries]) {
-      if (now - entry.usedAt < idleMs || this.pinned?.(dir)) continue
+      if (now - entry.usedAt < idleMs || this.pinned?.(dir) || this.inFlight.has(dir)) continue
       this.drop(dir)
       dropped.push(dir)
     }
@@ -295,6 +320,7 @@ export class ThreadDbStore {
   }
 
   forgetAll(): void {
+    for (const dir of [...this.inFlight.keys()]) this.settleBackgroundSave(dir)
     this.entries.clear()
     this.cachedBytes = 0
   }
@@ -308,8 +334,8 @@ export class ThreadDbStore {
    * `load` that builds the thread's data only when a field is first read. For a save that may not look at the
    * transcript (saving agents or tasks), which then costs nothing for the transcript.
    */
-  loadLazy(dir: string): StoredThreadData {
-    const entry = this.fresh(dir)
+  loadLazy(dir: string, options: { checked?: boolean } = {}): StoredThreadData {
+    const entry = this.fresh(dir, options.checked)
     let data: StoredThreadData | undefined
     const get = (): StoredThreadData => (data ??= this.materialize(dir, entry))
     const lazy = {} as StoredThreadData
@@ -427,6 +453,92 @@ export class ThreadDbStore {
         bytes: plan.bytes
       }
       return (this.lastSave = stats)
+    }
+  }
+
+  /**
+   * `save` that does not wait for the write: what differs is worked out now, from the thread as it is now, and sent to
+   * the write worker, and the event loop runs on while the worker commits it with the same durability. Memory takes the
+   * result once the worker answers (`done`), or as soon as anything else uses the thread's entry, which first waits for
+   * the answer (`settleBackgroundSave`): every later read or save of the thread finishes this one first, in order. A
+   * save another process got in ahead of is redone at once, as `save` redoes it. A failure rejects `done`, and memory
+   * then still describes what is on disk.
+   */
+  saveInBackground(dir: string, change: ThreadDataChange): Promise<SaveStats> {
+    const entry = this.fresh(dir, true)
+    this.checkedInBackground.delete(dir)
+    this.backgroundResults.delete(dir)
+    const plan = this.plan(entry, change)
+    const collectDue = Date.now() - (this.collectedAt.get(dir) ?? 0) > COLLECT_INTERVAL_MS
+    if (!plan.request.inserts.length && !plan.request.updates.length && !plan.request.deletes.length && !plan.request.state.length) {
+      // Nothing to write: as `save`, which does this and the hourly collection synchronously.
+      return Promise.resolve(this.save(dir, change))
+    }
+    if (collectDue) plan.request.collectBlobs = true
+    let resolve!: (stats: SaveStats) => void
+    let reject!: (error: Error) => void
+    const done = new Promise<SaveStats>((res, rej) => { resolve = res; reject = rej })
+    const write = this.client.writeInBackground('save', dir, plan.request)
+    this.inFlight.set(dir, { entry, plan, change, write, resolve, reject })
+    void write.done.then(() => this.settleBackgroundSave(dir), () => this.settleBackgroundSave(dir))
+    return done
+  }
+
+  /**
+   * Asks the read worker, off the event loop, whether another writer moved the thread since memory took it, before a
+   * background save. Without it the save would ask the write worker, and wait while that worker writes another thread.
+   */
+  async checkInBackground(dir: string): Promise<void> {
+    this.checkedInBackground.delete(dir)
+    if (!this.entries.has(dir)) return
+    const info = await this.client.call('info', dir)
+    this.checkedInBackground.set(dir, info)
+  }
+
+  /** Whether a background save of the thread is on its way. */
+  hasBackgroundSave(dir: string): boolean {
+    return this.inFlight.has(dir)
+  }
+
+  /**
+   * Finishes the thread's background save, if one is on its way: waits for the worker's answer synchronously when it has
+   * not come yet, then commits it to memory exactly as `save` does, or redoes a save another process got in ahead of.
+   * Never throws: the save's own promise carries its failure. Returns how the folder's last background save ended
+   * (undefined when it never made one), also when it had already settled.
+   */
+  settleBackgroundSave(dir: string): SaveStats | Error | undefined {
+    const pending = this.inFlight.get(dir)
+    if (!pending) return this.backgroundResults.get(dir)
+    this.inFlight.delete(dir)
+    const { entry, plan, change, write } = pending
+    try {
+      const result = write.wait()
+      if (!result.ok) {
+        // Another process wrote between our look and our write: look again and redo the difference, as `save` does.
+        const redone = this.save(dir, change)
+        this.backgroundResults.set(dir, redone)
+        pending.resolve(redone)
+        return redone
+      }
+      if (plan.request.collectBlobs) this.collectedAt.set(dir, Date.now())
+      this.commit(dir, entry, plan, result.rids, result.info)
+      this.saveCounts.set(dir, this.saveCount(dir) + 1)
+      const stats: SaveStats = {
+        inserted: plan.request.inserts.length,
+        updated: plan.request.updates.length,
+        deleted: plan.request.deletes.length,
+        state: plan.request.state.length,
+        bytes: plan.bytes
+      }
+      this.lastSave = stats
+      this.backgroundResults.set(dir, stats)
+      pending.resolve(stats)
+      return stats
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error))
+      this.backgroundResults.set(dir, failure)
+      pending.reject(failure)
+      return failure
     }
   }
 
@@ -764,6 +876,15 @@ export class ThreadDbStore {
     const unseenLeft = [...entry.collections.values()].some((rows) => rows.some((row) => row.unseen))
     if (!unseenLeft && entry.info.dbId === this.observed.get(dir)?.dbId) this.observed.set(dir, { dbId: entry.info.dbId, seq: info.seq })
   }
+}
+
+interface InFlightSave {
+  entry: Entry
+  plan: Plan
+  change: ThreadDataChange
+  write: BackgroundWrite<SaveResult>
+  resolve: (stats: SaveStats) => void
+  reject: (error: Error) => void
 }
 
 /** `seq` is set for a row left exactly as it was. */
