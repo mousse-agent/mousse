@@ -241,7 +241,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   if (entries.length === 0 && !section) return <p className="downloads-empty">No downloads</p>
   // "Update all": the app's download (its restart stays separate) and every agent Mousse can update.
   const updates = updatableAgents(entries).length + (entries.some((entry) => entry.kind === 'update' && entry.phase === 'available') ? 1 : 0)
-  // Update everywhere, offered while no rollout shows and another computer can be updated from here.
+  // There is something to update and no rollout already showing.
   const everywhere = Boolean(onEverywhere) && !rollout && offersEverywhere(plan)
   const behind = entries.find((entry) => entry.kind === 'computers')
   const own = entries.find((entry) => entry.kind === 'update')

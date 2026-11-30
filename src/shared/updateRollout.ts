@@ -111,9 +111,9 @@ export function rolloutTargets(rows: readonly RolloutRow[]): RolloutRow[] {
   return rows.filter((row) => row.via !== 'manual' && row.phase !== 'offline' && row.phase !== 'manual')
 }
 
-/** At least one other computer can be updated from here, so Update everywhere is offered. */
+/** Update everywhere can start when any computer can update, including this one. */
 export function offersEverywhere(rows: readonly RolloutRow[] | undefined): boolean {
-  return !!rows && rolloutTargets(rows).some((row) => row.node !== SELF_NODE)
+  return !!rows && rolloutTargets(rows).length > 0
 }
 
 /** "1 computer", "3 computers". */

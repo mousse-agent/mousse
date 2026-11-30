@@ -13,8 +13,8 @@ import {
 import {
   canRetryRow,
   isRowActive,
+  offersEverywhere,
   parseRollout,
-  rolloutTargets,
   SELF_NODE,
   type Rollout,
   type RolloutRow,
@@ -147,7 +147,7 @@ export class UpdateRollouts {
     } finally {
       this.starting = false
     }
-    if (!rolloutTargets(rows).some((row) => row.node !== SELF_NODE)) throw new NetError('bad_request', 'No other computer can be updated from here.')
+    if (!offersEverywhere(rows)) throw new NetError('bad_request', 'No computer can be updated from here.')
     // A finished rollout's results give way to the new one.
     if (this.load()) this.save(null)
     const rollout: Rollout = { id: this.newId(), version: target, startedAt: this.now(), step: 'preparing', rows }
@@ -268,16 +268,15 @@ export class UpdateRollouts {
     const base = { node: peer.node, name: peer.name || 'Another computer', ...(peer.version ? { from: peer.version } : {}) }
     const record = records.find((item) => item.node === peer.node && item.owner === 'managed')
     if (record) return { ...base, via: 'ssh', phase: 'ready', sshId: record.id }
-    const online = peer.state === 'open'
     let update = peer.update
+    if (peer.state !== 'open') return { ...base, via: update?.self ? 'request' : 'manual', phase: 'offline', error: 'Offline' }
     // Its app may have opened since it last said: asked again when the rollout starts.
-    if (fresh && online && update?.self && !update.requests) {
+    if (fresh && update?.self && !update.requests) {
       const answer = await this.freshInfo(peer.node)
       if (answer !== UNREACHABLE && answer.update) update = answer.update
     }
-    if (online && update?.requests) return { ...base, via: 'request', phase: 'ready' }
-    if (!online && update?.self) return { ...base, via: 'request', phase: 'offline', error: 'Offline' }
-    const error = update?.self === false ? (update.reason ?? "Can't update itself") : !peer.version || (online && !update) ? 'Too old to update from here' : online ? "Mousse isn't open there" : 'Offline'
+    if (update?.requests) return { ...base, via: 'request', phase: 'ready' }
+    const error = update?.self === false ? (update.reason ?? "Can't update itself") : !peer.version || !update ? 'Too old to update from here' : "Mousse isn't open there"
     return { ...base, via: 'manual', phase: 'manual', error }
   }
 
