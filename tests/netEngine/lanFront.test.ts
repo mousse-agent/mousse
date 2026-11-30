@@ -160,7 +160,7 @@ describe('LAN front', () => {
     client.write('x')
     await once(client, 'data')
     const closed = once(client, 'close')
-    helper.emit({ event: 'front.plan', addrs: [], listen_port: listenPort })
+    helper.emit({ ev: 'front.plan', addrs: [], listen_port: listenPort })
     await closed
     await until(() => helper.bound().length === 2)
     expect(helper.bound()[1]).toEqual({ bound: [], unbound: [] })
@@ -204,16 +204,16 @@ describe('LAN front', () => {
       addrs: [],
       mdns: { name: 'mousse-abcdefghijkl', port: 4000 }
     })
-    helper.emit({ event: 'front.mdns', name: 'mousse-mnopqrstuvwx', port: 4000 })
+    helper.emit({ ev: 'front.mdns', name: 'mousse-mnopqrstuvwx', port: 4000 })
     expect(made).toHaveLength(1)
     expect(made[0]!.advertised).toEqual([
       { name: 'mousse-abcdefghijkl', port: 4000 },
       { name: 'mousse-mnopqrstuvwx', port: 4000 }
     ])
-    helper.emit({ event: 'front.browse', id: 7, wait_ms: 200 })
+    helper.emit({ ev: 'front.browse', browse: 7, wait_ms: 200 })
     await until(() => helper.requests.some((r) => r.op === 'front.found'))
     expect(helper.requests.find((r) => r.op === 'front.found')!.fields).toEqual({
-      id: 7,
+      browse: 7,
       addrs: ['192.168.1.20:4100']
     })
   })

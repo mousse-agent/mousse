@@ -168,7 +168,7 @@ export class LanFront {
 
   private event(event: Record<string, unknown>): void {
     if (this.closed) return
-    switch (event.event) {
+    switch (event.ev) {
       case 'front.plan': {
         const addrs = readAddrs(event.addrs)
         const at = port(event.listen_port)
@@ -180,7 +180,7 @@ export class LanFront {
         return
       }
       case 'front.browse': {
-        const id = event.id
+        const id = event.browse
         if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return
         const wait =
           typeof event.wait_ms === 'number' && event.wait_ms > 0
@@ -212,7 +212,7 @@ export class LanFront {
       this.options.log(`LAN front: mDNS browse failed: ${(error as Error).message}`)
     }
     if (this.closed || !this.helper) return
-    await this.helper.request('front.found', { id, addrs }).catch(() => undefined)
+    await this.helper.request('front.found', { browse: id, addrs }).catch(() => undefined)
   }
 
   private plan(addrs: string[], listenPort: number): Promise<void> {
