@@ -109,7 +109,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - Scoped resources: workspace roots, the browser grant (§2.6) and reachable projects.
 
 **Provenance.**
-- Every run records who started it. No Mousse tool depends on it: a run an agent, a job or a wake started holds the same tools as a person's. It decides only the browser grant (§2.6) and which turns a standing "Always for this thread" rule may answer (`approvalRights.ts`: `gui`, `cli`, `resume_now`, or a remote send whose sender the remote bridge verified as the owner, `remote` with `RunOutcome.sentByOwner`).
+- Every run records who started it. Almost no Mousse tool depends on it: a run an agent, a job or a wake started holds the same tools as a person's. The one exception: a run whose task tree a webhook delivery started (following subagents, wakes, continuations and the chain of agent messages back to its top; a top that cannot be read counts as a webhook's) is refused the owner's actions `schedule_create`, `schedule_update`, `schedule_run`, `automation_enable`, `computer_use_request`, `theme_set` and `create_quick_action` (`not_granted`, `data.reason: started_by_webhook`; `WEBHOOK_ROOTED_REFUSED` in `authority.ts`), since its payload comes from outside. Otherwise provenance decides only the browser grant (§2.6) and which turns a standing "Always for this thread" rule may answer (`approvalRights.ts`: `gui`, `cli`, `resume_now`, or a remote send whose sender the remote bridge verified as the owner, `remote` with `RunOutcome.sentByOwner`).
 
 | Run started by | Map |
 |---|---|

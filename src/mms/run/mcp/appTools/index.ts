@@ -4,6 +4,7 @@ import type { RunEngine } from '../../RunEngine'
 import { familyOf, recordAddress, recordedAddress, resolveAddress, type AddressSources } from '../../addressing'
 import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddress'
 import { isLifecycleIdentity } from '../../../lifecycle/ResourceLifecycleStore'
+import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
 import type { ThreadAddresses } from './addressedCall'
 import { appearanceTools } from './appearance'
 import { appletTools } from './applets'
@@ -170,6 +171,8 @@ export function createAppToolRegistry(input: {
     reportLacks: host.reportLacks ? (report) => host.reportLacks!(report) : undefined,
     botRole: host.botRole ? (threadId) => host.botRole!(threadId) : undefined,
     permissionModeFor: host.permissionModeFor ? (runId) => host.permissionModeFor!(runId) : undefined,
+    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run.
+    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine), runId) : undefined,
     askApproval: host.askApproval ? (threadId, questions, options) => host.askApproval!(threadId, questions, options) : undefined,
     turns: input.turns,
     access: engine ? agentAccessPolicy(host, engine) : undefined,

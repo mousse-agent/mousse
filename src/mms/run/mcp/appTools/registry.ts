@@ -114,6 +114,11 @@ export interface ToolRegistryOptions {
   toolLedger?(runId: string): ToolLedger | undefined
   /** The thread is a read-only (`shared`) delegated child; it may call only `reads` and `readOnlySafe` tools. */
   readOnlyThread?(threadId: string): boolean
+  /**
+   * The run's task tree is rooted in a webhook delivery (`rootedInWebhook`): it never takes the owner's actions in
+   * `WEBHOOK_ROOTED_REFUSED`. Absent: no run is.
+   */
+  rootedInWebhook?(runId: string): boolean
   /** The thread is a Mousse subagent, from its lineage (its refusals are reported up its tree). */
   subagentThread?(threadId: string): boolean
   /** The thread a subagent's lineage names as its parent; undefined for a thread that is not a subagent. */
@@ -621,7 +626,7 @@ export class ToolRegistry {
    * would refuse before any argument (`heldBeforeArguments`).
    */
   usableNow(turn: AppToolTurn): string[] {
-    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true }
+    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, rootedInWebhook: () => this.options.rootedInWebhook?.(turn.runId) === true }
     return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
   }
 
@@ -947,7 +952,8 @@ export class ToolRegistry {
     return compileTool(tool, {
       turn,
       readOnly: this.options.readOnlyThread?.(caller.threadId) === true,
-      permissionMode: () => this.options.permissionModeFor?.(caller.runId)
+      permissionMode: () => this.options.permissionModeFor?.(caller.runId),
+      rootedInWebhook: () => this.options.rootedInWebhook?.(caller.runId) === true
     })
   }
 

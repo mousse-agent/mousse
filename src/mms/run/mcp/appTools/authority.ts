@@ -13,11 +13,13 @@ import { McpToolError, type AppToolTurn, type FamilyRelation, type McpCaller, ty
 /**
  * The authority compiler (docs/plans/tool-api.md §1.3, PR 2a): the one place that decides what a thread lists and what
  * a run holds of each Mousse tool. The thread's list (`tools/list`), Pi's per-turn list, the turn preamble's "usable
- * now" line and every call's dispatch read what it compiles, from three inputs:
+ * now" line and every call's dispatch read what it compiles, from four inputs:
  * 1. lineage: whether the thread is a read-only child, and its role when it is a personal bot's (a subagent that is not
- *    read-only holds what its parent holds; who started the run decides nothing);
+ *    read-only holds what its parent holds);
  * 2. narrowing: the turn's mode (a mode that denies edits only reads pages);
- * 3. the run's request policy (`approvals`, its permission mode) and its request channel (a bot's grant or owner).
+ * 3. the run's request policy (`approvals`, its permission mode) and its request channel (a bot's grant or owner);
+ * 4. provenance, for one rule only: a run whose task tree a webhook delivery started never takes the owner's actions in
+ *    `WEBHOOK_ROOTED_REFUSED`. Otherwise who started the run decides nothing.
  *
  * Each tool's declaration is read here and nowhere else (`toolNeeds`). What a call holds is `held`, `ask_first` (it
  * asks the person before it runs) or `lacks`: a listed tool the turn does not hold a capability of is refused with
@@ -89,6 +91,23 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
   editsWorkspace: 'edit',
   managesOthers: 'threads.manage',
   changesSettings: 'settings'
+}
+
+/**
+ * The owner's actions a run never takes when its task tree is rooted in a webhook delivery (`AuthorityInputs.rootedInWebhook`):
+ * a webhook's payload comes from outside, so work it started may not schedule more work, turn an automation on, ask for
+ * this computer, or change how Mousse looks. Every other tool stays as open to it as to any run.
+ */
+export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'computer_use_request', 'theme_set', 'create_quick_action'
+])
+
+/** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
+function webhookRootedRefusal(tool: MousseTool): ToolOutcome {
+  return refused('not_granted', `${tool.name} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or change how Mousse looks. Ask the user to do it.`, {
+    retry: 'never',
+    data: { reason: 'started_by_webhook' }
+  })
 }
 
 /** What a turn that lacks a capability is told would give it (`fix`). */
@@ -181,6 +200,11 @@ export interface AuthorityInputs {
   readOnly: boolean
   /** 3. The permission mode the run enforces, read only when a call would ask; unknown is Ask (it fails closed). */
   permissionMode(): PermissionMode | undefined
+  /**
+   * 4. Provenance: the run's task tree is rooted in a webhook delivery, read only for a `WEBHOOK_ROOTED_REFUSED` tool. A
+   * root that cannot be read counts as a webhook's. Absent: no run is.
+   */
+  rootedInWebhook?(): boolean
 }
 
 /** What a call that asks first asks for: the mode that would let it run unasked, and whether nobody can answer. */
@@ -233,7 +257,7 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       const scope = botThreads ? botThreadScope(tool, needs, args, actor, targets) : centralScope(tool, needs, args, actor, inputs, targets)
       return tool.authorize?.(actor, args, targets) ?? scope
     },
-    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) }).outcome,
+    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) ?? webhookLacks(tool, inputs) }).outcome,
     grantRefusal: (args) => {
       if (!turn.bot) return undefined
       const refusal = botAppToolRefusal(turn.bot, tool.name, args)
@@ -264,6 +288,18 @@ function turnLacks(tool: MousseTool, needs: ToolNeeds, turn: AppToolTurn): ToolO
   if (availability !== true) return refused('unavailable', availability)
   const unattended = unattendedRefusal(needs, turn)
   return unattended ? refused('needs_person', unattended) : undefined
+}
+
+/** The refusal of an owner action in a run whose tree a webhook started (`WEBHOOK_ROOTED_REFUSED`), or undefined. */
+function webhookLacks(tool: MousseTool, inputs: Pick<AuthorityInputs, 'rootedInWebhook'>): ToolOutcome | undefined {
+  if (!WEBHOOK_ROOTED_REFUSED.has(canonicalToolName(tool.name))) return undefined
+  let rooted: boolean
+  try {
+    rooted = inputs.rootedInWebhook?.() === true
+  } catch {
+    rooted = true
+  }
+  return rooted ? webhookRootedRefusal(tool) : undefined
 }
 
 /** Read-only children, the caller's own thread, a read-only mode, then how the caller reaches another thread. */
@@ -362,12 +398,12 @@ function botThreadScope(tool: MousseTool, needs: ToolNeeds, args: Record<string,
  * turn's "usable now" line is the thread's list less what this refuses; a call is then checked in full, its arguments
  * included (a bot grant's variants, the thread it names), and a tool that asks first is usable.
  */
-export function heldBeforeArguments(tool: MousseTool, turn: AppToolTurn, inputs: { readOnly: boolean }): boolean {
+export function heldBeforeArguments(tool: MousseTool, turn: AppToolTurn, inputs: Pick<AuthorityInputs, 'readOnly' | 'rootedInWebhook'>): boolean {
   if (tool.variants) return tool.variants.some((variant) => heldBeforeArguments(variant, turn, inputs))
   const needs = toolNeeds(tool)
   if (needs.readOnlyLacks && inputs.readOnly && !needs.messages) return false
   if (needs.browser?.({}) === 'browser.act' && turn.modeFacts.readOnly) return false
-  if (turnLacks(tool, needs, turn)) return false
+  if (turnLacks(tool, needs, turn) || webhookLacks(tool, inputs)) return false
   return botTurnOffers(turn.bot, tool.name)
 }
 
