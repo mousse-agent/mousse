@@ -547,6 +547,8 @@ export interface ChatImageAttachment {
 }
 
 export interface OrchestratorSendRequest {
+  /** Ask for a reply suitable for reading aloud on the turn this message starts. */
+  spoken?: true
   content: string
   /**
    * SPEC §16.4: the run a restart cut off that this message continues. The send's `clientRequestId` is
@@ -1242,6 +1244,8 @@ export interface QueuedMessageClaim {
  * Claimed normal items stay at their original order until acknowledged or released.
  */
 export interface QueuedMessage {
+  /** Kept with the pending send until it can start a turn. */
+  spoken?: true
   id: string
   threadId: string
   content: string

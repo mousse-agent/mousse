@@ -252,7 +252,7 @@ export class VoiceSession {
         if (!words) return
         this.awaitingReply = true
         try {
-          await this.target.send(words)
+          await this.target.send(words, { spoken: true })
         } catch (error) {
           this.awaitingReply = false
           throw error

@@ -2820,7 +2820,7 @@ it.each(['open', 'nudge', 'settled'] as const)('C4 merged epoch receives a maske
   const epoch = memory.getState<import('../../src/mms/bots/memory/contextBudget').BotChatEpoch>(t.botId, 'chat_epoch')!
   const prompts: string[] = []
   const digest = createBotContextProvider({ store: memory, journal: f.host.journal!, digest: async input => { prompts.push(input.prompt); return 'No valid digest' } })
-  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'due' })
+  await digest.chatContext({ botId: t.botId, activationId: 'digest-inspection', start: true, selection: { instanceId: epoch.instanceId, model: epoch.model }, keep: () => 'prepare' })
   await digest.digestRunning(t.botId)
   expect(prompts).toHaveLength(1)
   expect(prompts[0]).toContain(expected)

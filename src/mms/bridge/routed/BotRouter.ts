@@ -6,6 +6,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComp
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
+import type { ComputerProblem } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { Lanes } from './lanes'
@@ -19,7 +20,7 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult } from './botIds'
-import { computerOffline, computerOutdated, notAvailableRemotely, type ComputerRef } from './computerErrors'
+import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComputer, routesForPerson, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
@@ -72,12 +73,18 @@ async function sizeOf(file: BotChatAttachment): Promise<number> {
 
 /**
  * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
- * bot level there (`full` sets it up from here).
+ * bot level there (`full` sets it up from here), or why that level could not be read there.
  */
-function windowRow(row: RemoteBotRow, level: BotLevel | undefined): BotSummary {
+function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem: ComputerProblem | 'unknown' | undefined): BotSummary {
   // What the feed adds for telling and reading is the viewing computer's own business, not the window's.
   const { botId: _botId, node, computerName, offline, readSeq: _readSeq, telling: _telling, activity: _activity, id, ...summary } = row
-  const lives = { node, name: computerName, ...(level === 'full' ? { level: 'full' as const } : {}), ...(offline ? { offline } : {}) }
+  const lives = {
+    node,
+    name: computerName,
+    ...(level === 'full' ? { level: 'full' as const } : {}),
+    ...(offline ? { offline } : {}),
+    ...(levelProblem ? { levelProblem } : {})
+  }
   return { ...(qualifyBotResult(node, summary) as Omit<BotSummary, 'id'>), id, lives }
 }
 
@@ -86,7 +93,7 @@ export interface BotRouterOptions {
   client: Pick<RoutedClient, 'callBot' | 'botVersions'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
-    Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
+    Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
   files?: Pick<RemoteBotFiles, 'fetch' | 'seed'>
   /** Those bots' applets, read and saved there, with the copies kept here. Absent: none open. */
@@ -163,10 +170,9 @@ export class BotRouter implements BotRouterPort {
    * can't be reached. Read from memory and the copy on disk; it never waits on another computer.
    */
   list(ctx: HandlerContext): BotSummary[] {
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can list the bots of other computers.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const registry = this.options.registry
-    return registry.rows().map((row) => windowRow(row, registry.levelOn?.(row.node)))
+    return registry.rows().map((row) => windowRow(row, registry.levelOn?.(row.node), registry.levelProblemOn?.(row.node)))
   }
 
   /**
@@ -174,8 +180,7 @@ export class BotRouter implements BotRouterPort {
    * this computer's bot level is Full, offline ones marked. Read from memory; it never waits on another computer.
    */
   computers(ctx: HandlerContext): BotElsewhereComputer[] {
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can list the bots of other computers.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (!this.options.enabled()) return []
     const self = this.selfNode()
     return (this.options.registry.computers?.() ?? []).flatMap((c) =>
@@ -197,9 +202,8 @@ export class BotRouter implements BotRouterPort {
     const node = (ref?.node ?? target) as NodeId
     const computer = this.computer(node)
     if (!this.options.enabled()) throw computerOffline(computer)
-    // Only a window routes. The CLI and the agents' shells reach the daemon as other kinds of connection.
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can use a bot of another computer.')
+    // A person on this computer routes, from a window or the command line; a routed call never goes on to a third.
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
     // Kept to the bot's own computer (a `local` row has no `remote`), or not offered to other devices yet: never asked.
@@ -213,10 +217,11 @@ export class BotRouter implements BotRouterPort {
     // What the bot's computer holds is named by the files a window attaches, never by a window itself.
     if (sending && params.staged !== undefined) throw new DomainRpcError('invalid_params', 'Attach files by their paths.')
     const given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
-    // A person's answer: set here, for a window's call (only a window routes, above), and never taken from a window.
+    // A person's answer: set here, for a window's call only (the command line answers no held chain), and never taken from
+    // the caller.
     const person = method === 'bots.chainHold.answer'
     const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, person ? [BOT_PERSON_KEY] : [])
-    if (person) owner[BOT_PERSON_KEY] = 'person'
+    if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection.lifetime
@@ -388,8 +393,7 @@ export class BotRouter implements BotRouterPort {
    * when there is none or it changed (`RemoteBotFiles`). Only a window asks; a computer away answers with the copy.
    */
   async file(ctx: HandlerContext, botId: string, path: string): Promise<{ path: string; name: string; size: number }> {
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can use a bot of another computer.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const ref = parseQualifiedId(botId)
     if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its file there.')
     const node = ref.node as NodeId
@@ -405,8 +409,7 @@ export class BotRouter implements BotRouterPort {
 
   /** A bot of another computer that this computer lists, named by a window: its computer and its own id there. */
   private listedBot(ctx: HandlerContext, botId: string): { node: NodeId; id: string } {
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can use a bot of another computer.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const ref = parseQualifiedId(botId)
     if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its applet there.')
     const node = ref.node as NodeId
@@ -464,8 +467,7 @@ export class BotRouter implements BotRouterPort {
   async focus(ctx: HandlerContext, botId: string, focused: boolean): Promise<{ routed: boolean; focused: boolean }> {
     const ref = parseQualifiedId(botId)
     if (!ref || !this.options.enabled()) return { routed: false, focused: false }
-    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can use a bot of another computer.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (ref.node === this.selfNode()) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
     const lease = ctx.connection.id
     const node = ref.node as NodeId

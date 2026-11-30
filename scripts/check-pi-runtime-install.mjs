@@ -38,7 +38,7 @@ if (!app && !existsSync(join(runtime, 'pi-coding-agent/dist/bundle/rpc-entry.js'
 
 const packageRoot = join(runtime, 'pi-coding-agent')
 const entry = join(packageRoot, 'dist', 'bundle', 'rpc-entry.js')
-const extension = join(runtime, 'mousse-extension.mjs')
+const extension = join(runtime, 'mousse-extension.js')
 for (const path of [entry, extension, join(packageRoot, 'package.json'), join(packageRoot, 'node_modules/@silvia-odwyer/photon-node/photon_rs_bg.wasm')])
   if (!existsSync(path)) throw new Error(`Pi runtime file missing: ${path}`)
 // Node resolves a missing package from any node_modules above the runtime (the repository's, the

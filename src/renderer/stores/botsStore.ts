@@ -90,7 +90,7 @@ export interface NewBotDraft {
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
   image: BotModelPick | null
   /**
-   * The Devices step: the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
+   * Devices (under New bot's More): the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
    * only to a service that takes it.
    */
   devices: string[]
@@ -100,25 +100,10 @@ export interface NewBotDraft {
    * computer's.
    */
   node: string | null
-  /** The step New bot shows, so closing and reopening returns to it. */
-  step: NewBotStep
   /** The owner typed or picked something: a click beside the dialog no longer closes it. */
   touched: boolean
 }
-/** New bot's steps: the look, what it does (name and sentence), where it runs, and (with other devices) which reach it. */
-export type NewBotStep = 'look' | 'about' | 'runsOn' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, step: 'look', touched: false }
-
-/**
- * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
- * refuses is What it does's. Anything else (no answer, a busy service) stays where Create bot was pressed.
- */
-export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBotStep {
-  const code = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : ''
-  if (code === 'model_unavailable') return 'runsOn'
-  if (code === 'invalid_params' || code === 'bot_invalid') return 'about'
-  return current
-}
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, touched: false }
 
 interface BotsState {
   profileId: string | null
@@ -217,7 +202,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void): Promise<void>
+  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true }): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -245,14 +230,12 @@ interface BotsState {
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
-  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step'>>): void
+  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched'>>): void
   /**
    * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
    * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.
    */
   seedNewBotRows(last: BotShownRows | undefined, offered: (pick: BotModelPick) => boolean): void
-  /** Moves New bot to a step; moving alone is not putting anything in. */
-  setNewBotStep(step: NewBotStep): void
   /**
    * One create at a time: a second call while one is on its way gets the same answer. `node`: made on that other
    * computer (New bot's "Lives on"), where this one has Full bot access.
@@ -348,7 +331,7 @@ const reactions = new Map<string, { confirmed: string | undefined; latest: numbe
 let reactionPicks = 0
 /** The service does not know the method (an older one), by its code or, over IPC, its message. */
 const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_found', 'unknown_method', 'platform_method_not_allowed'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(cause instanceof Error ? cause.message : String(cause))
+  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(errorText(cause))
 /**
  * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
  * undefined when they could not be read now, so the ones listed before stay.
@@ -818,7 +801,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
-    async send(botId, spokenText, onSaved) {
+    async send(botId, spokenText, onSaved, options) {
       const typed = spokenText?.trim() ?? expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
@@ -859,7 +842,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }))
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id)])
+        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))])
         // The pictures shown while sending go to the sent message's files (unless its copy came first and took them);
         // any left over are no longer needed.
         if (owner === epoch) handOverPreviews(botId, [shown], [message!])
@@ -1114,8 +1097,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
-    setNewBotStep(step) { set((state) => ({ error: state.errorBotId === null ? null : state.error, newBotDraft: { ...state.newBotDraft, step } })) },
-
     create(input) {
       if (createOperation) return createOperation
       const owner = epoch
@@ -1136,7 +1117,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return bot
         } catch (cause) {
           if (owner !== epoch) return null
-          set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
+          set({ error: createFailureText(cause), errorBotId: null, busy: false })
           // An answer that never came may still have made the bot: the list shows it if so.
           void get().refresh()
           return null

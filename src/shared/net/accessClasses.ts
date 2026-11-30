@@ -78,6 +78,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
+  'threads.delete': 'work',
+  'projects.setPath': 'work',
   'orchestrator.send': 'work',
   'orchestrator.steer': 'work',
   'orchestrator.abort': 'work',
@@ -325,6 +327,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // What Mousse then runs for the repository is as much as a terminal: the owner also checks the terminal switch.
     'projects.trustGitSettings': 'work',
     'projects.open': 'work',
+    // A project's icon is an image file of the computer, as a Files preview is.
+    'projects.icon': 'work',
+    'projects.setIcon': 'work',
+    'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
     'sourceControl.clone': 'work',
@@ -355,6 +361,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.refreshModels': 'work',
     'providers.instances.refreshAllModels': 'work',
     'providers.instances.setModelPrefs': 'work',
+    // A Codex entry's model provider: reading the summary is a view; agreeing to it (or back to ChatGPT) is work.
+    'providers.instances.modelRoute': 'view',
+    'providers.instances.setModelRoute': 'work',
+    'providers.instances.addPreview': 'view',
     // Local model servers: finding them is a view; connecting one, setting a window or checking tools is work.
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',

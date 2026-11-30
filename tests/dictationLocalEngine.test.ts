@@ -60,6 +60,22 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('disposing a meeting worker leaves the shared dictation worker running', async () => {
+  const meeting = engine.createLocalEngine()
+  const samples = new Float32Array(SAMPLE_RATE)
+  const meetingText = expect(meeting.transcribeLocalSamples('moonshine-base', samples)).rejects.toThrow('engine was stopped')
+  const dictationText = engine.transcribeLocalSamples('moonshine-base', samples)
+  expect(FakeWorker.all).toHaveLength(2)
+  const [meetingWorker, dictationWorker] = FakeWorker.all
+  meeting.disposeLocalEngine()
+  await meetingText
+  expect(meetingWorker.terminated).toBe(true)
+  expect(dictationWorker.terminated).toBe(false)
+  dictationWorker.answer(0, 'dictated while the meeting drained')
+  await expect(dictationText).resolves.toBe('dictated while the meeting drained')
+  engine.disposeLocalEngine()
+})
+
 describe('local dictation that the phone cancels', () => {
   it('stops sending segments to the worker once aborted', async () => {
     // 61 seconds at 30 seconds a segment is three segments of speech-like noise.

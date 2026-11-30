@@ -82,6 +82,7 @@ import { startDragOut } from '../../lib/fileDragOut'
 import { FileJump, type JumpRow } from './FileJump'
 import { MenuButton } from './MenuButton'
 import './changes.css'
+import { errorText } from '../../lib/errorText'
 
 const NO_REFERENCES: ChatReference[] = []
 const NO_COUNTS: ReadonlyMap<string, number> = new Map()
@@ -296,7 +297,7 @@ export function ChangesPanel() {
       setListError(null)
       setVersion((value) => value + 1)
     } catch (error) {
-      if (id === requestId.current) setListError({ key, message: error instanceof Error ? error.message : String(error) })
+      if (id === requestId.current) setListError({ key, message: errorText(error) })
     }
   }, [targetJson, scopeReady, isRepo, listKey, scopeJson])
 
@@ -814,7 +815,8 @@ export function ChangesPanel() {
 
   // ---- Render
   if (!folderId) {
-    return <div className="changes-panel"><p className="changes-empty">{location.loading ? '' : 'No project open'}</p></div>
+    // A new worktree has no folder until the first message makes it: nothing to list yet, and a project is open.
+    return <div className="changes-panel"><p className="changes-empty">{location.loading || location.plannedWorktree ? '' : 'No project open'}</p></div>
   }
   if (git.loaded && status && !status.isRepo) {
     const initialize = async () => {

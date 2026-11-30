@@ -9,7 +9,7 @@ import { useProviderSnapshotsStore, watchDeviceSnapshots } from '../lib/provider
 import { followComputerChanges, useComputersStore } from '../lib/computers'
 import { computersBehind } from '../lib/netDevices'
 import { useAppStore } from './appStore'
-import { ipcErrorLine } from '../lib/errorText'
+import { ipcErrorLine, errorText } from '../lib/errorText'
 import { subscribeToUpdates, updateActions, useUpdateStore } from './updateStore'
 import type { Rollout } from '../../shared/updateRollout'
 import { compareVersions } from '../../shared/net/version'
@@ -142,9 +142,12 @@ export function applyLocalModelStatus(
   }
 }
 
-/** Folds one agent install or update into the list; sign-ins are not downloads. */
+/**
+ * Folds one agent install or update into the list; sign-ins are not downloads, and neither is going back to an
+ * earlier version (its button follows it, and Retry here would install or update instead).
+ */
 export function applyProviderOperation(entries: readonly DownloadEntry[], event: ProviderOperationEvent, label: string, now: number): DownloadEntry[] {
-  if (event.kind === 'sign_in' || event.phase === 'prompt') return entries.slice()
+  if (event.kind === 'sign_in' || event.kind === 'rollback' || event.phase === 'prompt') return entries.slice()
   const id = `agent:${event.instanceId}`
   const current = entries.find((entry) => entry.id === id)
   const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}
@@ -636,14 +639,14 @@ export const downloadsActions = {
     }
     if (entry.kind === 'agent') {
       void window.mousse.providers.instances.install(agentInstanceId(entry)).catch((cause: unknown) => {
-        setEntries((entries) => replace(entries, { ...entry, phase: 'failed', error: cause instanceof Error ? cause.message : String(cause) }))
+        setEntries((entries) => replace(entries, { ...entry, phase: 'failed', error: errorText(cause) }))
       })
       return
     }
     const kind = entry.kind
     if (kind === 'computers' || kind === 'rollout') return
     void modelIpc(entry)?.downloadLocalModel(entry.sourceId).catch((cause: unknown) => {
-      receiveLocalModelStatus(kind, { modelId: entry.sourceId, state: { status: 'error', message: cause instanceof Error ? cause.message : String(cause) } })
+      receiveLocalModelStatus(kind, { modelId: entry.sourceId, state: { status: 'error', message: errorText(cause) } })
     })
   },
   /** Updates one agent CLI the way it was installed; it applies to runs that start afterwards. */

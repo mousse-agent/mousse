@@ -1157,7 +1157,7 @@ export class OwnerRoutes {
           node: context.caller.node
         })
       )
-      if (method !== 'projects.open') return result
+      if (method !== 'projects.open' && method !== 'projects.setPath') return result
       // A folder the backend will not register answers `{ ok: false, error }` inside a successful result so a
       // phone sees the reason; here it is a refusal like any other.
       const opened = result as { ok?: boolean; error?: string; project?: unknown }

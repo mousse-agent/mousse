@@ -42,6 +42,7 @@ import { ThreadsSidebar } from '../src/renderer/components/ThreadsSidebar'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
 import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -83,7 +84,11 @@ const guiMms = {
 const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
   const handler = handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
-  return Promise.resolve(handler({ sender: { id: 1 } }, ...args))
+  // As the window receives what main answered: Electron passes only the message of a thrown error, and the preload
+  // throws a failure main answered with its code and details.
+  return Promise.resolve(handler({ sender: { id: 1 } }, ...args)).then(ipcResult, (error: unknown) => {
+    throw new Error(`Error invoking remote method '${channel}': ${String(error)}`)
+  })
 }
 const sent = (method: string) => calls.filter((call) => call.method === method)
 
@@ -404,9 +409,10 @@ describe('a long thread of another computer', () => {
 
 describe('a call to another computer that was not confirmed', () => {
   const uncertain = (method: string) =>
-    Object.assign(new Error('Studio did not confirm this. It may have happened; check before trying again.'), {
-      code: 'outcome_uncertain',
-      details: { node: NODE, name: 'Studio', method }
+    new MmsProtocolError('outcome_uncertain', 'Studio did not confirm this. It may have happened; check before trying again.', {
+      node: NODE,
+      name: 'Studio',
+      method
     })
 
   it('still tells the window, and reads the thread in view again', async () => {
@@ -445,10 +451,55 @@ describe('a call to another computer that was not confirmed', () => {
       calls.push({ method, params })
       throw new Error('Request timeout: orchestrator.send')
     })
-    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9' })) as { requestAcknowledged?: boolean; error?: { code?: string } }
+    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9', spoken: true })) as { requestAcknowledged?: boolean; error?: { code?: string } }
     expect(answer.requestAcknowledged).toBe(false)
     expect(answer.error).toMatchObject({ code: 'outcome_uncertain' })
-    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9' })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9', spoken: true })
+  })
+
+  it.each([
+    {
+      method: 'orchestrator.send',
+      invokeSend: () => invoke('orchestrator:sendToThread', 'local-thread', { content: 'Hello', requestId: 'voice-1', spoken: true }),
+      code: 'invalid_params',
+      message: 'spoken is not allowed'
+    },
+    {
+      method: 'bots.chat.send',
+      invokeSend: () => invoke('platform:request', { method: 'bots.chat.send', params: { botId: 'local-bot', text: 'Hello', clientRequestId: 'voice-1', spoken: true } }),
+      code: 'unknown_field',
+      message: 'Unexpected field: spoken'
+    }
+  ])('retries $method with the same request ID when the daemon does not accept the spoken field', async ({ method, invokeSend, code, message }) => {
+    request.mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      throw new MmsProtocolError(code, message)
+    }).mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      return { message: 'Accepted' }
+    })
+
+    await expect(invokeSend()).resolves.toMatchObject(method === 'bots.chat.send'
+      ? { ok: true, value: { message: 'Accepted' } }
+      : { message: 'Accepted' })
+    const [initial, fallback] = sent(method)
+    expect(initial.params).toMatchObject({ clientRequestId: 'voice-1', spoken: true })
+    const { spoken: _spoken, ...rest } = initial.params as Record<string, unknown>
+    expect(fallback.params).toEqual(rest)
+  })
+
+  it('does not retry a spoken send after a different invalid-parameters refusal', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new MmsProtocolError('invalid_params', 'The message is too long')
+    })
+
+    await expect(invoke('orchestrator:sendToThread', 'local-thread', {
+      content: 'Hello', requestId: 'voice-2', spoken: true
+    })).resolves.toMatchObject({ requestAcknowledged: false, error: { code: 'invalid_params' } })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ spoken: true })
   })
 
   it('answers a send cut off by the app quitting as a lost connection, so the window does not give its prompt back', async () => {
@@ -516,9 +567,15 @@ describe('a call to another computer that was not confirmed', () => {
     presentation.setActiveThreadId(REMOTE)
     request.mockImplementationOnce(async (method: string, params?: unknown) => {
       calls.push({ method, params })
-      throw Object.assign(new Error('Studio is offline.'), { code: 'computer_offline', details: { node: NODE, name: 'Studio' } })
+      throw new MmsProtocolError('computer_offline', 'Studio is offline.', { node: NODE, name: 'Studio' })
     })
-    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toMatchObject({ code: 'computer_offline' })
+    // The refusal reaches the window with its code and the computer it names.
+    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toEqual({
+      name: 'AppError',
+      code: 'computer_offline',
+      message: 'Studio is offline.',
+      details: { node: NODE, name: 'Studio' }
+    })
     await new Promise((done) => setTimeout(done, 20))
     expect(calls.map((call) => call.method)).toEqual(['threads.rename'])
   })

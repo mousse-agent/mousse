@@ -25,6 +25,15 @@ vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ Networ
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// Voice chat's session, without a microphone or speech models: only the target the chat gave it.
+const voice = vi.hoisted(() => ({ options: null as import('../../src/renderer/voice/VoiceSession').VoiceSessionOptions | null }))
+vi.mock('../../src/renderer/voice/VoiceSession', () => ({
+  VoiceSession: class {
+    constructor(options: NonNullable<typeof voice.options>) { voice.options = options }
+    async start() { voice.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
+    end() { voice.options!.onChange({ state: 'ended', partial: '', levels: null }) }
+  }
+}))
 const markdown = vi.hoisted(() => ({ renders: 0 }))
 // The bot chat draws its messages with the thread's Markdown: each draw is counted.
 vi.mock('../../src/renderer/chat/components/agent-elements/markdown', async (importOriginal) => {
@@ -1416,20 +1425,37 @@ describe('what renders again', () => {
 })
 
 describe('the composer', () => {
-  it('is the thread composer with emoji, attach, dictation and send, and no model, context, permission, thread commands or skills', async () => {
+  it('is the thread composer with emoji, attach, dictation and voice chat or send, and no model, context, permission, thread commands or skills', async () => {
     await open()
     const form = composer()
     expect(form.querySelectorAll('textarea')).toHaveLength(1)
     expect(box().placeholder).toBe('Message Inbox helper')
     expect([...form.querySelectorAll('input')].map((element) => element.type)).toEqual(['file'])
-    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Send message'])
+    // Empty, the send slot offers voice chat with the bot (pill plan 6.4).
+    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Voice chat'])
     expect(form.querySelector('.composer-run-controls, .composer-model-btn, .composer-context-anchor, .composer-permission-chip')).toBeNull()
-    expect(button('Send message')?.disabled).toBe(true)
     // A thread's `/` commands and `@` skills open no list; `/` opens the bot's own commands (below).
     for (const text of ['/skills', '/compact', '@']) {
       await type(box(), text)
       expect(host.querySelector('#composer-command-suggestions')).toBeNull()
     }
+  })
+
+  it('voice chat sends what was said through the chat, and the face in the header listens, thinks and speaks with it', async () => {
+    await open()
+    const face = () => host.querySelector('.bot-header-about .bot-face')!
+    expect(face().getAttribute('data-state')).toBe('idle')
+    await click(button('Voice chat'))
+    await settle()
+    expect(face().getAttribute('data-state')).toBe('listening')
+    await act(async () => { await voice.options!.target.send('which emails need a reply?') })
+    expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['which emails need a reply?'])
+    expect(box().value).toBe('')
+    await act(async () => voice.options!.onChange({ state: 'speaking', partial: '', levels: null }))
+    expect(face().getAttribute('data-state')).toBe('speaking')
+    await click(button('End voice chat'))
+    expect(face().getAttribute('data-state')).toBe('idle')
+    expect(button('Voice chat')).toBeTruthy()
   })
 
   describe('/ commands', () => {

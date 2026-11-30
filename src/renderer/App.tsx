@@ -60,6 +60,7 @@ import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBo
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
+import { errorText } from './lib/errorText'
 
 
 
@@ -141,7 +142,8 @@ export default function App() {
     if (profileReady) scheduleHighlighterWarmup()
   }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const threadsSidebarView = useAppStore((s) => s.threadsSidebarView)
+  // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
+  const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
   // The workspace beside the sidebar swaps when a thread or a bot is opened from the other side (the sidebar's tabs
   // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
@@ -157,7 +159,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
     void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && threadsSidebarView !== 'chats') return
+    if (sidebarMode !== 'chats' && !chatsListShown) return
     return followPushedList({
       refresh: () => { void useChatsStore.getState().refresh() },
       onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
@@ -165,7 +167,7 @@ export default function App() {
       window,
       document
     })
-  }, [profileId, profileReady, sidebarMode, threadsSidebarView])
+  }, [profileId, profileReady, sidebarMode, chatsListShown])
 
   const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
 
@@ -258,7 +260,7 @@ export default function App() {
         }
         useAppStore.getState().activateProfile(bound)
       }).catch((error: unknown) => {
-        if (!disposed && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+        if (!disposed && !isSessionClosing(error)) setBootstrapError(errorText(error))
       })
     return () => { disposed = true }
   }, [profileReady, bootstrapAttempt])
@@ -517,7 +519,7 @@ export default function App() {
       finishHydration()
     }).catch((error: unknown) => {
       // A window whose service connection is closing quits or reloads next; it shows nothing.
-      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(errorText(error))
     })
 
     const stopFollowingThreads = followPushedList({

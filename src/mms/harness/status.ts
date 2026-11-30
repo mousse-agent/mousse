@@ -1,6 +1,7 @@
 import type {
   InstallState,
   InstanceBinary,
+  RollbackOffer,
   RunsFailure,
   RunsState,
   UpdateAffordance
@@ -55,6 +56,23 @@ export function updateAffordance(
   if (command) return { kind: 'advisory', command, ...known, ...latestVersion, ...(binary.needsElevation ? { manual: true } : {}) }
   // The version is worth showing; without a command for its owner there is nothing to run or click.
   return { kind: 'notice', latestVersion: latest, ...known }
+}
+
+/**
+ * "Go back to <version>" for an executable whose installed version differs from `worked`, the last one a turn
+ * finished on there (`WorkedVersions`). The command is the driver's for the copy's owner
+ * (`installVersionCommand`), `manual` when it needs rights Mousse lacks; without one the version is still offered,
+ * with nothing to run.
+ */
+export function rollbackOffer(
+  driver: Pick<HarnessDriver, 'installVersionCommand'>,
+  binary: InstanceBinary | undefined,
+  worked: string | undefined
+): RollbackOffer | undefined {
+  if (!binary?.path || !binary.version || !worked || worked === binary.version) return undefined
+  // No driver has one for Mousse's own install: it puts only the version it ships, with its checksums.
+  const command = binary.owner ? driver.installVersionCommand?.(binary.owner, worked, binary.package, binary.path) : undefined
+  return { version: worked, ...(command ? { command } : {}), ...(command && binary.needsElevation ? { manual: true } : {}) }
 }
 
 function withDeadline<T>(work: Promise<T>, ms: number): Promise<{ value: T } | { timedOut: true }> {

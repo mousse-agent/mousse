@@ -1,6 +1,7 @@
-import { BrowserWindow, screen, type Rectangle } from 'electron'
+import { BrowserWindow, screen, type Rectangle, type WebFrameMain } from 'electron'
 import { join } from 'node:path'
-import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
+import { pathToFileURL } from 'node:url'
+import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
 import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
@@ -8,8 +9,10 @@ import { rememberWindowsForeground } from './windowsForeground'
 
 interface PillWindowOptions {
   windows: WindowRoles
+  showOnReady?: boolean
   settings(): PillSettings
   savePosition(layout: string, position: PillPosition): Promise<unknown>
+  onVisibilityChanged?(): void
   onClosed(): void
 }
 
@@ -18,14 +21,20 @@ const sameBounds = (a: Rectangle, b: Rectangle): boolean =>
 
 export class PillWindow {
   readonly window: BrowserWindow
+  private readonly rendererUrl: string
   private size: PillSizeRequest
   private layout: string
   private placement: ReturnType<typeof placePill>
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private movedTo: PillPosition | undefined
   private restoreFocus: (() => void) | undefined
+  private readyToShow = false
+  private showOnReady: boolean
+  private rendererLoaded = false
+  private readonly pendingActions: PillAction[] = []
 
   constructor(private readonly options: PillWindowOptions) {
+    this.showOnReady = options.showOnReady ?? true
     const beadSize = PILL_BEAD_SIZE[options.settings().size ?? DEFAULT_PILL_SETTINGS.size]
     this.size = { layout: 'bead', width: beadSize, height: beadSize, beadSize }
     this.layout = pillLayoutKey(screen.getAllDisplays())
@@ -65,6 +74,10 @@ export class PillWindow {
     screen.on('display-removed', this.onDisplaysChanged)
     screen.on('display-metrics-changed', this.onDisplaysChanged)
     win.on('move', this.onMove)
+    if (options.onVisibilityChanged) {
+      win.on('show', options.onVisibilityChanged)
+      win.on('hide', options.onVisibilityChanged)
+    }
     win.on('closed', () => {
       this.saveMove()
       screen.removeListener('display-added', this.onDisplaysChanged)
@@ -72,7 +85,14 @@ export class PillWindow {
       screen.removeListener('display-metrics-changed', this.onDisplaysChanged)
       options.onClosed()
     })
-    win.once('ready-to-show', () => win.showInactive())
+    win.once('ready-to-show', () => {
+      this.readyToShow = true
+      if (this.showOnReady) win.showInactive()
+    })
+    win.webContents.on('did-finish-load', () => {
+      this.rendererLoaded = true
+      for (const action of this.pendingActions.splice(0)) win.webContents.send('pill:action', action)
+    })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (event) => event.preventDefault())
     const devUrl = process.env.ELECTRON_RENDERER_URL
@@ -80,6 +100,7 @@ export class PillWindow {
       devUrl: devUrl ? new URL('pill.html', devUrl).href : undefined,
       prodFile: join(__dirname, '../renderer/pill.html')
     }
+    this.rendererUrl = target.devUrl ?? pathToFileURL(target.prodFile).href
     attachWindowWebContentsRecovery(win, target)
     const load = target.devUrl ? win.loadURL(target.devUrl) : win.loadFile(target.prodFile)
     void load.catch((error: unknown) => {
@@ -87,6 +108,10 @@ export class PillWindow {
       console.error('Pill window could not load:', error)
       win.destroy()
     })
+  }
+
+  ownsRendererFrame(frame: WebFrameMain): boolean {
+    return !this.window.isDestroyed() && frame === this.window.webContents.mainFrame && frame.url === this.rendererUrl
   }
 
   resize(size: PillSizeRequest): PillContentBounds {
@@ -99,6 +124,32 @@ export class PillWindow {
   destroy(): void {
     this.focusForTyping(false)
     this.window.destroy()
+  }
+
+  dispatchAction(action: PillAction): void {
+    if (action === 'toggle-pill') this.toggleVisibility()
+    const contents = this.window.webContents
+    if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send('pill:action', action)
+    else this.pendingActions.push(action)
+  }
+
+  private toggleVisibility(): void {
+    this.setVisible(!(this.readyToShow ? this.window.isVisible() : this.showOnReady))
+  }
+
+  setVisible(visible: boolean): void {
+    if (!visible) this.hide()
+    else if (this.readyToShow) this.window.showInactive()
+    else this.showOnReady = true
+  }
+
+  private hide(): void {
+    // E5 checks for an active meeting here before hiding the recording indicator.
+    this.showOnReady = false
+    if (!this.readyToShow) return
+    this.restoreTypingFocus()
+    this.window.hide()
+    this.setTypingFocusable(false)
   }
 
   focusForTyping(typing: boolean): boolean {
@@ -115,8 +166,7 @@ export class PillWindow {
       win.focus()
       return win.isFocused()
     }
-    if (win.isFocused()) this.restoreFocus?.()
-    this.restoreFocus = undefined
+    this.restoreTypingFocus()
     // Hiding a pill that still has focus lets the system activate another
     // window before the bead comes back without activating.
     const needsHide = win.isFocused()
@@ -124,6 +174,11 @@ export class PillWindow {
     this.setTypingFocusable(false)
     if (needsHide) win.showInactive()
     return true
+  }
+
+  private restoreTypingFocus(): void {
+    if (this.window.isFocused()) this.restoreFocus?.()
+    this.restoreFocus = undefined
   }
 
   private setTypingFocusable(focusable: boolean): void {

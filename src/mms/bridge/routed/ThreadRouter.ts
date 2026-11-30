@@ -32,6 +32,8 @@ import {
   computerOffline,
   mixedComputers,
   notAvailableRemotely,
+  onlyThisComputer,
+  routesForPerson,
   translateNetError,
   type ComputerRef
 } from './computerErrors'
@@ -58,7 +60,7 @@ const RESULT_WITH_THREADS = new Set([
   'pullRequests.unlink',
   'pullRequests.watch'
 ])
-const RESULT_WITH_PROJECTS = new Set(['projects.open', 'projects.remove', 'projects.rename', 'projects.pin', 'sourceControl.clone'])
+const RESULT_WITH_PROJECTS = new Set(['projects.open', 'projects.remove', 'projects.rename', 'projects.pin', 'projects.setIcon', 'projects.setPath', 'sourceControl.clone'])
 /** Git actions that report progress; it travels on the channel stream to the window that started the action. */
 const GIT_PROGRESS = new Set([
   'git.checkout',
@@ -236,12 +238,8 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!nodes.length) return undefined
     // Networking or thread routing is off: refuse qualified remote ids cleanly instead of letting them fall into local stores.
     if (!this.enabled()) throw computerOffline(this.computer(nodes[0] as NodeId))
-    // Only a window routes. The CLI and the agents' shells reach the daemon as other kinds of connection.
-    if (ctx.connection?.clientType !== 'gui')
-      throw new DomainRpcError(
-        'forbidden',
-        'Only a Mousse window can work on a thread of another computer.'
-      )
+    // A person on this computer routes, from a window or the command line; a routed call never goes on to a third.
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (nodes.length > 1 || split.hasLocal) throw mixedComputers()
     const node = nodes[0] as NodeId
     if (node === this.selfNode())
@@ -253,11 +251,16 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
     const owner = this.ownerParams(method, row, split.params, context)
-    // Only a window routes (above): the owner holds its send to the rule for a chat's first message, as for its own.
-    if (method === 'orchestrator.send')
+    // The command line routes as it works here: no discarding on a delete, a first message sent unbound, and no answer to a
+    // held chain. Only a window's call carries what a window adds.
+    const fromWindow = ctx.connection.clientType === 'gui'
+    // Only a window asks the person before a delete; the command line's delete keeps files that may be the only copy.
+    if (method === 'threads.delete' && !fromWindow) delete owner.discard
+    // The owner holds a window's send to the rule for a chat's first message, as for its own.
+    if (method === 'orchestrator.send' && fromWindow)
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
-    // A held chain's answer is a person's only: the owner takes a routed one only with this mark.
-    if (method === 'threads.chainHold') owner[ROUTED_SEND_WINDOW_KEY] = 'person'
+    // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
+    if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
@@ -491,8 +494,7 @@ export class ThreadRouter implements ThreadRouterPort {
   ): Promise<{ routed: boolean; focused: boolean }> {
     const ref = parseQualifiedId(threadId)
     if (!ref || !this.enabled()) return { routed: false, focused: false }
-    if (ctx.connection?.clientType !== 'gui')
-      throw new DomainRpcError('forbidden', 'Only a Mousse window can work on a thread of another computer.')
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     if (ref.node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That thread is on this computer. Use its own id.')
     const lease = ctx.connection.id

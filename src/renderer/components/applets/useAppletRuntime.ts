@@ -4,6 +4,7 @@ import { readAppletAppearance, subscribeAppletAppearance } from './appearance'
 import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
 import type { AppletUiEvent } from '../../../shared/appletRuntime'
 import type { AppletConversation } from './appletActions'
+import { errorMessage } from '../../lib/errorText'
 
 /**
  * Where a preview sits. In the transcript it scrolls with the chat and takes the height its page reports; in the side
@@ -142,7 +143,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       } catch (cause) {
         if (!disposed) {
           failed = true
-          setError(cause instanceof Error ? cause.message : 'Unable to open applet.')
+          setError(errorMessage(cause) ?? 'Unable to open applet.')
         }
       } finally {
         mounting = false

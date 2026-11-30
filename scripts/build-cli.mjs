@@ -1,5 +1,5 @@
 import { context } from 'esbuild'
-import { mkdirSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'fs'
 import { dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 import { buildPackagedNativeReader } from './build-net-native-reader.mjs'
@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const entry = resolve(root, 'src/cli/index.ts')
 const outfile = resolve(root, 'out/cli/index.js')
 
-/** Shared esbuild options for the mousse-cli bundle (and MMS daemon entry). */
+/** Shared esbuild options for one-file bundles built like the CLI (external packages, the same banner). */
 export function getCliBuildOptions(projectRoot = root) {
   const out = resolve(projectRoot, 'out/cli/index.js')
   return {
@@ -30,6 +30,52 @@ export function getCliBuildOptions(projectRoot = root) {
     packages: 'external',
     // The daemon and every command load this file: keep its text at one byte per character in V8.
     plugins: [asciiSourceEsbuildPlugin()]
+  }
+}
+
+/**
+ * The mousse-cli and MMS daemon bundle (`out/cli/index.js`), split into chunks beside it. A command loads only its own
+ * code and the packages that code imports: in one file, every package the daemon uses was imported before any
+ * command ran, and `mousse-cli --version` took about as long to start as the daemon. The chunks sit in the same
+ * folder as `index.js`, so `__dirname` and `import.meta.url` name the folder they always did.
+ */
+export function getCliBundleOptions(projectRoot = root, outdir = resolve(projectRoot, 'out/cli')) {
+  const options = getCliBuildOptions(projectRoot)
+  delete options.outfile
+  return {
+    ...options,
+    outdir,
+    splitting: true,
+    entryNames: '[name]',
+    chunkNames: 'chunk-[hash]',
+    plugins: [...options.plugins, removeStaleChunksPlugin()]
+  }
+}
+
+/**
+ * Chunk names change with their contents: after each build, removes the chunks (and maps) that neither this build nor,
+ * in watch mode, the one before it wrote. A development daemon keeps running the previous build until its active turn
+ * ends, and it may still load a chunk of that build.
+ */
+function removeStaleChunksPlugin() {
+  return {
+    name: 'remove-stale-chunks',
+    setup(build) {
+      build.initialOptions.metafile = true
+      const outdir = build.initialOptions.outdir
+      let previous = new Set()
+      build.onEnd((result) => {
+        if (result.errors.length || !result.metafile || !outdir || !existsSync(outdir)) return
+        const workingDir = build.initialOptions.absWorkingDir ?? process.cwd()
+        const written = new Set(Object.keys(result.metafile.outputs).map((path) => resolve(workingDir, path)))
+        for (const name of readdirSync(outdir)) {
+          if (!/^chunk-[A-Z0-9]+\.js(\.map)?$/.test(name)) continue
+          const path = resolve(outdir, name)
+          if (!written.has(path) && !previous.has(path)) rmSync(path, { force: true })
+        }
+        previous = written
+      })
+    }
   }
 }
 
@@ -155,7 +201,7 @@ export async function buildCli(opts = {}) {
   // Pi's agent runs from out/pi-runtime (a copy of the pinned bundle plus Mousse's extension).
   await buildPiRuntime(root)
   mkdirSync(dirname(outfile), { recursive: true })
-  const options = getCliBuildOptions(root)
+  const options = getCliBundleOptions(root)
 
   if (!watch) {
     const worker = await buildBrowserWorker(root, { reuse })

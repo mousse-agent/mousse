@@ -81,6 +81,35 @@ describe('threads answered as a bot', () => {
     return (await dispatchMethod(ctx, 'threads.create', { name: 'Plan the garden', answeredAs, ...params })) as { thread: Thread }
   }
 
+  it('asks for a short reply on immediate and queued spoken sends and stores ordinary messages', async () => {
+    const { thread } = await create()
+    const context = { mms, globalSequence: () => 0, connection: { clientType: 'gui', capabilities: new Set() } as HandlerContext['connection'] }
+    const content = 'What should I plant?'
+    const send = (spoken?: true) => dispatchMethod(context, 'orchestrator.send', {
+      threadId: thread.id, content, ...(spoken ? { spoken } : {})
+    })
+
+    await send(true)
+    const lease = tryAcquireExecutionLease(mms.threads.getThreadDir(thread.id), { source: 'git-operation' })!
+    try {
+      await expect(send(true)).resolves.toMatchObject({ queued: true })
+      expect(mms.threads.loadMessageQueue(thread.id)).toContainEqual(expect.objectContaining({ content, spoken: true }))
+    } finally {
+      releaseExecutionLeaseHandle(lease)
+    }
+    await vi.waitFor(() => expect(vendor.bridges).toHaveLength(2), { timeout: 5_000 })
+    await send()
+
+    const users = () => mms.threads.loadThreadData(thread.id).messages.filter((row) => row.role === 'user')
+    await vi.waitFor(() => expect(users()).toHaveLength(3))
+    for (const row of users()) {
+      expect(row.content).toBe(content)
+      expect(row).not.toHaveProperty('spoken')
+    }
+    const spokenPreamble = /brief and easy to read aloud/
+    expect(vendor.bridges.map((bridge) => spokenPreamble.test(bridge.turnPreamble))).toEqual([true, true, false])
+  })
+
   it('refuses projects, unknown or foreign bots, deleted bots and callers on another computer before writing a thread', async () => {
     const engine = mms.personalBots!
     const foreignId = 'foreign-owner'

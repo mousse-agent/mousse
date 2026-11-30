@@ -3,6 +3,7 @@ import { visibleThreads } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { Project, Thread, ThreadSearchResult } from '../../shared/types'
 import { nextPaletteIndex } from '../hooks/useMenuKeyboard'
+import { answeredAsLine } from '../lib/answeredAs'
 import { UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { groupProjects } from '../lib/projectGroups'
 import { foldText, rankItems } from './paletteRank'
@@ -181,7 +182,7 @@ export function buildPaletteGroups({
   const { groups: projectGroups, groupOf } = groupProjects(projects)
   const groupById = new Map(projectGroups.map((group) => [group.id, group]))
   const computerName = (node: string): string => computers?.[node]?.name ?? UNKNOWN_COMPUTER_NAME
-  // The bot that started it, where it is, and (outside the Archived group) that it is archived.
+  // The bot that started it (or "Quick chat with <bot>"), where it is, and (outside the Archived group) that it is archived.
   const where = (bot: string | undefined, projectName: string | undefined, node: string | undefined, archived = false): string | undefined =>
     [bot, projectName, node ? computerName(node) : undefined, archived ? 'Archived' : undefined].filter(Boolean).join(' · ') || undefined
   const threadItem = (thread: Thread, inArchived = false): Extract<PaletteItem, { kind: 'thread' }> => {
@@ -191,7 +192,7 @@ export function buildPaletteGroups({
       key: `thread:${thread.id}`,
       id: thread.id,
       title: thread.name,
-      detail: where(thread.startedByBot?.name, group?.project.name, thread.node, Boolean(thread.archivedAt) && !inArchived)
+      detail: where(thread.answeredAs ? answeredAsLine(thread.answeredAs) : thread.startedByBot?.name, group?.project.name, thread.node, Boolean(thread.archivedAt) && !inArchived)
     }
   }
 

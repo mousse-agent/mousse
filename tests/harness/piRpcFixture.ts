@@ -4,7 +4,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
-import { getPiExtensionBuildOptions } from '../../scripts/build-pi-runtime.mjs'
+import { getPiExtensionBuildOptions, PI_EXTENSION_FILE, PI_EXTENSION_PACKAGE } from '../../scripts/build-pi-runtime.mjs'
 import { instanceEnv, type InstanceEnv } from '../../src/mms/harness/env'
 import { piLaunch, startPiProcess, type PiProcess, type PiRuntimePaths } from '../../src/mms/harness/pi/launch'
 import type { PiRpcEvent } from '../../src/mms/harness/pi/rpcClient'
@@ -33,10 +33,13 @@ const builds = new Map<string, Promise<string>>()
 
 /** Mousse's extension built from source with its test seams on, once per directory. */
 export function testExtension(dir: string): Promise<string> {
-  const outfile = join(dir, 'mousse-extension.mjs')
+  const outfile = join(dir, PI_EXTENSION_FILE)
   let pending = builds.get(outfile)
   if (!pending) {
-    pending = build({ ...getPiExtensionBuildOptions(repoRoot, { test: true }), outfile, logLevel: 'silent' }).then(() => outfile)
+    pending = build({ ...getPiExtensionBuildOptions(repoRoot, { test: true }), outfile, logLevel: 'silent' }).then(() => {
+      writeFileSync(join(dir, 'package.json'), PI_EXTENSION_PACKAGE)
+      return outfile
+    })
     builds.set(outfile, pending)
   }
   return pending

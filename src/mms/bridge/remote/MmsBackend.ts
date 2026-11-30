@@ -234,6 +234,15 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         return { ok: false }
     }
     if (method === 'projects.open') return mmsJson(this.openProject(params.path))
+    if (method === 'projects.setPath') {
+      // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
+      try {
+        return mmsJson(this.setProjectPath(params.projectId as string, params.path))
+      } catch (error) {
+        if (error instanceof DomainRpcError) return failure(error)
+        throw error
+      }
+    }
     if (method === 'projects.match') return mmsJson(await this.matchProject(params))
     const composer = await this.composer(method, params, caller)
     if (composer !== undefined) return mmsJson(composer)
@@ -243,11 +252,14 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       const { thread } = await this.createThread(params, caller)
       return mmsJson({ thread })
     }
-    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry') {
-      // An expected refusal (no title came back, an expired thread, a time out of range) reaches the phone in words,
-      // as `{ ok: false, error }`: a mutating call that throws reports only that it may have happened.
+    if (method === 'threads.regenerateTitle' || method === 'threads.setExpiry' || method === 'threads.delete') {
+      // An expected refusal (no title came back, an expired thread, a time out of range, a thread not archived) reaches
+      // the phone in words, as `{ ok: false, error }`: a mutating call that throws reports only that it may have happened.
       try {
-        return mmsJson(await this.dispatch(method, params))
+        const result = await this.dispatch(method, params, method === 'threads.delete' ? caller : undefined)
+        // The lists travel on their own stream; a delete answers what became of the thread.
+        if (method === 'threads.delete') return mmsJson({ lifecycle: (result as { lifecycle?: unknown }).lifecycle })
+        return mmsJson(result)
       } catch (error) {
         if (error instanceof DomainRpcError) return failure(error)
         throw error
@@ -255,11 +267,13 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     }
     return mmsJson(await this.dispatch(method, params))
   }
-  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>): Promise<unknown> {
+  /** `person`: the device whose person asked, for a call the handler holds to a person's confirmation (a delete). */
+  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>, person?: { node: NodeId }): Promise<unknown> {
     return dispatchMethod(
       {
         mms: this.services,
         globalSequence: this.revision,
+        ...(person ? { connection: { id: `device:${person.node}`, capabilities: new Set<string>(), clientType: 'bridge' as const } } : {}),
         emitEvent: (type, data) => {
           if (type === 'threads.updated') this.services.events.broadcast('threads:updated', data)
         }
@@ -362,6 +376,24 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    * mutating RPC.
    */
   private openProject(path: unknown): { ok: true; project: unknown } | { ok: false; error: string } {
+    const folder = this.allowedFolder(path)
+    if (!folder.ok) return folder
+    const s = this.services
+    const project = s.projects.openProject(folder.real)
+    s.events.broadcast('projects:updated', s.projects.listProjects())
+    return { ok: true, project }
+  }
+  /** A project's folder moved to another folder here, picked from another device: the folder `projects.open` would take. */
+  private setProjectPath(projectId: string, path: unknown): { ok: true; project: unknown } | { ok: false; error: string } {
+    const folder = this.allowedFolder(path)
+    if (!folder.ok) return folder
+    const s = this.services
+    const project = s.projects.setProjectPath(projectId, folder.real)
+    s.events.broadcast('projects:updated', s.projects.listProjects())
+    return { ok: true, project }
+  }
+  /** The folder another device may make a project of, as its real path, or why not. */
+  private allowedFolder(path: unknown): { ok: true; real: string } | { ok: false; error: string } {
     const refuse = (error: string) => ({ ok: false as const, error })
     if (typeof path !== 'string' || !path.trim() || path.includes('\0'))
       return refuse('Enter the full path of a folder.')
@@ -389,9 +421,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       return refuse(
         `That folder holds ${problem.holds}, or is inside or above a folder that does, so it cannot be opened from another computer.`
       )
-    const project = s.projects.openProject(real)
-    s.events.broadcast('projects:updated', s.projects.listProjects())
-    return { ok: true, project }
+    return { ok: true, real }
   }
   /**
    * Composer methods answer here rather than through the local protocol handlers: remote callers

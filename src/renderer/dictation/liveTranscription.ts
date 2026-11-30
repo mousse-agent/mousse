@@ -1,8 +1,9 @@
 import { findLocalSttModel, type LocalSttModelId } from '../../shared/dictation'
-import { MIN_SEGMENT_SECONDS } from './audio'
+import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
 import { LIVE_CHUNKS, LiveChunker } from './liveChunker'
 import { transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
+import { errorText } from '../lib/errorText'
 
 /**
  * Local dictation that transcribes while the user speaks: the microphone's raw audio is cut into
@@ -36,16 +37,6 @@ export interface LiveTranscriptionOptions {
   capture?: typeof capturePcm
 }
 
-/** A piece whose loudest sample is below this holds no speech; it is not sent to the model. */
-const SILENT_PEAK = 0.002
-
-function isSilent(samples: Float32Array): boolean {
-  for (let index = 0; index < samples.length; index += 1) {
-    if (Math.abs(samples[index]) >= SILENT_PEAK) return false
-  }
-  return true
-}
-
 export async function startLiveTranscription(
   modelId: LocalSttModelId,
   stream: MediaStream,
@@ -76,7 +67,7 @@ export async function startLiveTranscription(
         turn.parts.push(text)
         onPartial?.(turn.parts.join(' '), turn === current)
       } catch (error) {
-        turn.failure = error instanceof Error ? error : new Error(String(error))
+        turn.failure = error instanceof Error ? error : new Error(errorText(error))
       }
     })
   }

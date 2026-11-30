@@ -16,6 +16,7 @@ import {
   type TerminalNotice
 } from '../utils/terminalSession'
 import { DelayedLoader } from './ui/DelayedLoader'
+import { errorText } from '../lib/errorText'
 
 /**
  * True when the tab's thread is the shown new chat on this computer: its composer pick (project, worktree) is applied
@@ -109,7 +110,7 @@ export function ProjectTerminalPanel() {
       setHolders((held) => held.filter((entry) => entry.ptyId !== ptyId))
       setHolderStops(({ [ptyId]: _done, ...rest }) => rest)
     }, (error: unknown) => {
-      setHolderStops((stops) => ({ ...stops, [ptyId]: { busy: false, error: error instanceof Error ? error.message : String(error) } }))
+      setHolderStops((stops) => ({ ...stops, [ptyId]: { busy: false, error: errorText(error) } }))
     })
   }, [activeThreadId])
 

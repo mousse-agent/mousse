@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 /**
- * First-run setup: a fresh profile opens Set up Mousse over the window; it connects an AI, picks a
- * project, offers Mousse ID for this computer and a phone (two separate actions), and Done opens a
- * new thread in the picked project and never shows setup again for that profile.
+ * First-run setup: a fresh profile opens Set up Mousse over the window, one page that connects an AI,
+ * picks a project and offers Mousse ID for this computer and a phone (two separate actions), in any
+ * order. Continue, once an AI and a project are set, opens a new thread in the picked project and never
+ * shows setup again for that profile; Skip closes it at any time.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -46,7 +47,11 @@ const click = async (name: string) => {
   await act(async () => { target.click() })
   await settle()
 }
-const heading = () => document.body.querySelector('.onb-title')?.textContent
+const headings = () => [...document.body.querySelectorAll('.onb-title')].map((item) => item.textContent)
+const signIn = async () => {
+  await act(async () => { applySnapshot(snapshot({ auth: { state: 'signed_in', account: { id: 'a', label: 'me@example.com' } } })) })
+  await settle()
+}
 const rowOf = (title: string) =>
   [...document.body.querySelectorAll('.settings-item')].find((row) => row.textContent?.includes(title)) ?? null
 
@@ -101,7 +106,7 @@ beforeEach(() => {
   entries = [snapshot({ auth: { state: 'signed_out', account: undefined } })]
   net = owningNet
   plus = { connected: false }
-  useOnboarding.setState({ open: false, step: 0, projectId: null })
+  useOnboarding.setState({ open: false, projectId: null })
   useProviderSnapshotsStore.setState({ profileId: null, scopes: {}, operations: {}, prompts: {} })
   useMousseIdStore.setState({ profileId: null, loaded: false, plus: undefined, net: undefined, runtimeOrigin: 'https://id.example', plusLegacy: undefined, pending: undefined, error: '', busy: false })
   window.open = (() => null) as typeof window.open
@@ -131,15 +136,24 @@ describe('when first-run setup opens', () => {
 })
 
 describe('Set up Mousse', () => {
-  it('waits on Connect an AI until an agent is signed in', async () => {
+  it('shows every section on one page', async () => {
     await mount()
-    expect(heading()).toBe('Connect an AI')
+    expect(headings()).toEqual(['Connect an AI', 'Pick a project', 'Your phone'])
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
-    expect(button('Continue')?.disabled).toBe(true)
+  })
 
-    await act(async () => { applySnapshot(snapshot({ auth: { state: 'signed_in', account: { id: 'a', label: 'me@example.com' } } })) })
-    await settle()
+  it.each([
+    { order: 'AI first', steps: ['ai', 'project'] },
+    { order: 'project first', steps: ['project', 'ai'] }
+  ])('waits on Continue until an AI and a project are set, $order', async ({ steps }) => {
+    await mount()
+    for (const step of steps) {
+      expect(button('Continue')?.disabled).toBe(true)
+      if (step === 'ai') await signIn()
+      else await click('Choose folder')
+    }
     expect(rowOf('Claude Code')?.textContent).toContain('Signed in · me@example.com')
+    expect(rowOf('website')?.textContent).toContain('~/website')
     expect(button('Continue')?.disabled).toBe(false)
   })
 
@@ -150,16 +164,11 @@ describe('Set up Mousse', () => {
     act(() => useAppStore.getState().setSettingsOpen(false))
   })
 
-  it('opens a new thread in the picked project on Done, and does not open again', async () => {
+  it('opens a new thread in the picked project on Continue, and does not open again', async () => {
     await mount()
-    await click('Skip')
-    expect(heading()).toBe('Pick a project')
-    expect(button('Continue')?.disabled).toBe(true)
+    await signIn()
     await click('Choose folder')
-    expect(rowOf('website')?.textContent).toContain('~/website')
     await click('Continue')
-    expect(heading()).toBe('Your phone')
-    await click('Done')
 
     expect(page()).toBeNull()
     expect(created).toHaveBeenCalledWith(undefined, 'p-site', { rememberedChoices: true })
@@ -171,9 +180,17 @@ describe('Set up Mousse', () => {
     expect(page()).toBeNull()
   })
 
-  it('picks the project New project adds from Clone', async () => {
+  it('closes on Skip with nothing set, and does not open again', async () => {
     await mount()
     await click('Skip')
+    expect(page()).toBeNull()
+    expect(created).not.toHaveBeenCalled()
+    expect(localStorage.getItem(`mousse-profile-${PROFILE}-setup.done`)).toBe('done')
+  })
+
+  it('picks the project New project adds from Clone', async () => {
+    await mount()
+    await signIn()
     await click('Clone')
     expect(useAppStore.getState().newProjectOpen).toBe(true)
     act(() => {
@@ -185,31 +202,26 @@ describe('Set up Mousse', () => {
     expect(button('Continue')?.disabled).toBe(false)
   })
 
-  it('ends on Pick a project when this build has no Mousse ID', async () => {
+  it('has no phone section when this build has no Mousse ID', async () => {
     useMousseIdStore.setState({ plusLegacy: false })
     await mount()
-    expect([...document.body.querySelectorAll('.wizard-step-label')].map((step) => step.textContent)).toEqual(['Connect an AI', 'Pick a project'])
-    await click('Skip')
-    await click('Choose folder')
-    await click('Done')
-    expect(page()).toBeNull()
-    expect(created).toHaveBeenCalledWith(undefined, 'p-site', { rememberedChoices: true })
+    expect(headings()).toEqual(['Connect an AI', 'Pick a project'])
   })
 })
 
 describe('Your phone', () => {
   const toPhone = async () => {
     await mount()
-    await click('Skip')
-    await click('Skip')
-    expect(heading()).toBe('Your phone')
+    expect(headings()).toContain('Your phone')
   }
 
   it('signs this computer in from its own row, with the code to check', async () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Not signed in to Mousse ID')
     expect(button('Add phone')?.disabled).toBe(true)
-    await click('Sign in')
+    // Claude Code's row has a Sign in too: this one is This computer's.
+    await act(async () => { rowOf('This computer')?.querySelector('button')?.click() })
+    await settle()
     expect(requests).toContain('net.plus.login.begin')
     expect(rowOf('Finish in your browser')?.textContent).toContain('QKMT-4821')
   })

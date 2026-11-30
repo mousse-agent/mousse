@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { create } from 'zustand'
 import { useAppStore } from '../stores/appStore'
 import { Modal } from './ui/Modal'
+import { errorText } from '../lib/errorText'
 
 /** The thread the rename dialog is open for, or null. Opened by the Rename thread command. */
 export const useThreadRenameDialog = create<{ threadId: string | null }>(() => ({ threadId: null }))
@@ -53,7 +54,7 @@ export function ThreadRenameDialog() {
       await window.mousse.threads.rename(threadId, name)
       closeDialog()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
       setBusy(false)
     }
   }
