@@ -99,9 +99,9 @@ export class BotTalkUsages {
   /**
    * Tells `push` each change of the bot's usage while a device shows its chat: a new reading of its provider, a change
    * of the row it talks on, the offered entries read. Keeps its provider read while it rings (or has no reading yet).
-   * The offered entries are read (when not fresh, or the pick is not among them) right after the stream opens, maybe
-   * before the device listens to its display-only notes: a change that read makes goes to `refresh` instead (the
-   * stream's snapshot is made again, and kept).
+   * The offered entries are read (when not fresh, or the pick is not among them) right after the stream opens and when
+   * the bot moves to another entry, maybe before the device listens to its display-only notes: a change that read makes
+   * goes to `refresh` instead (the stream's snapshot is made again, and kept).
    */
   watch(botId: string, push: (usage: BotTalkUsage) => void, refresh: (usage: BotTalkUsage) => void = push): () => void {
     let stopped = false
@@ -136,7 +136,9 @@ export class BotTalkUsages {
       pick = now
       leased = undefined
       update()
-      void this.freshListing(pick).then(() => update())
+      // What reading the entries again changes is kept as a fresh snapshot: a device that opens the stream meanwhile may
+      // not hear a note yet.
+      void this.freshListing(pick).then(() => update(refresh))
     })
     const timer = setInterval(() => lease(true), TALK_WATCH_ASK_MS)
     timer.unref?.()

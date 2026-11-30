@@ -239,50 +239,6 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
-  it('tells a window that shows the chat what is left of the provider the bot talks on there, never this computer’s own reading, and each change', async () => {
-    const bots = owner.mms.personalBots!
-    // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
-    let talk = { instanceId: 'entry-a', model: 'model-a' }
-    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, light: null, medium: null, hard: null }))
-    const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
-      { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
-      { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }] }
-    ] as never)
-    const listed = vi.spyOn(owner.mms.providerAccess, 'usageSlots').mockReturnValue([{ id: 'entry-a', label: 'Router A', instanceId: 'entry-a' }, { id: 'entry-b', label: 'Router B', instanceId: 'entry-b' }])
-    const reading = (id: string, left: number, extra: Partial<ProviderUsage> = {}): ProviderUsage => ({ id, label: id, status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }], ...extra })
-    keepUsage(owner.mms, reading('entry-a', 64, {
-      plan: 'Max', source: 'via proxy at 127.0.0.1:8317', windows: [],
-      accounts: [{ id: 'acct-1', label: 'owner@example.com', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 64 }] }]
-    }))
-    // This computer's own reading of an entry of the same name is of its own sign-ins.
-    keepUsage(viewer.mms, reading('entry-a', 99))
-    const before = viewer.events.length
-    const told = () => viewer.events.slice(before).filter((event) => event.type === 'bots.usage').map((event) => event.data as { botId: string; usage: any })
-    // The rows changed there, as saving a pick says (the bot's stream may still be open there from before).
-    bots.events.emit('changed', { botId: keeper })
-    await viewer.dispatch('bots.focus', { botId: q, focused: true })
-    try {
-      await vi.waitFor(() => expect(told().at(-1)).toEqual({
-        botId: q,
-        usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64 }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
-      }), { timeout: 20_000 })
-      expect(JSON.stringify(told())).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|99/)
-      // A new reading there reaches the window.
-      keepUsage(owner.mms, reading('entry-a', 12))
-      await vi.waitFor(() => expect(told().at(-1)?.usage.limits).toEqual([{ label: '5-hour', left: 12 }]), { timeout: 20_000 })
-      // The bot is moved to another entry there: the window hears that entry's usage.
-      keepUsage(owner.mms, reading('entry-b', 80))
-      talk = { instanceId: 'entry-b', model: 'model-b' }
-      bots.events.emit('changed', { botId: keeper })
-      await vi.waitFor(() => expect(told().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'zai', limits: [{ label: '5-hour', left: 80 }] }), { timeout: 20_000 })
-    } finally {
-      await viewer.dispatch('bots.focus', { botId: q, focused: false })
-      slots.mockRestore()
-      listing.mockRestore()
-      listed.mockRestore()
-    }
-  }, 60_000)
-
   it('sends a write once when its reply is lost: asked for again by the same request id', async () => {
     const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
     try {
@@ -604,5 +560,50 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(no.code).toBe('invalid_params')
     expect(sent(from)).toEqual([])
     expect(ownerChat()).not.toContain('hi')
+  }, 60_000)
+
+  // Last: reading the laptop's entries again makes its chat's snapshot again, which takes the place of the copy here.
+  it('tells a window that shows the chat what is left of the provider the bot talks on there, never this computer’s own reading, and each change', async () => {
+    const bots = owner.mms.personalBots!
+    // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
+    let talk = { instanceId: 'entry-a', model: 'model-a' }
+    const slots = vi.spyOn(bots, 'ownerSlots').mockImplementation(() => ({ talk, light: null, medium: null, hard: null }))
+    const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
+      { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
+      { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }] }
+    ] as never)
+    const listed = vi.spyOn(owner.mms.providerAccess, 'usageSlots').mockReturnValue([{ id: 'entry-a', label: 'Router A', instanceId: 'entry-a' }, { id: 'entry-b', label: 'Router B', instanceId: 'entry-b' }])
+    const reading = (id: string, left: number, extra: Partial<ProviderUsage> = {}): ProviderUsage => ({ id, label: id, status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }], ...extra })
+    keepUsage(owner.mms, reading('entry-a', 64, {
+      plan: 'Max', source: 'via proxy at 127.0.0.1:8317', windows: [],
+      accounts: [{ id: 'acct-1', label: 'owner@example.com', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: 64 }] }]
+    }))
+    // This computer's own reading of an entry of the same name is of its own sign-ins.
+    keepUsage(viewer.mms, reading('entry-a', 99))
+    const before = viewer.events.length
+    const told = () => viewer.events.slice(before).filter((event) => event.type === 'bots.usage').map((event) => event.data as { botId: string; usage: any })
+    // The rows changed there, as saving a pick says (the bot's stream may still be open there from before).
+    bots.events.emit('changed', { botId: keeper })
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      await vi.waitFor(() => expect(told().at(-1)).toEqual({
+        botId: q,
+        usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64 }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
+      }), { timeout: 20_000 })
+      expect(JSON.stringify(told())).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|99/)
+      // A new reading there reaches the window.
+      keepUsage(owner.mms, reading('entry-a', 12))
+      await vi.waitFor(() => expect(told().at(-1)?.usage.limits).toEqual([{ label: '5-hour', left: 12 }]), { timeout: 20_000 })
+      // The bot is moved to another entry there: the window hears that entry's usage.
+      keepUsage(owner.mms, reading('entry-b', 80))
+      talk = { instanceId: 'entry-b', model: 'model-b' }
+      bots.events.emit('changed', { botId: keeper })
+      await vi.waitFor(() => expect(told().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'zai', limits: [{ label: '5-hour', left: 80 }] }), { timeout: 20_000 })
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+      slots.mockRestore()
+      listing.mockRestore()
+      listed.mockRestore()
+    }
   }, 60_000)
 })
