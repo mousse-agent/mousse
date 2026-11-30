@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { createWriteStream } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { allowedUrl } from './releaseAssets'
@@ -89,10 +90,7 @@ export async function downloadVerified(input: {
       bytes += chunk.byteLength
       if (bytes > input.maxBytes) throw new DownloadError('The release file is larger than expected.')
       hash.update(chunk)
-      if (!out.write(chunk)) await new Promise<void>((resolve, reject) => {
-        out.once('drain', resolve)
-        out.once('error', reject)
-      })
+      if (!out.write(chunk)) await once(out, 'drain')
       if (total && input.onProgress) {
         const percent = Math.min(99, Math.floor((bytes / total) * 100))
         if (percent !== reported) input.onProgress((reported = percent))

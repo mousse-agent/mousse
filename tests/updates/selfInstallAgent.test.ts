@@ -2,11 +2,15 @@
  * A Mousse with no desktop app installs update requests itself: from another computer, Update everywhere or the
  * command line, through the same hub as the desktop app, which takes over whenever it registers.
  */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
+import { settleInterruptedSwitch } from '../../src/mms/updates/selfInstall'
 import { RemoteUpdates, type UpdateRequester } from '../../src/mms/updates/remoteUpdates'
 import { HeadlessUpdateAgent, SELF_INSTALLER } from '../../src/mms/updates/selfInstall/headlessAgent'
 import type { LinuxInstaller, Outcome } from '../../src/mms/updates/selfInstall/linuxInstaller'
-import { launcherTarget, retargetLauncher, unitExecutable } from '../../src/mms/updates/selfInstall/linuxLayout'
+import { launcherTarget, readJournal, retargetLauncher, unitExecutable, writeJournal } from '../../src/mms/updates/selfInstall/linuxLayout'
 import { launcherContent } from '../../src/mms/net/ssh/scripts'
 import { parseRemoteUpdateStatus, REMOTE_UPDATE_LIMITS, type RemoteUpdateStep } from '../../src/shared/remoteUpdates'
 
@@ -109,6 +113,31 @@ describe('the service as its own installer', () => {
     expect(hub.installs(SELF_INSTALLER)).toBe(true)
     agent.stop()
     expect(hub.accepts()).toBe(false)
+  })
+})
+
+describe('a switch left in the journal', () => {
+  it('is settled by the service only once no handoff runs for it', () => {
+    const root = mkdtempSync(join(tmpdir(), 'mousse-journal-'))
+    try {
+      const installer = { current: '0.2.0', install: { root } } as unknown as LinuxInstaller
+      const pending = { kind: 'update' as const, from: '0.1.0', to: '0.2.0', at: 0 }
+      // Its handoff (here: this test's parent process) still runs: it settles the switch itself, with the reason.
+      writeJournal(root, { pending: { ...pending, handoff: process.ppid } })
+      settleInterruptedSwitch(installer, 1_000, 10_000)
+      expect(readJournal(root).pending).toBeDefined()
+      // Too recent to be left over.
+      writeJournal(root, { pending: { ...pending, at: 9_500 } })
+      settleInterruptedSwitch(installer, 1_000, 10_000)
+      expect(readJournal(root).pending).toBeDefined()
+      // Long gone, and the version it switched to runs: done, and the one before is kept for Roll back.
+      writeJournal(root, { pending })
+      settleInterruptedSwitch(installer, 1_000, 10_000)
+      expect(readJournal(root)).toMatchObject({ previous: '0.1.0', last: { result: 'updated', from: '0.1.0', to: '0.2.0' } })
+      expect(readJournal(root).pending).toBeUndefined()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
