@@ -3,6 +3,7 @@ import { create } from 'zustand'
 import type { NodeId } from '../../shared/net'
 import type { NetStatus } from '../../shared/net/local'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
+import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '../../shared/netEngine/computerStatus'
 import type { Thread } from '../../shared/types'
 import { qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
@@ -21,6 +22,8 @@ export interface Computer {
   online: boolean
   lastSeenAt?: number
   version?: string
+  /** Its one status, for a computer of the new networking (`online` follows from it). */
+  status?: ComputerStatus
 }
 
 export interface ComputersState {
@@ -29,11 +32,34 @@ export interface ComputersState {
   /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
-  /** The devices as `bridge.nodes` lists them (this computer too, with the capabilities it holds); none while not routed. */
+  /**
+   * The devices as `bridge.nodes` lists them (this computer too, with the capabilities it holds), with each computer's
+   * status applied; none while not routed.
+   */
   devices: readonly Device[]
+  /**
+   * The same devices while networking is on (v1 with this computer's key unlocked, or the new networking), whether
+   * threads are routed or not: Storage and the network task picker reach the other computers without routed threads.
+   */
+  reachable: readonly Device[]
+  /**
+   * Each computer's one status (`docs/plans/online-status.md`), the newest this window has, pushed by the service or
+   * carried by a row. Whether such a computer is online, and when it was last seen, come only from here.
+   */
+  statuses: Readonly<Record<string, ComputerStatus>>
+  /** The rows as `bridge.nodes` last answered (`reachable`), before the statuses are applied. */
+  listed: readonly Device[]
 }
 
-export const NO_COMPUTERS: ComputersState = { loaded: false, routed: false, byNode: {}, devices: [] }
+export const NO_COMPUTERS: ComputersState = {
+  loaded: false,
+  routed: false,
+  byNode: {},
+  devices: [],
+  reachable: [],
+  statuses: {},
+  listed: []
+}
 
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
 
@@ -52,10 +78,79 @@ export function computersFrom(devices: readonly Device[]): Record<string, Comput
       name: device.name,
       online: device.state === 'open',
       ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
-      ...(device.version ? { version: device.version } : {})
+      ...(device.version ? { version: device.version } : {}),
+      ...(device.computerStatus ? { status: device.computerStatus } : {})
     }
   }
   return byNode
+}
+
+/**
+ * The rows with each computer's status applied: its state and last-seen time follow the status. A row that came with a
+ * status whose computer has none now (its pairing went, or networking stopped) reads closed.
+ */
+export function withStatuses(listed: readonly Device[], statuses: Readonly<Record<string, ComputerStatus>>): Device[] {
+  return listed.map((device) => {
+    const status = statuses[device.node]
+    if (!status) return device.computerStatus ? { ...device, state: 'closed' } : device
+    return {
+      ...device,
+      state: deviceStateOf(status),
+      computerStatus: status,
+      ...(status.lastSeenAt !== undefined ? { lastSeenAt: status.lastSeenAt } : {})
+    }
+  })
+}
+
+function viewOf(
+  listed: readonly Device[],
+  statuses: Readonly<Record<string, ComputerStatus>>,
+  routed: boolean
+): Pick<ComputersState, 'devices' | 'reachable' | 'byNode'> {
+  const reachable = withStatuses(listed, statuses)
+  const devices = routed ? reachable : []
+  return { devices, reachable, byNode: computersFrom(devices) }
+}
+
+/** The statuses after a read: each listed computer's newest one (the row's, or one pushed since); unlisted ones go. */
+function statusesAfterRead(rows: readonly Device[], before: Readonly<Record<string, ComputerStatus>>): Record<string, ComputerStatus> {
+  const statuses: Record<string, ComputerStatus> = {}
+  for (const row of rows) {
+    const held = before[row.node]
+    const carried = row.computerStatus
+    const newest = held && (!carried || held.revision > carried.revision) ? held : carried
+    if (newest) statuses[row.node] = newest
+  }
+  return statuses
+}
+
+/**
+ * A status the service pushed (`netEngine:computerStatus`): kept when it is newer than the one held, dropped with its
+ * pairing. Another profile's is not this window's.
+ */
+export function takeComputerStatus(change: ComputerStatusChange): void {
+  if (change.profileId && change.profileId !== useAppStore.getState().profileId) return
+  const state = useComputersStore.getState()
+  const held = state.statuses[change.node]
+  let statuses: Record<string, ComputerStatus>
+  if (!change.status) {
+    if (!held) return
+    statuses = { ...state.statuses }
+    delete statuses[change.node]
+  } else {
+    if (held && held.revision >= change.status.revision) return
+    statuses = { ...state.statuses, [change.node]: change.status }
+  }
+  useComputersStore.setState({ statuses, ...viewOf(state.listed, statuses, state.routed) })
+}
+
+let followingStatuses = false
+
+/** Takes every status the service pushes, for the window's lifetime. Safe to call more than once. */
+function followComputerStatuses(): void {
+  if (followingStatuses || typeof window === 'undefined' || !window.mousse?.netEngine?.onComputerStatus) return
+  followingStatuses = true
+  window.mousse.netEngine.onComputerStatus(takeComputerStatus)
 }
 
 /**
@@ -116,12 +211,14 @@ export function refreshComputers(): Promise<void> {
       ])
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
+      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
       const listed =
-        (routedThreadsOn(status) && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
       const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
-      useComputersStore.setState({ loaded: true, routed, byNode: computersFrom(nodes), devices: nodes })
+      const statuses = statusesAfterRead(nodes, useComputersStore.getState().statuses)
+      useComputersStore.setState({ loaded: true, routed, listed: nodes, statuses, ...viewOf(nodes, statuses, routed) })
       // A device found cut off for its version has its one notice, wherever the window is.
       if (engine?.on) tellCutOff(engine.devices ?? [])
     } catch {
@@ -139,15 +236,19 @@ export function refreshComputers(): Promise<void> {
   return reading
 }
 
-/** How often the list is read again while a view that shows computers is mounted. */
+/** The shortest time between two reads of the list on networking's changes (`followComputerChanges`). */
 export const COMPUTERS_REFRESH_MS = 15_000
 
 let subscribers = 0
 let stop: (() => void) | undefined
 
+/**
+ * While a view that shows computers is mounted: the list is read once and again on networking's changes and on focus.
+ * Whether each computer is online is pushed (`followComputerStatuses`), so nothing reads on a timer.
+ */
 function start(): () => void {
+  followComputerStatuses()
   void refreshComputers()
-  const timer = setInterval(() => void refreshComputers(), COMPUTERS_REFRESH_MS)
   const refresh = () => void refreshComputers()
   window.addEventListener('focus', refresh)
   // Net reports a change whenever a device connects or drops.
@@ -163,7 +264,6 @@ function start(): () => void {
     refresh()
   })
   return () => {
-    clearInterval(timer)
     window.removeEventListener('focus', refresh)
     offNet?.()
     offEngine?.()
@@ -186,6 +286,7 @@ export const COMPUTERS_FIRST_READ_MS = 10_000
 export function followComputerChanges(): void {
   if (following || typeof window === 'undefined' || !window.mousse) return
   following = true
+  followComputerStatuses()
   let last = 0
   let waiting: ReturnType<typeof setTimeout> | undefined
   // Nothing is read before the profile is bound; the first read after the binding catches up on changes before it.

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatBytes, type UsageGroup, type UsageGroupBy, type UsageMachine } from '../../../shared/storage'
 import { ArrowDown, ArrowUp, RefreshCw, Server } from '../../lib/icons'
-import { readDevices } from '../../lib/netDevices'
+import { refreshComputers, useComputers } from '../../lib/computers'
 import {
   SELF_MACHINE,
   formatShare,
@@ -159,7 +159,6 @@ export function StorageUsageView(props: StorageUsageViewProps) {
 
 /** Loads usage for the chosen machine or machines and opens a row's target. */
 export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number }) {
-  const [machines, setMachines] = useState<MachineChoice[]>([])
   const [machine, setMachine] = useState('self')
   const [by, setBy] = useState<UsageGroupBy>('project')
   const [results, setResults] = useState<MachineUsage[]>()
@@ -168,7 +167,11 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
   const [now, setNow] = useState(() => Date.now())
   const token = useRef(0)
   const mounted = useRef(true)
-  const machinesRef = useRef<MachineChoice[]>([])
+  // The other computers, and whether each is online, from the one store of computers the window keeps current.
+  const { reachable } = useComputers()
+  const machines = useMemo(() => otherMachines(reachable), [reachable])
+  const machinesRef = useRef<MachineChoice[]>(machines)
+  machinesRef.current = machines
   const threads = useAppStore((state) => state.threads)
 
   const load = useCallback(async (selection: string, refresh: boolean) => {
@@ -198,16 +201,6 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  // Machines come from the same list the Devices page reads; with networking off there are none.
-  const refreshMachines = useCallback(async () => {
-    try {
-      const { nodes } = await readDevices(false)
-      if (!mounted.current) return
-      machinesRef.current = otherMachines(nodes)
-      setMachines(machinesRef.current)
-    } catch { /* Without the list this computer is still shown. */ }
-  }, [])
-  useEffect(() => { void refreshMachines() }, [refreshMachines])
   useEffect(() => { void load(machine, false) }, [load, machine, refreshKey])
 
   const canOpen = useCallback((group: UsageGroup) => openTarget(group, by, threads) !== undefined, [by, threads])
@@ -234,7 +227,7 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
       canOpen={canOpen}
       onMachine={setMachine}
       onBy={setBy}
-      onRefresh={() => void refreshMachines().then(() => load(machine, true))}
+      onRefresh={() => void refreshComputers().then(() => load(machine, true))}
       onSort={onSort}
       onOpen={open}
     />

@@ -382,8 +382,25 @@ describe('Codex children', () => {
     const turns = s.requests('turn/start')
     expect(turns).toHaveLength(3)
     for (const turn of turns) expect(turn.params).toMatchObject({ approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } })
-    // The startup sign-in check reads the store. Shared children need no separate MCP setup read.
-    expect(s.requests('config/read').some((message) => message.params?.includeLayers)).toBe(false)
+    // Each turn's thread reads the user's MCP servers, to switch them off (there are none here).
+    expect(s.requests('config/read').filter((message) => message.params?.includeLayers)).toHaveLength(3)
+  })
+
+  it('a shared child runs with the user\'s own MCP servers off, and refuses to run when they can\'t be switched off', async () => {
+    const s = server({ mcpServers: { ext: { enabled: true }, other: {} } })
+    await chat(create(s), { child: SHARED })
+    expect(s.requests('thread/start')[0].params!.config).toMatchObject({ ...mousseOnly, 'mcp_servers.ext.enabled': false, 'mcp_servers.other.enabled': false })
+
+    // A server named like Mousse's own would merge into the one Mousse adds: the turn does not run.
+    const named = server({ mcpServers: { mousse: { enabled: true } } })
+    await expect(chat(create(named), { child: SHARED })).rejects.toMatchObject({ code: 'policy_unenforceable' })
+    expect(named.requests('thread/start')).toEqual([])
+    const unreadable = server({ configFails: true })
+    await expect(chat(create(unreadable), { child: SHARED })).rejects.toMatchObject({ code: 'policy_unenforceable' })
+    // An isolated child keeps them.
+    const isolated = server({ mcpServers: { ext: { enabled: true } } })
+    await chat(create(isolated), { child: ISOLATED })
+    expect(isolated.requests('thread/start')[0].params!.config).not.toHaveProperty('mcp_servers.ext.enabled')
   })
 
   it('an isolated child and a thread that is not a subagent run under the thread\'s permission mode', async () => {
@@ -473,34 +490,37 @@ describe('Codex children', () => {
     const preflight = (s: ReturnType<typeof server>, kind: 'read-only' | 'general-purpose') =>
       new CodexAdapter(() => create(s)).childPreflight({ readOnly: kind === 'read-only', cwd: home })
     const SHARED_REFUSED = 'shared_unsupported_for_provider'
+    /** A refusal's code, `notice` for a start that goes ahead with a note, or null. */
+    const outcome = (answer: Awaited<ReturnType<typeof preflight>>) => answer === null ? null : 'notice' in answer ? 'notice' : answer.code
 
     it.each([
       ['no MCP servers', {}, 'read-only', null],
       ['no MCP servers', {}, 'general-purpose', null],
       ['a disabled server only', { mcpServers: { old: { enabled: false } } }, 'read-only', null],
-      ['a user MCP server', { mcpServers: { ext: { enabled: true } } }, 'read-only', SHARED_REFUSED],
-      ['a user MCP server whose enabled flag is unset', { mcpServers: { ext: {} } }, 'read-only', SHARED_REFUSED],
-      ['a Mousse-managed server named mousse counts as external', { mcpServers: { mousse: { enabled: true } } }, 'read-only', SHARED_REFUSED],
+      ['a user MCP server: switched off for it', { mcpServers: { ext: { enabled: true } } }, 'read-only', 'notice'],
+      ['a user MCP server whose enabled flag is unset', { mcpServers: { ext: {} } }, 'read-only', 'notice'],
+      ['a server named like Mousse\'s own can\'t be switched off apart from it', { mcpServers: { mousse: { enabled: true } } }, 'read-only', SHARED_REFUSED],
       ['a user MCP server, general-purpose child', { mcpServers: { ext: { enabled: true } } }, 'general-purpose', null],
-      ['a server only in an applied config layer (project)', { layers: [{ disabledReason: null, config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', SHARED_REFUSED],
+      ['a server only in an applied config layer (project)', { layers: [{ disabledReason: null, config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', 'notice'],
       ['a server in a layer Codex switched off (untrusted project)', { layers: [{ disabledReason: 'trust this project', config: { mcp_servers: { projsrv: {} } } }] }, 'read-only', null],
       ['an unreadable config, read-only child', { configFails: true }, 'read-only', SHARED_REFUSED],
       ['an unreadable config, general-purpose child', { configFails: true }, 'general-purpose', null]
-    ] as const)('%s (%s child)', async (_name, setup, kind, code) => {
+    ] as const)('%s (%s child)', async (_name, setup, kind, expected) => {
       const s = server(setup)
-      expect((await preflight(s, kind))?.code ?? null).toBe(code)
+      expect(outcome(await preflight(s, kind))).toBe(expected)
       // It only reads the user's setup, and it never looks at Codex's own subagent flags.
       expect(s.messages.map((message) => message.method).filter((method) => /write|set|batch|experimentalFeature/i.test(method ?? ''))).toEqual([])
     })
 
     it("leaves Codex's native subagents alone: no refusal whatever the config", async () => {
-      for (const kind of ['read-only', 'general-purpose'] as const) expect((await preflight(server(), kind))?.code ?? null).toBeNull()
+      for (const kind of ['read-only', 'general-purpose'] as const) expect(await preflight(server(), kind)).toBeNull()
     })
 
-    it('names the servers and says to leave readOnly out', async () => {
-      const refusal = await preflight(server({ mcpServers: { ext: {}, other: {} } }), 'read-only')
-      expect(refusal?.message).toContain('ext, other')
-      expect(refusal?.message).toContain('Leave readOnly out')
+    it('names the servers that are off for it, and a refusal says to leave readOnly out', async () => {
+      const notice = await preflight(server({ mcpServers: { ext: {}, other: {} } }), 'read-only')
+      expect(notice && 'notice' in notice ? notice.notice : '').toMatch(/ext, other.*read-only tools only/)
+      const refusal = await preflight(server({ mcpServers: { mousse: {} } }), 'read-only')
+      expect(refusal && 'code' in refusal ? refusal.message : '').toContain('Leave readOnly out')
     })
   })
 

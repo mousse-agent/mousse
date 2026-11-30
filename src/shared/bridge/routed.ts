@@ -143,6 +143,9 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.search': ['perThread'],
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
+  'threads.delete': ['discard'],
+  // An owner from before it starts the terminal in the thread's folder.
+  'pty.create': ['cwd'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -283,6 +286,18 @@ export const ROUTED_FORBIDDEN_KEYS = [
   // The folder the Files panel of a window on the computer itself browses (any folder of that computer).
   'root'
 ] as const
+
+/**
+ * The forbidden keys a terminal row may take: what a shell starts with. Only a row that needs the device's terminal
+ * switch (`terminal`) and lists them takes them; that device has a shell on the owner as the owner already.
+ */
+export const ROUTED_TERMINAL_LAUNCH_KEYS: readonly string[] = ['cwd', 'command', 'shellArgs', 'env']
+
+/** Whether `row` may never carry `key`: a forbidden key, unless it is a terminal row's launch key. */
+export function routedKeyForbidden(row: Pick<RoutedRow, 'terminal' | 'keys'>, key: string): boolean {
+  if (!(ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key)) return false
+  return !(row.terminal && ROUTED_TERMINAL_LAUNCH_KEYS.includes(key) && row.keys.includes(key))
+}
 
 export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze({
   // ---------------------------------------------------------------- thread reads
@@ -634,7 +649,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.settle': write('thread', ['threadId', 'settled']),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId']),
-  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
+  // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
+  // owner from before it refuses every delete from another computer, so the call is sent without it there.
+  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { version: 2, since: { discard: 2 } }),
   'threads.regenerateTitle': write('thread', ['threadId']),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
@@ -756,10 +773,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
 
   // ---------------------------------------------------------------- terminals
   // A terminal starts in the thread's own folder (or the thread's terminal workspace when it has none), in the
-  // owner's default shell and environment: the caller names no folder, shell, arguments or variables.
-  'pty.create': write('thread', ['threadId', 'agentId'], {
+  // owner's default shell and environment, unless the caller names a folder of the thread's, a command, shell arguments
+  // or variables (`ROUTED_TERMINAL_LAUNCH_KEYS`), as a window on the owner may: the row needs the device's terminal
+  // switch, which already gives it a shell there as the owner.
+  // Version 3 (version 2 is `label`'s, #2202): `cwd`, `command`, `shellArgs` and `env`. An owner from before it opens
+  // the terminal in the thread's folder, so `cwd` is dropped for it (`ROUTED_DROPPABLE_KEYS`); the rest need an update.
+  'pty.create': write('thread', ['threadId', 'agentId', 'cwd', 'command', 'shellArgs', 'env'], {
     terminal: true,
-    required: ['agentId']
+    required: ['agentId'],
+    version: 3,
+    since: { cwd: 3, command: 3, shellArgs: 3, env: 3 }
   }),
   'pty.kill': write('thread', ['threadId', 'ptyId'], {
     terminal: true,
@@ -790,14 +813,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 5: `inheritDefault`, read only with `agent`: apply the owner's default at create time, within the agent's limits.
   // Version 6: `baseBranch`, a window's: the branch of the project a new worktree starts from (`threads.create` checks it
   // there). Never droppable: a caller whose owner predates it is refused, so the branch is never silently left out.
+  // Version 7: `readOnly`, read only with `agent` and `subagent`: the subagent is held read-only there, in the project's
+  // own folder with the read-only tools (`MmsRemoteBackend.createThread`). Never droppable: a caller checks the owner's
+  // version first and refuses the task (`update_needed`) rather than start it without being held read-only.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly'],
     {
       via: 'backend',
       required: ['name'],
-      version: 6,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6 }
+      version: 7,
+      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
@@ -806,7 +832,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
   // Mousse runs them. That is as much as a terminal there, so the owner also needs terminal access for the caller (`OwnerRoutes`).
   'projects.trustGitSettings': write('project', ['projectId']),
-  // The one call that names a path of the owner; the backend refuses what a device may not open.
+  // The project's icon as the owner reads it (a checked image), and the icon choice: the folder's own or none. A file of
+  // the owner is picked as the icon only there, so `custom` and its path are not taken.
+  'projects.icon': read('project', ['projectId']),
+  'projects.setIcon': write('project', ['projectId', 'mode'], { required: ['mode'] }),
+  // The project's folder, picked by browsing the owner's folders (`folders.browse`); the backend refuses what
+  // `projects.open` refuses.
+  'projects.setPath': write('project', ['projectId', 'path'], { via: 'backend', required: ['path'], absolutePath: true }),
+  // A call that names a path of the owner; the backend refuses what a device may not open.
   'projects.open': write('computer', ['path'], {
     via: 'backend',
     required: ['path'],
@@ -962,6 +995,12 @@ export const ROUTED_STAGE_PART_BYTES = 32 * 1024
  * and the owner takes a part this far ahead of what it holds in order.
  */
 export const ROUTED_STAGE_WINDOW_PARTS = 8
+/**
+ * Parts of one value a caller keeps in flight at once. Every part goes on the link's control lane, which holds at most
+ * 256 KiB waiting to be sent (`MUX_WINDOWS` in `mms/net/link/mux.ts`) and refuses more as busy. At about 44 KiB a part,
+ * four leave room for the link's other calls. The owner still takes a part `ROUTED_STAGE_WINDOW_PARTS` ahead.
+ */
+export const ROUTED_STAGE_PARTS_IN_FLIGHT = 4
 /** Values one call may stage. */
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>
@@ -999,8 +1038,6 @@ export function parseTerminalOffMessage(message: string): { computer: string } |
   return found ? { computer: found[1] } : undefined
 }
 
-/** Terminals one computer may have open on another at once (the same number as its terminal streams). */
-export const ROUTED_TERMINALS_PER_NODE = 4
 /** The most one numbered input call carries; the caller cuts a longer paste into calls of this size, in order. */
 export const ROUTED_PTY_INPUT_MAX_CHARS = 16 * 1024
 /**
@@ -1254,14 +1291,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['projects.identity'],
     reason: 'Repository identity is about a local folder; other computers match projects through projects.match.'
-  },
-  {
-    methods: ['projects.icon', 'projects.setIcon'],
-    reason: 'A project icon is an image file on the computer itself; a project of another computer shows the folder glyph.'
-  },
-  {
-    methods: ['projects.setPath'],
-    reason: "A project's folder is chosen in the folder picker of the computer itself; another computer opens a folder there with projects.open."
   },
   {
     methods: ['appearance.wallpaperImport', 'appearance.wallpaperImportBytes', 'appearance.wallpaperRead', 'appearance.wallpaperSaveCopy'],

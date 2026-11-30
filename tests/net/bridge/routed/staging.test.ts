@@ -11,8 +11,10 @@ import { RoutedStaging, partedTransition, type PartedState } from '../../../../s
 import { uploadInParts, uploadTransition, type StageCall, type UploadState } from '../../../../src/mms/bridge/routed/stager'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
-import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_TTL_MS, ROUTED_STAGE_WINDOW_PARTS } from '../../../../src/shared/bridge/routed'
-import { newId } from '../../../../src/shared/net'
+import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_PARTS_IN_FLIGHT, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
+import { NetError, newId } from '../../../../src/shared/net'
+import { translateNetError } from '../../../../src/mms/bridge/routed/computerErrors'
+import { queueFullError } from '../../../../src/mms/net/link/mux'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
 
@@ -487,6 +489,56 @@ describe('a value sent a part at a time by the caller', () => {
     return { call, seen }
   }
   const stalled = () => new Error('stalled')
+  const studio = { node: 'nod_studio' as never, name: 'Studio' }
+
+  it('sends a part again while this computer\'s link has no room for it, and says it was busy if it never goes', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const value = 'x'.repeat(12 * P)
+    const { call } = link(staging!, f.callerNode)
+    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it, having
+    // sent nothing, and as the routed client passes that on. It goes again as the same request.
+    const keys = new Map<number, string[]>()
+    const busy = () => translateNetError(queueFullError(), studio, 'stage.part')!
+    const crowded: StageCall = async (method, params, options) => {
+      const offset = (params as { offset?: number }).offset ?? -1
+      const tried = keys.get(offset) ?? []
+      keys.set(offset, [...tried, options.idem])
+      if (method === 'stage.part' && tried.length < 2) throw busy()
+      return call(method, params, options)
+    }
+    const stage = await uploadInParts(crowded, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
+    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+    const parts = [...keys.entries()].filter(([offset]) => offset >= 0)
+    expect(parts.length).toBe(Math.ceil(JSON.stringify(value).length / P))
+    for (const [, idems] of parts) expect(idems.length === 3 && new Set(idems).size === 1).toBe(true)
+
+    // Busy until the upload stops moving: it ends as busy, not as a generic stall, after trying again meanwhile.
+    let tries = 0
+    const always: StageCall = async (method, params, options) => {
+      if (method !== 'stage.part') return call(method, params, options)
+      tries += 1
+      throw busy()
+    }
+    await expect(
+      uploadInParts(always, 'y'.repeat(4 * P), { signal: new AbortController().signal, stallMs: 300, stalled })
+    ).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(tries).toBeGreaterThan(4)
+  }, 120_000)
+
+  it('ends at once when the other computer is busy: its link already waited for it', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const { call } = link(staging!, f.callerNode)
+    let tries = 0
+    const owner: StageCall = async (method, params, options) => {
+      if (method !== 'stage.part') return call(method, params, options)
+      tries += 1
+      throw translateNetError(new NetError('rate_limited'), studio, 'stage.part')!
+    }
+    await expect(
+      uploadInParts(owner, 'z'.repeat(2 * P), { signal: new AbortController().signal, stallMs: 120_000, stalled, window: 1 })
+    ).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(tries).toBe(1)
+  }, 120_000)
 
   it('keeps several parts in flight, and a slow link that keeps moving gets there however long it takes in all', async () => {
     const { f, staging } = await routedOwner({ staging: {} })
@@ -494,9 +546,9 @@ describe('a value sent a part at a time by the caller', () => {
     const { call, seen } = link(staging!, f.callerNode, 60)
     const started = Date.now()
     const stage = await uploadInParts(call, value, { signal: new AbortController().signal, stallMs: 250, stalled })
-    // Five rounds of eight parts, each answered after 60 ms: longer in all than the upload may go without progress.
+    // Ten rounds of four parts, each answered after 60 ms: longer in all than the upload may go without progress.
     expect(Date.now() - started).toBeGreaterThan(250)
-    expect(seen.most).toBe(ROUTED_STAGE_WINDOW_PARTS)
+    expect(seen.most).toBe(ROUTED_STAGE_PARTS_IN_FLIGHT)
     expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
   }, 120_000)
 

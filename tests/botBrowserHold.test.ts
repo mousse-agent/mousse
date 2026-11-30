@@ -185,7 +185,6 @@ function host(options: { results?: (input: BrowserHumanInput, entry: { spot?: Br
       viewerStop: async () => undefined,
       // A fresh picture of the tab (an older app asks for these), with where it was taken.
       frame: async () => ({ tabId: 'tab_1', url: 'https://a.test/', title: 'A', data: '/9j/', mimeType: 'image/jpeg', width: 960, height: 540, viewport: { width: 1280, height: 720 }, capturedAt: new Date(0).toISOString(), spot: { documentId: 'doc_page-a', scrollX: 0, scrollY: 0 } }),
-      retireViewerBudget: () => undefined,
       close: async () => { record.lifecycle = 'closed' }
     },
     tools: { invoke: async () => ({ ok: true, value: { session: { id: 'sess_1' }, observation: { tabId: 'tab_1' } } }) },

@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, Session, Streams, WebFrameMain } from 'electron'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
+import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 
@@ -44,7 +45,7 @@ function testWindow(id: number) {
     show: vi.fn(),
     focus: vi.fn(),
     minimize: vi.fn(),
-    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false })
+    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false, mainFrame: {} as WebFrameMain })
   }
 }
 
@@ -59,6 +60,7 @@ const request = vi.fn(async (method: string, _params: unknown) => {
 let main: ReturnType<typeof testWindow>
 let pill: ReturnType<typeof testWindow>
 let sequence: number
+let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
 
@@ -74,6 +76,14 @@ beforeEach(() => {
   electron.windows.splice(0, electron.windows.length, mainWindow, pillWindow)
   const roles = new WindowRoles(mainWindow)
   roles.register(pillWindow, 'pill')
+  const shortcuts = new PillGlobalShortcuts(
+    { register: vi.fn(), unregisterAll: vi.fn() },
+    {
+      platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland', APPIMAGE: '/home/me/My Apps/Mousse.AppImage' },
+      isPackaged: true, execPath: '/tmp/.mount_Mousse/mousse'
+    },
+    vi.fn(), vi.fn()
+  )
   registerGuiIpc({
     guiMms: {
       on: bus.on.bind(bus),
@@ -87,13 +97,25 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse },
+    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
+    systemAudio: {
+      session: { setDisplayMediaRequestHandler: (handler: typeof displayHandler) => { displayHandler = handler } },
+      isPillFrame: (frame: WebFrameMain) => frame === pill.webContents.mainFrame,
+      platform: 'win32'
+    },
     repoRoot: ''
   } as unknown as GuiIpcServices, roles)
 })
 
 const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
-  electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
+  electron.handlers.get(channel)!({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args)
+
+it('returns the Wayland launcher from the registered shortcut status handler', async () => {
+  await expect(invoke('pill:shortcutStatus', main)).resolves.toMatchObject({
+    waylandFallback: true,
+    launchCommand: { command: "'/home/me/My Apps/Mousse.AppImage'", isDevelopment: false }
+  })
+})
 
 it('refuses another microphone use, ignores foreign or stale releases, and frees a closed window’s claim', async () => {
   const claim = 'speech:claimMicrophone'
@@ -120,6 +142,19 @@ it('starts a meeting through the calling pill window only when it owns the meeti
   expect(request).toHaveBeenCalledWith('meetings.start', {
     expectedProfileId: 'profile', sources: ['microphone'], recorder: true
   })
+})
+
+it('registers the Windows meeting capture policy on the GUI session', async () => {
+  const { token } = await invoke('speech:claimMicrophone', pill, 'meeting') as { token: number }
+  await invoke('meetings:start', pill, 'profile', token, ['microphone', 'computerAudio'])
+  const requestAudio = (frame: WebFrameMain): Streams | null => {
+    const callback = vi.fn<(streams: Streams | null) => void>()
+    displayHandler!({ frame, audioRequested: true, videoRequested: false, securityOrigin: 'file://', userGesture: true }, callback)
+    expect(callback).toHaveBeenCalledOnce()
+    return callback.mock.calls[0][0]
+  }
+  expect(requestAudio(main.webContents.mainFrame)).toBeNull()
+  expect(requestAudio(pill.webContents.mainFrame)).toEqual({ audio: 'loopback' })
 })
 
 it.each([

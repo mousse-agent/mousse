@@ -155,7 +155,7 @@ const LATER_CONFLICTS: ReadonlySet<string> = new Set([
 const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded', 'device_limit', 'not_started_by_this_computer'])
 
 /** Codes of another computer's refusals that no retry from this one gets past. */
-const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 'computer_not_shared', 'computer_not_allowed', 'remote_from_remote', 'private_thread', 'computer_forbidden'])
+const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 'computer_not_shared', 'computer_not_allowed', 'private_thread', 'computer_forbidden'])
 
 /**
  * Another computer's refusal (or one about reaching it), as an error result. Its own code stays as it was, in

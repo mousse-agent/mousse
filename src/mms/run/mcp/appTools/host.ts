@@ -1,4 +1,5 @@
 import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
+import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
@@ -152,7 +153,7 @@ export interface RemoteThreadsHost {
   /** The threads that computer shares with this one; a refusal is thrown with its code. */
   list(callerThreadId: string, target: { node: string; computer: string }, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
   /** That computer's search, or why it was not searched. */
-  search(target: { node: string; computer: string; online: boolean }, query: string, limit: number): Promise<RemoteSearchResult>
+  search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */

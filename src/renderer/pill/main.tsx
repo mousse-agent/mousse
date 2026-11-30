@@ -8,6 +8,9 @@ import '../styles/specular.css'
 import '../styles/geist-fonts.css'
 import '../styles/threads-sidebar.css'
 import '../styles/thread-filter.css'
+// Quick chat's reply toast and its ask buttons and typing row.
+import '../styles/toast.css'
+import '../styles/bots.css'
 import '../styles/pill.css'
 
 // Bot faces: the pictures saved in earlier runs, so the face shows its real picture from its first paint. The face

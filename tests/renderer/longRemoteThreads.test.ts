@@ -301,3 +301,34 @@ describe('a reconnect to a long thread whose ids repeat', () => {
     expect(useAppStore.getState().earlierByThread.t).toEqual({ before: 'x', count: 2 })
   })
 })
+
+describe("a turn's end in a long thread", () => {
+  const initial = useAppStore.getInitialState()
+  beforeEach(() => {
+    useAppStore.setState({ ...initial, profileId: 'p', activeThreadId: 't', messages: [], earlierByThread: {} })
+  })
+  afterEach(() => { useAppStore.setState({ ...initial }) })
+  // The rows the turn changed, as the service sends them, through the main process to the window.
+  const turnEnd = (messages: ChatMessage[]) => {
+    const presentation = new PresentationState()
+    presentation.setActiveThreadId('t')
+    bridgeProtocolEvent(
+      { type: 'thread.messages', sequence: 1, threadId: 't', data: { messages, partial: true } } as never,
+      (channel, data) => { if (channel === 'orchestrator:thread-messages') useAppStore.getState().applyThreadMessages(data as ThreadMessagesSnapshot, 'p') },
+      presentation
+    )
+  }
+
+  it('adds its rows to the page the window shows, which keeps "Load earlier messages"', () => {
+    useAppStore.getState().applyThreadView({ threadId: 't', messages: [message('8'), message('9', { content: 'old' })], earlier: { before: '8', count: 7 } })
+    turnEnd([message('9', { content: 'new' }), message('10')])
+    expect(useAppStore.getState().messages.map((entry) => [entry.id, entry.content])).toEqual([['8', '8'], ['9', 'new'], ['10', '10']])
+    expect(useAppStore.getState().earlierByThread.t).toEqual({ before: '8', count: 7 })
+  })
+
+  it('is not the transcript a thread being opened waits for', () => {
+    useAppStore.setState({ transcriptPending: true })
+    turnEnd([message('10')])
+    expect(useAppStore.getState().transcriptPending).toBe(true)
+  })
+})

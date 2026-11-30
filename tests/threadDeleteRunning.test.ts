@@ -243,16 +243,16 @@ describe('deleting a thread while its turn runs', () => {
       // Stop and archive: its turn still runs, which a plain Archive would refuse to stop.
       await p.f.rpc.request('threads.archive', { threadId: target.id, archived: true, force: true })
       const peer = await p.f.connect(p.f.alice.id, ['browser.viewer.v1'])
-      const browser = p.f.services.platform.browser, status = browser.accessStatus()
+      const browser = p.f.services.platform.browser, status = browser.tabRequestState()
       const hold = new Promise<void>((resolve) => { release = resolve })
-      vi.spyOn(browser, 'accessStatus').mockImplementation(() => hold.then(() => status) as never)
+      vi.spyOn(browser, 'tabRequestState').mockImplementation(() => hold.then(() => status) as never)
       // The window still shows the thread: a read of it arrives once the delete is under way, and answers soon after.
       const preview = p.f.services.lifecycle.cleanup.preview.bind(p.f.services.lifecycle.cleanup)
       let reads = 0
       vi.spyOn(p.f.services.lifecycle.cleanup, 'preview').mockImplementation(async (...args) => {
         if (reads++ === 0) {
-          poll = peer.request('browser.access.status', { profileId: p.f.alice.id }).catch(() => undefined)
-          await vi.waitFor(() => expect(p.f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1))
+          poll = peer.request('browser.tabRequests', { profileId: p.f.alice.id }).catch(() => undefined)
+          await vi.waitFor(() => expect(p.f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1))
           setTimeout(() => release(), 300)
         }
         return preview(...args)
@@ -276,9 +276,9 @@ describe('deleting a thread while its turn runs', () => {
       const target = await p.thread('changed my mind')
       archived(p.f.services.threads, target.id)
       const peer = await p.f.connect(p.f.alice.id, ['browser.viewer.v1'])
-      const browser = p.f.services.platform.browser, status = browser.accessStatus()
+      const browser = p.f.services.platform.browser, status = browser.tabRequestState()
       const hold = new Promise<void>((resolve) => { release = resolve })
-      vi.spyOn(browser, 'accessStatus').mockImplementation(() => hold.then(() => status) as never)
+      vi.spyOn(browser, 'tabRequestState').mockImplementation(() => hold.then(() => status) as never)
       // The first trash is refused while a read is in flight; while the delete waits to try again, the person
       // unarchives the thread, and only then does the read answer.
       const services = p.f.services as unknown as { trashThread: MmsProfileServices['trashThread'] }
@@ -286,8 +286,8 @@ describe('deleting a thread while its turn runs', () => {
       let tries = 0
       vi.spyOn(services, 'trashThread').mockImplementation(async (...args) => {
         if (tries++ === 0) {
-          poll = peer.request('browser.access.status', { profileId: p.f.alice.id }).catch(() => undefined)
-          await vi.waitFor(() => expect(p.f.services.getOwnedActivity()['rpc:browser.access.status']).toBe(1))
+          poll = peer.request('browser.tabRequests', { profileId: p.f.alice.id }).catch(() => undefined)
+          await vi.waitFor(() => expect(p.f.services.getOwnedActivity()['rpc:browser.tabRequests']).toBe(1))
           setTimeout(() => { p.f.services.threads.setThreadArchived(target.id, false); release() }, 300)
         }
         return trash(...args)

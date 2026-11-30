@@ -19,7 +19,6 @@ vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatR
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBrowserAccess: () => null }))
 vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ OpenNetworkChatDialog: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
@@ -213,7 +212,7 @@ describe('the chat of a bot of another computer', () => {
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
   })
 
-  it('with Use bot access there, shows only what works from here: no About, a side panel with its browser alone, its setup and model button greyed, no reactions, and files can be attached', async () => {
+  it('with Use bot access there, shows only what works from here: no About, a side panel with its browser alone, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
     expect(button('About Inbox helper')).toBeUndefined()
     // Its browser is watched from here at Use; Agent settings need Full there.
@@ -233,7 +232,22 @@ describe('the chat of a bot of another computer', () => {
     await click(items.find((item) => item.textContent === 'Rename'))
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
-    expect(transcript().querySelector('.bot-reaction-bar, .bot-reaction')).toBeNull()
+    expect(transcript().querySelector('.bot-reaction')?.textContent).toBe('👍')
+  })
+
+  const openAsk = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
+
+  it('answers its ask from here, by its qualified id', async () => {
+    await open(remote(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Not now', transcript())).toBeDefined()
+    await click(button('Allow', transcript()))
+    expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
+  })
+
+  it('offers no answers to its ask while its computer is offline', async () => {
+    await open(away(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Allow', transcript())).toBeUndefined()
+    expect(button('Not now', transcript())).toBeUndefined()
   })
 
   it('with Full bot access there, About, Resume and every setup item work from here, by its qualified id', async () => {
@@ -545,8 +559,8 @@ describe('its applets', () => {
   })
 })
 
-describe('what stays on its own computer', () => {
-  it('draws no automation or watcher it set up there, so nothing here pauses, opens or reads one', async () => {
+describe('what it keeps on its own computer, done from here', () => {
+  it('draws an automation it set up there, and Pause pauses it there, named as this computer names that computer’s', async () => {
     const cards: BotChatCard[] = [
       { type: 'automation', jobId: 'job-1', name: 'Inbox digest', label: 'every hour' },
       { type: 'facts', title: 'Inbox', rows: [{ label: 'Unread', value: '3' }] } as BotChatCard
@@ -554,13 +568,63 @@ describe('what stays on its own computer', () => {
     const pause = vi.fn(async () => undefined)
     const resume = vi.fn(async () => undefined)
     installPreload(fake, { scheduled: { pause, resume } })
-    await open(remote(), [message(1, { id: 'c1', text: `Set up.\n\n${plainCards(cards)}`, plainFrom: 'Set up.'.length, cards })])
-    expect(transcript().querySelector('[data-testid="bot-automation-card"]')).toBeNull()
-    expect(button('Pause', transcript())).toBeUndefined()
-    expect([...transcript().querySelectorAll('button')].some((element) => element.getAttribute('aria-label')?.startsWith('Open automation'))).toBe(false)
+    const bot = remote()
+    fake.details[bot.id] = { summary: bot, permissions: [], runs: [{ id: 's1', label: 'every hour', kind: 'schedule', jobId: 'job-1' }] }
+    await open(bot, [message(1, { id: 'c1', text: `Set up.\n\n${plainCards(cards)}`, plainFrom: 'Set up.'.length, cards })])
+    expect(transcript().querySelector('[data-testid="bot-automation-card"]')?.textContent).toContain('Inbox digest')
     expect(transcript().querySelector('dl')?.textContent).toContain('Unread')
-    expect(fake.calls.some(([name]) => name === 'get')).toBe(false)
-    expect(pause).not.toHaveBeenCalled()
+    await click([...transcript().querySelectorAll('button')].find((element) => element.getAttribute('aria-label') === 'Pause Inbox digest'))
+    expect(pause).toHaveBeenCalledWith('n_laptop:job-1')
+  })
+
+  it('takes the owner’s reaction on a reply, by its qualified id', async () => {
+    await open(remote(), [message(1, { id: 'r1', text: 'Sorted the inbox.' })])
+    await click(button('Add reaction', transcript()))
+    const pick = [...transcript().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((element) => element.getAttribute('aria-label')?.startsWith('React '))!
+    await click(pick)
+    expect(fake.calls).toContainEqual(['react', 'n_laptop:b_inbox', 'r1', pick.textContent])
+  })
+
+  it('saves its memory into a folder there, picked by browsing that computer’s, then allows the ask', async () => {
+    const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
+      if (method !== 'folders.browse') throw new Error('offline')
+      return params.path
+        ? { path: params.path, parent: null, folders: [] }
+        : { path: null, parent: null, folders: [{ name: 'Documents', path: '/Users/me/Documents' }] }
+    })
+    const pickFolder = vi.fn(async () => '/here')
+    installPreload(fake, { platformRequest: { request }, dialog: { pickFolder } })
+    const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
+    await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
+    await click(button('Allow', transcript()))
+    // That computer's folders, never this computer's own picker.
+    expect(pickFolder).not.toHaveBeenCalled()
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(dialog.textContent).toContain('Save Inbox helper’s memory on Laptop')
+    expect(request).toHaveBeenCalledWith('folders.browse', { node: 'n_laptop' })
+    await click(button('Documents', dialog))
+    await click(button('Save here', dialog))
+    expect(fake.calls).toContainEqual(['exportMemory', 'n_laptop:b_inbox', '/Users/me/Documents'])
+    expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  it('says why that computer refused the folder, and keeps the picker open for another', async () => {
+    installPreload(fake, { platformRequest: { request: vi.fn(async () => ({ path: null, parent: null, folders: [] })) } })
+    vi.mocked(fake.client.exportMemory).mockRejectedValueOnce(Object.assign(new Error('That folder is part of the Mousse data folder, or contains it. Pick another one.'), { code: 'invalid_params' }))
+    const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
+    await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
+    await click(button('Allow', transcript()))
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const field = dialog.querySelector<HTMLInputElement>('input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, '/Users/me')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(button('Save here', dialog))
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toContain('Mousse data folder')
+    expect(fake.calls.some(([name]) => name === 'answer')).toBe(false)
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   })
 
   const failedTurn = (text: string) => [

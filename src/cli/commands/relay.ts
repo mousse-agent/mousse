@@ -8,31 +8,7 @@ import { RelayServer, type RelayServerOptions } from '../../mms/net/relay/server
 import { relayUrl } from '../../mms/net/relay/protocol'
 import { decodeBase64 } from '../../mms/net/identity/crypto'
 import { isId } from '../../shared/net/ids'
-
-export const RELAY_HELP = `Usage:
-  mousse-cli relay serve --database <path> [options]
-
-Run an independent relay in the foreground; no profile daemon is needed.
-SIGINT or SIGTERM flushes accounting, closes connections and exits.
-
-Options:
-  --host <IP>                         Bind address (default: 127.0.0.1)
-  --port <0-65535>                     Bind port (default: 8787; 0 selects a free port)
-  --database <path>                    Durable SQLite accounting/rendezvous database
-  --public-address <ws/wss URL>        Advertised URL ending in /mousse-relay
-  --allow-users <JSON file>            Array of { "user": "usr_...", "rootKey": "..." }
-  --allow-nodes <JSON file>            Array of { "node": "nod_...", "signKey": "..." }
-  --bytes-per-hour <integer>           Per-principal byte quota (default: 1073741824)
-  --connections-per-hour <integer>     Per-principal admissions (default: 120)
-  --max-connections <integer>          Concurrent connections (default: 32)
-  --max-connections-per-principal <n>   Per-principal connections (default: 8)
-  --maximum-queued-bytes <integer>      Per-endpoint queue limit (default: 262144)
-
-Allow lists contain public keys only. Unlisted nodes need an enrollment rendezvous.
-Non-loopback binding requires an explicit --host and a wss --public-address.
-Terminate outer TLS at a reverse proxy; the relay itself serves plain WebSocket.
-See docs/net/relay.md for an operator example and visibility limits.
-`
+import { RELAY_HELP } from '../help'
 
 function stringOption(args: ParsedArgs, name: string): string | undefined {
   if (!args.flags.has(name)) return undefined

@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttachedThreads } from '../../../../src/mms/bridge/routed/attachedThreads'
 import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
-import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { MmsProtocolServer } from '../../../../src/mms/protocol/server'
 import {
   outgoingMessageText,
@@ -186,6 +186,8 @@ describe('version skew, leases and ids', () => {
       },
       computer: (node) => t.router.computer(node),
       signal: new AbortController().signal,
+      // A wait for the computer listens to the router's own directory, as the router's client does.
+      changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
       stager: undefined
     })
   }
@@ -262,7 +264,18 @@ describe('version skew, leases and ids', () => {
     await expect(t.dispatch('threads.focus', { threadId: id }, window)).resolves.toMatchObject({ focused: false })
   }, 60_000)
 
-  it('finds a qualified id anywhere an id belongs, and refuses it from a CLI', async () => {
+  it('routes the command line’s call on a thread of another computer as the person’s, and refuses a call that came from another computer', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    await t.dispatch('threads.rename', { threadId: id, name: 'Renamed from the shell' }, t.connection('c', 'cli'))
+    expect(t.owner.threads.getThread(thread.id)?.name).toBe('Renamed from the shell')
+    expect(
+      await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'From a third' }, t.connection('b', 'bridge')))
+    ).toMatchObject({ code: 'forbidden' })
+    expect(t.owner.threads.getThread(thread.id)?.name).toBe('Renamed from the shell')
+  }, 60_000)
+
+  it('finds a qualified id anywhere an id belongs, and keeps a local-only method with one from local storage', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
     expect(
@@ -274,7 +287,7 @@ describe('version skew, leases and ids', () => {
     // The order of threads in the sidebar is local, but a qualified id in it must not reach local storage.
     expect(
       await t.refused(t.dispatch('threads.reorder', { orderedIds: [id] }, t.connection('c', 'cli')))
-    ).toMatchObject({ code: 'forbidden' })
+    ).toMatchObject({ code: 'not_available_remotely' })
     // A window's drag holds rows of both computers: this computer's are reordered here and the others are placed
     // among them, so it is not refused as mixed; an id that is no thread of this computer is refused as before.
     await expect(t.dispatch('threads.reorder', { threadIds: [id, 'plain'] })).rejects.toThrow(

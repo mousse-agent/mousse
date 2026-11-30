@@ -6,25 +6,6 @@ import { ensureWindowsConsoleTty, parseArgs } from './parseArgs'
 import { exitWithError } from './output'
 import { ROOT_HELP, commandHelp } from './help'
 import { resolveMousseHome } from './paths'
-import { runChat } from './commands/chat'
-import { runAutomation } from './commands/automation'
-import { runApprovals } from './commands/approvals'
-import { runWorkflow } from './commands/workflow'
-import { runBrowser } from './commands/browser'
-import { runAgents } from './commands/agents'
-import { runEngine } from './commands/engine'
-import { runConfig } from './commands/config'
-import { runStorage } from './commands/storage'
-import { runDiagnostics } from './commands/diagnostics'
-import { runService } from './commands/service'
-import { runThreadActionCommand } from './commands/threadActions'
-import { runRelay } from './commands/relay'
-import { runNet, runBridge } from './commands/net'
-import { runNetEngine } from './commands/netEngine'
-import { isBridgeHubCommand, runBridgeHubCommand } from './commands/bridge'
-import { runSpacesCommand } from './commands/spaces'
-import { runBotsCommand } from './commands/bots'
-import { runDeprecatedControl } from './commands/deprecatedControl'
 import { stripCliModeArgs } from './cliLaunch'
 import { isSshProxyArgv } from './fastpath/sshProxy'
 
@@ -77,45 +58,47 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
   }
 
   try {
+    // Each command's module, and what only it uses, loads when that command runs: an agent's quick read
+    // does not pay for loading the networking, workflow or chat code.
     switch (args.command) {
       case 'workflow':
       case 'workflows':
-        await runWorkflow(args)
+        await (await import('./commands/workflow')).runWorkflow(args)
         break
       case 'browser':
-        await runBrowser(args)
+        await (await import('./commands/browser')).runBrowser(args)
         break
       // `schedule` is the older name of `automation`, kept as an alias.
       case 'automation':
       case 'schedule':
-        await runAutomation(args)
+        await (await import('./commands/automation')).runAutomation(args)
         break
       case 'approvals':
-        await runApprovals(args)
+        await (await import('./commands/approvals')).runApprovals(args)
         break
       case 'agents':
-        await runAgents(args)
+        await (await import('./commands/agents')).runAgents(args)
         break
       case 'engine':
-        await runEngine(args)
+        await (await import('./commands/engine')).runEngine(args)
         break
       case 'config':
-        await runConfig(args)
+        await (await import('./commands/config')).runConfig(args)
         break
       case 'storage':
-        await runStorage(args)
+        await (await import('./commands/storage')).runStorage(args)
         break
       case 'diagnostics':
-        await runDiagnostics(args)
+        await (await import('./commands/diagnostics')).runDiagnostics(args)
         break
       case 'service':
-        await runService(args)
+        await (await import('./commands/service')).runService(args)
         break
       case 'relay':
-        await runRelay(args)
+        await (await import('./commands/relay')).runRelay(args)
         break
       case 'net':
-        await runNet(args)
+        await (await import('./commands/net')).runNet(args)
         break
       case 'net-engine':
         // `net-engine ssh` with nothing after it is what Add over SSH runs on this computer (1b M10, served by
@@ -123,27 +106,31 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
         if (args.subcommand === 'ssh' && !args.positional.length) {
           const { runNetEngineCommand } = await import('./commands/netEngineSsh')
           await runNetEngineCommand(args)
-        } else await runNetEngine(args)
+        } else await (await import('./commands/netEngine')).runNetEngine(args)
         break
-      case 'bridge':
+      case 'bridge': {
+        const { isBridgeHubCommand, runBridgeHubCommand } = await import('./commands/bridge')
         if (isBridgeHubCommand(args)) {
           await runBridgeHubCommand(args)
         } else {
-          await runBridge(args)
+          await (await import('./commands/net')).runBridge(args)
         }
         break
+      }
       case 'spaces':
-        await runSpacesCommand(args)
+        await (await import('./commands/spaces')).runSpacesCommand(args)
         break
       case 'bots':
-        await runBotsCommand(args)
+        await (await import('./commands/bots')).runBotsCommand(args)
         break
       case 'control':
       case 'connections':
       case 'login':
-      case 'logout':
+      case 'logout': {
+        const { runDeprecatedControl } = await import('./commands/deprecatedControl')
         runDeprecatedControl(args)
         break
+      }
       case 'workspace':
       case 'publish':
       case 'undo':
@@ -151,10 +138,10 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'redo':
       case 'fork':
       case 'operation':
-        await runThreadActionCommand(args)
+        await (await import('./commands/threadActions')).runThreadActionCommand(args)
         break
       default:
-        await runChat(args)
+        await (await import('./commands/chat')).runChat(args)
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)

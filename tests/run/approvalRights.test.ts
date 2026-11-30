@@ -40,15 +40,18 @@ describe('canAnswerApproval', () => {
     expect(describeApprovalRefusal('device_mode_forbids')).toMatch(/limit/)
   })
 
-  it('counts only a person at the app or the CLI, in a turn of their own, as starting a turn', () => {
+  it('counts only a person at the app, the CLI or their verified phone, in a turn of their own, as starting a turn', () => {
     const origins = ['interactive', 'delegated', 'workflow', 'definition', 'bot', 'schedule']
     // `resume_now` is a person's Resume now press; `resume` is the timer's continue turn, which nobody asked for.
     const sources = ['gui', 'cli', 'resume_now', 'resume', 'schedule', 'webhook', 'remote', 'wake', 'delegation', 'internal', 'agent', 'mcp', 'protocol', 'bridge', 'steer-followup', '', undefined, null]
     for (const origin of origins)
-      for (const source of sources) {
-        const person = origin === 'interactive' && (source === 'gui' || source === 'cli' || source === 'resume_now')
-        expect(startedByPerson({ origin, source }), `${origin} / ${source}`).toBe(person)
-      }
+      for (const source of sources)
+        for (const sentByOwner of [undefined, false, true]) {
+          // A remote send counts as the person's only when the remote bridge verified its sender as the owner; the flag
+          // gives no other source anything.
+          const person = origin === 'interactive' && (source === 'gui' || source === 'cli' || source === 'resume_now' || (source === 'remote' && sentByOwner === true))
+          expect(startedByPerson({ origin, source, sentByOwner }), `${origin} / ${source} / ${sentByOwner}`).toBe(person)
+        }
   })
 
   /**

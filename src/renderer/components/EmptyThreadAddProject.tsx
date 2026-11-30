@@ -1,7 +1,7 @@
 import { FolderPlus } from '../lib/icons'
 
-/** A new chat offers "Add project" only on this computer, and only while there is no project at all. */
-export const offersAddProject = (projectCount: number, node: string | undefined): boolean => !node && projectCount === 0
+/** A new chat offers "Add project" while there is no project at all, on whichever computer it runs. */
+export const offersAddProject = (projectCount: number): boolean => projectCount === 0
 
 /** The one action of an empty new chat with no projects: a plain button centred under the composer. */
 export function EmptyThreadAddProject({ onAdd }: { onAdd: () => void }) {

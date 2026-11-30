@@ -86,6 +86,22 @@ export function mixedComputers(): DomainRpcError {
   )
 }
 
+/**
+ * Whether a caller may work on a thread or bot of another computer: a person on this computer, in a window or at the
+ * command line. A call that came here from another computer (`bridgeCaller`) never goes on to a third, and an agent's
+ * call is marked by this computer's daemon on its own path (`remoteAgent.ts`), never through a router.
+ */
+export function routesForPerson<C extends { readonly clientType?: string; readonly bridgeCaller?: unknown }>(
+  connection: C | undefined
+): connection is C {
+  return (connection?.clientType === 'gui' || connection?.clientType === 'cli') && !connection.bridgeCaller
+}
+
+/** The refusal of any other caller (`routesForPerson`). */
+export function onlyThisComputer(): DomainRpcError {
+  return new DomainRpcError('forbidden', 'Only a Mousse window or the command line on this computer can work on another computer.')
+}
+
 export function notAvailableRemotely(computer: ComputerRef, method: string): DomainRpcError {
   return new DomainRpcError(
     'not_available_remotely',
@@ -154,7 +170,9 @@ export function translateNetError(
     case 'rate_limited':
       return new DomainRpcError('rate_limited', `${computer.name} is busy. Try again in a moment.`, {
         node: computer.node,
-        name: computer.name
+        name: computer.name,
+        // This computer's link refused it before sending anything (`queueFullError`): it can go again as it is.
+        ...((error.details as { queueFull?: unknown } | undefined)?.queueFull === true ? { queueFull: true } : {})
       })
     case 'deadline_exceeded':
       return new DomainRpcError('deadline_exceeded', `${computer.name} did not answer in time.`, {

@@ -9,44 +9,20 @@ import { asSettingsPartial } from '../src/mms/protocol/validators'
 import { getDefaultSettings, normalizeAgentAccessSettings } from '../src/shared/settings'
 
 describe('agent access settings (SPEC §15.1)', () => {
-  it('defaults to no subagents on other devices', () => {
-    expect(normalizeAgentAccessSettings()).toEqual({ remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
-    expect(getDefaultSettings().agentAccess).toEqual({ remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
-    expect(normalizeAgentAccessSettings(null)).toEqual({ remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
+  it('defaults to computer use on', () => {
+    expect(normalizeAgentAccessSettings()).toEqual({ computerUse: true })
+    expect(getDefaultSettings().agentAccess).toEqual({ computerUse: true })
+    expect(normalizeAgentAccessSettings(null)).toEqual({ computerUse: true })
   })
 
-  it('drops the removed level, project list and approvals switch of an older profile', () => {
-    expect(normalizeAgentAccessSettings({ level: 'lineage', projectIds: ['p1'], projectsUnreadable: true, answerApprovals: true } as never)).toEqual({ remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
-  })
-
-  it('allows no other computer by default, and reads a malformed computer list as none', () => {
-    expect(normalizeAgentAccessSettings({ computers: ['node-a', 'node-b', 'node-a'] }).computers).toEqual(['node-a', 'node-b'])
-    for (const computers of ['node-a', 7, [7], ['node-a', ''], [null]])
-      expect(normalizeAgentAccessSettings({ computers: computers as never }).computers, JSON.stringify(computers)).toEqual([])
-    expect(asSettingsPartial({ agentAccess: { computers: ['node-a'] } })).toEqual({ agentAccess: { computers: ['node-a'] } })
-    for (const bad of [{ computers: 'node-a' }, { computers: [''] }, { computers: [1] }])
-      expect(() => asSettingsPartial({ agentAccess: bad }), JSON.stringify(bad)).toThrow(/agentAccess/)
-  })
-
-  it('keeps subagents on other devices off unless the switch is exactly on', () => {
-    expect(normalizeAgentAccessSettings({ remoteSubagents: true }).remoteSubagents).toBe(true)
-    for (const value of [undefined, false, 'true', 1])
-      expect(normalizeAgentAccessSettings({ remoteSubagents: value as never }).remoteSubagents, JSON.stringify(value)).toBe(false)
-    expect(asSettingsPartial({ agentAccess: { remoteSubagents: true } })).toEqual({ agentAccess: { remoteSubagents: true } })
-    expect(() => asSettingsPartial({ agentAccess: { remoteSubagents: 'yes' } })).toThrow(/agentAccess/)
-  })
-
-  it('keeps threads started from other devices off other computers unless that switch is exactly on', () => {
-    expect(normalizeAgentAccessSettings({ fromOtherDevices: true }).fromOtherDevices).toBe(true)
-    for (const value of [undefined, false, 'true', 1])
-      expect(normalizeAgentAccessSettings({ fromOtherDevices: value as never }).fromOtherDevices, JSON.stringify(value)).toBe(false)
-    expect(asSettingsPartial({ agentAccess: { fromOtherDevices: true } })).toEqual({ agentAccess: { fromOtherDevices: true } })
-    expect(() => asSettingsPartial({ agentAccess: { fromOtherDevices: 'yes' } })).toThrow(/agentAccess/)
+  it('drops the removed keys of an older profile, the approvals switch among them', () => {
+    const older = { level: 'lineage', projectIds: ['p1'], projectsUnreadable: true, answerApprovals: true, remoteSubagents: true, computers: ['node-a'], fromOtherDevices: true }
+    expect(normalizeAgentAccessSettings(older as never)).toEqual({ computerUse: true })
   })
 
   it('the settings protocol refuses a malformed agentAccess patch, and lets an older client send the removed keys', () => {
-    expect(() => asSettingsPartial({ agentAccess: { level: 'read', projectIds: ['p1'], answerApprovals: false } })).not.toThrow()
-    for (const bad of [{ remoteSubagents: 'yes' }, { extra: 1 }])
+    expect(() => asSettingsPartial({ agentAccess: { level: 'read', projectIds: ['p1'], remoteSubagents: true, computers: ['node-a'], fromOtherDevices: 'yes', answerApprovals: false } })).not.toThrow()
+    for (const bad of [{ computerUse: 'yes' }, { extra: 1 }])
       expect(() => asSettingsPartial({ agentAccess: bad }), JSON.stringify(bad)).toThrow(/agentAccess/)
     expect(() => asSettingsPartial({ agentAccess: 'manage' })).toThrow()
   })
@@ -59,11 +35,11 @@ describe('agent access settings (SPEC §15.1)', () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-agent-access-settings-'))
     try {
       const settings = new SettingsStore(MousseConfigStore.load(home))
-      settings.set({ agentAccess: { remoteSubagents: true, computers: ['node-a'] } })
+      settings.set({ agentAccess: { computerUse: false } })
       const reloaded = new SettingsStore(MousseConfigStore.load(home))
-      expect(reloaded.get().agentAccess).toEqual({ remoteSubagents: true, computerUse: true, computers: ['node-a'], fromOtherDevices: false })
-      reloaded.set({ agentAccess: { fromOtherDevices: true } as never })
-      expect(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess).toEqual({ remoteSubagents: true, computerUse: true, computers: ['node-a'], fromOtherDevices: true })
+      expect(reloaded.get().agentAccess).toEqual({ computerUse: false })
+      reloaded.set({ agentAccess: { computerUse: true } })
+      expect(new SettingsStore(MousseConfigStore.load(home)).get().agentAccess).toEqual({ computerUse: true })
     } finally {
       rmSync(home, { recursive: true, force: true })
     }

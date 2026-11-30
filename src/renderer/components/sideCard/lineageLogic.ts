@@ -6,6 +6,7 @@ import { formatAgo } from '../../lib/formatAgo'
 import type { SubagentCardModel } from '../../chat/adapters/subagentCards'
 import type { Thread } from '../../../shared/types'
 import { parseQualifiedId } from '../../../shared/threadRef'
+import { errorText } from '../../lib/errorText'
 
 /** Finished rows shown, once their group is open, before the list asks to be expanded. */
 export const LINEAGE_COLLAPSED_COUNT = 5
@@ -206,7 +207,7 @@ function isUnknownMethod(error: unknown): boolean {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined
   if (code === 'method_not_allowed' || code === 'method_not_found' || code === 'method_not_available' || code === 'unknown_method') return true
   // The daemon's own rejection is `Method not allowed: <method>`; over IPC it arrives inside a longer message.
-  return /(?:method[ _]not[ _](?:allowed|found|available)|unknown[ _]method)\W+subagents\.stopAll\b/i.test(error instanceof Error ? error.message : String(error))
+  return /(?:method[ _]not[ _](?:allowed|found|available)|unknown[ _]method)\W+subagents\.stopAll\b/i.test(errorText(error))
 }
 
 /**

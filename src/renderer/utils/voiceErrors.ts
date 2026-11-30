@@ -1,4 +1,5 @@
 import { createErrorProvider, knownAppError } from '../../shared/errors'
+import { errorMessage } from '../lib/errorText'
 import { MicrophoneInUseError } from '../speech/microphoneClaim'
 const voiceErrors = createErrorProvider({
   voice_permission_denied: { category: 'denied', retryable: false, message: 'Microphone access was denied. Allow microphone access in system or browser settings, then retry.' },
@@ -22,7 +23,7 @@ const IPC_ERROR_PREFIX = /^Error invoking remote method '[^']*':\s*(?:\w*Error:\
 
 /** The message of an error, without the prefix Electron adds to errors from the main process. */
 export function ipcErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+  const raw = errorMessage(error) ?? (typeof error === 'string' ? error : '')
   return raw.replace(IPC_ERROR_PREFIX, '').trim()
 }
 

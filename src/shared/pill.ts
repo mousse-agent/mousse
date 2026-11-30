@@ -11,14 +11,17 @@ export const PILL_SHORTCUT_ACTIONS = {
 export type PillShortcutCommand = keyof typeof PILL_SHORTCUT_ACTIONS
 export type PillAction = (typeof PILL_SHORTCUT_ACTIONS)[PillShortcutCommand]
 export type PillShortcutStatus = {
-  /** Use system shortcuts that run `mousse --pill=<action>` in a Wayland session. */
+  /** Use system shortcuts in a Wayland session. */
   waylandFallback: boolean
+  /** Append ` --pill=<action>` to this quoted command. Development commands run from the checkout. */
+  launchCommand?: { command: string; isDevelopment: boolean }
   /** Entries exist for bound commands when desktop registration is in use. */
   bindings: Partial<Record<PillShortcutCommand, 'registered' | 'in-use' | 'duplicate' | 'unsupported'>>
 }
 
 export type PillSize = 'small' | 'medium' | 'large'
 export type PillMeetingSource = 'microphone' | 'computerAudio'
+export type SystemAudioAvailability = { available: true; reason: null } | { available: false; reason: string }
 
 /** The bead's position in screen coordinates. Negative coordinates can be on a display. */
 export type PillPosition = { x: number; y: number }

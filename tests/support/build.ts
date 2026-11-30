@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, version as esbuildVersion, type BuildOptions } from 'esbuild'
-import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
+import { getCliBuildOptions, getCliBundleOptions } from '../../scripts/build-cli.mjs'
 import { getBrowserWorkerBuildOptions } from '../../scripts/build-browser-worker.mjs'
 import { buildPackagedNativeReader } from '../../scripts/build-net-native-reader.mjs'
 
@@ -224,11 +224,9 @@ export async function productBuild(options: { nativeReader?: boolean } = {}): Pr
       rmSync(temporary, { recursive: true, force: true })
       mkdirSync(join(temporary, 'out'), { recursive: true })
       try {
-        const cliOptions = getCliBuildOptions(projectRoot) as BuildOptions
         await build({
-          ...cliOptions,
+          ...(getCliBundleOptions(projectRoot, join(temporary, 'out', 'cli')) as BuildOptions),
           absWorkingDir: projectRoot,
-          outfile: join(temporary, 'out', 'cli', 'index.js'),
           sourcemap: false,
           logLevel: 'silent'
         })

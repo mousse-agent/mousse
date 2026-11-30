@@ -134,7 +134,7 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'thread.messages': {
-      const snapshot = event.data as { messages?: unknown; replace?: boolean; earlier?: unknown } | null
+      const snapshot = event.data as { messages?: unknown; replace?: boolean; partial?: boolean; earlier?: unknown } | null
       const messages = snapshot?.messages
       // Background replacements (undo) still reach the renderer so it can retire cached transcripts.
       if (threadId != null && (forwardTranscript || snapshot?.replace === true)) {
@@ -143,6 +143,7 @@ export function bridgeProtocolEvent(
           threadId,
           messages,
           ...(snapshot?.replace === true ? { replace: true } : {}),
+          ...(snapshot?.partial === true ? { partial: true } : {}),
           ...(earlier ? { earlier } : {})
         })
       }
@@ -232,6 +233,16 @@ export function bridgeProtocolEvent(
       if (kind === 'net-engine') {
         const profileId = (event.data as { profileId?: unknown }).profileId
         broadcast('netEngine:changed', { profileId: typeof profileId === 'string' ? profileId : undefined })
+      }
+      // One computer's status changed: windows take it as it is, without reading the list again.
+      if (kind === 'computer-status') {
+        const { profileId, node, status } = event.data as { profileId?: unknown; node?: unknown; status?: unknown }
+        if (typeof node === 'string')
+          broadcast('netEngine:computerStatus', {
+            profileId: typeof profileId === 'string' ? profileId : undefined,
+            node,
+            ...(status && typeof status === 'object' ? { status } : {})
+          })
       }
       // Update everywhere of a profile changed: windows read its rollout again.
       if (kind === 'update-rollout') {

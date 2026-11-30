@@ -132,6 +132,11 @@ export type RunCommand =
        * A follow-up from a parent on the same computer waits behind the pause.
        */
       refuseWhilePaused?: boolean
+      /**
+       * The sender was verified as this profile's own user in the owner's signed roster (a linked phone's send through the
+       * remote bridge, source `remote`). Recorded as `outcome.sentByOwner`, so the run holds `person` (`startedByPerson`).
+       */
+      sentByOwner?: true
     }
   | { kind: 'stop'; threadId: string; clientRequestId: string; runId: string; actor?: AgentActor }
   | {
@@ -340,6 +345,8 @@ export interface RemoteDelegationTarget {
   prompt: string
   permissionMode: PermissionMode
   worktree: boolean
+  /** The subagent is held read-only there (`threads.create` `readOnly`), in that computer's project folder. */
+  readOnly?: boolean
   projectId: string | null
   instanceId: string | null
   model: string | null
@@ -2333,7 +2340,8 @@ un_time_limits). */
         // Remembered with the run, so a message an agent sent is still known as one when it starts later.
         ...(command.actor ? { sentByAgent: true as const, agentHops: command.actor.hops ?? 1 } : command.agentOrigin ? { sentByAgent: true as const, agentHops: command.agentOrigin.hops } : {}),
         ...(carriedHops !== undefined ? { agentHops: carriedHops } : {}),
-        ...(chain ? { agentChain: chain } : {})
+        ...(chain ? { agentChain: chain } : {}),
+        ...(command.sentByOwner && !command.actor && !command.agentOrigin ? { sentByOwner: true as const } : {})
       }
       const run = store.createRun({
         threadId: command.threadId,

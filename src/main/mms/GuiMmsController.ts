@@ -52,7 +52,8 @@ import {
   type MmsOwnerRecord
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
-import { FIRST_SEND_BINDING_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
+import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -67,7 +68,7 @@ import type { TurnState } from '../../shared/types'
 import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog'
 
 /** A window opens a thread at its newest messages; older ones load as it scrolls back (`thread.messages`). */
-const GUI_SNAPSHOT_NEWEST = 200
+const GUI_SNAPSHOT_NEWEST = MMS_TRANSCRIPT_NEWEST_MESSAGES
 
 /** First wait before a window's lost service connection is opened again; it doubles up to `WINDOW_REOPEN_MAX_MS`. */
 export const WINDOW_REOPEN_BASE_MS = 500
@@ -267,7 +268,9 @@ const GUI_PLATFORM_CAPABILITIES = [
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
   BOT_TELLING_CAPABILITY,
-  KEEP_AWAKE_CAPABILITY
+  KEEP_AWAKE_CAPABILITY,
+  // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
+  MESSAGE_APPEND_CAPABILITY
 ] as const
 
 export class GuiMmsController extends EventEmitter {

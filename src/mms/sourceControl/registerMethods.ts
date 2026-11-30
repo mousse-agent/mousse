@@ -133,7 +133,8 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       const result = await cloneHere(params, {
         clone: (input, action) => mms.gitService.github.cloneRepository(input, action),
         openProject: (path) => mms.projects.openProject(path),
-        homes: [mms.getProfileHomeDir(), mms.getHomeDir()]
+        homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
+        ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
       }, userRequested)
       context.emitEvent?.('projects.updated', { projects: mms.projects.listProjects() })
       return result
@@ -163,6 +164,9 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       return { path: raw.path === undefined ? undefined : absolutePath(raw.path, 'path') }
     },
     handle: async (context: HandlerContext, params): Promise<FolderBrowseResult> =>
-      await browseFolders(params.path, { homes: [context.mms.getProfileHomeDir(), context.mms.getHomeDir()] })
+      await browseFolders(params.path, {
+        homes: [context.mms.getProfileHomeDir(), context.mms.getHomeDir()],
+        ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
+      })
   })
 }

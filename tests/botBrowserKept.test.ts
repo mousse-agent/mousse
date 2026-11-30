@@ -61,7 +61,6 @@ async function fixture() {
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
     threadExists: () => true, createManagedBackend: () => broker })
-  await browser.setAccess(true)
   const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => botId === BOT ? HOME : undefined, setTimer: () => ({ clear: () => undefined }) })
   const domains = new DomainHandlerRegistry()
   registerBrowserMethods(domains, () => browser)

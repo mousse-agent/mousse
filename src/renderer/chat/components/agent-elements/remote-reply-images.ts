@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { SHOWN_IMAGE_TYPES, localImagePath } from "../../../../shared/replyImages";
+import { errorText } from '../../../lib/errorText'
 
 /**
  * Pictures a reply of another computer's thread shows by a file's path. That computer reads the file
@@ -64,7 +65,7 @@ export function loadReplyImage(threadId: string, messageId: string, src: string)
     })
     .catch((error: unknown) => {
       done(key, { failed: true });
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       if (FINAL.test(message)) retries.delete(key);
       else retryLater(threadId, messageId, src);
     })

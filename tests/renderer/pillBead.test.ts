@@ -34,8 +34,11 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
     openMousse: vi.fn(async () => undefined),
     hide: vi.fn(async () => undefined),
     quit: vi.fn(async () => undefined),
-    focusForTyping: vi.fn(async () => true)
+    focusForTyping: vi.fn(async () => true),
+    onAction: () => () => undefined
   }
+  // Quick chat's thread events (tests/renderer/pillQuickChat.test.ts drives them); none arrive here.
+  const listen = () => () => undefined
   const set = vi.fn(async (partial: { pill?: { botId?: string | null } }) => {
     settings = { ...settings, pill: { ...settings.pill, ...partial.pill } }
     return settings
@@ -56,6 +59,14 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
         botListeners.push(cb)
         return () => undefined
       }
+    },
+    orchestrator: {
+      onThreadMessages: listen,
+      onThreadMessage: listen,
+      onThreadMessageUpdated: listen,
+      onTurnState: listen,
+      onQuestionsPending: listen,
+      onQuestionsCleared: listen
     }
   }
   return {

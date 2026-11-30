@@ -3,6 +3,7 @@ import type { ScheduledSettings, ScheduledSettingsUpdate } from '../../../shared
 import { AgentJobLimitFields } from './AgentJobLimitFields'
 import { MoreDetails, SettingsGroup } from './SettingsRow'
 import { Repeat } from '../../lib/icons'
+import { errorText } from '../../lib/errorText'
 
 export const AGENT_AUTOMATIONS_HELP =
   "Agents add, change, pause and remove automations within these limits. Automations agents add run no wider than that agent and end after the days below unless you Keep them."
@@ -26,7 +27,7 @@ export function AgentAutomationsSettings() {
     try {
       setSettings(await window.mousse.scheduled.settings.set(update))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     }
   }
 

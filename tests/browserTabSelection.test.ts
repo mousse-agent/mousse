@@ -19,7 +19,6 @@ describe('in-app tab selection for an agent', () => {
     const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts') })
     const service = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot: join(root, 'browser', 'worker-artifacts'), artifacts,
       installationBrowserRoot: join(root, 'browser-binaries'), threadExists: () => true })
-    await service.setAccess(true)
     const owner = { connectionId: 'conn_1', profileId, profileEpoch: 1 }
     const register = (uiTabId: string, threadId?: string) => service.registerAttachment({ registrationId: randomUUID(), registrationEpoch: 1,
       closureToken: randomBytes(32).toString('base64url'), uiTabId, ...(threadId ? { threadId } : {}) }, owner)

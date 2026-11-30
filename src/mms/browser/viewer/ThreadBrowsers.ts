@@ -298,11 +298,7 @@ export class ThreadBrowsers {
       policy,
       target: { backend: 'managed-chromium' }
     }
-    try {
-      return await call(context)
-    } finally {
-      browser.sessions.retireViewerBudget(context)
-    }
+    return await call(context)
   }
 
   private stateFor(threadId: string): ThreadBrowserState {

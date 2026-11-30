@@ -63,9 +63,10 @@ import {
   MMS_PROTOCOL_MAX_REPLAYED_RESPONSE_BYTES
 } from './replayCache'
 import { EnvelopeAssembler, envelopeBudget, envelopeFrames } from './envelopeChunks'
-import { withImageBudget } from './transcriptPaging'
+import { newestByCount, withImageBudget } from './transcriptPaging'
 import { cachedUsage, onUsageKept } from './usageReads'
-import { maxConnectionEventBytes, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
+import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
+import { APPEND_TRACKED_MESSAGES, appendBetween, appendKey, MESSAGE_APPEND_CAPABILITY, MESSAGE_APPENDED_EVENT, RecentMap } from './messageAppend'
 import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
 import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
@@ -115,6 +116,11 @@ interface ClientSession {
   pending: number
   binding?: TrustedProfileBinding
   capabilities: Set<string>
+  /**
+   * For a client that takes appends (`MESSAGE_APPEND_CAPABILITY`): the sequence of the last update of each streamed
+   * message it was sent. An append goes only on top of that one; otherwise the whole row goes.
+   */
+  appendBase: RecentMap<number>
   /** Explicit subscription handshake: buffer live events until response is sent. */
   subscribeState: 'none' | 'buffering' | 'active'
   eventBuffer: ProtocolEvent[]
@@ -681,11 +687,20 @@ export class MmsProtocolServer {
       )
     })
 
-    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean }) => {
-      const messages = Array.isArray(payload.messages) ? withImageBudget(payload.messages as Array<{ images?: never }>) : payload.messages
-      emitToSubscribers(
-        this.ring.push('thread.messages', { messages, ...(payload.replace ? { replace: true } : {}) }, payload.threadId)
-      )
+    // A turn's end sends the rows it changed (`partial`), merged into what a window holds. A whole transcript (an undo,
+    // a redo, a branch switch) goes out as its newest page, with `earlier` naming the older messages: a window keeps the
+    // page it shows and the older pages it loaded, never every message of a long thread.
+    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean; partial?: boolean }) => {
+      if (!Array.isArray(payload.messages)) return
+      const all = payload.messages as Array<{ id: string; images?: never }>
+      const page = payload.partial ? { messages: all } : newestByCount(all, MMS_TRANSCRIPT_NEWEST_MESSAGES)
+      const data = {
+        messages: withImageBudget(page.messages),
+        ...(payload.replace ? { replace: true } : {}),
+        ...(payload.partial ? { partial: true } : {}),
+        ...(page.earlier ? { earlier: page.earlier } : {})
+      }
+      emitToSubscribers(this.ring.push('thread.messages', data, payload.threadId))
     })
 
     onOrch('queue-updated', (payload: { threadId: string; items: unknown }) => {
@@ -1027,6 +1042,7 @@ export class MmsProtocolServer {
       authenticated: false,
       pending: 0,
       capabilities: new Set(),
+      appendBase: new RecentMap<number>(APPEND_TRACKED_MESSAGES),
       subscribeState: 'none',
       eventBuffer: [],
       lastSeq: 0,
@@ -1144,6 +1160,8 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
       // A window applies one thread's row; every other session keeps getting the whole list.
       if (v.hello.clientType === 'gui' && requested.has(THREAD_ROWS_CAPABILITY)) session.capabilities.add(THREAD_ROWS_CAPABILITY)
+      // A client that rebuilds appends is sent streamed text as appends; every other one gets whole messages.
+      if (requested.has(MESSAGE_APPEND_CAPABILITY)) session.capabilities.add(MESSAGE_APPEND_CAPABILITY)
       if (requested.has(PROFILES_V1_CAPABILITY) && advertised.includes(PROFILES_V1_CAPABILITY)) {
         session.capabilities.add(PROFILES_V1_CAPABILITY)
       }
@@ -1561,6 +1579,7 @@ export class MmsProtocolServer {
         event.threadId,
         sourceProfileId
       )
+      this.noteStreamedMessage(scoped)
       this.broadcastEvent(scoped)
       return
     }
@@ -1581,6 +1600,43 @@ export class MmsProtocolServer {
       const scoped = this.ringFor(audience).push(event.type, event.data, event.threadId)
       this.broadcastEvent(scoped, audience)
     }
+  }
+
+  /** The last message event of each streamed message, by `appendKey`: what the next update's append is made from. */
+  private readonly streamedMessages = new RecentMap<{ sequence: number; message: unknown }>(APPEND_TRACKED_MESSAGES)
+  /** The key of each message event, and the append form of an update that only added text. */
+  private readonly messageEventKeys = new WeakMap<ProtocolEvent, string>()
+  private readonly appendForms = new WeakMap<ProtocolEvent, ProtocolEvent & { data: { base: number } }>()
+
+  /**
+   * A message added or updated: an update that only added text to the one before it also gets its append form, with
+   * the same sequence, for the clients that hold that one (`messageFormFor`). The ring keeps the whole row.
+   */
+  private noteStreamedMessage(event: ProtocolEvent): void {
+    if (event.type !== 'thread.message' && event.type !== 'thread.message-updated') return
+    const message = (event.data as { message?: { id?: unknown } } | null)?.message
+    if (typeof message?.id !== 'string') return
+    const key = appendKey(event.profileId, event.threadId, message.id)
+    this.messageEventKeys.set(event, key)
+    const before = this.streamedMessages.get(key)
+    if (before && event.type === 'thread.message-updated') {
+      const append = appendBetween(before.message, message, before.sequence)
+      if (append) this.appendForms.set(event, { ...event, type: MESSAGE_APPENDED_EVENT, data: append })
+    }
+    this.streamedMessages.set(key, { sequence: event.sequence, message })
+  }
+
+  /**
+   * The form of a message event this client is sent: the append when it takes appends and holds the update the append
+   * follows, else the event itself. Either way the client then holds this event's message.
+   */
+  private messageFormFor(session: ClientSession, event: ProtocolEvent): ProtocolEvent {
+    const key = this.messageEventKeys.get(event)
+    if (key === undefined || !session.capabilities.has(MESSAGE_APPEND_CAPABILITY)) return event
+    const append = this.appendForms.get(event)
+    const form = append && session.appendBase.get(key) === append.data.base ? append : event
+    session.appendBase.set(key, event.sequence)
+    return form
   }
 
   private broadcastEvent(event: ProtocolEvent, audienceProfileId?: string): void {
@@ -1638,7 +1694,7 @@ export class MmsProtocolServer {
 
   private deliverEventToClient(session: ClientSession, event: ProtocolEvent): void {
     if (event.type === 'bots.tell' && !session.capabilities.has(BOT_TELLING_CAPABILITY)) return
-    if (!this.sendRaw(session, event)) return
+    if (!this.sendRaw(session, this.messageFormFor(session, event))) return
     if (event.type === 'bots.message' && session.clientType === 'gui' && !session.capabilities.has(BOT_TELLING_CAPABILITY) && !isQualifiedId((event.data as { botId?: unknown } | null)?.botId)) {
       const services = this.servicesByProfile.get(session.binding?.profileId ?? this.opts.mms.profileId)
       try { services?.personalBots?.noteLegacyTelling(event.data) } catch { /* A best-effort receipt cannot undo a sent frame. */ }
@@ -1651,8 +1707,35 @@ export class MmsProtocolServer {
    * disconnect under outbound backpressure). Does not block on drain.
    */
   private sendRaw(session: ClientSession, value: unknown): boolean {
-    if (!session.capabilities.has(ERROR_INFO_CAPABILITY)) value = stripErrorInfo(value)
+    if (!session.capabilities.has(ERROR_INFO_CAPABILITY)) value = this.withoutErrorInfo(value)
     return this.writeFrame(session, value, true)
+  }
+
+  /** An event without `errorInfo`, made once for all the sessions that did not ask for it. */
+  private readonly strippedEvents = new WeakMap<object, unknown>()
+  private withoutErrorInfo(value: unknown): unknown {
+    if (!isObject(value) || value.kind !== 'event') return stripErrorInfo(value)
+    let stripped = this.strippedEvents.get(value)
+    if (stripped === undefined) {
+      stripped = stripErrorInfo(value)
+      this.strippedEvents.set(value, stripped)
+    }
+    return stripped
+  }
+
+  /**
+   * The JSON of each event as sent: an event goes to every subscribed window, the CLI and agents, and is encoded once
+   * for all of them instead of once per connection.
+   */
+  private readonly encodedEvents = new WeakMap<object, Buffer>()
+  private encodedBody(value: unknown): Buffer {
+    if (!isObject(value) || value.kind !== 'event') return Buffer.from(JSON.stringify(value), 'utf8')
+    let body = this.encodedEvents.get(value)
+    if (!body) {
+      body = Buffer.from(JSON.stringify(value), 'utf8')
+      this.encodedEvents.set(value, body)
+    }
+    return body
   }
 
   private emitConnectionEvent(
@@ -1734,11 +1817,15 @@ export class MmsProtocolServer {
         session.socket.write(encodeFrame(value))
         return true
       }
-      let body = Buffer.from(JSON.stringify(value), 'utf8')
+      let body = this.encodedBody(value)
       let chunked = session.authenticated && session.capabilities.has(MMS_PROTOCOL_CHUNK_CAPABILITY) &&
         isObject(value) && (value.kind === 'res' || value.kind === 'event') && body.length > MMS_PROTOCOL_CHUNK_BYTES
       const limit = chunked ? MMS_PROTOCOL_MAX_ENVELOPE_BYTES : Math.min(MMS_PROTOCOL_MAX_FRAME_BYTES, MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES - 4)
-      let supersedes = supersedingKey(value)
+      // A client that takes appends is sent every update of a message in order: an append applies only on top of the
+      // update before it, so none may be replaced in the queue.
+      let supersedes = session.capabilities.has(MESSAGE_APPEND_CAPABILITY) && isObject(value) && value.type === 'thread.message-updated'
+        ? undefined
+        : supersedingKey(value)
       if (body.length > limit) {
         supersedes = undefined
         if (isObject(value) && value.kind === 'res') {

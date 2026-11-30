@@ -4,12 +4,19 @@ import { PROVIDER_INSTANCE_ERROR_CODES } from '../../shared/providerInstances'
 import { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
 import { SIZE_ERROR_CODES } from '../../shared/imageLimits'
 
+/**
+ * The message of an error: an `Error`, or a failed call to main, which reaches the window as a plain
+ * `{ code, message, details }` object (`shared/ipcFailure.ts`). Undefined for any other thrown value.
+ */
+export function errorMessage(error: unknown): string | undefined {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message
+  return undefined
+}
+
 /** The message of a thrown value, whatever its type. */
 export function errorText(error: unknown): string {
-  if (error instanceof Error) return error.message
-  // Errors that crossed the preload bridge as plain `{ code, message }` objects.
-  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message
-  return String(error)
+  return errorMessage(error) ?? String(error)
 }
 
 /**

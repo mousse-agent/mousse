@@ -210,7 +210,7 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
       const port = {
         dispatch: vi.fn(async (_context: unknown, name: string) => { dispatched.push(name); return { text: 'ok' } }),
         resolveTarget: () => ({ backend: 'managed-chromium' as const }),
-        requestAccess: async () => 'allowed' as const
+        requestAccess: async () => 'already-allowed' as const
       }
       const s = await setup({ browserRuntime: () => port as never })
       const browser = { mode: 'structured', execution: { source: 'gui', threadId: 'parent' }, policy: { allowedTools: ['browser_open'] } } as never

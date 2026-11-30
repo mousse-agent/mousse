@@ -52,15 +52,28 @@ export type ApprovalRefusal =
  */
 const PERSON_SOURCES: ReadonlySet<string> = new Set(['gui', 'cli', 'resume_now'])
 
+/** What `startedByPerson` reads of a run: its binding's origin, its source, and whether the owner was verified. */
+export interface PersonProvenance {
+  origin: string
+  source: string | null | undefined
+  /**
+   * `RunOutcome.sentByOwner`: a remote send whose sender was verified as this profile's own user in the owner's signed
+   * roster (a linked phone). The source alone (`remote`) never says so.
+   */
+  sentByOwner?: boolean
+}
+
 /**
  * Whether a person started the turn, which is the only kind of turn a standing "Always for this
- * thread" rule may answer for. A scheduled or webhook-started job, a delegated child, a bot, a workflow
+ * thread" rule may answer for. The person's send from their phone counts once the remote bridge verified them as the
+ * owner (`sentByOwner`). A scheduled or webhook-started job, a delegated child, a bot, a workflow
  * or definition step, and a message another agent (or any internal caller) sent to the thread are
  * not: no one is watching them, and a rule made for a person's own turn must not run commands for
  * them. Fails closed: an unknown source is not a person.
  */
-export function startedByPerson(run: { origin: string; source: string | null | undefined }): boolean {
-  return run.origin === 'interactive' && typeof run.source === 'string' && PERSON_SOURCES.has(run.source)
+export function startedByPerson(run: PersonProvenance): boolean {
+  if (run.origin !== 'interactive' || typeof run.source !== 'string') return false
+  return PERSON_SOURCES.has(run.source) || (run.source === 'remote' && run.sentByOwner === true)
 }
 
 export type ApprovalRights = { ok: true } | { ok: false; code: ApprovalRefusal }

@@ -326,23 +326,6 @@ export type AgentAccessLevel = 'lineage' | 'read' | 'manage'
 
 export interface AgentAccessSettings {
   /**
-   * "Let agents work on your other devices" (named "Subagents on other devices" before). Off, the default, refuses every remote subagent
-   * whatever `computers` lists; the list is kept, so turning it back on restores the same computers.
-   */
-  remoteSubagents: boolean
-  /**
-   * With `remoteSubagents` on, the user's other computers an agent may start subagents on (their Net node
-   * ids). Empty means none: a remote subagent runs under that computer's provider accounts, so each one is
-   * chosen here.
-   */
-  computers: string[]
-  /**
-   * "Threads started from other devices": a thread another of the user's devices started here (or a subagent
-   * under one) may reach the computers above beyond the device that started it. Off, the default: such a thread reaches
-   * only the device that started it, so work never chains on to a third computer unless the person here allows it.
-   */
-  fromOtherDevices: boolean
-  /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
    */
@@ -369,16 +352,12 @@ export function narrowAgentAccess(...levels: Array<AgentAccessLevel | null | und
 
 /**
  * The setting as the daemon reads it. The removed `level`, `projectIds`, `projectsUnreadable` and `answerApprovals` of
- * older profiles are dropped: they no longer limit anything.
+ * older profiles are dropped: they no longer limit anything. So are the removed switches for the user's other computers
+ * (`remoteSubagents`, `computers`, `fromOtherDevices`): the receiving computer's access level for this one and its
+ * agent reach decide what this computer's agents may do there.
  */
 export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> | null): AgentAccessSettings {
-  // A computer list that cannot be read allows none, whatever else the setting says.
-  const nodes: unknown = raw?.computers
-  const computers = Array.isArray(nodes) && nodes.every((node) => typeof node === 'string' && node.length > 0) ? [...new Set(nodes as string[])] : []
   return {
-    remoteSubagents: raw?.remoteSubagents === true,
-    computers,
-    fromOtherDevices: raw?.fromOtherDevices === true,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }

@@ -19,7 +19,7 @@ import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, T
 import { READ_ONLY_MOUSSE_TOOLS } from '../../src/mms/run/mcp/attachment'
 import { AppToolTurns, ToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { appTurn, denied, refusalOf } from './appToolsFixture'
-import { subagentTargetRefusal, type ChildPreflightContext, type SubagentRefusal } from '../../src/mms/run/policy/featureGates'
+import { subagentTargetRefusal, type ChildPreflight, type ChildPreflightContext } from '../../src/mms/run/policy/featureGates'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { phase6Daemon, waitFor } from './phase6Fixture'
 
@@ -193,7 +193,7 @@ describe('delegated child policy', () => {
 
   describe('an adapter preflight of the user setup (Codex)', () => {
     /** A Codex-shaped adapter whose setup check says what `setup` says. */
-    const codexDaemon = (setup: (context: ChildPreflightContext) => SubagentRefusal | null) => {
+    const codexDaemon = (setup: (context: ChildPreflightContext) => ChildPreflight) => {
       const calls: ChildPreflightContext[] = []
       const codex = Object.assign(new ScriptedAdapter('codex', CODEX_CAPABILITIES, async () => 'Looked.'), {
         childPreflight: async (context: ChildPreflightContext) => {
@@ -251,6 +251,14 @@ describe('delegated child policy', () => {
       await d.orch.send('And again', false, { threadId: child.childThreadId, clientRequestId: 'refused' }).catch(() => undefined)
       expect(turnsOf()).toBe(2)
       expect(d.orch.getMessagesForPersistence(child.childThreadId).map((message) => message.content).join('\n')).toContain('MCP servers (ext)')
+    }, 30_000)
+
+    it('starts a read-only child with the adapter\'s note when it switched something off for it, and says so to the caller', async () => {
+      const { d, thread, outcomes } = codexDaemon((context) => context.readOnly ? { notice: 'Your Codex MCP servers (ext) are off for this read-only subagent.' } : null)
+      await d.orch.send('Delegate it', false, { threadId: thread.id, clientRequestId: 'parent' })
+      expect(outcomes.shared).toMatchObject({ access: 'read-only', note: expect.stringContaining('Your Codex MCP servers (ext) are off') })
+      expect(outcomes.isolated.note).not.toContain('MCP servers')
+      await waitFor(() => d.engine.getRun((outcomes.shared as { childRunId: string }).childRunId)?.status === 'completed', 'the shared child run')
     }, 30_000)
 
     it('starts the child when the adapter finds nothing in the setup', async () => {
