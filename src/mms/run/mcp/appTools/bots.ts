@@ -410,7 +410,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_OFFER_TOOL,
-    description: "In a chat turn your owner starts from another computer, offer a message for a bot there that bot_list doesn't name. That computer can send it without a click if to matches exactly one bot your owner allowed for this chat. Otherwise, your owner can use Send while the offer is open.",
+    description: "In a chat turn your owner starts from another computer, offer a message for a bot there that bot_list doesn't name. That computer sends it without a click only while your owner's messages in this turn came with the chat allowed and to matches exactly one bot they picked. Otherwise, your owner can use Send while the offer is open.",
     parameters: Type.Object({
       message: Type.String({ description: `What to tell the bot, standing on its own, at most ${MAX_OFFER_CHARS} characters.` }),
       to: Type.Optional(Type.String({ description: `The bot's name as your owner gave it, up to ${MAX_OFFER_TO_CHARS} characters. Leave it out if your owner didn't name a bot.` }))
@@ -1526,8 +1526,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           try {
             // The call's key (its clientRequestId): a retry is the same offer, never a second one.
             const offered = call.deps.host.bots.offer(call.botId, call.activationId, { message: args.message, ...(typeof args.to === 'string' && args.to.trim() ? { to: args.to } : {}), requestKey: ctx.toolCallId })
+            // `offered`: what this call did, never where the offer stands now (a retry after it was sent says the same).
             return json({
-              status: 'queued',
+              status: 'offered',
               computer: offered.computer,
               ...(offered.replayed ? { replayed: true } : {}),
               // What the tool knows: that it was offered. What became of it comes later, in the turn's situation.

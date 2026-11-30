@@ -47,11 +47,12 @@ import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
 
 /**
  * An offered message as the turn of the bot that made it is told of it: its first line, screened as any text in the
- * pack, at most 50 characters, with no double quote to end the quote around it.
+ * pack, at most 50 characters, with no double quote to end the quote around it and no angle bracket to end the pack's
+ * frame (`BOT_MEMORY_WRAPPER_CLOSE`).
  */
 function offerExcerpt(message: string): string {
   const screened = guardPackText(firstLine(message), 'bot', '[held back]')
-  return cut(screened.ok ? screened.text : '[held back]', 50).replaceAll('"', "'")
+  return cut(screened.ok ? screened.text : '[held back]', 50).replaceAll('"', "'").replace(/[<>]/g, ' ')
 }
 
 /** What the pack says about the present, from outside the memory tables. Plain words only. */
@@ -78,7 +79,7 @@ export interface BotSituation {
   slots?: Array<{ name: string; description?: string }>
   /** This turn's owner message came with "Allow for this chat" on (issue #2490): told with that message alone. */
   offerAllowed?: true
-  /** The bot's recent offers for the computer this turn's message came from, newest change first, as it said. */
+  /** The bot's recent offers, newest change first, each as the device it was for said: in every chat turn's pack. */
   offers?: BotRecentOffer[]
 }
 

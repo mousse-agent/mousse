@@ -28,7 +28,7 @@ import { BotOfferAccessStore } from '../../src/mms/bots/definitions/BotOfferAcce
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
-import { OFFERED_ROW_PREFIX, OFFER_TTL_MS, isRunToken, type BotChatGrantEnd, type BotOfferCard } from '../../src/shared/bots/personal/offers'
+import { OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, OFFER_TTL_MS, isRunToken, type BotChatGrantEnd, type BotOfferCard } from '../../src/shared/bots/personal/offers'
 import { qualifyId } from '../../src/shared/threadRef'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -280,6 +280,9 @@ describe('Allow for this chat', () => {
     await router.dispatch(w2, 'bots.chat.send', { botId: q, text: 'And add this.', clientRequestId: 'join-w2' })
     await flush()
     expect(runOf(mac.f.store.activation(granted.activation.id)!.trigger)).toBeUndefined()
+    // The turn was told its first message came with the chat allowed: the message that takes it off says so.
+    expect(mac.f.store.pendingWorkNotes(granted.activation.id).at(-1)!.text).toContain(OFFER_ALLOWED_DROPPED_LINE)
+    expect(mac.f.bots.offerSituation(loki, granted.activation.id).allowed).toBeUndefined()
     const after = await offers_(granted, 'After the join.', 'Alpha')
     expect(after.card).not.toHaveProperty('run')
     streamBrings([after.row])
@@ -468,9 +471,12 @@ describe('Allow for this chat', () => {
     // The next message, from another window: no word of the chat being allowed, and the offer as the PC said.
     await router.focus(w2, q, true)
     const next = await ownerFrom(w2, 'Did Alpha get it?')
-    expect(mac.f.bots.offerSituation(loki, next.activation.id)).toEqual({ offers: [{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'delivered', sentTo: 'Alpha' }] })
-    // A turn that is not the owner's message from a device that takes offers is told nothing.
-    expect(mac.f.bots.offerSituation(loki, 'act_00000000-0000-0000-0000-000000000000')).toEqual({ offers: [] })
+    const delivered = { offers: [{ offerId: card.offerId, message: 'Build 413 fails.', computer: 'ANIMATRIX', state: 'delivered', sentTo: 'Alpha' }] }
+    expect(mac.f.bots.offerSituation(loki, next.activation.id)).toEqual(delivered)
+    // Any other chat turn (written on this computer, a wake) is told what became of them too, never that it was allowed:
+    // the list goes only when the offers are old.
+    expect(mac.f.bots.offerSituation(loki, 'act_00000000-0000-0000-0000-000000000000')).toEqual(delivered)
+    expect(mac.f.bots.offerSituation(loki)).toEqual(delivered)
   })
 
   it('a PC that does not report (stage 1) has its offers marked unsupported on the Mac, and reads them in the shape it knows', async () => {

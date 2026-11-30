@@ -2850,9 +2850,9 @@ export class MmsProfileServices {
     const questions = engine.questionLines(botId)
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
-    // Offered messages (issue #2490): whether this turn's message came with the chat allowed, and what became of the
-    // bot's recent offers for the computer it came from.
-    const offered = activationId ? engine.offerSituation(botId, activationId) : { offers: [] }
+    // Offered messages (issue #2490): what became of the bot's recent offers, and whether this turn's message came with
+    // the chat allowed.
+    const offered = engine.offerSituation(botId, activationId)
     return {
       ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
       work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
