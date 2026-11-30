@@ -74,6 +74,9 @@ export class PillWindow {
     screen.on('display-removed', this.onDisplaysChanged)
     screen.on('display-metrics-changed', this.onDisplaysChanged)
     win.on('move', this.onMove)
+    win.on('blur', () => {
+      this.restoreFocus = undefined
+    })
     if (options.onVisibilityChanged) {
       win.on('show', options.onVisibilityChanged)
       win.on('hide', options.onVisibilityChanged)
