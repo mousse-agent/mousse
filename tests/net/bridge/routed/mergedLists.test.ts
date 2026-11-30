@@ -1744,3 +1744,75 @@ describe('threads A started, read on another computer C', () => {
     expect(rowOn(onB, 'stand-in')!.runsOn).toEqual({ node: b, computerName: 'Desk', ref: 'real' })
   })
 })
+
+describe('each computer\'s project list state (stage 4 of #2287)', () => {
+  const projects = [{ id: 'rp', name: 'rp', path: '/home/o/rp', order: 0 }]
+  const stateOf = (h: ReturnType<typeof harness>) => h.lists.projectLists().find((entry) => entry.node === h.node)
+  /** What a window gets with the last `projects.updated`: the rows, and each computer's state. */
+  const pushed = (h: ReturnType<typeof harness>) => {
+    const event = h.ofType('projects.updated').at(-1)!
+    return projectEventFor('gui', event as never, h.lists).data as { projects: Project[]; computers: Array<{ node: string; kind: string }> }
+  }
+
+  it('is loading until the computer answers and its projects are matched, then ready; each change reaches the windows with the rows', async () => {
+    const h = harness()
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'loading' })
+    const before = stateOf(h)!.revision
+    await h.feed(snapshot([], { projects }))
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true }))
+    expect(stateOf(h)!.revision).toBeGreaterThan(before)
+    const window = pushed(h)
+    expect(window.projects.map((project) => project.id)).toEqual([h.q('rp')])
+    expect(window.computers).toEqual([expect.objectContaining({ node: h.node, kind: 'ready' })])
+  })
+
+  it('a computer that answers with no projects is ready, not loading', async () => {
+    const h = harness()
+    await h.feed(snapshot([]))
+    expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true })
+  })
+
+  it('a read that fails with nothing held is failed with its code; Retry reads again at once, not after the wait between tries', async () => {
+    const h = harness()
+    h.hub.attach.mockRejectedValueOnce(new NetError('deadline_exceeded'))
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'error', code: 'deadline_exceeded' })
+    expect(pushed(h).computers).toEqual([expect.objectContaining({ kind: 'failed', code: 'deadline_exceeded' })])
+    // The wait between tries has not run out: a reconcile does not read again, Retry does.
+    await h.lists.reconcile()
+    expect(h.hub.attach).toHaveBeenCalledTimes(1)
+    expect(await h.lists.retry(h.node)).toMatchObject({ kind: 'loading' })
+    expect(h.hub.attach).toHaveBeenCalledTimes(2)
+    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: snapshot([], { projects }) })
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true }))
+  })
+
+  it('the copy kept from an earlier answer is ready but not live while the computer is out of reach', async () => {
+    const h = harness({ cacheSettleMs: 20 })
+    await h.feed(snapshot([], { projects }))
+    await vi.waitFor(() => expect(h.store.snapshots()).toHaveLength(1), { timeout: 5000 })
+    h.online.delete(h.node)
+    const lists = h.restart()
+    await lists.reconcile()
+    expect(lists.projectLists()).toEqual([expect.objectContaining({ node: h.node, kind: 'ready', live: false })])
+  })
+
+  it('a computer that refuses this one is failed as denied, and one cut off for its version as update', async () => {
+    const h = harness()
+    await h.feed(snapshot([], { projects }))
+    ;(h.attachments.get(h.node)!.error as unknown as (code: string) => void)('forbidden')
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'denied' })
+    h.cut.add(h.node)
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'update' })
+  })
+
+  it('lists none while routing is off', async () => {
+    const h = harness()
+    await h.feed(snapshot([], { projects }))
+    h.state.enabled = false
+    await h.lists.reconcile()
+    expect(h.lists.projectLists()).toEqual([])
+  })
+})

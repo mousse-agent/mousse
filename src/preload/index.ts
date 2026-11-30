@@ -12,6 +12,7 @@ import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../sh
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
+import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
@@ -1080,6 +1081,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, projects: Project[]) => cb(projects)
       ipcRenderer.on('projects:updated', handler)
       return () => ipcRenderer.removeListener('projects:updated', handler)
+    },
+    /** Where this computer is with each other computer's project list, pushed with the project rows. */
+    onComputers: (cb: (computers: ComputerProjectList[]) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, computers: ComputerProjectList[]) => cb(computers)
+      ipcRenderer.on('projects:computers', handler)
+      return () => ipcRenderer.removeListener('projects:computers', handler)
     }
   },
   threads: {

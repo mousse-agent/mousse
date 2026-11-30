@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ExpiryIcon, ExpiryMenu } from './ExpiryMenu'
 import { expiryDurationLabel, expiryShortLabel } from '../../shared/threadExpiry'
-import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, Search, Server } from '../lib/icons'
+import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, RefreshCw, Search, Server } from '../lib/icons'
 import type { NodeId } from '../../shared/net'
 import type { GitScope, Project } from '../../shared/types'
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
@@ -10,8 +10,9 @@ import type { Device } from '../lib/netDevices'
 import { workspaceWithProject, type ComposerWorkspace } from '../lib/newThread'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
-import { LOCAL_RUN_ON_ID, buildRunOnOptions, canPickComputer, runOnLabel } from './sideCard/deviceMenu'
-import { runOnWithProject } from '../lib/addToMachine'
+import { LOCAL_RUN_ON_ID, canPickComputer, menuRowLabel, runOnLabel, runOnRows } from './sideCard/deviceMenu'
+import type { DraftProjectPlaces } from '../lib/addToMachine'
+import { Spinner } from './ui/Spinner'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
 import { sourceControlClient } from '../lib/sourceControl'
 import { remoteReason } from '../lib/remoteComputers'
@@ -37,10 +38,13 @@ export interface ComposerDeviceProps {
   /** Asks the picked computer to open a folder as a project; resolves with its refusal, if any. */
   onOpenRemoteProject: (path: string) => Promise<string | undefined>
   /**
-   * With a project picked: the computers that have it. The menu then offers only those (and this computer), and ends
-   * with Add to machine (`onAddToMachine`) for the others.
+   * With a project picked: where it is. The menu then offers only the computers that have it (and this computer, and the
+   * ones whose list is loading or failed, `runOnWithProject`), and ends with Add to machine (`onAddToMachine`) for the
+   * others.
    */
-  projectComputers?: ReadonlySet<string>
+  places?: DraftProjectPlaces
+  /** Reads a computer's project list again (a failed row picked). */
+  onRetryProjects?: (node: string) => void
   onAddToMachine?: () => void
 }
 
@@ -514,9 +518,8 @@ function ComposerWorkspaceMenu({ workspace, git, disabled, onChange }: {
 
 /** The computer item: names where the chat runs, and opens the Run on menu. */
 function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDeviceProps; node: NodeId | undefined; disabled: boolean }) {
-  const all = buildRunOnOptions({ localName: device.localName, devices: device.devices, node, notSharing: device.notSharing })
-  // With a project: only the computers that have it; the others are one Add to machine away.
-  const run = device.projectComputers ? runOnWithProject(all, device.projectComputers) : all
+  // With a project: only the computers that may have it; the others are one Add to machine away.
+  const run = runOnRows({ localName: device.localName, devices: device.devices, workspace: { node }, notSharing: device.notSharing, places: device.places })
   const adds = device.onAddToMachine ? 1 : 0
   const label = runOnLabel(device.localName, device.devices, node)
   const selectedIndex = Math.max(0, run.findIndex((option) => option.active))
@@ -566,13 +569,17 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   data-node={option.id === LOCAL_RUN_ON_ID ? '' : option.id}
                   disabled={option.disabled}
                   title={option.reason}
+                  aria-label={option.projects ? menuRowLabel(option.name, option.reason) : undefined}
                   onClick={() => {
+                    // A computer whose list could not be read: the list is read again, and the menu stays open on it.
+                    if (option.projects === 'failed') return device.onRetryProjects?.(option.id)
                     device.onSelect(option.id === LOCAL_RUN_ON_ID ? undefined : option.id as NodeId)
                     menu.close()
                   }}
                 >
-                  <RowIcon size={16} aria-hidden="true" />
+                  {option.projects === 'loading' ? <Spinner size={14} /> : <RowIcon size={16} aria-hidden="true" />}
                   <span>{option.name}</span>
+                  {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
                   {option.active && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )

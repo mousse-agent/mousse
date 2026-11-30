@@ -9,6 +9,25 @@ import type { Device } from '../../src/renderer/lib/netDevices'
 const { AddToMachineDialog } = await import('../../src/renderer/components/AddToMachineDialog')
 const { useSourceControl } = await import('../../src/renderer/lib/sourceControl')
 const { qualifyId } = await import('../../src/shared/threadRef')
+const { withRows } = await import('../../src/renderer/lib/computerProjects')
+const { draftProjectPlaces } = await import('../../src/renderer/lib/addToMachine')
+type ComputerProjectList = import('../../src/shared/bridge/computerProjects').ComputerProjectList
+
+/**
+ * What the dialog gets from the composer for `of` (a project here, or with `node` of that computer): where the project
+ * is and each computer's project list, as the service says them (ready unless `states` says otherwise).
+ */
+const where = (of: Project, projects: Project[], nodes: string[], states: Record<string, Partial<ComputerProjectList>> = {}) => {
+  const lists = {
+    service: 'answered' as const,
+    byNode: withRows(
+      Object.fromEntries(nodes.map((node) => [node, { node, kind: 'ready', revision: 1, live: true, ...states[node] } as ComputerProjectList])),
+      projects
+    )
+  }
+  const places = draftProjectPlaces({ projectId: of.id, worktreeEnabled: false, ...(of.node ? { node: of.node } : {}) }, projects, lists)!
+  return { places, lists }
+}
 
 const project = (id: string, path: string, extra: Partial<Project> = {}): Project => ({ id, name: id.split(':').pop()!, path, createdAt: '2026-10-01T00:00:00.000Z', order: 0, ...extra })
 const device = (node: string, name: string, extra: Partial<Device> = {}): Device =>
@@ -58,7 +77,7 @@ afterEach(() => {
 
 const local = project('web-app', 'C:\\dev\\web-app')
 /** The Mac mini has another project in ~/dev; the Studio already has web-app; the old laptop is offline. */
-const show = async (extra: Project[] = []) => {
+const show = async (extra: Project[] = [], states: Record<string, Partial<ComputerProjectList>> = {}) => {
   const onAdded = vi.fn()
   const onClose = vi.fn()
   const projects = [local, project(`${MAC}:api`, '/Users/me/dev/api', { node: MAC }), project('nod_studio:web', '/home/s/web-app', { node: 'nod_studio', sameAs: 'web-app' }), ...extra]
@@ -66,7 +85,7 @@ const show = async (extra: Project[] = []) => {
     project: local,
     projects,
     devices: [device('nod_studio', 'Studio'), device('nod_old', 'Old laptop', { state: 'closed' }), device(MAC, 'Mac mini')],
-    withProject: new Set(['nod_studio']),
+    ...where(local, projects, ['nod_studio', 'nod_old', MAC], states),
     onAdded,
     onClose
   })))
@@ -236,7 +255,8 @@ describe('a project of another computer, from a computer without it', () => {
 
   const showTheirs = async (devices = [device(MAC, 'Mac mini')]) => {
     const onAdded = vi.fn()
-    const props = { project: theirs, projects: [theirs, project('notes', '/home/me/code/notes')], withProject: new Set([MAC]), here: 'Laptop', onAdded, onClose: vi.fn() }
+    const projects = [theirs, project('notes', '/home/me/code/notes')]
+    const props = { project: theirs, projects, ...where(theirs, projects, [MAC]), here: 'Laptop', onAdded, onClose: vi.fn() }
     await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices })))
     await settle()
     return { onAdded, rerender: async (next: Device[]) => { await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices: next }))); await settle() } }
@@ -272,7 +292,7 @@ describe('a project of another computer, from a computer without it', () => {
 
 it('picks a computer that comes online while the dialog is open, without a click', async () => {
   const onAdded = vi.fn()
-  const props = { project: local, projects: [local], withProject: new Set<string>(), onAdded, onClose: vi.fn() }
+  const props = { project: local, projects: [local], ...where(local, [local], [MAC]), onAdded, onClose: vi.fn() }
   await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices: [device(MAC, 'Mac mini', { state: 'closed' })] })))
   await settle()
   expect(dialog().textContent).not.toContain('Clone into')
@@ -280,4 +300,70 @@ it('picks a computer that comes online while the dialog is open, without a click
   await settle()
   expect(labelled('Computer').textContent).toContain('Mac mini')
   expect(dialog().textContent).toContain('Clone into')
+})
+
+it("waits for that computer's projects before offering where the clone goes, and says when they could not be read, with Retry", async () => {
+  await show([], { [MAC]: { kind: 'loading' } })
+  // The Mac mini is offered (it is not known to have the project), and the dialog says what it waits for.
+  expect(labelled('Computer').textContent).toContain('Mac mini')
+  expect(dialog().textContent).toContain('Reading Mac mini’s projects')
+  expect(dialog().textContent).not.toContain('Clone into')
+  // Its button waits too, saying why.
+  const action = document.querySelector<HTMLButtonElement>('.settings-btn.primary')!
+  expect(action.disabled).toBe(true)
+  expect(action.title).toBe('Reading Mac mini’s projects…')
+
+  await show([], { [MAC]: { kind: 'failed', failure: 'error', code: 'timeout' } })
+  expect(dialog().textContent).toContain('Couldn’t read Mac mini’s projects')
+  expect(dialog().textContent).not.toContain('Clone into')
+  await click(labelled('Retry'))
+  expect(platform).toHaveBeenCalledWith('bridge.computerProjects.retry', { node: MAC })
+})
+
+describe('the folders of a computer with no projects yet (#2124)', () => {
+  /** The Mac mini has no projects, so browsing starts at its places. */
+  const showEmpty = async () => {
+    const projects = [local]
+    await act(async () => root.render(createElement(AddToMachineDialog, {
+      project: local, projects, devices: [device(MAC, 'Mac mini')], ...where(local, projects, [MAC]), onAdded: vi.fn(), onClose: vi.fn()
+    })))
+    await settle()
+  }
+  const list = () => dialog().querySelector<HTMLElement>('.clone-folder-list')!
+
+  it('shows a spinner while its places load, and no New folder', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    mac.folders = { ...mac.folders, '': undefined as never }
+    const base = platform.getMockImplementation()!
+    platform.mockImplementation(async (method, params) =>
+      method === 'folders.browse' && !params?.path ? await new Promise((resolve) => { answer = resolve }) : await base(method, params))
+    await showEmpty()
+    expect(list().getAttribute('aria-busy')).toBe('true')
+    expect(button('New folder')).toBeUndefined()
+    await act(async () => answer(places))
+    await settle()
+    expect(list().textContent).toContain('Home')
+    // Its places are disks and its home folder: a folder is made in one of them, not among them.
+    expect(button('New folder')).toBeUndefined()
+    platform.mockImplementation(base)
+  })
+
+  it('says when its places could not be read, with Retry that reads them again', async () => {
+    mac.folders = { ...mac.folders, '': undefined as never }
+    const base = platform.getMockImplementation()!
+    platform.mockImplementation(async (method, params) =>
+      method === 'folders.browse' && !params?.path ? Promise.reject(Object.assign(new Error('Mac mini did not answer.'), { code: 'timeout' })) : await base(method, params))
+    await showEmpty()
+    expect(list().textContent).toContain('Couldn’t read Mac mini’s folders')
+    expect(button('New folder')).toBeUndefined()
+    platform.mockImplementation(base)
+    mac.folders = { ...mac.folders, '': places }
+    await click(labelled('Retry'))
+    await settle()
+    expect(list().textContent).toContain('Home')
+    // In a folder it has read, New folder is offered.
+    await click([...list().querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent?.includes('Home'))!)
+    await settle()
+    expect(button('New folder')).toBeTruthy()
+  })
 })
