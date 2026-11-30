@@ -20,8 +20,6 @@ import { isAgentMessageHeld } from '../../run/AgentChains'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
-import type { Clock } from '../../net/contracts'
-import type { SqliteBridgeAudit } from '../../net/store/audit'
 import type { AgentReach, SqliteNodePolicy } from '../../net/store/nodePolicy'
 
 /**
@@ -39,12 +37,7 @@ import type { AgentReach, SqliteNodePolicy } from '../../net/store/nodePolicy'
  * cleaned and only ever used to narrow (`RemoteAgentActor`).
  */
 
-/** Marked messages (sends, queued messages and steers) a device's agents may send one thread in `RATE_WINDOW_MS`. */
-export const REMOTE_AGENT_RATE_LIMIT = 20
-export const REMOTE_AGENT_RATE_WINDOW_MS = 10 * 60_000
-/** Runs a device's agents may start here in a day (sends and queued messages that went through). */
-export const REMOTE_AGENT_DAILY_RUNS = 200
-const DAY_MS = 24 * 60 * 60_000
+
 /** The longest id in a mark. */
 const MARK_ID_MAX = 256
 
@@ -95,7 +88,7 @@ export function parseRoutedAgentBot(value: unknown): { id: string; name: string;
 
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'inheritDefault'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
   'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY],
@@ -115,10 +108,8 @@ const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
   policy: Pick<SqliteNodePolicy, 'get'>
-  audit: Pick<SqliteBridgeAudit, 'countAgentCalls'>
   /** This computer's name for a device, from its pairing record. */
   deviceName: (node: NodeId) => string
-  clock: Pick<Clock, 'now'>
 }
 
 /** What a marked call runs as: the sender (the calling computer from the authenticated link, the rest from the mark). */
@@ -128,7 +119,7 @@ export interface RemoteAgentCall {
   /** Runs the call the way a person's call from the device runs (`OwnerRoutes`), for what a mark changes nothing in. */
   asPerson: (method: string, params: Record<string, unknown>) => Promise<unknown>
   /** Creates a thread for the device (the backend's `threads.create`), recording who started it and its mode with it. */
-  createThread: (params: Record<string, unknown>, started: { agent: NonNullable<NonNullable<Thread['startedFrom']>['agent']>; permissionMode: PermissionMode }) => Promise<unknown>
+  createThread: (params: Record<string, unknown>, started: { agent: NonNullable<NonNullable<Thread['startedFrom']>['agent']>; permissionMode: PermissionMode; readOnly?: true }) => Promise<unknown>
 }
 
 export class RemoteAgentCalls {
@@ -193,7 +184,6 @@ export class RemoteAgentCalls {
           if (thread.startedFrom?.agent?.hidden) services.threads.setThreadHidden(threadId, true)
         }
         const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender, chain !== undefined), bot, chain)
-        if (!this.replay(key)) this.assertLimits(call, threadId, true)
         try {
           return await services.orchestrator.sendForRemoteAgent(threadId, { content }, {
             clientRequestId: key,
@@ -226,7 +216,6 @@ export class RemoteAgentCalls {
         if (!runId) return { ok: false, ignored: true, reason: 'run_not_active' }
         const key = this.requestKey(call, params, 'clientRequestId')
         const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender))
-        if (!this.replay(key)) this.assertLimits(call, threadId, false)
         const result = await services.orchestrator.steerForRemoteAgent(threadId, runId, text, { clientRequestId: key, actor })
         switch (result.status) {
           case 'accepted':
@@ -270,21 +259,26 @@ export class RemoteAgentCalls {
    * A thread an agent on the device starts: held at once, with the thread, to the sender's mode narrowed to the device
    * limit, and marked as started by that agent (`startedFrom.agent`), so a launch cut off after this call has already
    * left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With
-   * `subagent: true` the thread is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`).
+   * `subagent: true` the thread is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`); with
+   * `readOnly: true` too, that subagent is held read-only here (`MmsRemoteBackend.createThread`).
    */
   private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, reach: AgentReach): Promise<unknown> {
     if (reach === 'none')
       throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
     if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
     if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
+    if (params.readOnly !== undefined && typeof params.readOnly !== 'boolean') throw new DomainRpcError('invalid_params', 'readOnly must be true or false.')
+    // Read-only is a kind of subagent: a thread an agent hands off is never asked to be held read-only.
+    if (params.readOnly === true && params.subagent !== true) throw new DomainRpcError('invalid_params', 'readOnly is for a subagent: send subagent: true with it.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    const { subagent, inheritDefault, ...create } = params
+    const { subagent, inheritDefault, readOnly, ...create } = params
     const threadMode = inheritDefault
       ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
       : mode
     return call.createThread(create, {
       agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
-      permissionMode: threadMode
+      permissionMode: threadMode,
+      ...(readOnly === true ? { readOnly: true as const } : {})
     })
   }
 
@@ -360,31 +354,6 @@ export class RemoteAgentCalls {
     const same = chains.holdByRequestKey(key) ?? chains.holdsTo(threadId, remoteChainPrefix(node)).find((hold) =>
       hold.kind === 'work' && (hold.payload as { input?: { content?: unknown } } | null)?.input?.content === content)
     return same?.chainId
-  }
-
-  /** A retry of a call this computer already took, or held for a person: it answers with the first result, past every limit. */
-  private replay(key: string): boolean {
-    try {
-      const engine = this.deps.services.runEngine
-      return Boolean(engine.store.getReceipt(key) ?? engine.chains.holdByRequestKey(key))
-    } catch {
-      return false
-    }
-  }
-
-  /**
-   * The limits only a device's agents have here, each refused with a code of its own: too many messages to one thread,
-   * and too many runs in a day (`startsRun`: a send or a queued message, not a steer). The queue caps (per sender and in
-   * all) and the repeat check are the ones every agent's message has, on one computer or two (`sendToThreadAsAgent`),
-   * with a sender on another computer counted by its computer and thread there.
-   */
-  private assertLimits(call: RemoteAgentCall, threadId: string, startsRun: boolean): void {
-    const now = this.deps.clock.now()
-    const sent = this.deps.audit.countAgentCalls(call.node, ['orchestrator.send', 'queue.enqueue', 'orchestrator.steer'], now - REMOTE_AGENT_RATE_WINDOW_MS, threadId)
-    if (sent >= REMOTE_AGENT_RATE_LIMIT)
-      throw new DomainRpcError('agent_rate_limited', `Agents on that computer sent this thread ${REMOTE_AGENT_RATE_LIMIT} messages in the last ${REMOTE_AGENT_RATE_WINDOW_MS / 60_000} minutes; try again later.`, { limit: REMOTE_AGENT_RATE_LIMIT })
-    if (startsRun && this.deps.audit.countAgentCalls(call.node, ['orchestrator.send', 'queue.enqueue'], now - DAY_MS) >= REMOTE_AGENT_DAILY_RUNS)
-      throw new DomainRpcError('agent_daily_budget', `Agents on that computer started ${REMOTE_AGENT_DAILY_RUNS} runs here in the last day, the most this computer allows; try again tomorrow.`, { limit: REMOTE_AGENT_DAILY_RUNS })
   }
 }
 

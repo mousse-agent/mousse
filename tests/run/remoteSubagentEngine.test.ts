@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { ProfileDatabase } from '../../src/mms/run/db/ProfileDatabase'
 import { RUN_MIGRATIONS } from '../../src/mms/run/db/migrations'
 import type { RemoteDelegationTarget } from '../../src/mms/run/RunEngine'
+import { RemoteSubagentRecords } from '../../src/mms/run/delegation/remoteSubagents'
+import type { RunStore } from '../../src/mms/run/RunStore'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const REMOTE: RemoteDelegationTarget = {
@@ -147,6 +149,35 @@ describe('the remote subagent table before and after Full access', () => {
       insert('d', 'full')
       expect(() => insert('e', 'root')).toThrow(/CHECK/)
       expect(rows().at(-1)).toEqual({ delegation_id: 'd', permission_mode: 'full' })
+    } finally {
+      db.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+})
+
+// A read-only task on another computer is stored as such (version 33, `read_only`). One an older version started
+// through Plan mode was never held read-only there, so it reads as such and is never started or continued again.
+describe('a read-only remote task, and one from before', () => {
+  it('reads an older Plan-mode task as the older kind, and a new read-only task as held read-only', () => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-remote-read-only-'))
+    const db = new ProfileDatabase({ profileHome: home })
+    try {
+      db.migrate(RUN_MIGRATIONS.filter((migration) => migration.version <= 32))
+      const insert = db.database.prepare(
+        `INSERT INTO remote_subagents(delegation_id, child_thread_id, child_run_id, node, prompt, permission_mode, chat_mode, worktree, state, created_at, updated_at)
+         VALUES(?, 'child', ?, 'node-mac', 'p', 'ask', ?, 0, 'done', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')`
+      )
+      insert.run('old-plan', 'run-old-plan', 'plan')
+      insert.run('old-agent', 'run-old-agent', 'agent')
+      db.migrate(RUN_MIGRATIONS)
+      const records = new RemoteSubagentRecords({ db } as unknown as RunStore)
+      expect(records.get('old-plan')).toMatchObject({ readOnly: false, legacyReadOnly: true })
+      expect(records.get('old-agent')).toMatchObject({ readOnly: false, legacyReadOnly: false })
+      records.create({ delegationId: 'new', childThreadId: 'child-2', childRunId: 'run-new', ...REMOTE, worktree: false, readOnly: true })
+      expect(records.get('new')).toMatchObject({ readOnly: true, legacyReadOnly: false, worktree: false })
+      records.create({ delegationId: 'new-agent', childThreadId: 'child-3', childRunId: 'run-new-agent', ...REMOTE })
+      expect(records.get('new-agent')).toMatchObject({ readOnly: false, legacyReadOnly: false })
     } finally {
       db.close()
       rmSync(home, { recursive: true, force: true })

@@ -17,6 +17,11 @@ export interface CloneHereServices {
   homes: readonly string[]
   rules?: FolderRuleEnvironment
   run?: ExecutableRunner
+  /**
+   * The asking device has Full control here (`BridgeCaller.fullControl`): shell access as the owner already, so the
+   * hidden, credential, home and Mousse-data folder rules are skipped. Network and device paths stay refused.
+   */
+  fullControl?: boolean
 }
 
 export interface CloneHereResult {
@@ -75,8 +80,9 @@ export async function cloneHere(
   if (isNetworkOrDevicePath(realBase)) throw refuse('Network and device paths cannot be used from another computer.')
   const destination = join(realBase, ...missing, basename(lexical))
   // A hidden folder is not offered when browsing, so naming one does not clone into it or make it either.
-  if (hasHiddenSegment(lexical) || hasHiddenSegment(destination)) throw refuse('Hidden folders cannot be used from another computer.')
-  const problem = remoteFolderProblem([lexical, destination], services.homes, services.rules)
+  const full = services.fullControl === true
+  if (!full && (hasHiddenSegment(lexical) || hasHiddenSegment(destination))) throw refuse('Hidden folders cannot be used from another computer.')
+  const problem = full ? undefined : remoteFolderProblem([lexical, destination], services.homes, services.rules)
   if (problem?.kind === 'data') throw refuse('That folder is part of the Mousse data folder, or contains it.')
   if (problem) throw refuse(`That folder holds ${problem.holds}, or is inside or above a folder that does, so another computer cannot use it.`)
   const existed = existsSync(destination)

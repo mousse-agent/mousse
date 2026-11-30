@@ -64,14 +64,15 @@ export type RemoteComputerReach =
   | { ok: true; node: string; computer: string; status: ComputerStatusKind }
   | { ok: false; code: string; message: string; computer?: string; computers?: Array<{ id: string; name: string }> }
 
+
 /**
- * Why a thread another device started may not reach `computer`, a third computer (`chainRefused`): what it can still
- * reach, and where the person allows more.
+ * The refusal while this computer cannot read the list of the user's other computers (`RemoteComputersPort.computers`
+ * undefined): never taken as a list with none of them.
  */
-export function chainRefusal(what: 'threads' | 'subagents' | 'continue' | 'reach', computer: string): string {
-  const act = what === 'reach' ? `reach threads on ${computer}` : what === 'continue' ? `continue subagents on ${computer}` : `start ${what} on ${computer}`
-  return `This thread was started from another device, so it cannot ${act}. It can still work on the device that started it. The user can allow other computers with "Threads started from other devices" in Settings → Agents → Agent access.`
-}
+export const COMPUTERS_UNREADABLE = {
+  code: 'computers_unreadable',
+  message: "This computer can't read the list of your other computers right now (Settings → Devices), so it can't tell which one that is. Try again shortly."
+} as const
 
 /** One thread of `threads.list` there, its ids named the way this computer names things. */
 export interface RemoteListedThread {
@@ -121,17 +122,12 @@ export interface RemoteLaunchedThreadsDeps {
   records: RemoteLaunchRecords
   /** The Bridge side; undefined while Bridge is off. */
   port: () => RemoteComputersPort | undefined
-  /** Why agents here may not work on `node` now (the switch in Agent access, that computer not ticked); undefined when they may. */
-  denial: (node: string, name: string) => { code: string; message: string } | undefined
+
   /** Whether a thread of the caller's lineage is `launcherThreadId` (the caller itself, an ancestor or a descendant). */
   related: (callerThreadId: string, launcherThreadId: string) => boolean
   /** Whether the thread is private (it stays on this computer). */
   localOnly: (threadId: string) => boolean
-  /**
-   * Whether reaching `node` from the thread would chain work another device started here on to a third computer the
-   * person here has not allowed (`OrchestratorService.chainRefused`). The device that started it is always reached.
-   */
-  chainRefused?: (threadId: string, node: string) => boolean
+
   /**
    * The thread on `node` that a subagent of this computer runs in, when `threadId` is that subagent's id here (the
    * childThreadId its parent knows it by). Undefined for any other id.
@@ -268,6 +264,8 @@ export class RemoteLaunchedThreads {
         return { ok: false, code: 'launch_abandoned', message: `The launch of «${record.title}» on ${computer} was given up (${record.lastError ?? 'refused'}); the thread there was archived.`, computer }
       return { ok: true, record, node: ref.node, remoteThreadId: ref.id, computer, threadId: qualifyId(ref.node, ref.id) }
     }
+    // A device list that cannot be read is not a list without that computer: say so, never "not one of yours".
+    if (!listed && !found && port?.computers() === undefined) return { ok: false, ...COMPUTERS_UNREADABLE, computer }
     if (!listed && !found)
       return { ok: false, code: 'unknown_computer', message: `${ref.node} is not one of the user's other computers (computer_list names them), so thread ${threadId} cannot be reached.` }
     const refused = this.computerRefusal(callerThreadId, ref.node, computer)
@@ -276,15 +274,13 @@ export class RemoteLaunchedThreads {
   }
 
   /**
-   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller,
-   * a caller another device started reaching a third computer the person here has not allowed, or the user's switch
-   * and list in Agent access.
+   * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller.
+   * Anything else is that computer's to decide, by the access level it gives this one and its agent reach.
    */
-  private computerRefusal(callerThreadId: string, node: string, computer: string): { code: string; message: string } | undefined {
+  private computerRefusal(callerThreadId: string, _node: string, _computer: string): { code: string; message: string } | undefined {
     if (this.deps.localOnly(callerThreadId))
       return { code: 'private_thread', message: 'This is a private thread: it stays on this computer, so it cannot reach threads on other computers.' }
-    if (this.deps.chainRefused?.(callerThreadId, node)) return { code: 'remote_from_remote', message: chainRefusal('reach', computer) }
-    return this.deps.denial(node, computer)
+    return undefined
   }
 
   /**
@@ -294,7 +290,9 @@ export class RemoteLaunchedThreads {
   computerFor(callerThreadId: string, ref: string): RemoteComputerReach {
     const port = this.deps.port()
     if (!port) return { ok: false, code: 'remote_unavailable', message: 'Threads on other computers need Mousse to be connected to your other computers (Settings → Devices).' }
-    const computers = port.computers() ?? []
+    const listed = port.computers()
+    if (!listed) return { ok: false, ...COMPUTERS_UNREADABLE }
+    const computers = listed
     const wanted = ref.trim()
     const byNode = computers.find((entry) => entry.node === wanted)
     const byName = computers.filter((entry) => entry.name.trim().toLowerCase() === wanted.toLowerCase())
@@ -310,11 +308,6 @@ export class RemoteLaunchedThreads {
     return { ok: true, node: found.node, computer: found.name, status: found.status }
   }
 
-  /** Refuses a call agents here may no longer make on that computer (the user turned it off since the launch). */
-  private assertAllowed(target: RemoteTarget): void {
-    const denied = this.deps.denial(target.node, target.computer)
-    if (denied) throw new RemoteThreadRefusal(denied.code, denied.message, target.computer)
-  }
 
   // ------------------------------------------------------------------ calls
 
@@ -387,7 +380,6 @@ export class RemoteLaunchedThreads {
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
   async events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }> {
-    this.assertAllowed(target)
     const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread')
     const events = isRecord(value) && Array.isArray(value.events) ? (value.events as ThreadEvent[]) : []
     const maxSeq = isRecord(value) && typeof value.maxSeq === 'number' ? value.maxSeq : events.at(-1)?.seq ?? page.afterSeq
@@ -399,7 +391,6 @@ export class RemoteLaunchedThreads {
    * limit, so only what the tool returns crosses.
    */
   async messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }> {
-    this.assertAllowed(target)
     const { value } = await this.read(target, 'thread.messages', {
       index: page.afterIndex,
       limit: page.limit,
@@ -413,7 +404,6 @@ export class RemoteLaunchedThreads {
 
   /** `thread_read` view `summary`: the thread record there (`threads.get`) and its newest runs (`runs.list`). */
   async summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }> {
-    this.assertAllowed(target)
     const [got, listed] = await Promise.all([
       this.read(target, 'threads.get', {}, 'reading the thread'),
       this.read(target, 'runs.list', { limit: 20 }, 'reading its runs')
@@ -542,7 +532,6 @@ export class RemoteLaunchedThreads {
    * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
   async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
-    this.assertAllowed(target)
     const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
     if (target.record?.stop?.state === 'pending') this.deps.records.settleStop(target.record.creationKey, target.record.stop.key, 'expired', 'A later message from this computer superseded it.')
@@ -604,7 +593,6 @@ export class RemoteLaunchedThreads {
 
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
-    this.assertAllowed(target)
     const self = this.deps.port()?.self?.()
     let result: unknown
     try {
@@ -637,7 +625,6 @@ export class RemoteLaunchedThreads {
   async interrupt(target: RemoteTarget, runId: string | undefined, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain> {
     // An agent may always stop work it launched, even after the user turned agents on that computer off; any other
     // thread there only while it may work there.
-    if (!target.record) this.assertAllowed(target)
     let result: unknown
     try {
       result = (await this.call(target, 'orchestrator.abort', {
@@ -675,7 +662,6 @@ export class RemoteLaunchedThreads {
   ): Promise<{ status: 'done'; archived: boolean; changed: boolean } | RemoteUncertain> {
     // As a Stop: an agent may always tidy away its own work there (a thread it launched, its subagent's); any other
     // thread there only while it may work there.
-    if (!target.record && !options.own) this.assertAllowed(target as RemoteTarget)
     const what = archived ? 'the archive' : 'the unarchive'
     let result: unknown
     try {

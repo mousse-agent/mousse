@@ -61,6 +61,11 @@ export interface RemoteThreadStart {
    * the mark, and dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
    */
   subagent?: true
+  /**
+   * The subagent is held read-only there (`threads.create` version 7): sent only with `subagent` and the mark. The caller
+   * checks that computer takes it before it starts (`readOnlyOnTheWire`); it is never dropped.
+   */
+  readOnly?: true
   /** The model chosen with the thread (both, or neither: that computer's default). */
   instanceId: string | null
   model: string | null
@@ -152,6 +157,17 @@ export async function subagentOnTheWire(
   return createKeyOnTheWire('subagent', port, node, stored, created, drop, signal)
 }
 
+/**
+ * Whether `node` holds a subagent read-only (`threads.create` from version 7, `readOnly`). A computer that does not would
+ * run it as an ordinary subagent, so the caller refuses the task instead. Undefined while its versions can't be read.
+ */
+export async function readOnlyOnTheWire(port: VersionsPort, node: string, signal?: AbortSignal): Promise<boolean | undefined> {
+  if (!port.versions) return false
+  const versions = await port.versions(node, signal)
+  if (!versions) return undefined
+  return (versions['threads.create'] ?? 0) >= (ROUTED_METHODS['threads.create']?.since?.readOnly ?? Number.MAX_SAFE_INTEGER)
+}
+
 type VersionsPort = { versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined> }
 
 async function createKeyOnTheWire(
@@ -186,6 +202,7 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
       worktreeEnabled: start.worktree,
       ...(start.hidden !== undefined ? { hidden: start.hidden } : {}),
       ...(start.subagent && Object.keys(start.mark).length > 0 ? { subagent: true } : {}),
+      ...(start.readOnly && start.subagent && Object.keys(start.mark).length > 0 ? { readOnly: true } : {}),
       ...(start.inheritDefault ? { inheritDefault: true } : {}),
       ...start.mark
     }, keys.create)
