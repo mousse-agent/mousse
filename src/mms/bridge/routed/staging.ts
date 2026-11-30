@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
@@ -10,6 +10,7 @@ import {
   type RpcArtifactRef
 } from '../../../shared/net'
 import {
+  ROUTED_SEND_ACCEPTED_TTL_MS,
   ROUTED_STAGE_CALLER_BYTES,
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
@@ -19,6 +20,8 @@ import {
   isStageId,
   type RoutedReply
 } from '../../../shared/bridge/routed'
+import { engineLimits } from '../../netEngine/limits'
+import type { StagedWrite } from '../../netEngine/session/host'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BlobStore, Clock, RpcContext, StreamStore } from '../../net/contracts'
 import type { NetDatabase } from '../../net/store/database'
@@ -38,7 +41,18 @@ export interface RoutedStagingOptions {
    * background after the start.
    */
   folder: string
-  limits?: { item?: number; caller?: number; total?: number; ttlMs?: number; sweepMs?: number; tidyDelayMs?: number }
+  limits?: {
+    item?: number
+    caller?: number
+    total?: number
+    ttlMs?: number
+    sweepMs?: number
+    tidyDelayMs?: number
+    /** How long a send the owner accepted is still answered as accepted. Default `ROUTED_SEND_ACCEPTED_TTL_MS`. */
+    acceptedTtlMs?: number
+    /** How often a bulk write saves what it holds. Default the engine's `uploadSaveBytes`. */
+    saveBytes?: number
+  }
 }
 
 /** One part of a value sent a part at a time, as `routed.stage.part` takes it after its checks. */
@@ -93,6 +107,74 @@ export function partedTransition(state: PartedState, event: PartedEvent, size: n
   if (event.received < size) return { kind: 'receiving', received: event.received }
   return event.matches ? { kind: 'complete' } : { kind: 'failed', reason: 'damaged' }
 }
+
+/**
+ * Where a send stands on the computer taking it (`routed.send.open`): a message and the large values it carries,
+ * named by one id the caller keeps for every attempt of the same request. It is saved with the send:
+ *
+ * - `receiving`: some value of its manifest is not complete yet (each value's own `PartedState` says how far it is).
+ * - `complete`: every value is in and matches its digest. Only now may the call that names them run.
+ * - `accepted`: that call went through. The values are gone; the send is kept, so a retry of the same request is told
+ *   so and sends no bytes, and the call itself is answered from the ledger with its first result.
+ *
+ * `sendTransition` is the only way from one to the next.
+ */
+export type ReceivedSendState = { kind: 'receiving' } | { kind: 'complete' } | { kind: 'accepted' }
+
+/**
+ * What can happen to a send: its values were looked at (`items`: whether every one is complete), or the call that names
+ * them went through (`accepted`).
+ */
+export type ReceivedSendEvent = { kind: 'items'; complete: boolean } | { kind: 'accepted' }
+
+/** The state a send moves to from `state` on `event`. Nothing leaves `accepted`; only a complete send is accepted. */
+export function sendTransition(state: ReceivedSendState, event: ReceivedSendEvent): ReceivedSendState {
+  if (state.kind === 'accepted') return state
+  if (event.kind === 'accepted') {
+    if (state.kind !== 'complete') throw new RangeError('A send is accepted only once every value of it is in.')
+    return { kind: 'accepted' }
+  }
+  if (event.complete) return state.kind === 'complete' ? state : { kind: 'complete' }
+  // A value it had lost its file (a restart cut it back): the send takes bytes again.
+  return state.kind === 'receiving' ? state : { kind: 'receiving' }
+}
+
+/** One value of a send's manifest, in order: its size and digest. */
+export interface SendItem {
+  size: number
+  blob: BlobId
+}
+
+/** A send as saved: who sent it, for which method, a digest of its manifest, its state and when it last moved. */
+interface SendRow {
+  caller: string
+  send: string
+  method: string
+  manifest: string
+  state: string
+  touched_at: number
+}
+
+/**
+ * The id of the `index`th value of a send: the same for every attempt of it, so the call that names its values carries
+ * the same parameters each time and a retry is answered from the ledger with the first result.
+ */
+export function sendItemId(caller: string, send: string, index: number, item: SendItem): string {
+  return `stg_${createHash('sha256').update(`${caller}
+${send}
+${index}
+${item.size}
+${item.blob}`).digest('hex').slice(0, 32)}`
+}
+
+const manifestOf = (method: string, items: readonly SendItem[]): string =>
+  createHash('sha256')
+    .update(JSON.stringify({ method, items: items.map((item) => [item.size, item.blob]) }))
+    .digest('hex')
+
+/** A refusal of a bulk write: the reason crosses the wire, so the caller knows to ask again where the send stands. */
+const writeRefused = (reason: 'stage_not_found' | 'stage_offset' | 'stage_corrupt' | 'stage_unavailable'): NetError =>
+  new NetError('conflict', undefined, { details: { reason } })
 
 /**
  * A value sent a part at a time: a file, its saved state, and `opens`, the sends it was opened for. Each send may have
@@ -171,6 +253,8 @@ export class RoutedStaging {
   private readonly ahead = new Map<string, Set<number>>()
   /** Values sent a part at a time whose file this run has looked at (`look`). */
   private readonly looked = new Set<string>()
+  /** The bulk write of each value of a send under way, by generation: a newer one ends an older one (`beginWrite`). */
+  private readonly writers = new Map<string, number>()
   constructor(private readonly options: RoutedStagingOptions) {
     options.db.database.exec(
       'CREATE TABLE IF NOT EXISTS routed_stage(id TEXT PRIMARY KEY,caller TEXT NOT NULL,stream TEXT NOT NULL,event TEXT NOT NULL,blob TEXT NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT'
@@ -186,6 +270,16 @@ export class RoutedStaging {
     options.db.database.exec(
       'CREATE INDEX IF NOT EXISTS routed_stage_part_value ON routed_stage_part(caller,blob,size)'
     )
+    options.db.database.exec(
+      // A send and its state (`ReceivedSendState`); `manifest` is a digest of its method and values, so the same id with
+      // other content is told apart.
+      "CREATE TABLE IF NOT EXISTS routed_send(caller TEXT NOT NULL,send TEXT NOT NULL,method TEXT NOT NULL,manifest TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('receiving','complete','accepted')),touched_at INTEGER NOT NULL,PRIMARY KEY(caller,send)) STRICT"
+    )
+    options.db.database.exec(
+      // The values of each send, in order: each one a value sent a part at a time (`routed_stage_part`).
+      'CREATE TABLE IF NOT EXISTS routed_send_item(stage TEXT PRIMARY KEY,caller TEXT NOT NULL,send TEXT NOT NULL,idx INTEGER NOT NULL) STRICT'
+    )
+    options.db.database.exec('CREATE INDEX IF NOT EXISTS routed_send_item_send ON routed_send_item(caller,send,idx)')
   }
 
   private get item(): number {
@@ -199,6 +293,144 @@ export class RoutedStaging {
   }
   private get ttl(): number {
     return this.options.limits?.ttlMs ?? ROUTED_STAGE_TTL_MS
+  }
+  private get acceptedTtl(): number {
+    return this.options.limits?.acceptedTtlMs ?? ROUTED_SEND_ACCEPTED_TTL_MS
+  }
+  private get saveBytes(): number {
+    return this.options.limits?.saveBytes ?? engineLimits().uploadSaveBytes
+  }
+
+  /**
+   * Starts or resumes a send (`routed.send.open`): a message's large values, in order, under one id the caller keeps for
+   * every attempt of the same request. A new send is checked against the limits with its whole size before any byte is
+   * taken, and each value is held as a value sent a part at a time; the same send opened again is answered with how much
+   * of each value is in, so a send cut short by a lost link or a restart on either side goes on from there. A value that
+   * failed (damaged, or its file gone) starts again. A send already accepted is answered so, with nothing held. The same
+   * id with other content is refused. A refusal is a result.
+   */
+  openSend(request: { send: string; method: string; items: readonly SendItem[] }, caller: NodeId): RoutedReply {
+    this.sweep()
+    const now = this.options.clock.now()
+    const { send, method, items } = request
+    const manifest = manifestOf(method, items)
+    const ids = items.map((item, index) => sendItemId(caller, send, index, item))
+    let row = this.getSend(caller, send)
+    if (row && row.manifest !== manifest)
+      return refusal('send_changed', 'That message was already started with other content. Send it again as a new message.')
+    if (row?.state === 'accepted') return this.sendReply(row, ids, items)
+    // What is held of each value now: a value that failed goes, and one that is gone is held again from its start.
+    const held: Array<Parted | undefined> = ids.map((id) => {
+      const entry = this.getParted(id)
+      if (!entry || entry.caller !== caller) return undefined
+      const looked = this.look(entry)
+      if (looked.state.kind !== 'failed') return looked
+      this.removeParted([looked])
+      return undefined
+    })
+    const missing = items.filter((_, index) => !held[index])
+    // Each value is held to the limit of one; together they are held to what this computer and all may hold.
+    const refused = missing.length
+      ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size)))
+      : undefined
+    if (refused) return refused
+    if (!row) {
+      const created: SendRow = { caller, send, method, manifest, state: 'receiving', touched_at: now }
+      this.options.db.transaction(() => {
+        this.options.db.charge(1)
+        this.options.db.database
+          .prepare('INSERT INTO routed_send VALUES(?,?,?,?,?,?)')
+          .run(created.caller, created.send, created.method, created.manifest, created.state, created.touched_at)
+        ids.forEach((id, index) =>
+          this.options.db.database.prepare('INSERT OR REPLACE INTO routed_send_item VALUES(?,?,?,?)').run(id, caller, send, index)
+        )
+      })
+      row = created
+    }
+    for (const [index, item] of items.entries()) {
+      if (held[index]) continue
+      const entry = this.createParted(item, caller, now, ids[index])
+      if (!entry) return this.unavailable()
+      held[index] = entry
+    }
+    // Opening it again keeps it, and each of its values, for another hour.
+    this.touch(ids, now)
+    row.touched_at = now
+    this.moveSend(row, { kind: 'items', complete: held.every((entry) => entry?.state.kind === 'complete') })
+    return this.sendReply(row, ids, items)
+  }
+
+  /**
+   * The bytes of one value of a send, written from `offset` through its end as the bulk lane brings them
+   * (`stage.put`). `offset` must be what is held of it; what is written is saved every `saveBytes` and at the end, after
+   * the bytes are on disk, and the last byte checks the value against its digest. A newer write to the same value ends
+   * this one. `allowed` is asked before each write, so a caller that lost its access writes nothing more.
+   */
+  beginWrite(caller: NodeId, stage: string, offset: number, bytes: number, allowed: () => void = () => undefined): StagedWrite {
+    allowed()
+    const row = isStageId(stage) ? this.getParted(stage) : undefined
+    const entry = row && row.caller === caller && this.sendOf(stage) ? this.look(row) : undefined
+    // A value that failed is opened again (`routed.send.open`) before it takes bytes.
+    if (!entry || entry.state.kind === 'failed') throw writeRefused('stage_not_found')
+    const end = offset + bytes
+    if (offset !== heldOf(entry) || end !== entry.size) throw writeRefused('stage_offset')
+    const generation = (this.writers.get(stage) ?? 0) + 1
+    this.writers.set(stage, generation)
+    let fd: number | undefined
+    try {
+      fd = openSync(this.pathOf(stage), 'r+')
+    } catch {
+      throw writeRefused('stage_unavailable')
+    }
+    let at = offset
+    let saved = offset
+    const close = (): void => {
+      if (fd !== undefined)
+        try {
+          closeSync(fd)
+        } catch {
+          // Closing is best effort; nothing more is written through it.
+        }
+      fd = undefined
+    }
+    const finish = (): void => {
+      close()
+      if (this.writers.get(stage) === generation) this.writers.delete(stage)
+    }
+    // A newer write to the same value (the caller came back after a lost link) ends this one.
+    const current = (): void => {
+      if (this.writers.get(stage) !== generation) throw writeRefused('stage_offset')
+    }
+    return {
+      write: (data) => {
+        current()
+        allowed()
+        if (fd === undefined || at + data.byteLength > end) throw new NetError('bad_request')
+        try {
+          for (let written = 0; written < data.byteLength; )
+            written += writeSync(fd, data, written, data.byteLength - written, at + written)
+        } catch {
+          throw writeRefused('stage_unavailable')
+        }
+        at += data.byteLength
+        // The last byte is in: the file is closed before it is checked, so a damaged one can go at once.
+        if (at === entry.size) close()
+        // Saved in whole parts, so a file cut back after a restart lands where the state says.
+        const received = at === entry.size ? at : at - (at % ROUTED_STAGE_PART_BYTES)
+        if (received <= saved || (received < entry.size && received - saved < this.saveBytes)) return undefined
+        saved = received
+        this.advance(entry, { kind: 'held', received, ...(received === entry.size ? { matches: this.matches(entry) } : {}) })
+        if (entry.state.kind === 'failed') throw writeRefused('stage_corrupt')
+        return received
+      },
+      commit: () => {
+        current()
+        if (at !== end || entry.state.kind !== 'complete') throw new NetError('bad_request')
+        finish()
+        return entry.size
+      },
+      abort: finish
+    }
   }
 
   /** Takes the upload `ref` names and keeps it for `caller`, or refuses it. A refusal is a result, not an unknown outcome. */
@@ -238,7 +470,8 @@ export class RoutedStaging {
     const now = this.options.clock.now()
     const rows = (
       this.options.db.database
-        .prepare('SELECT * FROM routed_stage_part WHERE caller=? AND blob=? AND size=?')
+        // A value of a send belongs to that send alone.
+        .prepare('SELECT * FROM routed_stage_part WHERE caller=? AND blob=? AND size=? AND id NOT IN (SELECT stage FROM routed_send_item)')
         .all(caller, value.blob, value.size) as unknown as PartedRow[]
     ).map((row) => this.look(partedOf(row)))
     // One that failed is over: the same value opened again starts a new one.
@@ -324,8 +557,9 @@ export class RoutedStaging {
    * (`stage_in_use`). Nothing is used up here. The call gives the claims back with `release` when it is
    * refused, and `consume` uses the values up once it has gone through.
    */
-  resolve(caller: NodeId, ids: readonly string[]): Map<string, Buffer> {
+  resolve(caller: NodeId, ids: readonly string[], method?: string): Map<string, Buffer> {
     this.sweep()
+    this.assertWholeSends(caller, ids, method)
     const rows: Array<{ id: string; read: () => Buffer }> = []
     const wanted = new Map<string, number>()
     for (const id of ids) {
@@ -372,9 +606,41 @@ export class RoutedStaging {
     }
   }
 
+  /**
+   * A call that names a value of a send names every value of it, for the method it was opened for, and runs only once
+   * the send is complete: a message is accepted with all its values or not at all.
+   */
+  private assertWholeSends(caller: NodeId, ids: readonly string[], method: string | undefined): void {
+    const named = new Set(ids)
+    const sends = new Set(ids.map((id) => this.sendOf(id)).filter((send): send is { caller: string; send: string } => send?.caller === caller).map((send) => send.send))
+    for (const send of sends) {
+      const row = this.getSend(caller, send)
+      const items = this.itemsOf(caller, send)
+      if (row) this.refreshSend(row)
+      if (!row || row.state !== 'complete' || items.some((id) => !named.has(id)) || (method !== undefined && row.method !== method))
+        throw new DomainRpcError('send_incomplete', 'Not every attachment of that message has arrived. Send it again.', { send })
+    }
+  }
+
   /** The values a successful call used are done with: a value sent a part at a time goes with the last send it was opened for. */
   consume(ids: readonly string[]): void {
     const rows = ids.map((id) => this.get(id)).filter((row): row is Row => Boolean(row))
+    // A send whose values a call used is accepted: kept, without its values, so a retry is told so.
+    const sends = new Map<string, SendRow>()
+    for (const id of ids) {
+      const of = this.sendOf(id)
+      const row = of && this.getSend(of.caller as NodeId, of.send)
+      if (row) sends.set(`${row.caller}\n${row.send}`, row)
+    }
+    for (const row of sends.values()) {
+      // Complete: the call read every value of it (`assertWholeSends`).
+      row.touched_at = this.options.clock.now()
+      this.moveSend(row, { kind: 'accepted' })
+      this.options.db.transaction(() => {
+        this.options.db.charge(1)
+        this.options.db.database.prepare('DELETE FROM routed_send_item WHERE caller=? AND send=?').run(row.caller, row.send)
+      })
+    }
     this.release(ids)
     this.remove(rows)
     for (const id of ids) {
@@ -431,11 +697,100 @@ export class RoutedStaging {
       this.options.db.database.prepare('SELECT * FROM routed_stage_part WHERE touched_at<=?').all(cutoff) as unknown as PartedRow[]
     ).map(partedOf)
     this.removeParted(parted)
-    return expired.length + parted.length
+    // A send nobody came back to goes with its values; one that was accepted is kept as long as the ledger keeps the
+    // result a retry is answered with.
+    const sends = this.options.db.database
+      .prepare("SELECT * FROM routed_send WHERE (state<>'accepted' AND touched_at<=?) OR (state='accepted' AND touched_at<=?)")
+      .all(cutoff, this.options.clock.now() - this.acceptedTtl) as unknown as SendRow[]
+    this.removeSends(sends)
+    return expired.length + parted.length + sends.length
+  }
+
+  /** Drops sends and the values they still hold. */
+  private removeSends(rows: readonly SendRow[]): void {
+    if (!rows.length) return
+    const items = rows.flatMap((row) => this.itemsOf(row.caller as NodeId, row.send))
+    this.options.db.transaction(() => {
+      for (const row of rows) {
+        this.options.db.charge(1)
+        this.options.db.database.prepare('DELETE FROM routed_send WHERE caller=? AND send=?').run(row.caller, row.send)
+        this.options.db.database.prepare('DELETE FROM routed_send_item WHERE caller=? AND send=?').run(row.caller, row.send)
+      }
+    })
+    this.removeParted(items.map((id) => this.getParted(id)).filter((entry): entry is Parted => Boolean(entry)))
+  }
+
+  private getSend(caller: NodeId | string, send: string): SendRow | undefined {
+    return this.options.db.database.prepare('SELECT * FROM routed_send WHERE caller=? AND send=?').get(caller, send) as SendRow | undefined
+  }
+
+  /** The send a value belongs to, if it is one of a send's. */
+  private sendOf(stage: string): { caller: string; send: string } | undefined {
+    return this.options.db.database.prepare('SELECT caller,send FROM routed_send_item WHERE stage=?').get(stage) as
+      | { caller: string; send: string }
+      | undefined
+  }
+
+  /** The values of a send, in order. */
+  private itemsOf(caller: NodeId | string, send: string): string[] {
+    return this.options.db.database
+      .prepare('SELECT stage FROM routed_send_item WHERE caller=? AND send=? ORDER BY idx')
+      .all(caller, send)
+      .map((row) => String(row.stage))
+  }
+
+  /** Moves a send to its next state and saves it. */
+  private moveSend(row: SendRow, event: ReceivedSendEvent): void {
+    const next = sendTransition({ kind: row.state } as ReceivedSendState, event)
+    row.state = next.kind
+    this.options.db.transaction(() => {
+      this.options.db.charge(1)
+      this.options.db.database
+        .prepare('UPDATE routed_send SET state=?,touched_at=? WHERE caller=? AND send=?')
+        .run(row.state, row.touched_at, row.caller, row.send)
+    })
+  }
+
+  /** Moves a send that is not accepted yet by what its values hold now. */
+  private refreshSend(row: SendRow): void {
+    if (row.state === 'accepted') return
+    const items = this.itemsOf(row.caller, row.send)
+    const complete = items.length > 0 && items.every((id) => {
+      const entry = this.getParted(id)
+      return entry !== undefined && this.look(entry).state.kind === 'complete'
+    })
+    if ((row.state === 'complete') !== complete) this.moveSend(row, { kind: 'items', complete })
+  }
+
+  /** What the caller is told of a send: its state, and the id and bytes held of each value, in order. */
+  private sendReply(row: SendRow, ids: readonly string[], items: readonly SendItem[]): RoutedReply {
+    return {
+      ok: true,
+      result: {
+        send: row.send,
+        state: row.state,
+        items: ids.map((stage, index) => {
+          if (row.state === 'accepted') return { stage, received: items[index]!.size }
+          const entry = this.getParted(stage)
+          return { stage, received: entry ? heldOf(entry) : 0 }
+        })
+      }
+    }
+  }
+
+  /** Keeps values for another hour from `now`. */
+  private touch(ids: readonly string[], now: number): void {
+    this.options.db.transaction(() => {
+      for (const id of ids) {
+        this.options.db.charge(1)
+        this.options.db.database.prepare('UPDATE routed_stage_part SET touched_at=? WHERE id=?').run(now, id)
+      }
+    })
   }
 
   /** The caller is gone for good (blocked): what it staged goes. */
   dropCaller(caller: NodeId): void {
+    this.removeSends(this.options.db.database.prepare('SELECT * FROM routed_send WHERE caller=?').all(caller) as unknown as SendRow[])
     this.removeParted(
       (this.options.db.database.prepare('SELECT * FROM routed_stage_part WHERE caller=?').all(caller) as unknown as PartedRow[]).map(
         partedOf
@@ -483,9 +838,9 @@ export class RoutedStaging {
     return one('routed_stage', whole, '') + one('routed_stage_part', parted, "state<>'failed' AND")
   }
 
-  /** Refuses a new value of `size` that would go over a limit. */
-  private admit(size: number, caller: NodeId): RoutedReply | undefined {
-    if (size > this.item) return refusal('stage_too_large', 'That value is larger than the 25 MiB a computer may stage.')
+  /** Refuses new values of `size` in all, the largest `largest`, that would go over a limit. */
+  private admit(size: number, caller: NodeId, largest = size): RoutedReply | undefined {
+    if (largest > this.item) return refusal('stage_too_large', 'That value is larger than the 25 MiB a computer may stage.')
     if (this.used(caller) + size > this.perCaller)
       return refusal(
         'stage_full',
@@ -529,9 +884,13 @@ export class RoutedStaging {
     if (next.kind !== 'receiving') this.ahead.delete(entry.id)
     if (next.kind === 'failed') {
       this.claimed.delete(entry.id)
-      void rm(this.pathOf(entry.id), { force: true }).catch(() => undefined)
+      this.removeFile(entry.id)
     }
     this.save(entry)
+    // The send a value belongs to moves with it.
+    const of = this.sendOf(entry.id)
+    const send = of && this.getSend(of.caller, of.send)
+    if (send) this.refreshSend(send)
   }
 
   private pathOf(id: string): string {
@@ -539,9 +898,9 @@ export class RoutedStaging {
   }
 
   /** A new value sent a part at a time: its record first, then its empty file. */
-  private createParted(value: { size: number; blob: string }, caller: NodeId, now: number): Parted | undefined {
+  private createParted(value: { size: number; blob: string }, caller: NodeId, now: number, id?: string): Parted | undefined {
     const entry: Parted = {
-      id: `stg_${randomUUID().replaceAll('-', '')}`,
+      id: id ?? `stg_${randomUUID().replaceAll('-', '')}`,
       caller,
       blob: value.blob,
       size: value.size,
@@ -557,7 +916,8 @@ export class RoutedStaging {
     })
     try {
       mkdirSync(this.options.folder, { recursive: true, mode: 0o700 })
-      closeSync(openSync(this.pathOf(entry.id), 'wx', 0o600))
+      // A value of a send keeps its id: a file an earlier run left under it is cut back to nothing.
+      closeSync(openSync(this.pathOf(entry.id), id ? 'w' : 'wx', 0o600))
     } catch {
       this.removeParted([entry])
       return undefined
@@ -642,8 +1002,19 @@ export class RoutedStaging {
       this.claimed.delete(row.id)
       this.ahead.delete(row.id)
       this.looked.delete(row.id)
-      // Removing the file is best effort; one left behind is tidied on a later start.
-      void rm(this.pathOf(row.id), { force: true }).catch(() => undefined)
+      this.removeFile(row.id)
+    }
+  }
+
+  /**
+   * Removes a value's file now, not later: a value of a send keeps its id when it starts again, and its new file must not
+   * be removed by an earlier removal still under way. Best effort; one left behind is tidied on a later start.
+   */
+  private removeFile(id: string): void {
+    try {
+      rmSync(this.pathOf(id), { force: true })
+    } catch {
+      // Tidied on a later start.
     }
   }
 

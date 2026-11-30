@@ -759,6 +759,11 @@
     "digest": "1efc227a3067936f",
     "security": "2455464eaace895f"
   },
+  "routed.send.open": {
+    "version": 1,
+    "digest": "f58e4436412372ec",
+    "security": "72e89bafebed915a"
+  },
   "routed.stage": {
     "version": 1,
     "digest": "2e60c015cf6b49d7",
