@@ -335,6 +335,12 @@ it('keeps the tray label in sync with the pill and only writes settings when tur
   expect(toggleItem().label).toBe('Show the pill')
   expect(startup.controller.request.mock.calls.filter(([method]: [string]) => method === 'settings.set')).toHaveLength(1)
   expect(pill.isDestroyed()).toBe(false)
+
+  await startup.ipcDeps.pill.hide()
+  expect(startup.controller.request).toHaveBeenLastCalledWith('settings.set', { partial: { pill: { enabled: false } } })
+  settingsListener({ type: 'settings.changed', profileId: 'default', data: { settings: { pill: { enabled: false } } } })
+  expect(pill.isDestroyed()).toBe(true)
+  expect(toggleItem().label).toBe('Show the pill')
 })
 
 it('keeps the pill visible on the tray, shortcut, and launch-command routes while a meeting records', async () => {
