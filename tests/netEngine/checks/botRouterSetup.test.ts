@@ -20,6 +20,9 @@ import { newId, type NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { accessPreset } from '../../../src/shared/net/accessPresets'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../src/shared/bots/personal/manifest'
+import type { ProviderUsage } from '../../../src/shared/providerAuth'
+import { keepUsage } from '../../../src/mms/protocol/usageReads'
+import { usageWatch } from '../../../src/mms/protocol/usageWatch'
 import { Fabric, codeOf, type Computer } from './harness'
 
 describe('setting up a bot of another computer from a window', () => {
@@ -137,7 +140,7 @@ describe('setting up a bot of another computer from a window', () => {
     const from = fabric.crossed.length
     await level({ bots: 'full' })
     // The viewer learns its level there from its bots feed, and Lives on offers that computer.
-    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String) }]), { timeout: 30_000 })
+    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String), models: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.levelProblem).toBeUndefined()
@@ -180,6 +183,96 @@ describe('setting up a bot of another computer from a window', () => {
     expect(viewer.mms.personalBots!.service.list().bots.some((bot) => bot.description === 'Made from the viewer')).toBe(false)
     await viewer.dispatch('bots.delete', { botId: madeId })
     expect(() => service().get(local)).toThrow()
+  }, 180_000)
+
+  it('at Full with "Work on threads" off there, a change of that computer’s models reaches the window on its bots feed, and nothing of it at Use', async () => {
+    await atFull()
+    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    const revision = async (): Promise<string | undefined> =>
+      (await viewer.dispatch('bots.remote.list', {})).computers.find((computer: { node: string }) => computer.node === ownerOnViewer)?.models
+    const listedThere = vi.spyOn(owner.mms.harness!, 'listedLlmProviders')
+    try {
+      await vi.waitFor(async () => expect(await revision()).toEqual(expect.any(String)), { timeout: 30_000 })
+      const before = await revision()
+      const events = viewer.events.length
+      // An entry there gains a model with its levels (no projects list comes from there: threads are not shared).
+      listedThere.mockReturnValue([{ id: 'openrouter', instanceId: 'entry-new', label: 'New entry', models: [{ id: 'model-new', label: 'New', efforts: ['low', 'high'] }] }] as never)
+      owner.mms.settings.set({})
+      await vi.waitFor(async () => expect(await revision()).not.toBe(before), { timeout: 30_000 })
+      // The windows were told to read the list again, which carries it.
+      expect(viewer.events.slice(events).some((event) => event.type === 'bots.changed' && (event.data as { remote?: boolean }).remote === true)).toBe(true)
+      // At Use the feed says nothing of that computer's models.
+      await level({ bots: 'use' })
+      await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([]), { timeout: 30_000 })
+      expect(viewer.mms.bridge.remoteBots.computers().find((computer) => computer.node === ownerOnViewer)?.models).toBeUndefined()
+    } finally {
+      listedThere.mockRestore()
+      owner.mms.settings.set({})
+      await owner.dispatch('netEngine.workOnThreads', { enabled: true }, true)
+    }
+  }, 180_000)
+
+  it('at Full, the bot’s header follows a Talk saved there, to another entry or another model of it, and a first reading kept after the chat opened; at Use, the usage without the rows', async () => {
+    await atFull()
+    const bots = owner.mms.personalBots!
+    const was = bots.ownerSlots(keeper)
+    // The owner's entries and their readings, set by hand: no provider is read on either computer.
+    const listing = vi.spyOn(owner.mms.harness!, 'llmProviders').mockResolvedValue([
+      { id: 'openrouter', instanceId: 'entry-a', label: 'Router A', models: [{ id: 'model-a', label: 'Model A' }] },
+      { id: 'zai', instanceId: 'entry-b', label: 'Router B', models: [{ id: 'model-b', label: 'Model B' }, { id: 'model-b2', label: 'Model B2' }] }
+    ] as never)
+    const listed = vi.spyOn(owner.mms.providerAccess, 'usageSlots').mockReturnValue([{ id: 'entry-a', label: 'Router A', instanceId: 'entry-a' }, { id: 'entry-b', label: 'Router B', instanceId: 'entry-b' }])
+    const leased = vi.spyOn(usageWatch(owner.mms), 'watch').mockReturnValue(true)
+    const reading = (id: string, left: number): ProviderUsage => ({ id, label: id, status: 'available', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }] })
+    bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-a', model: 'model-a' } })
+    const before = viewer.events.length
+    const told = () => viewer.events.slice(before).filter((event) => event.type === 'bots.usage' && (event.data as { botId?: string }).botId === q)
+      .map((event) => event.data as { usage: any; rows?: string })
+    await viewer.dispatch('bots.focus', { botId: q, focused: true })
+    try {
+      // Nothing read there yet: the window hears which provider, that it is being read, and the rows' revision.
+      await vi.waitFor(() => expect(told().at(-1)?.usage).toEqual({ state: 'reading', provider: 'openrouter' }), { timeout: 30_000 })
+      const first = told().at(-1)!.rows
+      expect(first).toEqual(expect.any(String))
+      // The first reading there, kept once the chat is open, reaches it.
+      keepUsage(owner.mms, reading('entry-a', 64))
+      await vi.waitFor(() => expect(told().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64 }] }), { timeout: 30_000 })
+      // Talk saved on another entry there, as About saves it: its provider and the rows' revision move together.
+      keepUsage(owner.mms, reading('entry-b', 80))
+      bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-b', model: 'model-b' } })
+      await vi.waitFor(() => expect(told().at(-1)?.usage).toMatchObject({ provider: 'zai', limits: [{ label: '5-hour', left: 80 }] }), { timeout: 30_000 })
+      const second = told().at(-1)!.rows
+      expect(second).toEqual(expect.any(String))
+      expect(second).not.toBe(first)
+      // Another model of the same entry: the same usage, and the rows' revision moves, so the window reads the rows again.
+      bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-b', model: 'model-b2' } })
+      await vi.waitFor(() => expect(told().at(-1)?.rows).not.toBe(second), { timeout: 30_000 })
+      expect(told().at(-1)).toMatchObject({ rows: expect.any(String), usage: { provider: 'zai', limits: [{ label: '5-hour', left: 80 }] } })
+      const atFullRows = new Set(told().map((event) => event.rows))
+      // At Use the window still hears the usage, and its row no longer carries the rows' revision; a rows change there
+      // tells it nothing new of them.
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+      await level({ bots: 'use' })
+      await reconnect()
+      const atUse = viewer.events.length
+      await viewer.dispatch('bots.focus', { botId: q, focused: true })
+      const heard = () => viewer.events.slice(atUse).filter((event) => event.type === 'bots.usage' && (event.data as { botId?: string }).botId === q).map((event) => event.data as { usage: any; rows?: string })
+      await vi.waitFor(() => {
+        expect(heard().at(-1)?.usage).toMatchObject({ state: 'shown', provider: 'zai' })
+        expect(heard().at(-1)?.rows).toBeUndefined()
+      }, { timeout: 30_000 })
+      bots.setOwnerSlots(keeper, { talk: { instanceId: 'entry-b', model: 'model-b' } })
+      bots.setImagePick(keeper, null)
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+      expect(heard().at(-1)?.rows).toBeUndefined()
+      expect(heard().every((event) => atFullRows.has(event.rows) || event.rows === undefined)).toBe(true)
+    } finally {
+      await viewer.dispatch('bots.focus', { botId: q, focused: false })
+      bots.setOwnerSlots(keeper, was)
+      listing.mockRestore()
+      listed.mockRestore()
+      leased.mockRestore()
+    }
   }, 180_000)
 
   it('Full bot access with a thread ceiling below Full access sets the bot up, but cannot turn on Allow everything', async () => {

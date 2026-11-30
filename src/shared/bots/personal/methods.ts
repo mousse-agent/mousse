@@ -391,6 +391,11 @@ export interface BotElsewhereComputer {
   node: string
   name: string
   offline?: true
+  /**
+   * That computer's model-list revision, as its bots feed carries it at Full (#2412): it moves when its providers or
+   * their models change, and a window showing one of its bots' models reads them again. Absent from an older computer.
+   */
+  models?: string
 }
 export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typeof BOTS_ELSEWHERE_APPLET_METHODS)[number]
 export interface BotsElsewhereApi {

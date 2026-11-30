@@ -201,6 +201,8 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   const tabletFeed = await tablet.open('bridge.bots.open', {})
   expect(feedIds(tabletFeed)).toEqual([KEEPER, WRITER])
   expect(tabletFeed.read().snapshot).toMatchObject({ level: 'full' })
+  // At Full it carries this computer's model-list revision; at Use (above) it does not.
+  expect(tabletFeed.read().snapshot.models).toEqual(expect.any(String))
   // Off: no feed and no chat, even for a bot whose Devices include it.
   expect(await watch.answer('bridge.bots.open', {})).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
   expect(await watch.answer('bridge.bot.open', { botId: KEEPER })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })

@@ -356,6 +356,11 @@ export function bridgeProtocolEvent(
       broadcast('bots:reply', event.data)
       return true
     }
+    // The usage of the provider a bot of another computer talks on, while a window shows its chat.
+    case 'bots.usage': {
+      broadcast('bots:usage', event.data)
+      return true
+    }
     case 'activity':
     case 'activity.snapshot': {
       // Prefer daemon-authoritative full map. Never broadcast a one-thread replacement

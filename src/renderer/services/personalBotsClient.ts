@@ -2,6 +2,7 @@ import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../share
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
+import type { BotTalkUsageEvent } from '../../shared/bots/personal/talkUsage'
 import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result, BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
@@ -179,7 +180,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
   }
 }
 
-/** The preload's bot group: the events it forwards (`bots:changed`, `bots:message`, `bots:activity`, `bots:reply`) and a file's path. */
+/** The preload's bot group: the events it forwards (`bots:changed`, `bots:message`, `bots:activity`, `bots:reply`, `bots:usage`) and a file's path. */
 export interface PersonalBotsEvents {
   /**
    * `reread`: the window's service connection was opened again, so chats it holds may have missed rows; with `botId`,
@@ -189,6 +190,8 @@ export interface PersonalBotsEvents {
   onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean }) => void): () => void
   /** A bot of another computer writing its reply, while this window shows its chat. */
   onReply?(cb: (event: BotReplyEvent) => void): () => void
+  /** The usage of the provider a bot of another computer talks on, while this window shows its chat. */
+  onUsage?(cb: (event: BotTalkUsageEvent) => void): () => void
   onMessage?(cb: (event: BotsPersonalV2EventData['bots.message']) => void): () => void
   onActivity?(cb: (event: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void): () => void
   /** A composer file's path on this computer (see `attachmentPath`). */

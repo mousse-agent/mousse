@@ -2,6 +2,7 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { NetError } from '../../../shared/net'
 import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
 import { botsFeedSource, botStreamSource } from '../remote/BotStreamSources'
+import { botTalkUsages } from '../remote/botTalkUsage'
 import { mmsJson } from '../remote/jsonOutput'
 import { MmsListsSource, type ListsServices } from '../remote/MmsListsSource'
 import { ModelListRevision } from '../remote/modelListRevision'
@@ -154,9 +155,10 @@ export class PrivateSources {
       case 'terminal':
         return terminalSource(this.services, spec)
       case 'bots':
-        return botsFeedSource(this.services, spec.reader)
+        // The same model-list revision the lists carry, for a reader at Full: it is read with "Work on threads" off too.
+        return botsFeedSource(this.services, spec.reader, this.models)
       case 'bot':
-        return botStreamSource(this.services, spec.reader, spec.subject)
+        return botStreamSource(this.services, spec.reader, spec.subject, botTalkUsages(this.services, this.models))
     }
   }
 }
