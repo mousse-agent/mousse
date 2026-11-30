@@ -74,7 +74,7 @@ describe('"use your threads" in the bot engine', () => {
     // A thread it starts stays out of the sidebar unless the owner asked to follow it (#1534); when to start one visible
     // is in the threads group, which the chat reads before it starts one.
     expect(owner.prepared.instructions).toContain('Before you start one, read the threads group once in the conversation')
-    expect(botCatalogueGroup('threads')!.guidance).toMatch(/A thread you start stays out of your owner's sidebar.*Start it with hidden: false when they asked to follow/)
+    expect(botCatalogueGroup('threads')!.guidance).toMatch(/A thread you start stays out of your owner's sidebar.*Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread/)
     // The chip of the thread it started keeps that thread in the posted message, for its Open.
     f.chips.set(f.store.dispatch(owner.activation.id, 1)!.clientRequestId, [{ icon: 'think', text: 'started thread', highlight: 'Fix the login page', thread: 't-new' }])
     await finish(f, owner.payload, 'completed', { text: 'Started it.' })
