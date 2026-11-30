@@ -256,7 +256,7 @@ export interface GuiIpcServices {
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
-    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted'> | null
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
     quit(): void
@@ -726,6 +726,10 @@ export function registerGuiIpc(
     }
     return pill.resize(size)
   })
+  // A drag of the bot's face: the page says when it starts, moves and ends; main follows the cursor.
+  registerHandler('pill:dragStart', (event) => requirePill(event.sender.id).dragStart())
+  registerHandler('pill:dragMove', (event) => requirePill(event.sender.id).dragMove())
+  registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
   let pillDeliveriesInFlight = 0
   const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
     pillDeliveriesInFlight += 1

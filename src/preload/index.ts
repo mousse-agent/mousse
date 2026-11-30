@@ -1811,6 +1811,10 @@ const api = {
       return () => ipcRenderer.removeListener('pill:action', handler)
     },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
+    /** Main moves the window with the cursor from `dragStart` until `dragEnd`, which returns the window as placed. */
+    dragStart: (): Promise<void> => invoke('pill:dragStart'),
+    dragMove: (): Promise<void> => invoke('pill:dragMove'),
+    dragEnd: (): Promise<PillContentBounds> => invoke('pill:dragEnd'),
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
     deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
     undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
