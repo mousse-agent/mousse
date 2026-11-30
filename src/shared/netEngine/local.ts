@@ -12,6 +12,7 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.invite',
   'netEngine.invite.cancel',
   'netEngine.approve',
+  'netEngine.phoneBots.set',
   'netEngine.join',
   'netEngine.join.code',
   'netEngine.retry',
@@ -194,6 +195,9 @@ export type NetEngineDeviceState =
   | 'removing'
 
 export interface NetEngineDevice {
+  deviceKind?: 'phone'
+  phoneBotsPending?: true
+  phoneInvitation?: string
   /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
   node: string
   name: string

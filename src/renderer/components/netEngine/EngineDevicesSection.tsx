@@ -38,7 +38,7 @@ import { WorkHereRow } from '../devices/WorkHereRow'
 import { errorText } from '../devices/useDaemonCall'
 import type { RowMenuItem } from '../integrations/RowMenu'
 import { MousseIdAccount } from '../MousseIdAccount'
-import { AddPhoneDialog, EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
+import { EnrollmentRequestRow, useEnrollmentRequests } from '../MousseIdSection'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
@@ -85,7 +85,7 @@ import {
 import { LegacyAddonRows, legacyAddonsOn, LegacyRelayRows, legacyRelaysSet, LegacyServeRow } from './LegacyRelayRows'
 import { takeOfferedPairLink, useOfferedPairLink } from './PairLinkHost'
 import { useEngineStatus } from './useEngineStatus'
-import { CodeEntry } from './SendLinkParts'
+import { CodeEntry, PhoneBotSetup } from './SendLinkParts'
 import { ReachSection } from './ReachSection'
 import { RoutesPanel } from './RoutesPanel'
 import '../../styles/devices.css'
@@ -141,7 +141,6 @@ export function EngineDevicesSection() {
     setLetInFrom(from)
     setAdding('in')
   }
-  const [addingPhone, setAddingPhone] = useState(false)
   // The device whose detail shows; the first one until one is chosen.
   const [selected, setSelected] = useState<string>()
   // A device asked for from elsewhere in the app, scrolled into view once its row is there.
@@ -299,18 +298,13 @@ export function EngineDevicesSection() {
   }
   // Adding turns networking on first; nothing listens until then.
   const addDevice = async (side: EngineSide) => {
-    if (notInBuild) {
-      // Without the helper, Let a device in is Add a phone alone.
-      if (side === 'in') setAddingPhone(true)
-      return
-    }
+    if (notInBuild) return
     if (status && !status.enabled) await action('netEngine.enable', {})
     setLetInFrom(undefined)
     setAdding(side)
   }
-  const canAddPhone = mousseId && !phoneBlocked
   const canUse = !notInBuild
-  const canLetIn = !notInBuild || canAddPhone
+  const canLetIn = !notInBuild
   // Ending one direction of a pairing both ways needs the helper's local revoke; without it Remove ends both.
   const oneDirection = (device: NetEngineDevice, side: EngineSide): boolean =>
     engineSides(device).length === 2 && (side === 'out' || hasFeatures(status, 'grant-revoke-local'))
@@ -620,6 +614,7 @@ export function EngineDevicesSection() {
       ...(device.olderApp && (sides.includes('out') || device.direction === 'in')
         ? [{ word: 'Older Mousse', line: `${device.name} runs an older Mousse` }]
         : []),
+      ...(device.phoneBotsPending ? [{ word: 'Bot access', line: 'Choose whether this phone can use your bots' }] : []),
       ...behindNeed(device.name, node)
     ]
     const how = connected ? engineWhere(device) : undefined
@@ -663,7 +658,7 @@ export function EngineDevicesSection() {
       node: device.node,
       name: device.name,
       idTip: `Id ${device.shortId}`,
-      icon: <Laptop size={16} />,
+      icon: device.deviceKind === 'phone' ? <Smartphone size={16} /> : <Laptop size={16} />,
       direction: directionOf(sides),
       status: statusView,
       how,
@@ -673,6 +668,7 @@ export function EngineDevicesSection() {
       menu,
       detail: (
         <>
+          {device.phoneBotsPending && <PhoneBotSetup key={device.node} node={device.node} />}
           {notes.length > 0 && <SettingsGroup className="prov-editor-section">{notes}</SettingsGroup>}
           {cutOff
             ? versionGroup(device.name, node, cutOffUpdate())
@@ -1009,8 +1005,7 @@ export function EngineDevicesSection() {
               </button>
             )}
             {canLetIn && (
-              // Search's "Add a phone" lands here: Let a device in has the phone.
-              <span data-settings-anchor="account-phones">
+              <span data-settings-anchor="let-device-in">
                 <button
                   type="button"
                   className="settings-btn"
@@ -1114,14 +1109,6 @@ export function EngineDevicesSection() {
         <LetDeviceInDialog
           status={status}
           initial={letInFrom}
-          onAddPhone={
-            canAddPhone
-              ? () => {
-                  setAdding(undefined)
-                  setAddingPhone(true)
-                }
-              : undefined
-          }
           onSetUp={() => {
             // Reach this computer holds the settings each way needs.
             setAdding(undefined)
@@ -1137,7 +1124,6 @@ export function EngineDevicesSection() {
         />
       )}
       {adding === 'out' && <UseComputerDialog status={status} onClose={() => setAdding(undefined)} />}
-      {addingPhone && <AddPhoneDialog onClose={() => setAddingPhone(false)} />}
 
       {linkToEnter && !adding && (
         <UseComputerDialog

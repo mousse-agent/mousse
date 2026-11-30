@@ -218,7 +218,7 @@ describe('Your phone', () => {
   it('signs this computer in from its own row, with the code to check', async () => {
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Not signed in to Mousse ID')
-    expect(button('Add phone')?.disabled).toBe(true)
+    expect(button('Let a device in')?.disabled).toBe(false)
     // Claude Code's row has a Sign in too: this one is This computer's.
     await act(async () => { rowOf('This computer')?.querySelector('button')?.click() })
     await settle()
@@ -226,22 +226,21 @@ describe('Your phone', () => {
     expect(rowOf('Finish in your browser')?.textContent).toContain('QKMT-4821')
   })
 
-  it('adds a phone from its own row once this computer is signed in', async () => {
+  it('points to the existing pairing button even when signed in to Mousse ID', async () => {
     plus = signedIn
     await toPhone()
     expect(rowOf('This computer')?.textContent).toContain('Signed in · me@example.com')
-    expect(rowOf('Phone')?.textContent).toContain('sign in with the same Mousse ID')
-    await click('Add phone')
-    expect(requests).toContain('net.plus.enrollment.offer')
-    expect(document.body.querySelector('[role="dialog"] h3')?.textContent).toBe('Add a phone')
-    expect(document.body.querySelector('[aria-label="Phone sign-in QR code"]')).not.toBeNull()
+    const navigation = await import('../../src/renderer/lib/settingsNavigation')
+    await click('Let a device in')
+    expect(navigation.takePendingSettingsSection()).toBe('connections')
+    expect(navigation.takePendingSettingsAnchor()).toBe('let-device-in')
+    expect(requests).not.toContain('net.plus.enrollment.offer')
   })
 
-  it('leaves the phone to sign in by itself on a computer that does not own the devices list', async () => {
+  it('offers the same pairing entry on a computer that does not own the Mousse ID devices list', async () => {
     plus = signedIn
     net = { ...owningNet, self: { isAuthority: false } }
     await toPhone()
-    expect(rowOf('Phone')?.textContent).toContain('sign in with the same Mousse ID')
-    expect(button('Add phone')).toBeNull()
+    expect(button('Let a device in')?.disabled).toBe(false)
   })
 })

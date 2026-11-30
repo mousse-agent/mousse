@@ -132,13 +132,16 @@ export class BridgeProfileService {
     const reach = createBotReach({
       access: (botId) => access.get(botId).access,
       choices: () => access.choices(),
-      level: (node) => rt.policy.get(node as NodeId).bots,
+      level: (node) =>
+        services.netEngine?.phoneBotChoice(node as NodeId) === 'pending' ? 'off' : rt.policy.get(node as NodeId).bots,
       // A blocked device, or one not connected here, reads nothing here, so it does not hold a bot back from the
       // streams every device may read.
       devices: () =>
         this.peers
           .accountDevices()
-          ?.filter((node) => !rt.policy.isBlocked(node) && this.peers.connected(node)),
+          ?.filter(
+            (node) => !rt.policy.isBlocked(node) && (services.netEngine?.phoneBotChoice(node) || this.peers.connected(node))
+          ),
       changes: [
         (listener) => access.onChange(listener),
         (listener) => rt.policy.onChange(() => listener()),
@@ -152,6 +155,7 @@ export class BridgeProfileService {
     const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
+      isPhone: (node) => services.netEngine?.phoneBotChoice(node as NodeId) !== undefined,
       grant: (node) => {
         const caller = feedCallers.get(node)
         if (!caller) return undefined

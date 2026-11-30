@@ -1522,6 +1522,7 @@ export class EnginePairing {
     const { peers } = this.port
     const row = peers.serving(caller.node)
     if (!row) throw new NetError('forbidden')
+    if (row.phoneBots) throw new NetError('bad_request', 'A phone can only use this computer.')
     // A row only let in has no client of its own: the pairback is the other computer letting this one in too.
     if (row.state === 'connected' && row.ways !== 'in' && this.port.sessions.online(row.localId)) return
     // An app without one-way pairing sends pairback whatever its owner chose: it is answered (nothing waits on it),
@@ -1615,7 +1616,10 @@ export class EnginePairing {
   }
 
   /** The session features the other computer's app said in its last `hello` here (as a caller). */
-  heard(node: NodeId, features: readonly string[]): void {
+  heard(node: NodeId, features: readonly string[], deviceKind?: 'phone'): void {
+    const row = this.port.peers.serving(node)
+    if (deviceKind === 'phone' && row && !row.phoneBots)
+      this.port.peers.update(node, { phoneBots: 'pending' })
     this.callerFeatures.set(node, [...features])
     this.port.changed()
   }

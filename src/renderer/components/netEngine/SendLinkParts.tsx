@@ -18,6 +18,7 @@ import { ROUTE_WORDS, unreachableDetail } from './engineRows'
 import { defaultLevel, LevelPicker } from './AllowPrompt'
 import { AlsoLet } from './pairingParts'
 import { CopyButton } from '../settings/IconButtons'
+import { Switch } from '../settings/SettingsRow'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
 
 /**
@@ -26,6 +27,7 @@ import { errorText, useDaemonCall } from '../devices/useDaemonCall'
  */
 export function JoinedLine({ device }: { device: NetEngineDevice }) {
   const { call, busy, error } = useDaemonCall()
+  if (device.phoneBotsPending) return <PhoneBotSetup key={device.node} node={device.node} />
   // Let in one way: done once it is let in.
   if (device.direction === 'in')
     return (
@@ -58,6 +60,30 @@ export function JoinedLine({ device }: { device: NetEngineDevice }) {
       >
         Retry
       </button>
+    </div>
+  )
+}
+
+export function PhoneBotSetup({ node }: { node: string }) {
+  const { call, busy, error } = useDaemonCall()
+  const [enabled, setEnabled] = useState(true)
+  return (
+    <div className="engine-allow">
+      <div className="engine-allow-switch">
+        <span>Use my bots on this phone</span>
+        <Switch label="Use my bots on this phone" checked={enabled} disabled={busy} onChange={setEnabled} />
+      </div>
+      <div className="devices-dialog-actions">
+        <button
+          type="button"
+          className="settings-btn ui-btn-primary"
+          disabled={busy}
+          onClick={() => void call('netEngine.phoneBots.set', { node, yes: enabled })}
+        >
+          Save
+        </button>
+      </div>
+      {error && <p role="alert" className="chat-error">{error}</p>}
     </div>
   )
 }

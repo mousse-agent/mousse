@@ -67,7 +67,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-id', keywords: ['sign in', 'login'] },
-  { title: 'Add a phone', section: 'connections', anchor: 'account-phones', keywords: ['phones', 'mobile', 'pair'] },
+  { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
@@ -179,7 +179,7 @@ function builtInToolEntries(): SettingsSearchEntry[] {
 }
 
 /** Settings that exist only when this build has the Mousse ID service. */
-export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id', 'account-phones']
+export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id']
 
 /**
  * Every shortcut, built from the command table: found by its row name, its command's title and words,

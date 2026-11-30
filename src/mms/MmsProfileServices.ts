@@ -1645,6 +1645,13 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
+      setPhoneBotAccess: (node, enabled) => {
+        const bots = this.personalBots
+        if (!bots) throw new Error('Bots are unavailable on this computer.')
+        const ids = bots.botIds()
+        this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
+        for (const id of ids) bots.reachChanged(id)
+      },
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()
