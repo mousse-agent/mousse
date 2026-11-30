@@ -149,6 +149,21 @@ describe('Settings › Pill', () => {
     expect(store.get().pill?.enabled).toBe(false)
   })
 
+  it('keeps the latest answer when reads of the recording overlap', async () => {
+    store.set({ pill: { enabled: true } })
+    await show()
+    // Recording starts, then stops at once: the read for the start answers after the read for the stop.
+    const answers: Array<(active: boolean) => void> = []
+    const meetings = (window as unknown as { mousse: { meetings: { active: () => Promise<boolean> } } }).mousse.meetings
+    meetings.active = () => new Promise<boolean>((resolve) => { answers.push(resolve) })
+    await act(async () => { for (const listener of meetingListeners) listener() })
+    await act(async () => { for (const listener of meetingListeners) listener() })
+    await act(async () => { answers[1]!(false) })
+    await act(async () => { answers[0]!(true) })
+    await click(toggle('Show the pill'))
+    expect(store.get().pill?.enabled).toBe(false)
+  })
+
   it('writes the size, reply toast, voice and meeting settings', async () => {
     await show()
     await click([...row('Size').querySelectorAll('[role="radio"]')].find((radio) => radio.textContent === 'Large')!)
