@@ -3,7 +3,7 @@ import { isAbsolute, relative, resolve } from 'node:path'
 import { Type, type Tool } from '@earendil-works/pi-ai'
 import { APPLET_SOURCE_LIMIT, type AppletSubmission } from '../../../../shared/applets'
 import { APPLET_APPEARANCE_TOKENS, type AppletAppearance } from '../../../../shared/appletAppearance'
-import { DEFAULT_APPLET_APPEARANCE } from '../../../../shared/appletAppearanceStyles'
+import { DEFAULT_APPLET_APPEARANCE, LIGHT_APPLET_SURFACES } from '../../../../shared/appletAppearanceStyles'
 import {
   APPLET_PREVIEW_DEFAULT_FRAMES,
   APPLET_PREVIEW_FRAME_NAMES,
@@ -69,12 +69,11 @@ const FRAME = Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(n
 export const PREVIEW_APPLET_TOOL: Tool = {
   name: 'preview_applet',
   description:
-    'Optional check before publish_applet: renders the applet off screen in the same host, sandbox and frames the app uses, in the profile\'s light or dark theme, and returns a short text report: each frame\'s height, findings (! lines: overflow, clipped, zero-size or off-screen elements, resize loops and height jitter, script errors, blocked loads) and an outline of the page with its visible text. Takes publish_applet\'s arguments (inline parts, file paths, or appletId, expectedRevision and edits) and publishes nothing. frames: chat (736 px inline), panel (440 px side panel) or narrow (320 px); default chat and panel. Ask for a screenshot of one frame only when the report is not enough. Never required: publish anyway when it is unavailable.',
+    'Optional check before publish_applet: renders the applet off screen in the same host, sandbox and frames the app uses, in the profile\'s light or dark theme, and returns a short text report: each frame\'s height, findings (! lines: overflow, clipped, zero-size or off-screen elements, resize loops and height jitter, script errors, blocked loads) and an outline of the page with its visible text. Takes publish_applet\'s arguments (inline parts, file paths, or appletId, expectedRevision and edits) and publishes nothing; the page starts from fresh state, without what the owner saved in it. frames: chat (736 px inline), panel (440 px side panel) or narrow (320 px); default chat and panel. Ask for a screenshot of one frame only when the report is not enough. Never required: publish anyway when it is unavailable.',
   parameters: Type.Object({
     ...PUBLISH_APPLET_ARGUMENTS,
     frames: Type.Optional(Type.Array(FRAME, { minItems: 1, maxItems: 3, description: 'The frames to render in; default chat and panel.' })),
-    screenshot: Type.Optional(Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(name)), { description: 'Also return an image of the page in this frame.' })),
-    detail: Type.Optional(Type.Union([Type.Literal('brief'), Type.Literal('full')], { description: 'full lists every finding and more of the outline; default brief.' }))
+    screenshot: Type.Optional(Type.Union(APPLET_PREVIEW_FRAME_NAMES.map((name) => Type.Literal(name)), { description: 'Also return an image of the page in this frame.' }))
   })
 }
 
@@ -91,7 +90,8 @@ export interface AppletPreviewer {
 export function previewAppearance(settings: Pick<AppearanceSettings, 'theme' | 'accentColor'> | undefined): { appearance: AppletAppearance; label: string } {
   const theme = settings?.theme ?? 'dark'
   const light = theme === 'light'
-  const tokens: AppletAppearance['tokens'] = light ? {} : { ...DEFAULT_APPLET_APPEARANCE.tokens }
+  // Whole token sets, so a page's script reads the same colours its CSS draws (`mousseApplet.appearance`).
+  const tokens: AppletAppearance['tokens'] = { ...DEFAULT_APPLET_APPEARANCE.tokens, ...(light ? LIGHT_APPLET_SURFACES : {}) }
   if (settings?.accentColor && /^#[0-9a-f]{6}$/i.test(settings.accentColor))
     for (const [name, value] of Object.entries(buildAccentCssVars(settings.accentColor)))
       if ((APPLET_APPEARANCE_TOKENS as readonly string[]).includes(name)) tokens[name as keyof AppletAppearance['tokens']] = value
@@ -207,13 +207,12 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
     handler: async (args, ctx) => {
       const prepare = ctx.turn.onPrepareApplet
       if (!prepare) throw new Error('Unknown tool: preview_applet')
-      const { frames: framesArg, screenshot, detail, ...candidate } = args
+      const { frames: framesArg, screenshot, ...candidate } = args
       const frames = framesArg === undefined ? [...APPLET_PREVIEW_DEFAULT_FRAMES] : framesArg
       if (!Array.isArray(frames) || !frames.length || frames.length > 3 || !frames.every((name) => (APPLET_PREVIEW_FRAME_NAMES as unknown[]).includes(name)))
         return refused('invalid_arguments', `frames must name one to three of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
       if (screenshot !== undefined && !(APPLET_PREVIEW_FRAME_NAMES as unknown[]).includes(screenshot))
         return refused('invalid_arguments', `screenshot must be one of ${APPLET_PREVIEW_FRAME_NAMES.join(', ')}.`)
-      if (detail !== undefined && detail !== 'brief' && detail !== 'full') return refused('invalid_arguments', 'detail must be brief or full.')
       const names = [...new Set([...(frames as AppletPreviewFrameName[]), ...(screenshot ? [screenshot as AppletPreviewFrameName] : [])])]
       // The same reading and checks as publishing, so a draft refused here is refused there with the same words.
       const read = candidate.edits !== undefined ? { args: candidate } : appletFromFiles(candidate, ctx.turn.projectPath)
@@ -235,7 +234,7 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
         ...(screenshot ? { screenshot: screenshot as AppletPreviewFrameName } : {})
       }, ctx.signal)
       if ('unavailable' in outcome) return { text: outcome.unavailable }
-      const text = formatAppletPreview(outcome.result, { title: submission.title, theme: label, detail: detail === 'full' ? 'full' : 'brief' })
+      const text = formatAppletPreview(outcome.result, { title: submission.title, theme: label })
       const image = outcome.result.image
       return { text, ...(image && screenshot !== undefined ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }

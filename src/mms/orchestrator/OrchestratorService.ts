@@ -5054,9 +5054,11 @@ export class OrchestratorService extends EventEmitter {
       ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
-      // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted;
-      // an MCP result's images reach it only on a model that sees them.
-      ...(registered.bot ? { ...(registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)), toolImages: this.harness.catalog.toolImages(input.instanceId, input.model) } : turnSkills)
+      // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
+      ...(registered.bot ? (registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)) : turnSkills),
+      // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
+      // takes a screenshot for any turn only then.
+      toolImages: this.harness.catalog.toolImages(input.instanceId, input.model)
     }) ?? registered
     const descriptor = typeof turn.mode === 'string' ? this.modeRegistry.getModeSync(turn.mode, { projectPath: turn.projectPath }) : undefined
     // Agent and Build run natively in the runtime; another mode's own instructions go into the preamble.

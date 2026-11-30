@@ -1,4 +1,4 @@
-import { app, BrowserWindow, webContents, type WebContents } from 'electron'
+import { app, BrowserWindow, type WebContents } from 'electron'
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { configureWindowlessElectron } from '../../../cli/electronContext'
@@ -32,6 +32,10 @@ const SETTLE_MS = 3500
 const RESIZE_SETTLE_MS = 80
 /** The host ends itself by then whatever happens; the daemon kills it a little later. */
 const HOST_DEADLINE_MS = 30_000
+/** A page's JavaScript heap, at most; past it the page crashes and is reported as out of memory. */
+const PAGE_HEAP_MB = 512
+/** The whole host, every process of it, at most; past it the preview is stopped. Checked four times a second. */
+const HOST_MEMORY_MB = 1024
 /** The isolated world the collector runs in: the page's DOM and styles, none of its globals. */
 const COLLECTOR_WORLD = 1999
 
@@ -77,8 +81,9 @@ export function runAppletPreviewHost(argv: readonly string[] = process.argv): vo
   // Nothing about the host is on screen; it must still draw and run timers as a page in view does.
   app.commandLine.appendSwitch('disable-backgrounding-occluded-windows')
   app.commandLine.appendSwitch('force-device-scale-factor', '1')
+  app.commandLine.appendSwitch('js-flags', `--max-old-space-size=${PAGE_HEAP_MB}`)
   app.on('window-all-closed', () => {})
-  const end = (value: AppletPreviewHostResult | { error: string }, code: number) => {
+  const end = (value: AppletPreviewHostResult | { error: string; applet?: true }, code: number) => {
     try {
       reply(directory, value)
     } catch {
@@ -91,6 +96,10 @@ export function runAppletPreviewHost(argv: readonly string[] = process.argv): vo
     .then(async () => {
       const request = readRequest(directory)
       await app.whenReady()
+      setInterval(() => {
+        const kb = app.getAppMetrics().reduce((sum, metric) => sum + (metric.memory?.workingSetSize ?? 0), 0)
+        if (kb > HOST_MEMORY_MB * 1024) end({ error: `The applet used more than ${HOST_MEMORY_MB} MB of memory, so the preview stopped it. Keep its data and drawing smaller.`, applet: true }, 3)
+      }, 250).unref()
       return render(request)
     })
     .then(
@@ -114,12 +123,15 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
     webPreferences: { offscreen: true, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true, backgroundThrottling: false, spellcheck: false }
   })
   const listeners = new Map<string, (event: AppletRuntimeEvent) => void>()
+  // The frame being rendered hears of its page as soon as it attaches, before the page can log anything.
+  let onGuest: ((guest: WebContents) => void) | undefined
   const manager = new AppletRuntimeManager(window, (event) => listeners.get(event.runtimeId)?.(event), { watchUnshown: true })
   window.webContents.on('will-attach-webview', (event, preferences, params) => {
     if (!isAppletWebviewSource(params.src) || !manager.attach(preferences, params)) event.preventDefault()
   })
   window.webContents.on('did-attach-webview', (_event, guest) => {
     if (!manager.adopt(guest)) guest.close()
+    else onGuest?.(guest)
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -155,21 +167,25 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
         }
       })
       const src = manager.mount({ runtimeId, threadId: 'preview', revisionId: `preview-${name}`, source: request.source, ...(appearance ? { appearance } : {}) })
-      const before = new Set(webContents.getAllWebContents().map((contents) => contents.id))
-      await page(`(()=>{const view=document.createElement('webview');view.id=${JSON.stringify(runtimeId)};view.src=${JSON.stringify(src)};view.style.width='${frame.width}px';view.style.height='${frame.height ?? APPLET_PREVIEW_START_HEIGHT}px';document.body.append(view)})()`)
       let guest: WebContents | undefined
-      for (let waited = 0; waited < 100 && !guest; waited++) {
-        guest = webContents.getAllWebContents().find((contents) => !before.has(contents.id) && contents.getType() === 'webview')
-        if (!guest) await delay(20)
-      }
-      if (guest) {
-        guest.on('console-message', (event) => {
+      let active = true
+      onGuest = (attached) => {
+        guest = attached
+        attached.on('console-message', (event) => {
           const { message, level } = event as unknown as { message: string; level: string }
           if (message.startsWith(APPLET_EVENT_PREFIX) || (level !== 'warning' && level !== 'error')) return
           const line = consoleLine(message)
           if (result.console.length < 6 && !result.console.includes(line)) result.console.push(line)
         })
+        attached.on('render-process-gone', (_event, details) => {
+          // Ending the page after it was read is not a crash of the page.
+          if (!active || details.reason === 'clean-exit') return
+          // Windows reports a renderer that hit its heap limit as crashed, not as out of memory.
+          result.stopped = details.reason === 'oom' ? `the page ran out of memory (over ${PAGE_HEAP_MB} MB of JavaScript heap) and crashed` : `the page crashed; most often that is running out of memory (a page may use ${PAGE_HEAP_MB} MB of JavaScript heap)`
+        })
       }
+      await page(`(()=>{const view=document.createElement('webview');view.id=${JSON.stringify(runtimeId)};view.src=${JSON.stringify(src)};view.style.width='${frame.width}px';view.style.height='${frame.height ?? APPLET_PREVIEW_START_HEIGHT}px';document.body.append(view)})()`)
+      for (let waited = 0; waited < 2000 && !guest; waited += 20) await delay(20)
       for (let waited = 0; waited < READY_MS && !result.ready && !result.stopped && guest && !guest.isDestroyed(); waited += 50) await delay(50)
       if (result.ready) {
         const readyAt = Date.now()
@@ -197,7 +213,9 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
           /* A page ended while it was read is reported as it ended. */
         }
         if (request.screenshot === name && !result.stopped && !guest.isDestroyed()) {
-          const captured = await manager.capture(runtimeId)
+          // A high-density display captures in device pixels; the image is in the frame's CSS pixels, as the report is.
+          const raw = await manager.capture(runtimeId)
+          const captured = raw.getSize().width > frame.width ? raw.resize({ width: frame.width, quality: 'good' }) : raw
           const size = captured.getSize()
           const cropped = size.height > APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT
           const shot = cropped ? captured.crop({ x: 0, y: 0, width: size.width, height: APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT }) : captured
@@ -205,6 +223,7 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
         }
       }
       clearTimeout(resizeTimer)
+      active = false
       listeners.delete(runtimeId)
       manager.unmount(runtimeId)
       await page(`document.getElementById(${JSON.stringify(runtimeId)})?.remove()`).catch(() => {})

@@ -1,6 +1,6 @@
 import type { AppletAppearance } from './appletAppearance'
 import type { AppletSource } from './appletDocument'
-import { APPLET_MAX_HEIGHT } from './appletRuntime'
+import { APPLET_MAX_HEIGHT, appletFrameHeight } from './appletRuntime'
 
 /**
  * `preview_applet`: an agent renders an applet it has not published yet in the real applet host, off screen, and gets
@@ -184,7 +184,7 @@ export const APPLET_PREVIEW_COLLECTOR = String.raw`(() => {
         if (outline.length >= LINES) { outlineCut += j - i + 1; i = j; continue; }
         const first = kids[i], tag = first.tagName.toLowerCase(), cls = [...first.classList].find((c) => !c.startsWith('mousse-'));
         const text = clean(first.innerText);
-        outline.push(' '.repeat(depth + 1) + tag + (cls ? '.' + cls : '') + ' ×' + (j - i + 1) + ' ' + size(rect(first)) + (text ? ' first ' + quote(text) : ''));
+        outline.push(' '.repeat(depth + 1) + tag + (cls ? '.' + cls.slice(0, 32) : '') + ' ×' + (j - i + 1) + ' ' + size(rect(first)) + (text ? ' first ' + quote(text) : ''));
         i = j;
         continue;
       }
@@ -218,7 +218,7 @@ export function appletPreviewFlags(frame: AppletPreviewFrameResult): AppletPrevi
     else out.push({ code: 'not-settled', at: 'page', detail: `height still changing: ${tail.join('→')}` })
   } else if (frame.unsettled) out.push({ code: 'not-settled', at: 'page', detail: `height still changing: ${heights.join('→')}` })
   const last = heights.at(-1)
-  if (frame.height === undefined && last !== undefined && frame.scan && !frame.unsettled && last < APPLET_MAX_HEIGHT && Math.abs(frame.scan.contentHeight - last) > 2)
+  if (frame.height === undefined && last !== undefined && frame.scan && !frame.unsettled && last < APPLET_MAX_HEIGHT && Math.abs((appletFrameHeight(frame.scan.contentHeight) ?? last) - last) > 2)
     out.push({ code: 'not-settled', at: 'page', detail: `reported height ${last} but its content is ${frame.scan.contentHeight} tall now: something keeps changing its size, so it never reports` })
   if (frame.height === undefined && heights.at(-1) === APPLET_MAX_HEIGHT) out.push({ code: 'capped', at: 'page', detail: `taller than ${APPLET_MAX_HEIGHT}px, so it scrolls inside its frame` })
   if (frame.scan) out.push(...frame.scan.flags)
@@ -227,18 +227,21 @@ export function appletPreviewFlags(frame: AppletPreviewFrameResult): AppletPrevi
 
 const key = (flag: AppletPreviewFlag) => `${flag.code}\u0000${flag.at}\u0000${flag.detail.replace(/\d+/g, '#')}`
 
+/** The report's limits: findings shown, outline lines, characters per line, and characters in all. */
+const REPORT_FINDINGS = 10
+const REPORT_OUTLINE = 20
+const REPORT_LINE = 200
+export const APPLET_PREVIEW_REPORT_LIMIT = 3000
+
 /**
  * The report an agent reads: a header, a line per frame, the findings (`!`), and the outline of the first frame that
- * drew. A finding seen in every frame is written once with `@all`; one only some frames have names them. `detail`
- * `full` keeps more findings and outline lines; `brief` is the default.
+ * drew. A finding seen in every frame is written once with `@all`; one only some frames have names them. Every line,
+ * and the whole report, is bounded, whatever the page holds.
  */
-export function formatAppletPreview(
-  result: AppletPreviewHostResult,
-  context: { title?: string; theme: string; detail?: 'brief' | 'full' }
-): string {
-  const full = context.detail === 'full'
+export function formatAppletPreview(result: AppletPreviewHostResult, context: { title?: string; theme: string }): string {
+  const line = (text: string) => (text.length > REPORT_LINE ? `${text.slice(0, REPORT_LINE - 1)}…` : text)
   const lines: string[] = []
-  lines.push(`preview${context.title ? ` ${JSON.stringify(context.title)}` : ''} · theme ${context.theme} · ${(result.ms / 1000).toFixed(1)} s`)
+  lines.push(line(`preview${context.title ? ` ${JSON.stringify(context.title)}` : ''} · theme ${context.theme} · ${(result.ms / 1000).toFixed(1)} s`))
   const findings = new Map<string, { flag: AppletPreviewFlag; frames: string[] }>()
   for (const frame of result.frames) {
     const heights = frame.heights.map((entry) => entry.height).filter((height, index, all) => index === 0 || height !== all[index - 1])
@@ -260,20 +263,22 @@ export function formatAppletPreview(
   const all = [...findings.values()]
   const faults = all.filter((entry) => !NOTES.has(entry.flag.code))
   lines.push(faults.length ? `flags: ${faults.length}` : 'flags: none')
-  const limit = full ? 40 : 10
-  for (const { flag, frames } of all.slice(0, limit)) {
+  for (const { flag, frames } of all.slice(0, REPORT_FINDINGS)) {
     const where = result.frames.length > 1 ? ` @${frames.length === result.frames.length ? 'all' : frames.join(',')}` : ''
-    lines.push(`! ${flag.code}${where}: ${flag.at === 'page' ? '' : `${flag.at} `}${flag.detail.slice(0, full ? 400 : 200)}`)
+    lines.push(line(`! ${flag.code}${where}: ${flag.at === 'page' ? '' : `${flag.at} `}${flag.detail}`))
   }
-  if (all.length > limit) lines.push(`… ${all.length - limit} more findings; detail "full" lists them`)
+  if (all.length > REPORT_FINDINGS) lines.push(`… ${all.length - REPORT_FINDINGS} more findings`)
   const outlined = result.frames.find((frame) => frame.scan?.outline.length)
   if (outlined?.scan) {
-    const outline = full ? outlined.scan.outline : outlined.scan.outline.slice(0, 16)
-    lines.push(`outline @${outlined.name}:`, ...outline)
+    const outline = outlined.scan.outline.slice(0, REPORT_OUTLINE)
+    lines.push(`outline @${outlined.name}:`, ...outline.map(line))
     const cut = outlined.scan.outlineCut + outlined.scan.outline.length - outline.length
-    if (cut > 0) lines.push(`… ${cut} more lines${full ? '' : '; detail "full" shows more'}`)
+    if (cut > 0) lines.push(`… ${cut} more lines`)
     if (outlined.scan.truncated) lines.push('… the page has more than 4,000 elements; only the first were checked')
   }
   if (result.image) lines.push(`screenshot: ${result.image.width}×${result.image.height}${result.image.cropped ? `, cut at ${APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT}px` : ''}`)
-  return lines.join('\n')
+  const text = lines.join('\n')
+  if (text.length <= APPLET_PREVIEW_REPORT_LIMIT) return text
+  const kept = text.slice(0, APPLET_PREVIEW_REPORT_LIMIT)
+  return `${kept.slice(0, kept.lastIndexOf('\n'))}\n… the rest of the report was cut`
 }

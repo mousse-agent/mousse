@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -95,47 +95,54 @@ export class AppletPreviewService {
 
   /**
    * One render in a folder of its own: the request goes in as a file, the host keeps its user data there and writes its
-   * result there. The folder is removed once the host has gone, whatever happened (Chromium may hold a file for a
-   * moment after its process ends on Windows, so removal retries in the background).
+   * result there. The answer waits until the host has gone (a stopped one included, up to 5 s), so the next preview
+   * never runs beside it. The folder is removed then, whatever happened; Chromium may hold a file for a moment after
+   * its process ends on Windows, so removal retries in the background. Folders a daemon that stopped mid-preview left
+   * behind are removed by the next preview.
    */
   private async run(launch: AppletPreviewLaunch, request: AppletPreviewRequest, signal?: AbortSignal): Promise<AppletPreviewOutcome> {
-    let directory: string
+    sweepAbandonedFolders()
+    let directory: string | undefined
     try {
-      directory = mkdtempSync(join(tmpdir(), 'mousse-applet-preview-'))
+      directory = mkdtempSync(join(tmpdir(), RUN_FOLDER_PREFIX))
       writeFileSync(join(directory, APPLET_PREVIEW_REQUEST_FILE), JSON.stringify(request), { mode: 0o600 })
+      const { outcome, gone } = this.render(launch, directory, signal)
+      const answer = await outcome
+      await Promise.race([gone, delay(5000)])
+      return answer
     } catch (error) {
       return { unavailable: `Preview could not prepare its folder (${error instanceof Error ? error.message : String(error)}). Publish without it.` }
-    }
-    try {
-      return await this.render(launch, directory, signal)
     } finally {
-      void rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch(() => {})
+      if (directory) void rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch(() => {})
     }
   }
 
-  private render(launch: AppletPreviewLaunch, directory: string, signal?: AbortSignal): Promise<AppletPreviewOutcome> {
-    return new Promise((resolve) => {
-      let child: ChildProcess
-      try {
-        child = spawn(launch.command, [...launch.args, `${APPLET_PREVIEW_DIR_ARGUMENT}${directory}`], {
-          env: launch.env,
-          stdio: 'ignore',
-          windowsHide: true,
-          // A process group of its own, so its renderers end with it.
-          detached: process.platform !== 'win32'
-        })
-      } catch (error) {
-        resolve({ unavailable: `Preview could not start a renderer on this computer (${error instanceof Error ? error.message : String(error)}). Publish without it.` })
-        return
-      }
+  private render(launch: AppletPreviewLaunch, directory: string, signal?: AbortSignal): { outcome: Promise<AppletPreviewOutcome>; gone: Promise<void> } {
+    let child: ChildProcess
+    try {
+      child = spawn(launch.command, [...launch.args, `${APPLET_PREVIEW_DIR_ARGUMENT}${directory}`], {
+        env: launch.env,
+        stdio: 'ignore',
+        windowsHide: true,
+        // A process group of its own, so its renderers end with it.
+        detached: process.platform !== 'win32'
+      })
+    } catch (error) {
+      return { outcome: Promise.resolve({ unavailable: `Preview could not start a renderer on this computer (${error instanceof Error ? error.message : String(error)}). Publish without it.` }), gone: Promise.resolve() }
+    }
+    const gone = new Promise<void>((resolve) => {
+      child.once('exit', () => resolve())
+      child.once('error', () => resolve())
+    })
+    const outcome = new Promise<AppletPreviewOutcome>((resolve) => {
       let settled = false
-      const finish = (outcome: AppletPreviewOutcome) => {
+      const finish = (answer: AppletPreviewOutcome) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         signal?.removeEventListener('abort', onAbort)
         if (child.exitCode === null && child.signalCode === null && child.pid) killProcessTree(child.pid)
-        resolve(outcome)
+        resolve(answer)
       }
       const onAbort = () => finish({ unavailable: 'The preview was cancelled.' })
       const timer = setTimeout(() => finish({ unavailable: `Preview did not finish in ${Math.round(this.limits.deadlineMs / 1000)} s and was stopped. Publish without it, or simplify the applet and try again.` }), this.limits.deadlineMs)
@@ -143,21 +150,45 @@ export class AppletPreviewService {
       child.on('error', (error) => finish({ unavailable: `Preview could not start a renderer on this computer (${error.message}). Publish without it.` }))
       child.on('exit', (code) => {
         const file = join(directory, APPLET_PREVIEW_RESULT_FILE)
-        let value: AppletPreviewHostResult | { error: string }
+        let value: AppletPreviewHostResult | { error: string; applet?: true }
         try {
           if (statSync(file).size > RESULT_LIMIT) {
             finish({ unavailable: 'The preview returned more than it may. Publish without it.' })
             return
           }
-          value = JSON.parse(readFileSync(file, 'utf8')) as AppletPreviewHostResult | { error: string }
+          value = JSON.parse(readFileSync(file, 'utf8')) as AppletPreviewHostResult | { error: string; applet?: true }
         } catch {
           finish({ unavailable: `Preview could not start a renderer on this computer (it exited with code ${code}). Publish without it.` })
           return
         }
-        if ('error' in value) finish({ unavailable: `The preview failed: ${String(value.error).slice(0, 300)} Publish without it.` })
+        // A fault of the applet's (too much memory) is said as it is; any other failure is this computer's.
+        if ('error' in value) finish({ unavailable: value.applet ? String(value.error).slice(0, 300) : `The preview failed: ${String(value.error).slice(0, 300)} Publish without it.` })
         else finish({ result: value })
       })
     })
+    return { outcome, gone }
+  }
+}
+
+/** Every preview's folder starts with this, so one a stopped daemon left behind can be told apart and removed. */
+const RUN_FOLDER_PREFIX = 'mousse-applet-preview-run-'
+/** Older than this, a preview folder belongs to no running preview (each ends within 30 s). */
+const ABANDONED_MS = 10 * 60_000
+
+function sweepAbandonedFolders(): void {
+  try {
+    const now = Date.now()
+    for (const name of readdirSync(tmpdir())) {
+      if (!name.startsWith(RUN_FOLDER_PREFIX)) continue
+      const folder = join(tmpdir(), name)
+      try {
+        if (now - statSync(folder).mtimeMs > ABANDONED_MS) void rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 }).catch(() => {})
+      } catch {
+        /* Gone already. */
+      }
+    }
+  } catch {
+    /* The temporary directory cannot be listed: nothing to sweep. */
   }
 }
 

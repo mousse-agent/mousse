@@ -21,7 +21,9 @@ beforeAll(async () => {
   await build({ entryPoints: [resolve('tests/fixtures/applet-preview/main.ts')], outfile: entry, bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
   const env: NodeJS.ProcessEnv = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
-  service = new AppletPreviewService(() => ({ command: electron as unknown as string, args: [entry], env }), { queueMs: 60_000, deadlineMs: 40_000 })
+  // The service starts the binary with this entry for each preview, as the daemon starts `Mousse --applet-preview-host`.
+  const launch = (command: string, script: string) => () => ({ command, args: [script], env })
+  service = new AppletPreviewService(launch(electron as unknown as string, entry), { queueMs: 60_000, deadlineMs: 40_000 })
 }, 60_000)
 
 afterAll(() => {
@@ -58,11 +60,11 @@ it('reports a clean page as clean, with its height, its outline and its visible 
 
 it('names what overflows, what a script broke, what never runs and what is stretched', async () => {
   const result = await preview({
-    html: '<h2>Costs</h2><table id="costs" style="width:900px"><tr><td>Item</td><td>May</td></tr></table><button onclick="go()">Go</button><span data-mousse-icon="no-such-icon"></span><canvas id="blurry" style="width:600px;height:300px"></canvas><img id="logo" src="https://example.com/logo.png" width="40" height="40">',
+    html: '<h2>Costs</h2><table id="costs" style="width:900px"><tr><td>Item</td><td>May</td></tr></table><button onclick="go()">Go</button><span data-mousse-icon="no-such-icon"></span><canvas id="blurry" style="width:600px;height:300px"></canvas><img id="logo" src="https://example.com/logo.png" width="40" height="40"><link rel="stylesheet" href="https://example.com/theme.css">',
     js: 'null.go()'
   }, ['chat', 'narrow'])
   const chat = codes(result, 'chat')
-  expect(chat).toEqual(expect.arrayContaining(['error', 'overflow-x', 'inline-handler', 'icon-unknown', 'canvas-size', 'image-failed']))
+  expect(chat).toEqual(expect.arrayContaining(['error', 'blocked-load', 'overflow-x', 'inline-handler', 'icon-unknown', 'canvas-size', 'image-failed']))
   const report = formatAppletPreview(result, { theme: 'dark' })
   expect(report).toMatch(/! overflow-x @all: table#costs \d+px wide, \d+px past the right edge/)
   expect(report).toMatch(/! error @all: .*null/i)
@@ -83,3 +85,9 @@ it('returns a screenshot of one frame only when asked, and a panel frame keeps i
   expect(Buffer.from(result.image!.png, 'base64').subarray(1, 4).toString()).toBe('PNG')
   expect(formatAppletPreview(result, { theme: 'dark' })).toContain('panel 440×600: content 900, scrolls inside')
 }, 60_000)
+
+it('stops a page that eats memory, and says the page did it', async () => {
+  const outcome = await service.preview({ source: { html: '<p>Hungry</p>', css: '', js: 'const kept=[];setTimeout(()=>{for(;;)kept.push(new Array(1e6).fill(kept.length))},100)' }, frames: ['chat'] })
+  const said = 'unavailable' in outcome ? outcome.unavailable : outcome.result.frames[0].stopped
+  expect(said).toMatch(/memory/)
+}, 90_000)
