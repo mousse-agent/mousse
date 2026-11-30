@@ -16,11 +16,28 @@ import { Segmented, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 export const STOP_RECORDING_FIRST = 'Stop the meeting recording first.'
 
 /**
- * Whether a meeting is recording now. While one is, "Show the pill" cannot be turned off (rule 8 of
- * docs/plans/pill.md). Nothing records yet: slice E5 returns the meeting's real state here.
+ * Whether a meeting is recording or paused now, as the daemon says. While one is, "Show the pill" cannot be turned off
+ * (rule 8 of docs/plans/pill.md). It is read once, then again each time the daemon says it changed.
  */
 export function useMeetingRecording(): boolean {
-  return false
+  const [recording, setRecording] = useState(false)
+  useEffect(() => {
+    const meetings = window.mousse?.meetings
+    if (!meetings) return
+    let live = true
+    const read = () => {
+      meetings.active().then((active) => { if (live) setRecording(active) }, (error: unknown) => {
+        console.error('Could not read whether a meeting is recording:', error)
+      })
+    }
+    const stop = meetings.onActiveChanged(read)
+    read()
+    return () => {
+      live = false
+      stop()
+    }
+  }, [])
+  return recording
 }
 
 /** The picker's value for Mousse, which is stored as no bot (null) so the choice outlives Mousse's id. */
@@ -151,19 +168,15 @@ const listProfileBots = () => createPersonalBotsClient(window.mousse.platformReq
 export function PillSettings({
   settings,
   onUpdate,
-  meetingRecording,
   listBots = listProfileBots
 }: {
   settings: MousseSettings
   onUpdate: (partial: MousseSettingsUpdate) => Promise<void>
-  /** For tests: a meeting recording, in place of `useMeetingRecording`. */
-  meetingRecording?: boolean
   /** This profile's bots; the service's list by default. */
   listBots?: () => Promise<BotSummary[]>
 }) {
   const bots = useBots(listBots)
-  const recordingNow = useMeetingRecording()
-  const recording = meetingRecording ?? recordingNow
+  const recording = useMeetingRecording()
   const pill = settings.pill ?? {}
   const enabled = pill.enabled ?? DEFAULT_PILL_SETTINGS.enabled
   const toastSeconds = pill.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds

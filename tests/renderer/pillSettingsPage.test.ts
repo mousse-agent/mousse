@@ -40,6 +40,9 @@ describe('Settings › Pill', () => {
   let status: PillShortcutStatus
   let statusListeners: Array<(next: PillShortcutStatus) => void>
   let botListeners: Array<() => void>
+  /** The daemon's answer to `meetings.active()`, and who listens for its changes. */
+  let meetingActive: boolean
+  let meetingListeners: Array<() => void>
 
   beforeEach(() => {
     host = document.createElement('div')
@@ -51,6 +54,8 @@ describe('Settings › Pill', () => {
     status = { waylandFallback: false, bindings: {} }
     statusListeners = []
     botListeners = []
+    meetingActive = false
+    meetingListeners = []
     useAppStore.setState({ appInfo: { platform, repoRoot: '', llmProvider: '' } })
     ;(window as unknown as { mousse: unknown }).mousse = {
       platform,
@@ -66,8 +71,20 @@ describe('Settings › Pill', () => {
           botListeners.push(listener)
           return () => { botListeners = botListeners.filter((other) => other !== listener) }
         }
+      },
+      meetings: {
+        active: async () => meetingActive,
+        onActiveChanged: (listener: () => void) => {
+          meetingListeners.push(listener)
+          return () => { meetingListeners = meetingListeners.filter((other) => other !== listener) }
+        }
       }
     }
+  })
+  /** The daemon says a meeting started or stopped recording. */
+  const setMeetingActive = (active: boolean) => act(async () => {
+    meetingActive = active
+    for (const listener of meetingListeners) listener()
   })
 
   afterEach(() => {
@@ -77,7 +94,7 @@ describe('Settings › Pill', () => {
     rmSync(home, { recursive: true, force: true })
   })
 
-  const show = async (meetingRecording?: boolean) => {
+  const show = async () => {
     const draw = () => root.render(createElement(PillSettings, {
       settings: store.get(),
       // As the service does: the update is validated, then merged into the saved settings.
@@ -85,7 +102,6 @@ describe('Settings › Pill', () => {
         store.set(asSettingsPartial(partial) as MousseSettingsUpdate)
         draw()
       },
-      meetingRecording,
       listBots: async () => bots
     }))
     await act(async () => draw())
@@ -111,13 +127,26 @@ describe('Settings › Pill', () => {
     expect(store.get().pill?.enabled).toBe(false)
   })
 
-  it('refuses to turn off while a meeting records, and says to stop the recording first', async () => {
+  it('refuses to turn off while the daemon says a meeting records, and says to stop the recording first', async () => {
     store.set({ pill: { enabled: true } })
-    await show(true)
+    meetingActive = true
+    await show()
     await click(toggle('Show the pill'))
     expect(store.get().pill?.enabled).toBe(true)
     expect(toggle('Show the pill').getAttribute('aria-checked')).toBe('true')
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(STOP_RECORDING_FIRST)
+  })
+
+  it('follows the recording as it starts and stops', async () => {
+    store.set({ pill: { enabled: true } })
+    await show()
+    await setMeetingActive(true)
+    await click(toggle('Show the pill'))
+    expect(store.get().pill?.enabled).toBe(true)
+
+    await setMeetingActive(false)
+    await click(toggle('Show the pill'))
+    expect(store.get().pill?.enabled).toBe(false)
   })
 
   it('writes the size, reply toast, voice and meeting settings', async () => {
