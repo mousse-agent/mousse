@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import {
+  cliEntryScript,
   detectCliMode,
   headlessSwitchesIn,
   resolveCliInvocation,
@@ -85,6 +90,20 @@ describe('the CLI a startup entry runs', () => {
       )
     } finally {
       rmSync(join(app, '..', '..'), { recursive: true, force: true })
+    }
+  })
+
+  it('names index.js beside a bundle chunk as the runnable CLI script, and a source module as itself', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-cli-entry-'))
+    try {
+      const bundle = join(dir, 'out', 'cli')
+      mkdirSync(bundle, { recursive: true })
+      writeFileSync(join(bundle, 'index.js'), '')
+      expect(cliEntryScript(pathToFileURL(join(bundle, 'chunk-ABC123.js')).href)).toBe(join(bundle, 'index.js'))
+      const source = join(dir, 'src', 'cli', 'commands', 'service.ts')
+      expect(cliEntryScript(pathToFileURL(source).href)).toBe(source)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })
