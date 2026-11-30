@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import {
   newId,
   type NodeDelegation,
@@ -11,7 +12,7 @@ import {
 import {
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
-  ROUTED_STAGE_WINDOW_PARTS,
+  ROUTED_STAGE_PARTS_IN_FLIGHT,
   routedNetMethod,
   isRoutedReply,
   isStageId,
@@ -36,12 +37,16 @@ export type StageCall = (
   options: { idem: string; signal: AbortSignal }
 ) => Promise<RoutedReply>
 
+/** The first and the longest wait before a call refused as busy is made again (`uploadInParts`). */
+export const STAGE_BUSY_FIRST_MS = 50
+export const STAGE_BUSY_MAX_MS = 2_000
+
 export interface PartUploadOptions {
   signal: AbortSignal
   /** How long the upload may go without the owner holding more of the value, before it ends with `stalled()`. */
   stallMs: number
   stalled(): Error
-  /** Parts in flight at once; `ROUTED_STAGE_WINDOW_PARTS` unless a test says otherwise. */
+  /** Parts in flight at once; `ROUTED_STAGE_PARTS_IN_FLIGHT` unless a test says otherwise. */
   window?: number
 }
 
@@ -115,12 +120,15 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
   if (size > ROUTED_STAGE_ITEM_BYTES)
     throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: size, max: ROUTED_STAGE_ITEM_BYTES })
   const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
-  const window = options.window ?? ROUTED_STAGE_WINDOW_PARTS
+  const window = options.window ?? ROUTED_STAGE_PARTS_IN_FLIGHT
   // Every request id comes from this upload's: a part asked for again after a lost link is found, not run twice.
   const upload = newId('rpc')
   const stall = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  // The last busy refusal since the owner last held more: what the upload ends with if it never moves again.
+  let busy: unknown
   const moved = (): void => {
+    busy = undefined
     clearTimeout(timer)
     timer = setTimeout(() => stall.abort(new DOMException('The upload stopped moving.', 'TimeoutError')), options.stallMs)
     timer.unref?.()
@@ -133,6 +141,24 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
     if (!isStageId(result?.stage) || !Number.isSafeInteger(received) || (received as number) < 0 || (received as number) > size)
       throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
     return { stage: result.stage, received: received as number }
+  }
+  /**
+   * One call, made again while this computer's link refuses it with a full queue (other calls, or other uploads, share
+   * it): nothing went, so the same request goes again, after a wait that grows. It ends with the upload's stall, which
+   * then says the computer was busy. Any other busy answer (the other computer's, after the link waited for it) is final.
+   */
+  const patiently = async (attempt: () => Promise<RoutedReply>, stop: AbortSignal): Promise<RoutedReply> => {
+    for (let wait = STAGE_BUSY_FIRST_MS; ; wait = Math.min(wait * 2, STAGE_BUSY_MAX_MS)) {
+      try {
+        return await attempt()
+      } catch (error) {
+        const queueFull =
+          error instanceof DomainRpcError && (error.details as { queueFull?: unknown } | undefined)?.queueFull === true
+        if (!queueFull || stop.aborted) throw error
+        busy = error
+        await delay(wait, undefined, { signal: stop })
+      }
+    }
   }
   const heldIn = (state: UploadState): number => (state.kind === 'sending' ? state.held : state.kind === 'complete' ? size : -1)
   let state: UploadState = { kind: 'opening', attempt: 0 }
@@ -152,10 +178,14 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
       state.kind === 'sending' && state.stage === from.stage && state.round === from.round && state.attempt === from.attempt ? state : undefined
     const send = (offset: number): void => {
       const data = bytes.subarray(offset, offset + ROUTED_STAGE_PART_BYTES)
-      const job = call(
-        'stage.part',
-        { stage: from.stage, offset, dataB64: data.toString('base64') },
-        { idem: `${upload}:${from.attempt}:${from.round}:${offset}`, signal: partSignal }
+      const job = patiently(
+        () =>
+          call(
+            'stage.part',
+            { stage: from.stage, offset, dataB64: data.toString('base64') },
+            { idem: `${upload}:${from.attempt}:${from.round}:${offset}`, signal: partSignal }
+          ),
+        partSignal
       )
         .then((reply) => {
           const answer = read(reply)
@@ -197,7 +227,8 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
         continue
       }
       try {
-        step({ kind: 'opened', ...read(await call('stage.open', { size, blob }, { idem: `${upload}:open:${now.attempt}`, signal })) })
+        const opened = await patiently(() => call('stage.open', { size, blob }, { idem: `${upload}:open:${now.attempt}`, signal }), signal)
+        step({ kind: 'opened', ...read(opened) })
       } catch (error) {
         step({ kind: 'refused', error })
       }
@@ -207,7 +238,7 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
   }
   const end = latest()
   if (end.kind === 'complete') return end.stage
-  if (stall.signal.aborted && !options.signal.aborted) throw options.stalled()
+  if (stall.signal.aborted && !options.signal.aborted) throw busy ?? options.stalled()
   throw (end as Extract<UploadState, { kind: 'failed' }>).error
 }
 
