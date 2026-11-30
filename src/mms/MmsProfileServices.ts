@@ -692,7 +692,9 @@ export class MmsProfileServices {
       console.warn('the New thread picker default could not be saved', error instanceof Error ? error.message : String(error))
     }
     this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
-    this.meetings = new MeetingStore(homeDir)
+    this.meetings = new MeetingStore(homeDir, active => {
+      this.events.emit({ channel: 'protocol:event', data: { type: 'meetings.activeChanged', data: { active } } })
+    })
     this.projects.setThreadStore(this.threads)
     this.platform = new MmsProfilePlatform(this)
 

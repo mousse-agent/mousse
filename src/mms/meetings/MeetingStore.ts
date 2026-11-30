@@ -25,12 +25,17 @@ function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
 export class MeetingStore {
   private readonly directory: string
   private readonly finishingNotes = new Map<string, Promise<MeetingRecord>>()
+  private readonly recordingIds = new Set<string>()
   readonly backlog: MeetingBacklog
   private readonly recorders = new Map<string, { lifetime: AbortSignal; disconnect: () => void }>()
 
-  constructor(private readonly profileHome: string) {
+  constructor(private readonly profileHome: string, private readonly onActiveChanged?: (active: boolean) => void) {
     this.directory = join(profileHome, 'meetings')
     this.backlog = new MeetingBacklog(profileHome)
+  }
+
+  isActive(): boolean {
+    return this.recordingIds.size > 0
   }
 
   recover(): void {
@@ -229,6 +234,11 @@ export class MeetingStore {
 
   private save(record: MeetingRecord): MeetingRecord {
     atomicWriteJsonSync(this.recordPath(record.id), record, { mode: 0o600 })
+    const wasActive = this.isActive()
+    if (record.state === 'recording' || record.state === 'paused') this.recordingIds.add(record.id)
+    else this.recordingIds.delete(record.id)
+    const active = this.isActive()
+    if (active !== wasActive) this.onActiveChanged?.(active)
     return record
   }
 

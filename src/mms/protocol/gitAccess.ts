@@ -29,6 +29,7 @@ export const GIT_ACCESS = {
   'meetings.finish': 'none',
   'meetings.get': 'none',
   'meetings.list': 'none',
+  'meetings.active': 'none',
   'meetings.audio.append': 'none',
   'meetings.audio.read': 'none',
   'meetings.audio.delete': 'none',
