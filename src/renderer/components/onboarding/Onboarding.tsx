@@ -115,6 +115,16 @@ function Onboarding() {
   if (!anyReady) needs.push({ step: 'connect', label: 'connect an AI' })
   if (!project) needs.push({ step: 'project', label: 'pick a project' })
   const done = () => finish(project)
+  const body = useRef<HTMLDivElement>(null)
+  const shown = useRef(step)
+  useEffect(() => {
+    if (shown.current === step) return
+    shown.current = step
+    // A new page starts at its top, with focus on its title: a screen reader reads it, and Tab goes on
+    // to its controls.
+    if (body.current) body.current.scrollTop = 0
+    body.current?.querySelector<HTMLElement>('.onb-title')?.focus({ preventScroll: true })
+  }, [step])
   return (
     <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
       <header className="overlay-titlebar overlay-page-drag-header onb-titlebar">
@@ -124,7 +134,7 @@ function Onboarding() {
           <WindowCaptionButtons />
         </div>
       </header>
-      <div className="onb-body">
+      <div className="onb-body" ref={body}>
         <div className="onb-column">
           <div className="onb-art">
             <img src={art.src} alt={art.alt} draggable={false} />
@@ -203,7 +213,7 @@ function StepDots({ count, at }: { count: number; at: number }) {
 function SectionHead({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="onb-head">
-      <h2 className="onb-title">{title}</h2>
+      <h2 className="onb-title" tabIndex={-1}>{title}</h2>
       <p className="onb-lead">{children}</p>
     </div>
   )

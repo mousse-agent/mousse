@@ -92,6 +92,11 @@
   color: var(--text-primary);
 }
 
+/* Focus lands here when a page opens; the title needs no mark for it. */
+.onb-title:focus {
+  outline: none;
+}
+
 .onb-lead {
   margin: var(--space-4) auto 0;
   max-width: 500px;
