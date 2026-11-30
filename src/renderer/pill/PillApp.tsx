@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { AudioWave, ChevronDown, MessageSquare, MoreHorizontal } from '../lib/icons'
+import { AudioWave, ChevronDown, MessageSquare, Mic, MoreHorizontal } from '../lib/icons'
 import { PillBead } from './PillBead'
 import { PillComposer } from './PillComposer'
 import { PillDictationBar } from './PillDictationBar'
@@ -11,7 +11,7 @@ import { currentPillBot, MOUSSE_FACE } from './pillBots'
 import {
   BEAD_INSET, BOT_MENU_WIDTH, COMPOSER_WIDTH, MORE_MENU_WIDTH, beadBox, beadDiameter, composerHeightOf, menuPlacement, quickChatPlacement
 } from './pillLayout'
-import { cancelPillDictation, usePillDictationStore } from './pillDictation'
+import { cancelPillDictation, startPillDictation, usePillDictationStore } from './pillDictation'
 import { pillMenuHeight, usePillStore } from './pillStore'
 import { endPillVoice, startPillVoice, usePillVoiceStore } from './pillVoice'
 import { closeQuickChat, openQuickChat, timeOutQuickChatToast, useQuickChatStore, type QuickChatToast } from './quickChatStore'
@@ -204,12 +204,15 @@ export function PillApp() {
             >
               <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
             </button>
-            {/* Dictation (D2) and meeting notes (E5) put their buttons here, after Voice chat and before More. */}
+            {/* Meeting notes (E5) puts its button here, after Dictate and before More. */}
             <button type="button" className="pill-button" aria-label="Quick chat" title="Quick chat" onClick={openQuickChat}>
               <MessageSquare size={16} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <button type="button" className="pill-button" aria-label="Voice chat" title="Voice chat" onClick={startPillVoice}>
               <AudioWave size={16} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+            <button type="button" className="pill-button" aria-label="Dictate" title="Dictate into the app in front" onClick={startPillDictation}>
+              <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <button
               type="button"
