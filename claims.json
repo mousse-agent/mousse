@@ -249,21 +249,6 @@
       "expiresAt": "2026-11-30T00:17:18.908Z"
     },
     {
-      "task": "remote-new-chat-early-checkout",
-      "session": "Animatrix-9518a8",
-      "machine": "Animatrix",
-      "branch": "remote-new-chat-early-checkout",
-      "paths": [
-        "src/mms/bridge/remote/MmsBackend.ts",
-        "src/shared/bridge/routed.ts",
-        "src/renderer/lib/remoteChatPreparation.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/shared/threadTitle.ts"
-      ],
-      "claimedAt": "2026-11-30T07:06:29.888Z",
-      "expiresAt": "2026-11-30T09:06:29.888Z"
-    },
-    {
       "task": "remote-view-bots-terminals",
       "session": "Animatrix-74af12",
       "machine": "Animatrix",
