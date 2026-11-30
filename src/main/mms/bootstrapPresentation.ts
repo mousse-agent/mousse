@@ -1,7 +1,7 @@
 import type { Thread } from '../../shared/types'
 import { visibleThreads } from '../../shared/threadLineage'
 import { isQualifiedId } from '../../shared/threadRef'
-import { waitsForComputer } from '../../shared/bridge/computerErrors'
+import { computerFailureKind, waitsForComputer } from '../../shared/bridge/computerErrors'
 import type { GuiMmsController } from './GuiMmsController'
 import type { PresentationState } from './PresentationState'
 import { broadcastThreadSnapshot, threadListPayload } from './protocolEventBridge'
@@ -65,7 +65,12 @@ export async function bootstrapPresentation(
     // does not fail the window's load: the window opens, and that thread says it could not be read, with Retry.
     if (!isQualifiedId(activeId) || !waitsForComputer(error)) throw error
     if (isCurrent() && presentation.getActiveThreadId() === activeId) {
-      broadcast('thread:view-failed', { threadId: activeId, ...(error instanceof Error && error.message ? { reason: error.message } : {}) })
+      const kind = computerFailureKind(error)
+      broadcast('thread:view-failed', {
+        threadId: activeId,
+        ...(error instanceof Error && error.message ? { reason: error.message } : {}),
+        ...(kind ? { kind } : {})
+      })
     }
     return
   }

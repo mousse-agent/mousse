@@ -10,6 +10,7 @@ import type { RunEngine } from '../run/RunEngine'
 import type { RunTerminalStatus } from '../run/terminal'
 import { TERMINAL_RUN_STATUSES, type RunOutcome, type RunStatus } from '../run/types'
 import { remoteReachRefusal } from './RemoteLaunchedThreads'
+import { isUnreachedCode } from '../../shared/bridge/computerErrors'
 import { hiddenOnTheWire, readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId, subagentOnTheWire } from './remoteThreadStart'
 
 /**
@@ -505,7 +506,7 @@ export class RemoteSubagents {
       return result
     } catch (error) {
       // Its card reads the computer's status again: a call that did not reach it may have seen it go.
-      if (codeOf(error) === 'computer_offline') this.deps.changed(record.childThreadId)
+      if (isUnreachedCode(codeOf(error))) this.deps.changed(record.childThreadId)
       throw error
     }
   }

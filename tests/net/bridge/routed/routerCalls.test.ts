@@ -761,7 +761,8 @@ describe('a call that takes too long', () => {
       )
       await new Promise((resolve) => setTimeout(resolve, 300))
       windows[2].abort()
-      expect((await calls[2]).code).toBe('deadline_exceeded')
+      // It gave up waiting for one of this computer's own slots for that computer: busy, not an unanswered call.
+      expect((await calls[2]).code).toBe('rate_limited')
       windows[0].abort()
       windows[1].abort()
       await Promise.all(calls.slice(0, 2))

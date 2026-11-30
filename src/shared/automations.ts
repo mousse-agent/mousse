@@ -3,6 +3,7 @@ import { missingKeyText } from './automationKeys'
 import { levelNotifies, NOTIFY_LEVEL_LABELS, type RunLevel } from './automationInbox'
 import type { PermissionMode } from './permissionMode'
 import type { JobSchedule, ScheduledEventLogEntry, ScheduledJob, ScheduledJobRunRecord, ScheduledOccurrenceResult, ScheduledWebhookDeliveryOutcome, TellMe, ThreadEventKind } from './types'
+import { computerFailureLine } from './bridge/computerErrors'
 
 /**
  * Automations: everything that runs on its own, in one list (the Automations page). Phase 1 reads three sources
@@ -342,7 +343,7 @@ export interface AutomationIndex {
 
 /** The words for an action on an automation of a computer that cannot be reached now. */
 export function offlineText(computer: Pick<AutomationComputer, 'name'>): string {
-  return `${computer.name} is offline.`
+  return `${computerFailureLine('offline', computer.name)}.`
 }
 
 /**

@@ -19,6 +19,7 @@ import { showToast } from '../components/ui/Toast'
 import { archiveBlockerItems } from './archiveBlockers'
 import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
 import { errorMessage } from './errorText'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
 
 /**
  * How long a thread being opened waits for its view before it is shown without it. The service answers a thread's
@@ -83,7 +84,7 @@ export async function selectOrSettle(threadId: string, opening: 'cached' | 'held
     await window.mousse.threads.select(threadId)
   } catch (error) {
     const store = useAppStore.getState()
-    if (selectionRequest === request && store.profileId === profileId) store.settleTranscript(threadId, errorMessage(error))
+    if (selectionRequest === request && store.profileId === profileId) store.settleTranscript(threadId, errorMessage(error), computerFailureKind(error))
     throw error
   }
 }

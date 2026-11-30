@@ -1,4 +1,4 @@
-import { COMPUTER_ERROR_CODES } from '../../shared/bridge/computerErrors'
+import { COMPUTER_ERROR_CODES, isComputerUnreached } from '../../shared/bridge/computerErrors'
 import { HARNESS_ERROR_CODES } from '../../shared/harness/types'
 import { PROVIDER_INSTANCE_ERROR_CODES } from '../../shared/providerInstances'
 import { SERVICE_ANSWERED_LATE, SERVICE_STOPPED_ANSWERING } from '../../shared/errors'
@@ -112,8 +112,7 @@ export function compactNowFailureLine(error: unknown): string | null {
  * thread fails every few seconds while it is away; the thread view already says so, with Retry.
  */
 export function isComputerOffline(error: unknown): boolean {
-  if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'computer_offline') return true
-  return /^(?:MmsProtocolError: )?.+ is offline\.$/.test(ipcErrorLine(error))
+  return isComputerUnreached(error)
 }
 
 // A thread on another computer says why in words ("<computer> is offline."), also for the owner's limits.

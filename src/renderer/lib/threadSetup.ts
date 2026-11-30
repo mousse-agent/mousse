@@ -64,6 +64,11 @@ export function sendIsFirst(
 }
 
 /** The line a send shows when its thread's settings could not be applied on `computer`; nothing was sent. */
+/** The refusal `setupRefusalLine` words, as the failure it stands for: an "update needed" one names its computer. */
+export function setupRefusalCause(code: string, computer: string): { code: string; details: { name: string } } {
+  return { code, details: { name: computer } }
+}
+
 export function setupRefusalLine(code: string, computer: string): string {
   return code === 'computer_outdated'
     ? `Update Mousse on ${computer} to send from here.`

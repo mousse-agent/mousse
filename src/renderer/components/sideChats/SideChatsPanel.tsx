@@ -30,7 +30,7 @@ import { usePendingQuestions } from '../../hooks/usePendingQuestions'
 import { ChatComposer, attachedFileName, buildComposerMessageContent, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import { ComposerQuestionModal, describeAnswerOutcome } from '../ComposerQuestionModal'
 import { ComposerNoticeProvider, ComposerNoticeSlot } from '../ComposerNotice'
-import { ComputerNotice } from '../ComputerNotice'
+import { ComputerNotice, composerFailure, type ComposerFailure } from '../ComputerNotice'
 import { CHAT_TOOL_RENDERERS } from '../automations/inbox/ChatDraftCard'
 import '../sideCard/lineage.css'
 import './sideChats.css'
@@ -176,7 +176,9 @@ function SideChatColumn({ thread }: { thread: Thread }) {
   const turnState = useMemo(() => (turnPhase === undefined ? undefined : { phase: turnPhase, turnId: turnRunId ?? null }), [turnPhase, turnRunId])
   const [sending, setSending] = useState(false)
   const busy = sending || isTurnActivePhase(turnState?.phase ?? 'idle')
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setFailure] = useState<ComposerFailure | null>(null)
+  /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
+  const setError = useCallback((message: string | null, cause?: unknown) => setFailure(message === null ? null : composerFailure(message, cause)), [])
 
   const permissionRequests = usePermissionRequests(threadId, setError, describeAnswerOutcome)
   const [question, setQuestion] = usePendingQuestions(threadId)
@@ -239,7 +241,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
       const updated = await window.mousse.threads.setModel(threadId, { ...instance, ...pickedSelection(modelId) })
       if (updated) useAppStore.getState().upsertThread(updated)
     } catch (caught) {
-      setError(sendErrorLine(caught))
+      setError(sendErrorLine(caught), caught)
     }
   }
   const selectMode = async (mode: PermissionMode) => {
@@ -247,7 +249,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
       const updated = await window.mousse.threads.setPermissionMode(threadId, mode)
       if (updated) useAppStore.getState().upsertThread(updated)
     } catch (caught) {
-      setError(sendErrorLine(caught))
+      setError(sendErrorLine(caught), caught)
     }
   }
 
@@ -270,7 +272,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
       filePaths = await composerFilePaths(files, threadId)
       pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     } catch (caught) {
-      setError(sendErrorLine(caught))
+      setError(sendErrorLine(caught), caught)
       return
     }
     const content = buildComposerMessageContent(input, files, NO_VOICE, [], [], filePaths, pastedTexts).trim()
@@ -301,14 +303,14 @@ function SideChatColumn({ thread }: { thread: Thread }) {
       if (result.error) {
         if (shownId) dropSentPrompt(threadId, shownId)
         if (result.requestAcknowledged === false) restoreUnsent()
-        setError(sendErrorLine(result.error))
+        setError(sendErrorLine(result.error), result.error)
       } else if (result.queued && shownId) {
         dropSentPrompt(threadId, shownId)
       }
     } catch (caught) {
       if (shownId) dropSentPrompt(threadId, shownId)
       restoreUnsent()
-      setError(sendErrorLine(caught))
+      setError(sendErrorLine(caught), caught)
     } finally {
       setSending(false)
     }
@@ -331,7 +333,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
         composer={(
           <div className="chat-input-area">
             <ComposerNoticeProvider>
-              {error && <ComputerNotice message={error} onDismiss={() => setError(null)} />}
+              {failure && <ComputerNotice failure={failure} onDismiss={() => setError(null)} />}
               {question && (
                 <ComposerQuestionModal
                   key={question.requestId}

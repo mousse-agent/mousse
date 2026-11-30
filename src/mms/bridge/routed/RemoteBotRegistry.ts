@@ -14,7 +14,7 @@ import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteBotApplets } from './remoteBotApplets'
 import type { RemoteBotTellings } from './RemoteBotTellings'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
-import { computerProblemOfCode, type ComputerProblem } from '../../../shared/bridge/computerErrors'
+import { computerFailureKindOfCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -96,8 +96,8 @@ export function nextFeed(state: FeedState, event: FeedEvent): FeedState {
   }
 }
 
-/** Why this computer's bot level on another computer could not be read there (`ComputerProblem`, or none it names). */
-export type GrantProblem = ComputerProblem | 'unknown'
+/** Why this computer's bot level on another computer could not be read there (`ComputerFailureKind`, or none it names). */
+export type GrantProblem = ComputerFailureKind | 'unknown'
 
 /**
  * This computer's bot level on another computer, as the gate there lets it through, one state at a time (`nextGrant`
@@ -930,7 +930,7 @@ export class RemoteBotRegistry {
       } catch (error) {
         const code = codeOf(error)
         console.warn('[bots] cannot read this computer’s bot access there', { node: c.node, code })
-        event = { type: 'unanswered', id, problem: computerProblemOfCode(code) ?? 'unknown' }
+        event = { type: 'unanswered', id, problem: computerFailureKindOfCode(code) ?? 'unknown' }
       }
       if (this.closed || this.computersByNode.get(c.node) !== c) return
       this.moveGrant(c, event)
