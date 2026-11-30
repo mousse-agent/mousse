@@ -188,9 +188,9 @@ function PickerDialog({ onClose }: { onClose: () => void }) {
   const mod = platform === 'darwin' ? '⌘' : 'Ctrl+'
 
   return (
-    <div className="thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
+    <div className="ui-modal-overlay thread-search-overlay new-thread-picker-overlay" onClick={onClose} role="presentation">
       <div
-        className="thread-search-dialog new-thread-picker"
+        className="ui-modal-surface thread-search-dialog new-thread-picker"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
         role="dialog"

@@ -37,7 +37,7 @@ export function OpenNetworkChatDialog({ onClose }: { onClose(): void }) {
     } catch (cause) { setError(String((cause as Error)?.message ?? cause)) }
     finally { setBusy(false) }
   }
-  return <div className="chat-network-dialog-backdrop"><section className="chat-network-dialog" role="dialog" aria-modal="true" aria-labelledby="network-chat-title">
+  return <div className="ui-modal-overlay chat-network-dialog-backdrop"><section className="ui-modal-surface chat-network-dialog" role="dialog" aria-modal="true" aria-labelledby="network-chat-title">
     <header><h2 id="network-chat-title">Open a Space conversation</h2><button type="button" disabled={busy} onClick={onClose}>Close</button></header>
     <label>Paste a Space invitation<textarea value={invite} aria-label="Space invitation to join" onChange={e => setInvite(e.target.value)} /></label><button type="button" disabled={busy || !invite.trim()} onClick={() => void join()}>Join Space</button>
     <label>Space<select value={space ?? ''} disabled={busy} onChange={e => { setSpace(e.target.value as SpaceId || undefined); setChannel(undefined); setChannels([]); setError('') }}><option value="">Select a joined Space</option>{spaces.map(s => <option key={s.space} value={s.space}>{s.name}{s.offline ? ' · offline' : ''}</option>)}</select></label>

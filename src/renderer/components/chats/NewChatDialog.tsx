@@ -23,8 +23,8 @@ export function NewChatDialog() {
     dialog.current?.querySelector<HTMLElement>('button')?.focus()
     return () => prior?.focus()
   }, [])
-  return <div className="chat-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) close() }}>
-    <div ref={dialog} className="chat-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(event) => {
+  return <div className="ui-modal-overlay chat-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !loading) close() }}>
+    <div ref={dialog} className="ui-modal-surface chat-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={(event) => {
       if (event.key === 'Escape' && !loading) close()
       if (event.key === 'Tab') {
         const items = dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input, select')

@@ -926,12 +926,6 @@ html .settings-nav-item.active {
   to { background-position: 50% 0, center top; }
 }
 
-html .chat-dialog,
-html .chat-network-dialog {
-  background-image: var(--ui-sheen);
-  background-repeat: no-repeat;
-}
-
 html .threads-context-menu,
 html .composer-workspace-menu {
   box-shadow: var(--ui-specular), var(--ui-menu-drop);

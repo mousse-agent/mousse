@@ -114,7 +114,7 @@ describe('closing the search palette', () => {
 
 describe('the close animation', () => {
   it('fades only the overlay, without its blur, and moves the dialog by transform only', () => {
-    const closing = rule(':is(.ui-modal-overlay, .thread-search-overlay).is-closing')
+    const closing = rule('html .ui-modal-overlay.is-closing')
     // A blurred full-window layer under a changing opacity is drawn again on every frame.
     expect(closing).toMatch(/(^|[^-])backdrop-filter:\s*none/)
     expect(closing).toMatch(/-webkit-backdrop-filter:\s*none/)
