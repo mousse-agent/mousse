@@ -230,7 +230,6 @@ export const MAX_BOT_DESCRIPTION_CHARS = 500
 
 export type BuiltInBot = 'mousse' | 'meeting_notes'
 
-/** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
 /** The most characters an owner's edit of Mousse's text for a bot holds (About → System instructions). */
 export const MAX_BOT_SYSTEM_TEXT_CHARS = 32_000
 
@@ -243,6 +242,7 @@ export interface BotSystemText {
   chat?: { text: string; from: string }
 }
 
+/** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
 export interface BotDefinition {
   format: 2
   id: string
