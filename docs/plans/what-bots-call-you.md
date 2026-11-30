@@ -1,135 +1,77 @@
 # What bots call you
 
-Status: built. Design level 3, designed against `origin/master` 29164f309; built on 426d060b1. Where the design and the build differ, "As built" at the end says so.
+Status: built.
 
 ## The problem
 
-Every profile gets a random two-word name ("Wobbly Pickle") the first time its settings load. Nothing in the app shows it, and every bot is told "The owner is Wobbly Pickle." The person can't say what bots should call them. At the root, the name bots read is a placeholder that the settings loader fills in, so "no name" looks the same as "a name the person chose".
+Every profile got a random two-word name ("Wobbly Pickle") the first time its settings loaded. Nothing in the app showed it, and every bot was told "The owner is Wobbly Pickle." The person couldn't say what bots should call them. At the root, the name bots read was a placeholder that the settings loader filled in, so "no name" looked the same as "a name the person chose".
 
-## Decision
+## The record
 
-**State.** There is one record on the profile: `settings.profile.ownerAddress`.
+There is one record on the profile: `settings.profile.ownerAddress`.
 
 | Field | Meaning |
 |---|---|
 | `name: string \| null` | `null` means unset. A string is a name the person gave. Nothing else ever supplies a name. |
-| `setupShown`, `newBotShown` | The Welcome field and the New bot field were each shown once. |
-| `invitation: { deliveryId, botId, at } \| null` | The one chat ask has been given out. It stays spent until the name is cleared in Settings. |
+| `setupShown`, `newBotShown` | The Welcome field and the New bot field were each given to a window once. |
+| `invitation: { deliveryId, botId, at, spentAt? } \| null` | The one chat ask. A chat turn holds it (`deliveryId` is its activation); `spentAt` is when its name question was posted. Clearing the name in Settings resets it. |
 
-- **One owner.** A small `OwnerAddress` service in `MmsProfileServices` is the only writer. It runs one operation at a time per profile, writes the file before it updates the live copy, and keeps the old value if the write fails.
-- **No other way in.** Generic `settings.set`, `mousse config set` and a settings reset can't change the record, as `bots` is already protected.
-- **Old key.** `settings.profile.username` is read once, to migrate, and never again. The random-name generator is deleted from the defaults and from the loader.
-- **Upgrade.** The migration runs once, when the record is missing, and reads the raw file before defaults are applied:
-  - A non-blank `username` that is not exactly one of the generator's 400 outputs is copied as written (kept as set).
+- **One writer.** `OwnerAddress` (`src/mms/settings/OwnerAddress.ts`), built in `MmsProfileServices` right after `SettingsStore`, is the only writer. It writes through `MousseConfigStore.replaceProfileKey`, which writes the file before it changes the live copy, so a failed write throws and the old value stays. Its methods are synchronous, so the service thread runs one at a time: two bots or two windows can't both win a claim.
+- **No other way in.** `SettingsStore.set` drops `profile` from every update and leaves it out of what it writes, so `settings.set`, `mousse config set` and a whole settings object sent back by an older window can't change the record. `ownerAddress.set` and `ownerAddress.shown` answer only a Mousse window on this computer: the CLI, agents and other computers are refused.
+- **Old key.** `settings.profile.username` is read once, to migrate, and never again. The random-name generator is gone from the defaults and from the loader, and `SettingsStore.get` no longer returns the old key.
+- **Upgrade.** The migration runs once, when the record is missing, and reads the file as loaded (the defaults hold no profile key):
+  - A non-blank `username` that is not exactly one of the generator's 400 outputs is kept as written.
   - An exact generator output, a blank or a missing value becomes `null`.
-  - `username` itself is left as it is.
+  - `username` itself is left as it is, for older builds.
   - Known limit: someone who once typed exactly "Rusty Fox" can't be told apart from a generated "Rusty Fox", so they are asked again.
-- **Older builds.** Spike result: an older build opening the same profile keeps the new record. It may write a new random `username` and show it to its own bots. The newer build ignores that value. There is no mirror back to the old key.
+- **Older builds.** An older build opening the same profile keeps the record (checked by hand on the design). It may write a new random `username` and show it to its own bots. The newer build ignores that value.
+- **Packs frozen before the upgrade.** The packs frozen per activation carry a format version. One without it may say "The owner is Wobbly Pickle.", so it is built again at the turn's next dispatch, a waiting run's included. A running chat epoch's update then sends the changed `owner` fact.
 
-**What bots are told** (the situation part of the context pack, under keyed facts):
+## What bots are told
 
-- Key `owner`, present on every turn:
-  - set: `What to call the owner: "Sam".`
+- Key `owner`, in every pack's situation:
+  - set: `What to call the owner: "Sam".` (the name JSON-quoted, as data)
   - unset: `What to call the owner: no name is set, so use none.`
 - Key `ownerLanguage`: `The owner writes in <language>.`
-- Only on the one turn that holds the invitation: `Ask in your own words what your owner would like you to call them. Keep it brief and easy to skip.`
-- New line in the base instructions: `Use only the name in your situation for your owner. If none is set, use no name: never guess one or take one from memory, files or old chats, and don't ask unless your situation tells you to. When your owner tells you what to call them, or answers your question about it, use save_owner_name, and confirm only after it is saved.`
-- Changelog entry, sent once to existing bots: `Mousse used to tell you a made-up name for your owner. From now on, use only the name in your situation. If none is set, use no name.`
+- Base instructions: `Use only the name in your situation for your owner. If none is set, use no name: never guess one or take one from memory, files or old chats, and don't ask unless your situation tells you to. When your owner tells you what to call them, or answers your question about it, use save_owner_name, and confirm only after it is saved.`
+- Changelog entry 45, sent once to existing bots: `Your owner's name now comes only from your situation. If none is set, use no name, even if you used one before.`
+- Only the turn that holds the ask: `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with [[ask-name]].`
 
-**Asking in chat.**
+## The one chat ask
 
-- **Who gets the ask.** While the name is unset and the invitation is unspent, the first visible chat reply of any bot on the profile claims it. That is a greeting or a reply to the owner. Jobs, runs, bot-to-bot messages and thread messages can't claim it. Two bots can't both claim it, because the service decides.
-- **When it is spent.** The reply is posted with the `deliveryId`, and the invitation is spent once that reply is posted, not when the turn settles. If the model leaves the question out, Mousse adds "What should I call you?" to the end of that reply.
-- **No double question.** After a crash, the same `deliveryId` finds the reply that was already posted, so nothing is asked twice.
-- **The owner already said it.** If the owner's message already says "call me Sam", the name is saved and no question is asked.
-- **Answering, skipping, ignoring.** Answering, declining and ignoring all leave the invitation spent. Clearing the name in Settings opens it again, once.
+- **Who holds it.** While the name is unset and the ask unspent, the first greeting or reply to the owner (`owner_message`, `owner_tap` or `first_message` turns) of any bot on the profile claims it when its pack is built (`botInvitationClaim`). Work, schedules, wake-ups, threads and other bots' messages never do.
+- **How long.** The turn holds it until its name question is posted, or until it can post nothing more: it ended, and its final words are not on their way (`BotEngine.replyPending`, up to a few seconds after the turn ends). A turn that failed or posted no question frees it for the next turn. A turn whose bot was removed frees it too.
+- **The question.** `BotEngine.postReply` takes the line the bot marked with `[[ask-name]]` out of its reply and posts it as a message of its own after the reply (`bm_<activation>_name`). When the bot marked none, a reply with words gets Mousse's `What should I call you?` as that message. A reply with no words (a question card or a card alone), or one at a permission wall, gets no unmarked question; a later reply of the same turn may. A marked line never shows on any other turn.
+- **Spent.** The ask is spent (`spentAt`) just before the question is posted, so a crash can never let a second turn ask. Answering, declining and ignoring leave it spent. Clearing a chat, resetting or deleting a bot never reopens it; only clearing the name in Settings does, once. A reply that asks something else ("Which inbox should I check?") never spends it.
+- **The owner already said it.** If the owner's message already says "call me Sam", the bot saves it with `save_owner_name`, and no question is posted.
 
-**Saving from chat.** `save_owner_name { messageId, name }` is a main-chat tool only.
+## Saving from chat
 
-- **Checks.**
-  - The message is one the owner typed in this turn (the existing `ownerWords` row lookup, by single message, taps left out).
-  - `name` appears in that message.
-  - The message is either the direct reply to the invitation, or the bot judged it as the owner naming themselves.
-- **The owner can see it.** The bot's confirmation ("Got it, I'll call you Sam") shows the save, and the owner can correct it in chat or in Settings.
+`save_owner_name { name }` is a core tool of the main chat only (listed directly on every runtime), never work, a consult or a subagent.
+
+- **Checks** (`BotEngine.saveOwnerName`): the turn is a chat turn of that bot, and one message the owner typed in this turn names the name as words of its own (`nameSaidIn`: case and spacing aside, never inside a longer word, so "Sam" is not in "Samantha"; in scripts without spaces, such as Chinese, Japanese and Korean, the letters around it don't count). Tapped answers are the bot's words and don't count.
+- **Whose name.** The tool can't tell the owner's own name from one they mention about someone else ("My colleague Samantha"). Its description says never to use it for such a name; the bot's confirmation shows the save, and Settings corrects it.
 - **Results.** `Saved. Every bot will use it from its next turn.` or `Not saved: <reason>. Tell your owner, and that they can set it in Settings → General.`
-- **Not from these.** Never from a page, a file, a tool result, another bot or a job.
+- The bot's message saying it saved the name has the chip "saving your name", and the name shows at once in every window's Settings.
 
-**Setup UI** (one optional field, never blocking):
+## Setup and Settings
 
-- **Set up Mousse → Welcome:** "What should bots call you?" with the note "Optional. Change it later in Settings." It is saved on Get started. An empty field is a skip. A new profile gets its own Welcome page, so this covers new profiles too. The New profile dialog doesn't change.
-- **New bot → What it does:** "What should bots call you?" appears while the name is unset, `newBotShown` is false and the invitation is unspent. It is hidden when the bot lives on another computer. The bot is created even if saving the name fails, and the failure is said in the new chat.
-- **Settings → General → You → What bots call you:** text field, empty shows "Not set". Clearing it sets the name back to unset and opens the invitation again.
-- **Rule 7.** A setup field is not shown once the chat invitation has been spent.
+One optional field each, never blocking:
 
-## What was rejected and why
+- **Set up Mousse → Welcome:** "What should bots call you?", note "Optional. Change it later in Settings.", placeholder "Your name". Leaving Welcome (Get started or Skip setup) saves a name typed there; a failed save shows a toast with Retry.
+- **New bot → What it does:** under "What should it do?", label "What should bots call you?", placeholder "Optional. Every bot will use this name." Not shown, and not used up, while another computer can be picked under Lives on (that step comes later, and a bot there reads that computer's name). The bot is made even if the name is not saved; the failure is said in its new chat.
+- **Settings → General → You → What bots call you:** "Every bot uses only this name.", placeholder "Not set". Saves on Enter or when the field loses focus; emptying it clears the name and opens the chat ask once more.
+- **Once, in one window.** A setup field shows while no name is set, it was never shown there, and the chat ask is unspent. The window claims it first (`ownerAddress.shown` answers `claimed`), and only the window that got it shows it, each time that page or dialog opens. A claim tells the other windows.
+- **Setup saves keep a newer name.** Welcome and New bot save with `setup: true`: only while no name is set, so a draft typed earlier never overwrites a name saved since in Settings or from a chat. New bot sends the name only while its field shows.
 
-- **Proposal 1's fixed design points:**
-  - a write-through mirror into `username`: an old build already keeps the new record, and the mirror had no slice to remove it;
-  - a chat "clear" command;
-  - trimming names to 40 characters on read, which would silently change typed names;
-  - releasing the ask when a turn fails, which can repeat a question that was already posted.
-- **Proposal 2's extras:**
-  - a fixed app-posted question, replaced by the bot's own words, which is what the owner asked for;
-  - a separate answer widget and a sentence parser;
-  - a `revision` counter;
-  - fencing all older bot history from replay. One fresh provider conversation comes anyway with the instruction change, plus the changelog entry. Revisit if bots still use an old name from memory.
+## Not checked
 
-## Council marks (judges' summary)
+- A bot living on another computer.
+- A reply from the phone.
+- How real models word the question and use the marker.
 
-- **The vote.** Proposal 2 (the base) won 2 to 1.
-- **Agreed by all three judges:** the bot asks naturally, in its own words, and no mirror is added.
-- **Proposal 2 marked best on:** one owner for each piece of state, no compatibility layer left behind, upgrade, and asking stops.
-- **Proposal 1 marked best on:** small size and reuse of existing gates.
-- **Rule 8 (only the owner sets it):** partly met for both. It depends on the chat lane's owner-typed-message check (open issue #2052 on trusting a connection's gui label).
+## Revisit if
 
-## Slices
-
-1. **The root fix.**
-   - Record, service, migration, generator removed, the keyed `owner` line, the base instruction and the changelog entry.
-   - Settings field.
-   - Check: a fresh profile and an upgraded one (typed, generated and blank names) show the right line in the next model input. An old-build round trip keeps the record.
-2. **Saving from chat.** `save_owner_name` and its checks. Check: owner text saves the name. Page text, another bot and a job are refused.
-3. **The one ask.** The claim, the delivery ID, the fallback line and reopening on clear. Check: two bots start at once and only one asks; a crash before the reply is posted doesn't ask twice; the ask is ignored, then the name is cleared, and it is asked once more.
-4. **Setup fields.** Welcome and New bot, hidden for bots on another computer and after the chat ask. Docs: `docs/bots.md`, `docs/bot-memory.md`, `docs/plans/bot-context.md` §5.1 and §9, `settingsClassification.ts`.
-
-**Not checked without a second machine:**
-- a bot living on another computer;
-- a reply from the phone.
-
-**Revisit if:**
 - names need to sync across computers (Mousse ID);
 - per-bot nicknames are wanted (they would be resolved at the per-bot situation read);
 - bots keep using old names from memory.
-
-**Collisions:**
-- `contextPack.ts` was touched by recent bot-context branches; build on the keyed facts on master.
-- The `desktop-phone-portal-pairing` branch edits `Onboarding.tsx`.
-
-## As built
-
-**Where it lives.**
-
-- **The record and its rules.** `src/shared/ownerAddress.ts`: the record's shape, name checks (one line, at most 64 characters, never cut), the generator's 400 outputs (`wasGeneratedUsername`), the migration's rule (`ownerAddressFromLegacy`) and `nameSaidIn`.
-- **The one writer.** `src/mms/settings/OwnerAddress.ts`, built in `MmsProfileServices` right after `SettingsStore`.
-  - It migrates from the profile file as loaded. The defaults no longer hold any profile key, so the loader adds nothing there.
-  - It writes through `MousseConfigStore.replaceProfileKey`, which writes the file before it changes the live copy.
-  - It is synchronous, so one service thread runs one operation at a time.
-- **Generic writes.** `SettingsStore.set` drops `profile` from every update and leaves it out of what it writes. `SettingsStore.get` no longer returns the old `username`.
-- **Window methods.** `ownerAddress.set { name | null }` and `ownerAddress.shown { surface }`. Each emits `settings.changed`.
-- **The ask.**
-  - `src/mms/bots/ownerInvitation.ts` decides which turns may hold it and reads where it stands from `bots.db`.
-  - The chat pack asks for the claim through `ownerInvitation`. The ask line rides with the turn's other carried lines, outside the situation budget.
-  - `BotEngine.postReply` adds the fallback question.
-- **The tool.** `save_owner_name` is in `src/mms/run/mcp/appTools/bots.ts`, with its checks in `BotEngine.saveOwnerName`. It is granted to chat turns only (`frontDesk`) and listed in the `you` group.
-- **The UI.** The shared hook is `src/renderer/lib/ownerAddress.ts`. The fields are in `Onboarding.tsx` (Welcome), `NewBotDialog.tsx` (What it does; the draft keeps the field once shown) and `GeneralSettings.tsx` (You).
-
-**Departures from the decision above, and why.**
-
-- **`save_owner_name` takes `{ name }`, without a `messageId`.**
-  - Why: the owner's message reaches a chat turn as its request, with no id the bot can see.
-  - Instead: the tool checks each message the owner typed in that turn on its own, never the messages joined together. It saves only when one of them names the name as words of their own.
-- **What counts as the bot having asked.** A reply with a question mark in any script (`?`, `？`, `؟`). Any other reply gets "What should I call you?" added.
-- **Which turns may hold the ask.** A reply to a tapped answer (`owner_tap`) may, besides a greeting and a reply to a typed message: it is a reply to the owner too.
-- **When the ask is spent.** Only a `text` row of the bot's counts as the reply that carried it. An error or notice row of the same turn doesn't spend it.
-- **Leaving Welcome.** A typed name is saved when the person leaves Welcome by Skip setup as well as by Get started. A failed save shows a toast with Retry, and setup goes on.
-- **A chip.** `save_owner_name` shows the chip "saving your name", so the owner sees the save beside the bot's confirmation.

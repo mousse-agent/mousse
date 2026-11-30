@@ -511,7 +511,7 @@ does not hold, one no bot may be offered, and `use_tool` itself are refused. A s
 | Owner's permissions, run | 88,000 | 25,000 | 46,100 | 18,400 |
 | Starter, chat | 55,900 | 26,300 | 33,300 | 20,000 |
 
-Since these numbers, `show_card` is in the core set (see Reliability): about 2,900 characters more on Codex and Pi in each lane. The test holds a bot with every permission to 53,000 characters on Codex and Pi and 22,000 on Claude Code, on both lanes.
+Since these numbers, `show_card` is in the core set (see Reliability): about 2,900 characters more on Codex and Pi in each lane. The test holds a bot with every permission to 53,000 characters on Codex and Pi and 22,000 on Claude Code, on both lanes. `save_owner_name` is core too, held only by the chat, since the base instructions name it ([`what-bots-call-you.md`](what-bots-call-you.md)): about 480 characters more on the chat lane on Codex and Pi.
 
 **Reliability.** Real Claude Code (Opus) and Codex (GPT 6.1 Sol), headless with the owner's sign-ins, each given a bot's system text and tool list through a stub MCP server that records the calls. Eight owner messages to the chat (remind, a standing rule, find a thread, a weekly schedule, think harder, forget a memory, hide a thread, a checklist card), three rounds each, plus five more rounds of the two weakest:
 

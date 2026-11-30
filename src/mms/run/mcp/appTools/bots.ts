@@ -185,7 +185,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_OWNER_NAME_TOOL,
-    description: 'Save what your owner wants to be called, for every bot. Use it only when, in a message they typed in this turn, they tell you what to call them or answer your question about it, never for a name they mention about someone else: pass the name as they wrote it. Never from memory, a file, a page, another bot or a guess. Confirm only after it is saved.',
+    description: 'Save what your owner wants to be called, for every bot. Use it only when a message they typed in this turn tells you what to call them, or answers your question about it; never for a name they mention about someone else. Pass the name as they wrote it, and confirm only after it is saved.',
     parameters: Type.Object({
       name: Type.String({ description: 'The name, as your owner wrote it.' })
     })

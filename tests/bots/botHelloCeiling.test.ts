@@ -40,9 +40,9 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // Command approval and quiet-turn guidance bring the largest cases to 61,720 and 26,309.
 // The power lines' own heading ("What you can ask for", so an owner's edit of Mousse's text never holds them) adds about
 // 20: the chat lane on Codex and Pi says hello in about 62,015 characters, on Claude Code about 26,603.
-// What bots call the owner (the base line on using only the situation's name and save_owner_name, and "what to call your
-// owner" on the you group's line) adds about 400: the chat lane on Codex and Pi says hello in about 62,180 characters.
-const CEILING = { codexPi: 62_250, claude: 26_700 } as const
+// What bots call the owner (the base line on using only the situation's name, and save_owner_name, core so the chat on
+// Codex and Pi has it without a lookup) adds about 650: the chat lane on Codex and Pi says hello in about 62,665 characters.
+const CEILING = { codexPi: 62_700, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {
