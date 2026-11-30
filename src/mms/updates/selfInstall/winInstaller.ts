@@ -293,7 +293,8 @@ export const INSTALLED_HANDOFF = {
  *    install folder (nothing else is there);
  * 3. checks the kept setup program of `to` by its SHA-256 and runs it silently into exactly `installDir`
  *    (`--updated /S /D=<installDir>`, `/D` raw and last as NSIS requires), and accepts the install only when the
- *    folder's `Mousse.exe` carries version `to` and `mousse-cli.exe` is there;
+ *    folder's `Mousse.exe` carries version `to` (its FileVersion, `<version>.<build>`) and `mousse-cli.exe`, which
+ *    the setup program makes from it, is there;
  * 4. starts the service the way it ran (its scheduled task, or `Mousse.exe --cli` with the same arguments) and waits
  *    for it to report ready on `to`.
  *
@@ -390,10 +391,11 @@ export function installedHandoffScript(input: {
     "  if ($p.ExitCode -ne 0) { throw ('The setup program of ' + $version + ' ended with ' + $p.ExitCode + '.') }",
     '  Confirm $version',
     '}',
-    'function Installed { try { (Get-Item -LiteralPath $App).VersionInfo.ProductVersion } catch { $null } }',
+    // Mousse.exe carries the full version in FileVersion (`<version>.<build>`); its ProductVersion is numbers only.
+    'function Installed { try { (Get-Item -LiteralPath $App).VersionInfo.FileVersion } catch { $null } }',
     'function Confirm($version) {',
     '  $v = Installed',
-    "  if ($v -ne $version) { throw ('The folder holds ' + $(if ($v) { 'version ' + $v } else { 'no Mousse.exe' }) + ', not ' + $version + '.') }",
+    "  if (-not $v -or ($v -ne $version -and -not $v.StartsWith($version + '.'))) { throw ('The folder holds ' + $(if ($v) { 'version ' + $v } else { 'no Mousse.exe' }) + ', not ' + $version + '.') }",
     "  if (-not (Test-Path -LiteralPath $Cli)) { throw ('mousse-cli.exe is missing from ' + $InstallDir + '.') }",
     '}',
     'function StartService {',

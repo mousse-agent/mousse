@@ -348,6 +348,9 @@ describe('Windows', () => {
     // The install counts only once the folder's Mousse.exe carries the version and mousse-cli.exe is there.
     expect(at('function Install(')).toBeLessThan(at('  Confirm $version'))
     at("if (-not (Test-Path -LiteralPath $Cli)) { throw ('mousse-cli.exe is missing from '")
+    // The full version is in FileVersion (`0.1.5-nightly.20261130.195.195`); ProductVersion holds only numbers there.
+    at('(Get-Item -LiteralPath $App).VersionInfo.FileVersion')
+    at("$v.StartsWith($version + '.')")
     expect(at('    Install $SetupTo $SetupToSha $To')).toBeLessThan(at("    SetPhase 'starting'\r\n    StartService"))
     // Run again after an interruption: a confirmed new version is finished, anything else is put back.
     at("$reason = 'The update was interrupted before Mousse ' + $To")

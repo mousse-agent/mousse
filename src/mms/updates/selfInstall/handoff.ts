@@ -449,8 +449,8 @@ export async function spawnHandoff(input: HandoffInput): Promise<void> {
           '# mousse: update handoff (portable)',
           ...Object.entries(passedEnvironment(env)).map(([key, value]) => `$env:${key} = ${psQuote(value)}`),
           `$env:MOUSSE_HOME = ${psQuote(input.home)}`,
-          `$p = Start-Process -FilePath ${psQuote(program.command)} -ArgumentList ${psQuote(['update', 'handoff', '--input', handoffInputFile(target)].map(winArg).join(' '))} -Wait -PassThru -WindowStyle Hidden`,
-          'exit $p.ExitCode',
+          // Not waited for: Windows PowerShell's -Wait waits for every process the handoff starts, the service too.
+          `Start-Process -FilePath ${psQuote(program.command)} -ArgumentList ${psQuote(['update', 'handoff', '--input', handoffInputFile(target)].map(winArg).join(' '))} -WindowStyle Hidden`,
           ''
         ].join('\r\n')
       )
