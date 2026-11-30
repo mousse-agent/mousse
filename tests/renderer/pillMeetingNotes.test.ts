@@ -513,13 +513,31 @@ describe('a meeting that stopped early', () => {
   it('offers notes when the recording stops by itself, keeping what was heard', async () => {
     await mount()
     await startRecording()
-    // The recorder fails while it runs: the daemon could not take a piece of audio.
+    // A first piece is heard and saved when Pause closes it.
+    await speak()
+    await click(button('Pause'))
+    await click(button('Resume'))
+    await vi.waitFor(() => expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: recording'))
+    // Then the recorder fails while it runs: the daemon could not take the next piece.
     bridge.meetings.append.mockRejectedValueOnce(new Error('The disk is full.'))
     await speak()
     await click(button('Pause'))
     await vi.waitFor(() => expect(notice()?.textContent).toContain('A meeting recording stopped early'))
     expect(notice()?.textContent).toContain('The disk is full.')
+    expect(button('Make notes from what was recorded')).toBeTruthy()
     expect(bar()).toBeNull()
     expect(bridge.speech.releaseMicrophone).toHaveBeenCalledWith(7)
+  })
+
+  it('says why the recording stopped, without offering notes, when nothing was heard', async () => {
+    await mount()
+    await startRecording()
+    bridge.meetings.append.mockRejectedValueOnce(new Error('The disk is full.'))
+    await speak()
+    await click(button('Pause'))
+    await vi.waitFor(() => expect(notice()?.textContent).toContain('The disk is full.'))
+    expect(notice()?.getAttribute('role')).toBe('alert')
+    expect(button('Make notes from what was recorded')).toBeUndefined()
+    expect(bar()).toBeNull()
   })
 })
