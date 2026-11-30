@@ -49,7 +49,7 @@ const threads = [
   thread('b', 'Old link', { pullRequest: legacyLink }),
   thread('c', 'Nothing yet'),
   // In its project's own folder: the folder's branch.
-  thread('d', 'In the folder', { worktreeEnabled: false })
+  thread('d', 'In the folder', { worktreeEnabled: false, localOnly: true })
 ]
 
 const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'appInfo'] as const
@@ -174,6 +174,13 @@ it('a thread rested on opens its card beside it with the whole title, the projec
     await act(async () => { await vi.advanceTimersByTimeAsync(600) })
     expect([...card()!.querySelectorAll('.threads-sidebar-hover-card-item')].map((item) => item.textContent)).toEqual(['Mousse', 'Studio', 'master', 'Default model'])
     expect(card()!.querySelector('.threads-sidebar-hover-card-title')?.textContent).toBe('In the folder')
+    const badge = row('d').querySelector('.thread-private-icon')
+    expect(badge).not.toBeNull()
+    act(() => { badge!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: row('d') })) })
+    expect(card()).toBeNull()
+    act(() => { row('d').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: badge })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(card()).not.toBeNull()
     act(() => { row('d').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })) })
     expect(card()).toBeNull()
   } finally {
