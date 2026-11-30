@@ -79,8 +79,9 @@ export function PillMeetingBar({ name, look, signs, diameter, height, mirrored, 
       style={{ ...style, height }}
     >
       <span className="pill-composer-face">
-        {/* The bar's own dot says it records; the bead's corner dot would say it twice. */}
-        <PillBead name={name} look={look} signs={{ ...signs, recording: false }} diameter={diameter} face={transcribing ? 'thinking' : paused ? 'paused' : 'listening'} />
+        {/* The bar's own dot says it records; the bead's corner dot would say it twice. After Stop the bar's dot goes,
+            so the bead's dot shows until the recorder has closed the microphone (rule 8). */}
+        <PillBead name={name} look={look} signs={{ ...signs, recording: transcribing && signs.recording }} diameter={diameter} face={transcribing ? 'thinking' : paused ? 'paused' : 'listening'} />
       </span>
       <div className="pill-meeting-live" role="status" aria-label={status}>
         {transcribing ? <Progress {...progress} /> : (
