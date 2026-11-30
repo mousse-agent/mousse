@@ -763,6 +763,20 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(picture()?.getAttribute('src')).toBe('blob:preview')
   })
 
+  it('reads it from there again when this computer let its copy go, rather than calling it missing', async () => {
+    // The bot sent the file first: its copy here is known.
+    await open(maker(), [message(1, { text: 'Sent.', attachments: [{ name: 'panel.png', path: 'mocks/panel.png' }] })])
+    await settle()
+    const asked = () => fake.calls.filter(([name, , ref]) => name === 'remoteFile' && ref === 'mocks/panel.png').length
+    const before = asked()
+    readAsset.mockImplementationOnce(async () => { throw { code: 'file_unavailable', message: 'gone' } })
+    await act(async () => fake.emit.message(BOT, message(2, { text: `Again:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)` })))
+    await settle()
+    expect(asked()).toBe(before + 1)
+    expect(blocked('File not found')).toBeNull()
+    expect(host.querySelector('img[alt="System instructions"]')?.getAttribute('src')).toBe('blob:preview')
+  })
+
   it('says one outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {
     await open(maker(), reply('C:\\Users\\them\\Desktop\\panel.png'))
     await settle()

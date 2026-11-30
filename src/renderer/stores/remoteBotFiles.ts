@@ -129,9 +129,15 @@ export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
  * folder there the first time, as its sent files are), read as the Files panel reads a file.
  */
 export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead): Promise<FileAsset> {
+  const readCopy = (path: string) => {
+    const at = fileLocation(path)
+    return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+  }
+  const known = copies.has(keyOf(botId, ref))
   const path = await copyOf(botId, ref, read)
-  const at = fileLocation(path)
-  return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+  if (!known) return readCopy(path)
+  // This computer keeps its copies within limits and may have let this one go: it is read from there again.
+  return readCopy(path).catch(async () => readCopy(await copyOf(botId, ref, read, true)))
 }
 
 /** Reads the pictures of `messages` (placed) that have no copy here yet. */
