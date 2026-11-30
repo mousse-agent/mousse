@@ -185,6 +185,24 @@ function decodeAcpConfig(raw: Record<string, unknown> | undefined): InstanceConf
   return config
 }
 
+/**
+ * Whether a sign-in link an agent shows ends on this computer: it is a loopback address itself, or it names one as the
+ * address to return to (`redirect_uri`, the OAuth parameter). A browser on another computer cannot finish it.
+ */
+export function returnsToThisComputer(url: string): boolean {
+  const loopback = (value: string | null): boolean => {
+    if (!value) return false
+    try {
+      const host = new URL(value).hostname.toLowerCase()
+      return host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
+    } catch { return false }
+  }
+  try {
+    const link = new URL(url)
+    return loopback(url) || link.searchParams.getAll('redirect_uri').some(loopback)
+  } catch { return false }
+}
+
 /** The methods Mousse can offer here: terminal methods only where a sign-in terminal runs. */
 export function offeredAuthMethods(methods: AcpAuthMethod[], ptyRuns: boolean): AcpAuthMethod[] {
   return methods.filter((method) => method.type !== 'terminal' || ptyRuns)
@@ -566,7 +584,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
               session.emitEvent({ sessionId: session.sessionId, type: 'device_code', userCode: found.userCode, verificationUri: found.url })
             } else if (found.url && !found.userCode && !shown.has(found.url)) {
               shown.add(found.url)
-              session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: false })
+              session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: returnsToThisComputer(found.url) })
             }
           }
         })
@@ -580,7 +598,8 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       // `agent`: the agent signs in after `authenticate`, sending its link as an elicitation or printing it.
       await checkInstall(session.abort.signal)
       const active = sessions.launch('sign_in', (url) => {
-        session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url, usesCallbackServer: false })
+        // A link that returns to this computer is said to: the page of another computer then says to finish it here.
+        session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url, usesCallbackServer: returnsToThisComputer(url) })
       })
       const close = () => sessions.close(active)
       session.abort.signal.addEventListener('abort', close, { once: true })

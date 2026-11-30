@@ -103,7 +103,8 @@ interface EventLog { seq: number; handed: number; entries: LoggedEntry[] }
  *
  * Everything here is in memory, and nothing of it is sent or kept anywhere else: a sign-in's link, device code or
  * error text is never written to disk on either computer. An entry goes once a read moved past it, once the operation
- * it belongs to finished and was read, or after a while; a page that opens later reads from then on, never the past.
+ * it belongs to finished and was read, or after a while; a page that opens later reads from then on, never the past,
+ * but for the events still kept of operations that computer started (only the window that started one applies them).
  * Nothing a caller sends is kept here either: a key or a pasted answer is in the call, never in an event.
  */
 export class ProviderEventRelay {
@@ -169,16 +170,20 @@ export class ProviderEventRelay {
   }
 
   /**
-   * `providers.events` of `node`: without `after`, where its entries stand now and none of the past; with it, the
-   * entries after it. Entries up to `after` were read, and so were the operations whose end this answer carries.
+   * `providers.events` of `node`: without `after`, where its entries stand now, with the events still kept of the
+   * operations it started (a sign-in's first link can come before a page's first read that worked, and the window that
+   * started it is the only one that applies them), but no notices of the past; with it, the entries after it. Entries
+   * up to `after` were read, and so were the operations whose end this answer carries.
    */
   read(node: NodeId, after: unknown): ProviderEventsReply {
     const log = this.logOf(node)
     this.prune(log)
     log.handed = log.seq
-    if (typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0) return { cursor: log.seq, events: [] }
-    log.entries = log.entries.filter((entry) => entry.seq > after)
-    const events: ProviderEventEntry[] = log.entries.map(({ at: _at, ...entry }) => entry as ProviderEventEntry)
+    const first = typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0
+    if (!first) log.entries = log.entries.filter((entry) => entry.seq > after)
+    const events: ProviderEventEntry[] = log.entries
+      .filter((entry) => !first || entry.kind === 'operation')
+      .map(({ at: _at, ...entry }) => entry as ProviderEventEntry)
     const ended = new Set(
       events.flatMap((entry) => (entry.kind === 'operation' && FINISHED.has(entry.event.phase) ? [entry.event.operationId] : []))
     )

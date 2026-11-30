@@ -266,14 +266,14 @@ function world(options: WorldOptions = {}) {
 type World = ReturnType<typeof world>
 
 /** Starts a sign-in and collects its operation events. */
-async function startSignIn(w: World, instanceId: string) {
+async function startSignIn(w: World, instanceId: string, options?: { remote?: boolean }) {
   const events: ProviderOperationEvent[] = []
   const unsubscribe = w.harness.instances.subscribe((event) => {
     if (event.type === 'operation' && event.data.instanceId === instanceId) events.push(event.data)
   })
   stops.push(unsubscribe)
   const seen = w.terminals.length
-  const started = await w.harness.instances.signIn(instanceId)
+  const started = options ? await w.harness.instances.signIn(instanceId, undefined, options) : await w.harness.instances.signIn(instanceId)
   const terminal = async () => {
     await vi.waitFor(() => expect(w.terminals.length).toBeGreaterThan(seen), { timeout: 5_000 })
     return w.terminals[seen]!
@@ -357,6 +357,28 @@ describe('sign in from the app', () => {
     const after = await w.harness.instances.recheck(WORK)
     expect(after.auth).toMatchObject({ state: 'signed_in', canSignOut: true })
     expect(after.auth.canSignIn).toBeUndefined()
+  })
+
+  it('started from another computer, Claude opens no browser here: it shows its link there and takes the code from there', async () => {
+    const w = world()
+    const here = await startSignIn(w, WORK)
+    // On this computer Claude opens the browser as it chooses.
+    expect((await here.terminal()).env.BROWSER).not.toBe('true')
+    await w.harness.instances.respondSignIn(here.started.operationId, { kind: 'cancel' })
+    await here.settled()
+
+    const signIn = await startSignIn(w, WORK, { remote: true })
+    const terminal = await signIn.terminal()
+    expect(Object.entries(terminal.env).filter(([key]) => key.toUpperCase() === 'BROWSER')).toEqual([['BROWSER', 'true']])
+    expect(terminal.env.CLAUDE_CONFIG_DIR).toBe(w.homeOf(WORK))
+    terminal.print(LOGIN_OUTPUT)
+    await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true))
+    const field = signIn.prompts().find((prompt) => prompt.type === 'input')!
+    expect(await w.harness.instances.respondSignIn(signIn.started.operationId, { promptId: field.promptId, kind: 'input', value: 'pasted-code#pasted-state' })).toBe(true)
+    terminal.print('Paste code here if prompted > ')
+    await vi.waitFor(() => expect(terminal.written).toEqual(['pasted-code#pasted-state\r']))
+    terminal.exit(0, 'acct-work')
+    expect((await signIn.settled()).phase).toBe('completed')
   })
 
   it('holds a code pasted before Claude asks for it until the prompt shows', async () => {

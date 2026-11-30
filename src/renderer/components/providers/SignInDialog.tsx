@@ -32,6 +32,11 @@ export function pastesBackFromHere(prompt: SignInPrompt, remote: boolean): boole
   return remote && prompt.type === 'auth_url' && prompt.usesCallbackServer && prompt.acceptsRedirectPaste === true
 }
 
+/** A browser sign-in that nothing listens for: it finishes only with the code or address pasted here, so the field shows at once. */
+export function pastesOnly(prompt: SignInPrompt): boolean {
+  return offersRedirectPaste(prompt) && prompt.type === 'auth_url' && !prompt.usesCallbackServer
+}
+
 /** What to say when the sign-in refuses an answer. */
 export function refusedText(response: SignInResponse): string {
   return response.kind === 'redirect_url'
@@ -47,18 +52,21 @@ export function refusedText(response: SignInResponse): string {
  * first one was started (the dialog follows it through its new `operationId`).
  *
  * On Settings → Providers of another computer the sign-in runs there: its link opens in this computer's browser,
- * and an answer typed here goes to that computer only.
+ * and an answer typed here goes to that computer only. `olderComputer`: that computer runs an older Mousse (its start
+ * did not say `remoteSignIn`), whose sign-in may open a browser there instead; one line says so.
  */
 export function SignInDialog({
   operationId,
   name,
   onClose,
-  onRetry
+  onRetry,
+  olderComputer = false
 }: {
   operationId: string | null
   name: string
   onClose: () => void
   onRetry?: () => Promise<void>
+  olderComputer?: boolean
 }) {
   const { api, node, name: computerName } = useProvidersComputer()
   const event = useProviderSnapshotsStore((state) => (operationId ? state.operations[operationId] : undefined))
@@ -88,9 +96,10 @@ export function SignInDialog({
   }, [operationId])
   // The browser here cannot finish a sign-in that returns to the other computer: the paste field shows at once.
   const pasteBack = prompt ? pastesBackFromHere(prompt, Boolean(node)) : false
+  const pasteOnly = prompt ? pastesOnly(prompt) : false
   useEffect(() => {
-    if (pasteBack) setShowPaste(true)
-  }, [pasteBack])
+    if (pasteBack || pasteOnly) setShowPaste(true)
+  }, [pasteBack, pasteOnly])
 
   useEffect(() => {
     if (event?.phase === 'completed' || event?.phase === 'cancelled') onClose()
@@ -150,6 +159,12 @@ export function SignInDialog({
             <span>{progress ?? 'Starting sign-in…'}</span>
             {elapsed > 0 && <span className="provider-login-elapsed">{elapsed} s</span>}
           </div>
+        )}
+
+        {node && olderComputer && !failed && (!prompt || prompt.type === 'auth_url') && (
+          <p className="provider-login-hint">
+            {computerName ?? 'That computer'} runs an older Mousse, so a browser may open there instead. Update it to sign in from here.
+          </p>
         )}
 
         {prompt?.type === 'auth_url' && (

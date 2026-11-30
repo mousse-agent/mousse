@@ -170,6 +170,19 @@ describe('Settings → Providers of another computer', () => {
     expect(local.respondSignIn).not.toHaveBeenCalled()
   })
 
+  it.each([
+    { name: 'an older Mousse', current: false },
+    { name: 'a current Mousse', current: true }
+  ])('says in one line when the sign-in runs on $name there, whose sign-in may open a browser there', async ({ current }) => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' && current ? { ...(await answer(node, method, params)), remoteSignIn: true } : answer(node, method, params))
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Sign in'))
+    expect(text().includes('Mac mini runs an older Mousse')).toBe(!current)
+  })
+
   it('rolls back on that computer, and shows why it failed there with Retry', async () => {
     macEntries = [snapshot({ ...macEntries[0], binary: { path: '/m/claude', version: '2.1.4', source: 'managed', owner: 'managed' }, rollback: { version: '2.1.0', kept: true } })]
     await mount()

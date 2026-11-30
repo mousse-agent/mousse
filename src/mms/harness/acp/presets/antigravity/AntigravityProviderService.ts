@@ -15,7 +15,7 @@ import { isAuthRequired } from '../../auth'
 import { initializeAgent } from '../../capabilities'
 import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
-import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, type AntigravityRuntimeChoice } from '../antigravity'
+import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, antigravityLoginLauncher, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, terminalLoginAnswer, terminalLoginState, type AntigravityLaunchOptions, type AntigravityLoginLauncher, type AntigravityLoginRun, type AntigravityRuntimeChoice } from '../antigravity'
 import { keepOption } from '../../permissions'
 import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
 import type { LoginSession } from '../../../../providers/LoginSession'
@@ -92,6 +92,8 @@ export interface AntigravityEntry {
   home: string
 }
 const NOT_INSTALLED_MESSAGE = 'Install Antigravity first, then sign in'
+/** How long `agy acp --login` waits for its code before Mousse ends it. */
+const ANTIGRAVITY_TERMINAL_LOGIN_TIMEOUT_MS = 10 * 60_000
 const SIGN_IN_REQUIRED_MESSAGE = 'Sign in to Antigravity in Settings before chatting'
 
 export interface AntigravityServiceOptions {
@@ -104,6 +106,8 @@ export interface AntigravityServiceOptions {
   connectIn?: (geminiRoot: string) => AcpConnectionFactory
   /** Test seam: opens agent connections instead of starting the agent (the ACP process boundary). */
   connect?: AcpConnectionFactory
+  /** Test seam: starts `agy acp --login` on the agent folders under `geminiRoot` (the process boundary of that sign-in). */
+  loginIn?: (geminiRoot: string) => AntigravityLoginLauncher
   /**
    * The manual agent path, extra args and variables: the instance config's (the gateway's).
    * Without it the verified install runs with none.
@@ -247,7 +251,18 @@ export class AntigravityProviderService {
   private connectionsIn(privateHome: string | undefined): AcpConnectionFactory {
     if (privateHome && this.options.connectIn) return this.options.connectIn(privateHome)
     if (!privateHome && this.options.connectIn) return this.options.connectIn(this.profileDir)
-    return antigravityConnectionFactory({
+    return antigravityConnectionFactory(this.launchOptions(privateHome))
+  }
+
+  /** `agy acp --login` on this entry's folders (its own home, else the profile's), as its agent processes run. */
+  private loginLauncher(): AntigravityLoginLauncher {
+    const privateHome = this.options.entry?.home
+    if (this.options.loginIn) return this.options.loginIn(privateHome ?? this.profileDir)
+    return antigravityLoginLauncher(this.launchOptions(privateHome))
+  }
+
+  private launchOptions(privateHome: string | undefined): AntigravityLaunchOptions {
+    return {
       profileDir: this.profileDir,
       profileHome: this.profileHome,
       ...(privateHome ? { privateHome } : {}),
@@ -255,7 +270,7 @@ export class AntigravityProviderService {
       args: () => storedCliArgs(this.launchSettings()),
       env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
       spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
-    })
+    }
   }
 
   /** The places of the single requests running now, by their `work` folder (`oneShotTransport`). */
@@ -485,10 +500,25 @@ export class AntigravityProviderService {
         }
       })().catch(() => undefined)
       await this.acp.initialize(process)
+      let active = process
       let newSession = native ? await this.openSignedIn(process, cwd) : undefined
       if (newSession && await this.sharesSignIn(cwd)) {
         this.isolationError = SHARED_SIGN_IN_MESSAGE
         throw new Error(SHARED_SIGN_IN_MESSAGE)
+      }
+      // From another computer: `agy`'s own sign-in opens a browser here, on a link that returns to this computer and
+      // that Mousse never sees (seen on agy 1.5.20: `xdg-open` with a `localhost` callback). Its terminal sign-in shows a
+      // link whose page hands out a code, which the person pastes where they are; the agent is then checked afresh.
+      if (!newSession && native && session.remote) {
+        this.acp.close(process)
+        await this.terminalLogin(session, live)
+        session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the sign-in…' })
+        active = this.acp.launch('sign_in')
+        const checking = active
+        live.addEventListener('abort', () => this.acp.close(checking), { once: true })
+        await this.acp.initialize(active)
+        newSession = await this.openSignedIn(active, cwd)
+        if (!newSession) throw new Error('Antigravity finished its sign-in, but its agent still asks for one. Try again.')
       }
       if (!newSession) {
         if (native) session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
@@ -496,7 +526,7 @@ export class AntigravityProviderService {
         newSession = await process.connection.agent.request(methods.agent.session.new, { cwd, mcpServers: [] })
       }
       session.abort.signal.throwIfAborted()
-      const models = await this.listedModels(process, newSession, live)
+      const models = await this.listedModels(active, newSession, live)
       session.abort.signal.throwIfAborted()
       if (!this.recordSignIn(models)) throw new Error('Google agent did not confirm account model access')
       return { success: true, sessionId: session.sessionId }
@@ -504,6 +534,90 @@ export class AntigravityProviderService {
       const cancelled = session.abort.signal.aborted
       return { success: false, sessionId: session.sessionId, error: cancelled ? 'Login cancelled' : error instanceof Error ? error.message : String(error) }
     } finally { ended.abort() }
+  }
+
+  /**
+   * `agy acp --login` for a sign-in started on another computer: its Google link goes to the page there, the code
+   * Google's page then shows is pasted there and typed in here. Resolves once it exits successfully; rejects with its
+   * reason otherwise. An `agy` without it is refused with what to do, never sent to its browser sign-in on this computer.
+   */
+  private async terminalLogin(session: LoginSession, signal: AbortSignal): Promise<void> {
+    const runtime = this.runtime()
+    const supported = this.options.loginIn !== undefined || (runtime !== undefined && (await readAgyAcpFlags(runtime.binary)).login)
+    signal.throwIfAborted()
+    if (!supported) throw new Error('This version of Antigravity can sign in only in a browser on the computer it runs on. Update Antigravity there, or sign in on that computer.')
+    session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
+    const pasted: string[] = []
+    const redact = (text: string) => pasted.reduce((out, value) => out.split(value).join('…'), text)
+    await new Promise<void>((resolve, reject) => {
+      // Withdraws the paste field once the sign-in ends, however it ends.
+      const answering = new AbortController()
+      const asking = AbortSignal.any([signal, answering.signal])
+      let state: string | undefined
+      let reason: string | undefined
+      let run: AntigravityLoginRun | undefined
+      let settled = false
+      const settle = (error?: Error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        answering.abort()
+        signal.removeEventListener('abort', cancel)
+        if (error) reject(error)
+        else resolve()
+      }
+      const cancel = () => {
+        run?.stop()
+        settle(new Error('Login cancelled'))
+      }
+      const timer = setTimeout(() => {
+        run?.stop()
+        settle(new Error('Sign-in timed out. Start it again.'))
+      }, ANTIGRAVITY_TERMINAL_LOGIN_TIMEOUT_MS)
+      timer.unref?.()
+      signal.addEventListener('abort', cancel, { once: true })
+      const ask = async (link: string, expected: string) => {
+        const interaction = session.createAuthCallbacks()
+        let instructions = 'Sign in with Google in your browser. Google then shows a code: paste it here.'
+        while (!asking.aborted) {
+          interaction.notify({ type: 'auth_url', url: link, instructions })
+          let value: string
+          try {
+            value = await interaction.prompt({ type: 'manual_code', message: 'Paste the code Google shows, or the address of the page you land on', signal: asking })
+          } catch { return }
+          try {
+            const answer = terminalLoginAnswer(value, expected)
+            pasted.push(value.trim())
+            run?.answer(answer)
+            session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the code…' })
+            return
+          } catch (error) {
+            instructions = error instanceof Error ? error.message : String(error)
+          }
+        }
+      }
+      try {
+        run = this.loginLauncher()({
+          line: (text) => {
+            const trimmed = text.trim()
+            if (/^(couldn't log in|error)\b/i.test(trimmed)) reason = trimmed
+            const link = /https:\/\/\S+/.exec(trimmed)?.[0]
+            const found = link && !state ? terminalLoginState(link) : undefined
+            if (!link || !found || settled) return
+            state = found
+            void ask(link, found)
+          },
+          exit: (code) => {
+            if (signal.aborted) return settle(new Error('Login cancelled'))
+            if (code === 0) return settle()
+            if (reason) return settle(new Error(`Antigravity did not sign in: ${redact(reason.replace(/^couldn't log in:\s*/i, ''))}`))
+            settle(new Error(state ? `Antigravity did not sign in (exit code ${code ?? 'unknown'}). Try again.` : 'Antigravity stopped before it showed a Google sign-in link. Try again.'))
+          }
+        })
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
   }
 
   /**

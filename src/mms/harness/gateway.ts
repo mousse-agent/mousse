@@ -486,8 +486,11 @@ export interface HarnessInstances {
    * succeeds only when the CLI then reads it.
    */
   update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
-  /** `method` picks one of the driver's sign-in methods; absent = its default. */
-  signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted>
+  /**
+   * `method` picks one of the driver's sign-in methods; absent = its default. `options.remote`: started from another of
+   * the user's computers (`LoginSessionOptions.remote`), as the protocol handler reads it from the connection.
+   */
+  signIn(instanceId: string, method?: string, options?: { remote?: boolean }): Promise<ProviderOperationStarted>
   /** False when the operation or prompt is no longer waiting. */
   respondSignIn(operationId: string, response: SignInResponse): Promise<boolean>
   signOut(instanceId: string): Promise<InstanceSnapshot>
@@ -1081,7 +1084,7 @@ export class Harness implements HarnessGateway {
       removeInstall: (instanceId, options) => this.removeInstall(instanceId, options),
       cancelInstall: async (operationId) => this.operations.get(operationId)?.cancel() ?? false,
       update: (instanceId, version) => (version === undefined ? this.update(instanceId) : this.rollback(instanceId, version)),
-      signIn: (instanceId, method) => this.signIn(instanceId, method),
+      signIn: (instanceId, method, options) => this.signIn(instanceId, method, options),
       respondSignIn: async (operationId, response) => this.respondSignIn(operationId, response),
       signOut: (instanceId) => this.signOut(instanceId),
       recheck: async (instanceId) => {
@@ -4578,7 +4581,7 @@ export class Harness implements HarnessGateway {
     return this.install(instanceId, 'rollback', offer.command, version)
   }
 
-  private async signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted> {
+  private async signIn(instanceId: string, method?: string, options: { remote?: boolean } = {}): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     // A retired entry offers no sign-in: its one step is Move.
@@ -4589,7 +4592,7 @@ export class Harness implements HarnessGateway {
     if (!reconnecting && !runtime.signIn) return harnessFail('unsupported', 'This provider has no sign-in.', instanceId)
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind === 'sign_in'))
       return harnessFail('operation_busy', 'A sign-in is already running for this provider.', instanceId)
-    const started: ProviderOperationStarted = { operationId: randomUUID(), instanceId, kind: 'sign_in' }
+    const started: ProviderOperationStarted = { operationId: randomUUID(), instanceId, kind: 'sign_in', ...(options.remote ? { remoteSignIn: true as const } : {}) }
     if (reconnecting) {
       let failure: unknown
       try {
@@ -4607,7 +4610,7 @@ export class Harness implements HarnessGateway {
     const modelsBefore = runtime.modelsRefreshedAt?.()
     const listingInProgress = this.modelRefreshes.has(instanceId)
     let refreshModels = false
-    const session = new LoginSessionImpl(started.operationId)
+    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true })
     const operation: Operation = {
       started,
       session,

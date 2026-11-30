@@ -11,6 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { InstanceSnapshot } from '../../../../src/shared/harness/status'
 import type { ProviderOperationEvent } from '../../../../src/shared/harness/types'
 import type { HarnessGatewayEvent } from '../../../../src/mms/harness/gateway'
+import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { cleanupAll, homeOf, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -160,6 +161,34 @@ describe("Settings → Providers of another computer", () => {
       expect(filesUnder(home).filter((file) => file.bytes.includes(Buffer.from(state))).map((file) => file.path)).toEqual([])
     // Nor did it travel as an event this computer keeps for its windows.
     expect(JSON.stringify(t.events)).not.toContain(state)
+  }, 60_000)
+
+  it('starts a sign-in there as one from another computer, which a window there never does', async () => {
+    const signIn = vi.spyOn(owner().instances, 'signIn').mockImplementation(async (instanceId) => ({ operationId: `op-${randomUUID()}`, instanceId, kind: 'sign_in' }))
+    await t.dispatch('providers.instances.signIn', { node: t.node, instanceId: 'codex' })
+    expect(signIn).toHaveBeenLastCalledWith('codex', undefined, { remote: true })
+    // A window of that computer: the person is there.
+    const here = { mms: t.owner, connection: { ...t.connection('owner-window'), binding: { profileId: t.owner.profileId, epoch: 1 } }, globalSequence: () => 0 }
+    await dispatchMethod(here, 'providers.instances.signIn', { instanceId: 'codex' })
+    expect(signIn.mock.calls.at(-1)).toEqual(['codex', undefined])
+  }, 60_000)
+
+  it("gives a page whose first read came after a sign-in's first step that step, and only once", async () => {
+    const operationId = `op-late-${randomUUID()}`
+    vi.spyOn(owner().instances, 'signIn').mockImplementation(async () => {
+      ownerEmits({ type: 'operation', data: { operationId, instanceId: 'codex', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-1', verificationUri: 'https://auth.example/device' } } })
+      return { operationId, instanceId: 'codex', kind: 'sign_in' }
+    })
+    // The page's first read failed, or had not answered, when Sign in was pressed.
+    await t.dispatch('providers.instances.signIn', { node: t.node, instanceId: 'codex' })
+    const first = await events()
+    const mine = (reply: { events: Array<Record<string, any>> }) => reply.events.filter((entry) => entry.event?.operationId === operationId)
+    expect(mine(first)).toEqual([expect.objectContaining({ kind: 'operation', event: expect.objectContaining({ phase: 'prompt', prompt: expect.objectContaining({ userCode: 'CODE-1' }) }) })])
+    expect(mine(await events(first.cursor))).toEqual([])
+    ownerEmits({ type: 'operation', data: { operationId, instanceId: 'codex', kind: 'sign_in', phase: 'completed' } })
+    const ended = await events(first.cursor)
+    expect(mine(ended).map((entry) => entry.event.phase)).toEqual(['completed'])
+    expect(mine(await events())).toEqual([])
   }, 60_000)
 
   it("never answers or cancels an operation it did not start there, and never hears of one", async () => {

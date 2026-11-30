@@ -633,6 +633,12 @@ export interface ProviderOperationStarted {
   operationId: string
   instanceId: string
   kind: ProviderOperationKind
+  /**
+   * A sign-in started from another of the user's computers, which this computer runs for that one: its links and
+   * codes go there, and no browser opens here where the provider allows it. A computer on an older Mousse leaves it
+   * out, and its sign-in may open a browser on itself instead.
+   */
+  remoteSignIn?: true
 }
 
 /** A step of a sign-in that needs the user. Answered with `respondSignIn`. */
