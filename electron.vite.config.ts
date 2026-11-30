@@ -4,6 +4,7 @@ import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { asciiSourcePlugin } from './scripts/ascii-source.mjs'
+import { esmShimPlacementPlugin } from './scripts/esm-shim-placement.mjs'
 
 const mousseVersion: string = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')).version
 const rendererPort = process.env.MOUSSE_RENDERER_PORT ? Number(process.env.MOUSSE_RENDERER_PORT) : 5713
@@ -18,7 +19,7 @@ export default defineConfig({
         'highlight.js/lib/index.js': 'highlight.js'
       }
     },
-    plugins: [externalizeDepsPlugin()],
+    plugins: [externalizeDepsPlugin(), esmShimPlacementPlugin()],
     build: {
       rollupOptions: {
         plugins: [

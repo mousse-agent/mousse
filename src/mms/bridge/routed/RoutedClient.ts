@@ -28,9 +28,11 @@ import {
   computerOffline,
   computerOutdated,
   isLinkLoss,
+  isUnresponsive,
   mayHaveHappened,
   refusalError,
   statusRefusal,
+  stoppedAnswering,
   translateNetError,
   type ComputerRef
 } from './computerErrors'
@@ -610,6 +612,7 @@ export class RoutedClient {
       return await work()
     } catch (error) {
       if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+      if (isUnresponsive(error)) throw stoppedAnswering(computer)
       if (isLinkLoss(error) || session.state() !== 'open') throw computerOffline(computer)
       throw translateNetError(error, computer, 'call') ?? error
     }
@@ -804,6 +807,9 @@ export class RoutedClient {
             throw mayHaveHappened(computer, method)
           }
         }
+        // The computer stopped answering with the call in flight, and the link was closed for it: a read has no
+        // answer, a write may or may not have happened. Neither waits for the link to come back; the next call does.
+        if (isUnresponsive(error)) throw wire.durable ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
         const lost = isLinkLoss(error) || session.state() !== 'open'
         if (!lost) {
           if (error instanceof NetError && error.code === 'outcome_uncertain')
