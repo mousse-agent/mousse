@@ -252,8 +252,7 @@ describe('the helper supervisor', () => {
   ]
 
   it.each([
-    ['serve exits at load', { exitAtStart: () => LOADER.join('
-') }],
+    ['serve exits at load', { exitAtStart: () => LOADER.join('\n') }],
     ['init exits at load', { failLaunch: () => new HelperNeedsGlibc('2.39') }]
   ] as const)('says networking needs glibc 2.39 or newer, and does not restart, when %s', async (_name, options) => {
     const { supervisor, runs } = harness(options)
@@ -272,12 +271,9 @@ describe('the helper supervisor', () => {
   })
 
   it.each([
-    ['both lines', LOADER.join('
-'), '2.39'],
-    ['the newer one first', [...LOADER].reverse().join('
-'), '2.39'],
-    ['2.4 is older than 2.38', "version `GLIBC_2.4' not found
-version `GLIBC_2.38' not found", '2.38'],
+    ['both lines', LOADER.join('\n'), '2.39'],
+    ['the newer one first', [...LOADER].reverse().join('\n'), '2.39'],
+    ['2.4 is older than 2.38', "version `GLIBC_2.4' not found\nversion `GLIBC_2.38' not found", '2.38'],
     ['another failure', 'error: keystore locked', undefined],
     ['a missing library, not a version', 'error while loading shared libraries: libdbus-1.so.3: cannot open shared object file', undefined]
   ])('reads the glibc the loader asked for from %s', (_name, stderr, version) => {
