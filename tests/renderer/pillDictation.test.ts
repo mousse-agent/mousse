@@ -79,6 +79,34 @@ function channel<T>() {
 
 const SENT: PasteResult = { status: 'sent', text: 'Hi Priya, the deck is ready.', undo: { target: 'w1' }, clipboard: 'restored' }
 
+/** The pill's window hidden or shown, as the page sees it, and told as Electron tells it. */
+function setVisibility(state: DocumentVisibilityState, announce = false) {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
+  if (announce) document.dispatchEvent(new Event('visibilitychange'))
+}
+
+/**
+ * Main giving typing focus back, as `PillWindow.focusForTyping(false)` does on Electron 43: a focused pill is hidden
+ * and shown again without activating it, so the page sees hidden, then visible. `lateVisible` sends "visible" only
+ * after main has answered.
+ */
+function focusLikeMain(options: { lateVisible?: boolean } = {}) {
+  let focused = false
+  return vi.fn(async (typing: boolean) => {
+    if (typing) {
+      focused = true
+      return true
+    }
+    if (focused) {
+      focused = false
+      setVisibility('hidden', true)
+      if (options.lateVisible) setTimeout(() => setVisibility('visible', true), 60)
+      else setVisibility('visible', true)
+    }
+    return true
+  })
+}
+
 function mockBridge(platform = 'win32') {
   const settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: null, toastSeconds: 8 } }
   const action = channel<PillAction>()
@@ -87,7 +115,7 @@ function mockBridge(platform = 'win32') {
       if (size.height === size.beadSize) return { width: size.width, height: size.height, beadX: 0, beadY: 0 }
       return { width: size.width, height: size.height, beadX: 0, beadY: size.height - size.beadSize, menuSide: 'above' }
     }),
-    focusForTyping: vi.fn(async (typing: boolean) => typing),
+    focusForTyping: focusLikeMain(),
     deliverText: vi.fn(async (text: string): Promise<PasteResult> => ({ ...SENT, text })),
     undoDelivery: vi.fn(async (): Promise<UndoResult> => ({ status: 'sent' })),
     openInputPermissionSettings: vi.fn(async () => true),
@@ -199,10 +227,6 @@ const click = async (element: Element | null | undefined) => {
   await act(async () => { (element as HTMLElement).click() })
   await settle()
 }
-/** The pill's window hidden or shown, as the page sees it. */
-const setVisibility = (state: DocumentVisibilityState) => {
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state })
-}
 const recording = () => vi.waitFor(() => expect(bar()?.dataset.dictationPhase).toBe('recording'))
 const dictate = async () => {
   await bridge.action('dictate')
@@ -311,13 +335,37 @@ describe('starting dictation', () => {
     expect(usePillStore.getState().mode).toBe('rest')
   })
 
-  it('closes an open Quick chat, which gives focus back to the app in front, and never asks for focus itself', async () => {
+  it.each([
+    { name: 'the blink told before main answers', lateVisible: false },
+    { name: 'its "visible" told after main answers', lateVisible: true }
+  ])('closes an open Quick chat, which gives focus back, and keeps recording through the window blink ($name)', async ({ lateVisible }) => {
     await mount()
+    bridge.pill.focusForTyping.mockImplementation(focusLikeMain({ lateVisible }))
     await bridge.action('quick-chat')
     expect(usePillStore.getState().mode).toBe('quickChat')
     bridge.pill.focusForTyping.mockClear()
     await dictate()
     expect(bridge.pill.focusForTyping.mock.calls).toEqual([[false]])
+    // Past the blink and its grace, the recording still runs and the microphone is still held.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    expect(bar()?.dataset.dictationPhase).toBe('recording')
+    expect(bridge.speech.releaseMicrophone).not.toHaveBeenCalled()
+    expect(mic.stop).not.toHaveBeenCalled()
+  })
+
+  it('still ends when the window really is hidden while Quick chat gives focus back', async () => {
+    await mount()
+    // Giving focus back hides the window and it stays hidden (the pill hidden meanwhile).
+    bridge.pill.focusForTyping.mockImplementation(async (typing: boolean) => {
+      if (!typing) setVisibility('hidden', true)
+      return true
+    })
+    await bridge.action('quick-chat')
+    await bridge.action('dictate')
+    await vi.waitFor(() => expect(mocks.openMicrophone).toHaveBeenCalled())
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    expect(bar()).toBeNull()
+    released()
   })
 })
 
