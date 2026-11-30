@@ -1,7 +1,7 @@
 import type { NodeCapability } from '../../net/capabilities'
 import type { AccessClass } from '../../net/accessClasses'
 import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
-import type { BotDeviceMethod } from './deviceAccess'
+import type { BotDeviceLocalMethod } from './deviceAccess'
 import {
   BOTS_BROWSER_HOLD_CAPABILITY,
   BOTS_BROWSER_STREAM_CAPABILITY,
@@ -229,7 +229,7 @@ export const BOT_METHODS = {
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
   'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
 
-  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`)
+  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
   'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']) },
   'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access']) },
@@ -268,7 +268,7 @@ export type LocalBotMethod<By extends BotMethodLocal['by']> = { [M in BotMethod]
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const LISTS_MATCH: [
   Same<LocalBotMethod<'chat'>, BotsPersonalV2Method>,
-  Same<LocalBotMethod<'devices'>, BotDeviceMethod>,
+  Same<LocalBotMethod<'devices'>, BotDeviceLocalMethod>,
   Same<LocalBotMethod<'browser'>, BotsBrowserMethod | typeof BOT_BROWSER_WINDOW_METHOD | typeof BOT_BROWSER_FILES_METHOD>
 ] = [true, true, true]
 void LISTS_MATCH

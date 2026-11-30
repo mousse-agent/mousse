@@ -127,8 +127,15 @@ export interface BotDevicesView {
  * that came through Bridge; another device calls them only as its remote rows at Full bot access (`REMOTE_BOT_METHODS`),
  * where the calling device is always kept among the devices that reach the bot.
  */
-export const BOT_DEVICE_METHODS = ['bots.devices.get', 'bots.devices.set', 'bots.devices.offers'] as const
+export const BOT_DEVICE_METHODS = ['bots.devices.get', 'bots.devices.set'] as const
 export type BotDeviceMethod = (typeof BOT_DEVICE_METHODS)[number]
+/**
+ * About's switch for offered messages (`BotDevicesView.offers`): this computer's window and command line only, as
+ * Devices', and never another device's, at any bot access (it has no remote row).
+ */
+export const BOT_OFFERS_SWITCH_METHOD = 'bots.devices.offers' as const
+/** Every method About's Devices row registers on this computer. */
+export type BotDeviceLocalMethod = BotDeviceMethod | typeof BOT_OFFERS_SWITCH_METHOD
 
 export interface BotDeviceApi {
   'bots.devices.get': { params: { botId: string }; result: BotDevicesView }

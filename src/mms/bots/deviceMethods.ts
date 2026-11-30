@@ -3,7 +3,7 @@ import {
   botDeviceAccessProblem,
   type BotDeviceAccess,
   type BotDeviceChoice,
-  type BotDeviceMethod,
+  type BotDeviceLocalMethod,
   type BotDevicesView
 } from '../../shared/bots/personal/deviceAccess'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
@@ -50,7 +50,7 @@ export async function setBotDevices(source: Pick<BotDevicesSource, 'store' | 'de
   source.changed?.(botId)
 }
 
-function validate(method: BotDeviceMethod, value: unknown): Record<string, unknown> {
+function validate(method: BotDeviceLocalMethod, value: unknown): Record<string, unknown> {
   const p = domainObject(value ?? {}, ['profileId', ...localBotMethod(method).keys])
   if (!isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
   if (method === 'bots.devices.set') {

@@ -15,7 +15,7 @@ import type { SpacesLocalMethod } from './spaces/local'
 import type { BotsLocalMethod } from './bots/space/local'
 import type { BotsElsewhereMethod, BotsPersonalV2Method } from './bots/personal/methods'
 import type { BotsBrowserMethod } from './bots/personal/browser'
-import type { BotDeviceMethod } from './bots/personal/deviceAccess'
+import type { BotDeviceLocalMethod } from './bots/personal/deviceAccess'
 import type { BotMarkMethod } from './bots/personal/marks'
 import type { BrowserViewMethod } from './browser/threadView'
 import type { AutomationsMethod } from './automations'
@@ -30,7 +30,7 @@ import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
 export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
-  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceMethod | BotOfferMethod | BotsBrowserMethod | BrowserViewMethod
+  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotsBrowserMethod | BrowserViewMethod
   | AutomationsMethod
   | RolloutMethod
   | RemoteDevicesMethod
