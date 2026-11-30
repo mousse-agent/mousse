@@ -302,6 +302,7 @@ export type OwnerReplyRefusal =
   | 'closed'
   | 'unknown_question'
   | 'unknown_option'
+  | 'protected_value'
 
 /** `answerOwnerReply`: delivered by this call (`replayed: false`) or an earlier one with the same key; or refused. */
 export type OwnerReplyResult =

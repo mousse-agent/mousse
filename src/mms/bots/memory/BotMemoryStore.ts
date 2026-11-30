@@ -1343,8 +1343,9 @@ export class BotMemoryStore {
       }
       this.run('DELETE FROM bot_journal WHERE bot_id = ?', botId)
       this.forgetAskPayloads(botId)
-      // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe.
-      this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
+      // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe. Where each relayed owner
+      // answer stands stays (`owner-reply:`, no words): what was delivered is removed from its thread, and none is reused.
+      this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND substr(key, 1, 12) <> 'owner-reply:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
       return removed
     })
   }

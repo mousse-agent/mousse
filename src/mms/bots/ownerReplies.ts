@@ -11,8 +11,11 @@ import type { BotQuestionRow, BotStore } from './store/BotStore'
 
 const STATE_KEY = 'owner-reply:'
 
-/** What the state row holds: the binding's state, the owner's message it carried, and whether Forget reached the thread. */
-type StoredState = OwnerReplyState & { messageId?: string; forgotten?: true }
+/**
+ * What the state row holds: the binding's state, the owner's message it carried, whether Forget reached the thread
+ * (`forgotten`), and whether it is to (`forgetPending`: the bot's chat or history is going, so its source is gone).
+ */
+type StoredState = OwnerReplyState & { messageId?: string; forgotten?: true; forgetPending?: true }
 
 const NOT_A_BINDING = (id: string) => `${id} is no question of yours that showed your owner a thread's question. Nothing was sent.`
 const FORGOTTEN = 'Your owner asked you to forget that answer. Nothing was sent.'
@@ -95,9 +98,10 @@ export class OwnerReplies implements OwnerReplyBindings {
     const rows: Array<{ botId: string; ownerReply: string; threadId: string; rowId: string }> = []
     for (const row of this.store.all(`SELECT bot_id, key, value FROM bot_memory_state WHERE key >= '${STATE_KEY}' AND key < 'owner-reply;'`)) {
       const stored = parse(row.value)
-      if (!stored || stored.state !== 'delivered' || !stored.rowId || stored.forgotten || !stored.messageId) continue
+      if (!stored || stored.state !== 'delivered' || !stored.rowId || stored.forgotten) continue
       const botId = String(row.bot_id)
-      if (this.forgotten(botId, stored.messageId)) rows.push({ botId, ownerReply: String(row.key).slice(STATE_KEY.length), threadId: stored.threadId, rowId: stored.rowId })
+      if (stored.forgetPending || !stored.messageId || this.forgotten(botId, stored.messageId))
+        rows.push({ botId, ownerReply: String(row.key).slice(STATE_KEY.length), threadId: stored.threadId, rowId: stored.rowId })
     }
     return {
       rows,
@@ -106,6 +110,43 @@ export class OwnerReplies implements OwnerReplyBindings {
         if (stored) this.store.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ ...stored, forgotten: true }), botId, `${STATE_KEY}${ownerReply}`)
       }
     }
+  }
+
+  /**
+   * The bot's chat or its history is going (a wipe of its history, a reset, a purge): each delivered answer is marked to
+   * leave the threads it reached (`forgottenDeliveries` takes it), and each binding not used yet is closed, so none is
+   * relayed once its source is gone.
+   */
+  forgetAllOf(botId: string): void {
+    this.store.db.transaction(() => {
+      for (const row of this.store.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= '${STATE_KEY}' AND key < 'owner-reply;'`, botId)) {
+        const stored = parse(row.value)
+        if (stored?.state === 'delivered' && !stored.forgotten && !stored.forgetPending)
+          this.store.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ ...stored, forgetPending: true }), botId, String(row.key))
+      }
+      for (const row of this.store.all("SELECT id FROM bot_questions WHERE bot_id = ? AND lane = 'chat' AND json_extract(spec_json, '$.relay.requestId') IS NOT NULL", botId))
+        this.store.run('INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${STATE_KEY}${String(row.id)}`, JSON.stringify({ state: 'closed', key: '', reason: 'forgotten' } satisfies StoredState))
+    })
+  }
+
+  /** How many delivered answers of `botId` are still to leave the threads they reached. */
+  undoneOf(botId: string): number {
+    return this.store.all(`SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= '${STATE_KEY}' AND key < 'owner-reply;'`, botId)
+      .map((row) => parse(row.value))
+      .filter((stored) => stored?.state === 'delivered' && stored.rowId && stored.forgetPending && !stored.forgotten).length
+  }
+
+  /** The bots' questions still open that show a thread's question: `requestId`'s, or every one. */
+  openRelays(requestId?: string): Array<{ botId: string; questionId: string; requestId: string }> {
+    return this.store.all(`SELECT bot_id, id, json_extract(spec_json, '$.relay.requestId') AS request_id FROM bot_questions
+      WHERE lane = 'chat' AND status IN ('open', 'moved_on') AND json_extract(spec_json, '$.relay.requestId') IS NOT NULL
+      AND (? IS NULL OR json_extract(spec_json, '$.relay.requestId') = ?)`, requestId ?? null, requestId ?? null)
+      .map((row) => ({ botId: String(row.bot_id), questionId: String(row.id), requestId: String(row.request_id) }))
+  }
+
+  /** Withdraws an open question that shows a thread's question; false when it was no longer open. */
+  withdraw(questionId: string): boolean {
+    return this.store.run("UPDATE bot_questions SET status = 'withdrawn', answered_at = ?, next_at = NULL WHERE id = ? AND status IN ('open', 'moved_on')", this.store.now(), questionId) > 0
   }
 
   /** Whether the owner forgot message `messageId`: its journal row is redacted, or the row itself is gone. */

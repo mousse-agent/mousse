@@ -1553,6 +1553,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   private async purge(botId: string): Promise<void> {
     if (this.store.activationsIn(botId, [...NOT_ENDED]).length) throw new Error('its last run is still stopping')
+    // Its chat goes for good: an answer of its owner's it relayed leaves the threads it reached first, or the next sweep tries again.
+    if (!this.forgetAllRelayedAnswers(botId)) throw new Error('an answer it relayed could not be removed from its thread yet')
     const threads = this.store.botThreads(botId)
     for (const thread of threads) this.needsSync.delete(thread.threadId)
     const home = threads.find((thread) => thread.role === 'home')
@@ -5714,6 +5716,42 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Carries a Forget over to the threads a relayed owner answer reached: their rows lose the words (`forgetOwnerRelays`).
    * After every Forget and at startup, so one Mousse stopped in the middle of is finished. Never throws.
    */
+  /**
+   * The bot's chat or history is going (a wipe of its history, a reset, a purge): every answer of its owner it relayed
+   * leaves the threads it reached, and no binding not used yet can be used. True when none is left to remove (a thread
+   * that could not be read now keeps its row until the next Forget or startup tries again).
+   */
+  forgetAllRelayedAnswers(botId: string): boolean {
+    try {
+      this.ownerReplies.forgetAllOf(botId)
+      this.forgetRelayedAnswers()
+      return this.ownerReplies.undoneOf(botId) === 0
+    } catch (error) {
+      console.warn('the answers a bot relayed could not be removed from the threads they reached', { botId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
+  }
+
+  /**
+   * A thread question a bot showed its owner no longer waits (answered there or by the bot, withdrawn, its run ended): its
+   * bubble closes as no longer needed. Never throws.
+   */
+  threadQuestionClosed(requestId: string): void {
+    try {
+      this.closeRelayQuestions(this.ownerReplies.openRelays(requestId))
+    } catch (error) {
+      console.warn('a bot\'s copy of a thread question could not be closed', { requestId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  private closeRelayQuestions(open: ReadonlyArray<{ botId: string; questionId: string }>): void {
+    for (const { botId, questionId } of open) {
+      if (!this.ownerReplies.withdraw(questionId)) continue
+      for (const message of this.store.messagesForQuestion(questionId)) if (message.author === 'bot') this.chat.republish(message.id)
+      this.changed({ botId })
+    }
+  }
+
   forgetRelayedAnswers(): void {
     if (!this.host.forgetOwnerRelays) return
     try {
@@ -9263,8 +9301,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { this.settingsChanged() } catch (error) {
         console.warn('bot settings could not be applied at startup', error)
       }
-      // A Forget Mousse stopped in the middle of reaches the threads a relayed answer went to.
+      // A Forget Mousse stopped in the middle of reaches the threads a relayed answer went to. A thread question shown in a
+      // chat closes once its thread no longer waits on it: a waiting question never outlives the process that asked it.
       this.forgetRelayedAnswers()
+      try {
+        this.closeRelayQuestions(this.ownerReplies.openRelays().filter((open) => {
+          const live = this.host.ownerRelayQuestion?.(open.botId, open.requestId)
+          return !live || 'refused' in live
+        }))
+      } catch (error) {
+        console.warn('bots\' copies of thread questions could not be checked at startup', error)
+      }
       try { this.loadPendingScheduleRemovals() } catch (error) {
         console.warn('bot schedule removals could not be read at startup', error)
       }
@@ -10567,6 +10614,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId })
       return forgotten
     }
+    // The answers of the owner's it relayed leave the threads they reached: their source, the history, is going.
+    this.forgetAllRelayedAnswers(botId)
     // The chat turn is stopped first, so it copies nothing more into the history once it is gone.
     await this.clearChat(botId)
     const removed = this.store.db.transaction(() => {

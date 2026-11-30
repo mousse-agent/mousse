@@ -258,6 +258,38 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     expect(w.relayRows()).toEqual([])
   })
 
+  it('never forwards words that hold a value saved as a secret; one saved later is masked wherever the row is kept', async () => {
+    const w = await world()
+    const masker = (secret: string) => (text: string) => text.split(secret).join('••••')
+    const failing = () => { throw new Error('secrets unreadable') }
+    // The thread's own secrets, the bot's (its chat's), the profile's store, and a masker that fails: each refuses.
+    const cases: Array<{ name: string; text: string; secrets: Parameters<typeof w.d.orch.setSecrets>[0] }> = [
+      { name: 'thread', text: 'the password is hunter2', secrets: { tools: {} as never, masker: (threadId) => (threadId === w.job.id ? masker('hunter2') : undefined) } },
+      { name: 'bot', text: 'use chat-secret', secrets: { tools: {} as never, masker: (threadId) => (threadId === w.chats.b1.id ? masker('chat-secret') : undefined) } },
+      { name: 'store', text: 'store-secret it is', secrets: { tools: {} as never, masker: () => undefined, storeMasker: () => masker('store-secret') } },
+      { name: 'failing', text: 'anything', secrets: { tools: {} as never, masker: () => failing } }
+    ]
+    for (const entry of cases) {
+      w.d.orch.setSecrets(entry.secrets)
+      const asked = await w.ask()
+      w.bind(entry.name, asked.requestId, { kind: 'typed', text: entry.text })
+      const outcome = await w.relay(entry.name, asked.requestId)
+      expect({ name: entry.name, reason: outcome.reason, state: w.bindings.get(entry.name)!.state }).toEqual({ name: entry.name, reason: 'protected_value', state: undefined })
+      expect(w.d.questions.listPendingForThread(w.job.id).map((pending) => pending.requestId)).toContain(asked.requestId)
+      w.d.questions.dismiss(asked.requestId)
+    }
+    expect(w.relayRows()).toEqual([])
+
+    // Words with no secret in them go; a value saved as a secret afterwards is masked in the row as kept and as shown.
+    w.d.orch.setSecrets(undefined)
+    const asked = await w.ask()
+    w.bind('later', asked.requestId, { kind: 'typed', text: 'pick the vault-key one' })
+    expect(await w.relay('later', asked.requestId)).toMatchObject({ ok: true })
+    w.d.orch.setSecrets({ tools: {} as never, masker: (threadId) => (threadId === w.job.id ? masker('vault-key') : undefined) })
+    expect(JSON.stringify(w.d.orch.getMessagesForPersistence(w.job.id))).not.toContain('vault-key')
+    expect(w.relayRows()[0]!.ownerRelay!.text).toBe('pick the •••• one')
+  })
+
   it('Forget blanks the words in the thread\'s row; a handoff and a fork never carry them', async () => {
     const w = await world()
     // A turn of the conversation before: what a handoff and a fork do carry.

@@ -5626,6 +5626,9 @@ export class OrchestratorService extends EventEmitter {
     }
     const relayable = this.questions.ownerRelayable(requestId)
     if (!relayable || relayable.threadId !== threadId) return { ok: false, reason: 'not_relayable', message: OWNER_RELAY_NOT_RELAYABLE }
+    // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
+    if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
+      return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
     const reserved = bindings.reserve(bot.botId, ownerReply, key, { threadId, requestId })
     if (!reserved.fresh) return this.ownerReplyWas(reserved.was, key, threadId, requestId)
     const source: OwnerRelaySource = { kind: binding.answer.kind, botId: bot.botId, botName: bot.name, messageId: binding.messageId }
@@ -5657,6 +5660,29 @@ export class OrchestratorService extends EventEmitter {
       console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     return { ok: true, threadId, requestId, replayed: false }
+  }
+
+  /**
+   * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
+   * would mask. A masker that fails says yes: forwarding fails closed.
+   */
+  private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
+    const maskers = threadIds.flatMap((threadId) => {
+      try {
+        return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
+      } catch {
+        return [() => '']
+      }
+    })
+    for (const mask of maskers) {
+      if (!mask) continue
+      try {
+        if (mask(text) !== text) return true
+      } catch {
+        return true
+      }
+    }
+    return false
   }
 
   /** What a binding reserved before says to a call: its delivery replayed, already used, uncertain, or closed. */

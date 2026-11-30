@@ -1237,6 +1237,9 @@ export class MmsProfileServices {
     }
     const personalBots = this.personalBots
     if (personalBots) this.orchestrator.setBotThreads(personalBots)
+    // A thread question a bot showed its owner closes in its chat once the thread no longer waits on it
+    // (docs/plans/owner-answer-relay.md).
+    if (personalBots) this.questions.on('cleared', (event: { requestId: string }) => { personalBots.threadQuestionClosed(event.requestId) })
     // What runs for each turn's folder: its terminals, agents' background commands and bots' (`RunningRegistry`).
     const orchestrator = this.orchestrator
     const ptys = this.ptyManager

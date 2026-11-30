@@ -72,8 +72,8 @@ async function chatTurn(text: string, id: string, replyTo?: string) {
 }
 
 /** A chat turn that shows the owner the thread's question; its bubble and the question's id. */
-async function shown() {
-  const turn = await chatTurn('What does the login thread need?', 'show')
+async function shown(key = 'show') {
+  const turn = await chatTurn('What does the login thread need?', key)
   const result = await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: THREAD_QUESTION.requestId })
   expect(result.isError).toBeFalsy()
   const questionId = (JSON.parse(result.text) as { questionId: string }).questionId
@@ -150,6 +150,30 @@ describe('the owner\'s answer as a binding', () => {
   })
 })
 
+describe('a shown thread question that no longer waits', () => {
+  it('closes when its thread no longer waits on it, unless the owner already answered it', async () => {
+    const open = await shown()
+    f.bots.threadQuestionClosed('req-other')
+    expect(f.store.question(open.questionId)!.status).toBe('open')
+    f.bots.threadQuestionClosed(THREAD_QUESTION.requestId)
+    expect(f.store.question(open.questionId)!.status).toBe('withdrawn')
+    expect(chatOf(f, botId).find((message) => message.id === open.bubble.id)!.question).toMatchObject({ status: 'withdrawn' })
+
+    const answered = await shown('show-2')
+    const reply = await chatTurn('Postgres', 'a2', answered.bubble.id)
+    await finish(f, reply.payload, 'completed', { text: 'Passing it on.' })
+    f.bots.threadQuestionClosed(THREAD_QUESTION.requestId)
+    expect(f.store.question(answered.questionId)!.status).toBe('answered')
+  })
+
+  it('closes at startup when its thread no longer waits on it (a waiting question never outlives a restart)', async () => {
+    const { questionId } = await shown()
+    f.host.ownerRelayQuestion = () => ({ refused: 'gone' })
+    await f.restart()
+    expect(f.store.question(questionId)!.status).toBe('withdrawn')
+  })
+})
+
 describe('Forget', () => {
   it('reaches each thread row a forgotten answer was delivered to, once, and the binding fails closed after', async () => {
     const { questionId, bubble } = await shown()
@@ -170,6 +194,27 @@ describe('Forget', () => {
     f.bots.afterForget()
     expect(forgetRows).toHaveBeenCalledTimes(1)
     expect(replies.resolve(botId, answer.activation.id, questionId)).toMatchObject({ refused: expect.stringContaining('forget') })
+  })
+
+  it('a wipe, reset or purge takes every delivered answer out of the threads and closes every binding not used yet; a wipe keeps where each stands', async () => {
+    const delivered = await shown()
+    await finish(f, (await chatTurn('Postgres', 'a1', delivered.bubble.id)).payload, 'completed', { text: 'Done.' })
+    const unused = await shown('show-2')
+    await finish(f, (await chatTurn('SQLite', 'a2', unused.bubble.id)).payload, 'completed', { text: 'Done.' })
+    const replies = f.bots.ownerReplies
+    replies.reserve(botId, delivered.questionId, 'k1', { threadId: 'job-1', requestId: 'req-1' })
+    replies.record(botId, delivered.questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
+    // The thread side can't be reached: a purge is refused (its sweep tries again), and nothing is lost.
+    forgetRows.mockImplementationOnce(() => [])
+    expect(f.bots.forgetAllRelayedAnswers(botId)).toBe(false)
+    expect(f.bots.forgetAllRelayedAnswers(botId)).toBe(true)
+    expect(forgetRows).toHaveBeenLastCalledWith([{ threadId: 'job-1', rowId: 'row-1' }])
+    expect(replies.stateOf(botId, unused.questionId)).toMatchObject({ state: 'closed' })
+    // A wipe of the bot's memory keeps where each binding stands (no words), so none is used again.
+    memory.wipe(botId, true)
+    memory.wipe(botId, false)
+    expect(replies.stateOf(botId, delivered.questionId)).toMatchObject({ state: 'delivered' })
+    expect(replies.stateOf(botId, unused.questionId)).toMatchObject({ state: 'closed' })
   })
 
   it('tries again later a row the thread side could not reach', async () => {
