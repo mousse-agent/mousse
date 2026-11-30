@@ -42,7 +42,6 @@ import {
   type ToolScope
 } from './types'
 import { refused, remoteRefusal as remoteRefused } from './refusal'
-import { computerFailureLine } from '../../../../shared/bridge/computerErrors'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
 const THREAD_READ_MAX_LIMIT = 500
