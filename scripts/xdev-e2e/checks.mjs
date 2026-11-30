@@ -128,8 +128,15 @@ const imagesOf = (message) => message?.images ?? message?.attachments?.filter((i
  * How many times `name`'s network helper closed a link because the other computer stopped answering (its log line for
  * `conn.down` reason `unresponsive` reads "the peer stopped answering").
  */
-const unresponsiveCloses = (name) =>
-  Number(sh(name, `grep -rIsh --include='*.log' -c 'the peer stopped answering' /data /root 2>/dev/null | awk '{s+=$1} END {print s+0}'`).out.trim()) || 0
+/** The short device id a computer's helper logs itself under (`ready <id> port ...`). */
+const deviceId = (name) =>
+  /ready ([0-9a-f]{16}) port/.exec(sh(name, `grep -rIshE --include='*.log' ' ready [0-9a-f]{16} port' /data /root 2>/dev/null | tail -1`).out)?.[1]
+/** Links `name`'s helper closed because the peer stopped answering: all of them, or only those to `peer`. */
+const unresponsiveCloses = (name, peer) => {
+  const id = peer ? deviceId(peer) : ''
+  if (peer && !id) throw new Error(`no device id for ${peer}`)
+  return Number(sh(name, `grep -rIsh --include='*.log' 'closed ${id}.*the peer stopped answering' /data /root 2>/dev/null | wc -l`).out.trim()) || 0
+}
 
 /** Sends a message with one image from `from` to the shared pc thread; the call's answer. */
 function sendImage(from, threadId, image, clientRequestId, timeoutMs = 300_000) {
@@ -580,7 +587,9 @@ export const CHECKS = [
     id: 'slow-uplink-upload',
     title: "A large image (4.5 MB) from laptop on a 1 Mbit/s uplink, with quiet reads alongside: both finish, the link never closes as unresponsive",
     async run() {
-      const closedBefore = unresponsiveCloses('laptop') + unresponsiveCloses('pc')
+      // Only the links between laptop and pc carry the upload: a link to a computer that left meanwhile may close.
+      const between = () => unresponsiveCloses('laptop', 'pc') + unresponsiveCloses('pc', 'laptop')
+      const closedBefore = between()
       for (const net of NETWORKS.laptop) netem('laptop', net, 'rate 1mbit')
       try {
         const image = noisePng(1250, 1250)
@@ -598,7 +607,7 @@ export const CHECKS = [
         const answer = await send
         const failed = reads.filter((read) => !read.ok)
         const slowest = Math.max(0, ...reads.filter((read) => read.ok).map((read) => read.ms))
-        const closes = unresponsiveCloses('laptop') + unresponsiveCloses('pc') - closedBefore
+        const closes = between() - closedBefore
         const detail = `${mb(image.length)} in ${answer.ms} ms (${((image.length * 8) / answer.ms / 1000).toFixed(2)} Mbit/s); ${reads.length} quiet reads, slowest ${slowest} ms${failed.length ? `, failed: ${failed.map(said).join(', ')}` : ''}; links closed as unresponsive: ${closes}`
         expectOk(`the send (${detail})`, answer)
         if (failed.length) fail(`quiet reads failed during the upload (${detail})`)
