@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
 import { resetPillStore, usePillStore, type PillSigns } from '../../src/renderer/pill/pillStore'
 import { startPill } from '../../src/renderer/pill/startPill'
+import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
@@ -35,6 +36,10 @@ function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuS
     hide: vi.fn(async () => undefined),
     quit: vi.fn(async () => undefined),
     focusForTyping: vi.fn(async () => true),
+    dragStart: vi.fn(async () => undefined),
+    dragMove: vi.fn(async () => undefined),
+    // Main places the bead where the drag left it and returns the window.
+    dragEnd: vi.fn(async (): Promise<PillContentBounds> => ({ width: 56, height: 56, beadX: 0, beadY: 0 })),
     onAction: () => () => undefined
   }
   // Quick chat's thread events (tests/renderer/pillQuickChat.test.ts drives them); none arrive here.
@@ -132,6 +137,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   stop()
+  resetQuickChat()
   document.body.replaceChildren()
   vi.restoreAllMocks()
 })
@@ -309,5 +315,63 @@ describe('More', () => {
     await leave()
     expect(host.querySelector('[role="menu"]')).toBeNull()
     expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+  })
+})
+
+describe('dragging the bot\'s face', () => {
+  const face = () => host.querySelector('.pill-face-hit')!
+  /** The person presses the face, moves the pointer by each step in turn (page pixels from the press), and lets go. */
+  const press = async (steps: Array<[number, number]>) => {
+    const at = (type: string, x: number, y: number) =>
+      face().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, clientX: 20 + x, clientY: 20 + y }))
+    await act(async () => {
+      at('pointerdown', 0, 0)
+      for (const [x, y] of steps) at('pointermove', x, y)
+      at('pointerup', ...(steps.at(-1) ?? [0, 0]))
+      // The browser clicks the face after a release on it.
+      ;(face() as HTMLElement).click()
+    })
+    await settle()
+  }
+
+  it('moves the pill once the pointer goes past the threshold, and does not open Quick chat', async () => {
+    await mount()
+    await hover()
+    await press([[1, 1], [2, 2], [6, 3], [40, 30], [80, 60]])
+
+    expect(daemon.pill.dragStart).toHaveBeenCalledOnce()
+    // Each move past the threshold asks main to follow the cursor; the moves under it do not.
+    expect(daemon.pill.dragMove).toHaveBeenCalledTimes(3)
+    expect(daemon.pill.dragEnd).toHaveBeenCalledOnce()
+    expect(usePillStore.getState().mode).toBe('rest')
+    expect(daemon.pill.focusForTyping).not.toHaveBeenCalled()
+  })
+
+  it('keeps a press that barely moves as a click on the face', async () => {
+    await mount()
+    await press([[1, 2], [2, -1]])
+
+    expect(daemon.pill.dragStart).not.toHaveBeenCalled()
+    expect(daemon.pill.dragEnd).not.toHaveBeenCalled()
+    expect(usePillStore.getState().mode).toBe('quickChat')
+  })
+
+  it('clicks again after a drag', async () => {
+    await mount()
+    await press([[30, 0]])
+    expect(usePillStore.getState().mode).toBe('rest')
+    await press([])
+    expect(usePillStore.getState().mode).toBe('quickChat')
+  })
+
+  it('only closes an open menu, as the ring goes while one is open', async () => {
+    await mount()
+    await hover()
+    await click(button("Choose the pill's bot"))
+    expect(menuItem('Mousse')).toBeTruthy()
+
+    await press([[30, 20]])
+    expect(daemon.pill.dragStart).not.toHaveBeenCalled()
+    expect(usePillStore.getState().menu).toBeNull()
   })
 })
