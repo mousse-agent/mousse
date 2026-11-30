@@ -3,7 +3,7 @@ import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
-import { forwardPillEvent } from '../pill/pillEvents'
+import { forwardPillEvent, type PillFollowedBot } from '../pill/pillEvents'
 import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
@@ -700,6 +700,8 @@ export function registerGuiIpc(
     }
     return state
   }
+  /** The bot whose chat the pill's voice chat talks in (`pill:followBot`), per pill window. */
+  const pillFollowedBots = new WeakMap<BrowserWindow, PillFollowedBot>()
   const isPillSender = (senderId: number): boolean => {
     const win = windowBySender(senderId)
     return !!win && windows.roleOf(win) === 'pill'
@@ -792,6 +794,26 @@ export function registerGuiIpc(
   registerHandler('pill:setCurrentThread', (event, threadId: unknown) => {
     const pill = requirePill(event.sender.id)
     pillPresentation(pill.window).setActiveThreadId(threadId === null ? null : threadIdFromPill(threadId))
+  })
+  registerHandler('pill:followBot', (event, target: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const { botId, homeThreadId } = (target ?? {}) as { botId?: unknown; homeThreadId?: unknown }
+    if (target === null) pillFollowedBots.delete(pill.window)
+    else if (typeof botId === 'string' && botId) {
+      pillFollowedBots.set(pill.window, { botId, ...(typeof homeThreadId === 'string' && homeThreadId ? { homeThreadId } : {}) })
+    } else throw new Error('Choose a bot first.')
+  })
+  registerHandler('pill:openBot', async (event, botId: unknown) => {
+    requirePill(event.sender.id)
+    if (typeof botId !== 'string' || !botId) throw new Error('Choose a bot first.')
+    const win = await services.pill?.openMousse()
+    if (!win || win.isDestroyed()) throw new Error('The main Mousse window could not open.')
+    const mainProfile = guiMms.getWindowBindingForSender(win.webContents.id)?.profileId
+    const pillProfile = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
+    if (mainProfile && pillProfile && mainProfile !== pillProfile) {
+      throw new Error("Switch the main Mousse window to the pill's profile to open this bot.")
+    }
+    win.webContents.send('notifications:openBot', botId)
   })
   registerHandler('pill:openThread', async (event, requestedId: unknown) => {
     requirePill(event.sender.id)
@@ -1494,7 +1516,7 @@ export function registerGuiIpc(
           const pill = services.pill?.getWindow()
           if (pill?.window === win) pill.recordingStarted()
         }
-        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data))
+        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
       }
       return
     }
