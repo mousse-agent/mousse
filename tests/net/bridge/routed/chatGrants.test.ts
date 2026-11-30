@@ -62,10 +62,13 @@ describe('a chat grant', () => {
     expect(ended).toEqual([['loki', 'ended']])
   })
 
-  it('ends after its idle time, which a message from its window starts again', () => {
+  it('ends after its idle time, which a message from its window starts again, and windows are told its new end', () => {
     grants.start({ node: MAC, botId: 'loki', window: 'w1', recipients: ['alpha'] })
     vi.advanceTimersByTime(IDLE - 1_000)
+    const before = changed
     grants.issueRun(MAC, 'loki', 'w1')
+    expect(changed).toBe(before + 1)
+    expect(Date.parse(grants.view(MAC, 'loki', 'w1', () => undefined).endsAt!)).toBe(Date.now() + IDLE)
     vi.advanceTimersByTime(IDLE - 1_000)
     expect(grants.get(MAC, 'loki')).toBeDefined()
     vi.advanceTimersByTime(1_000)
