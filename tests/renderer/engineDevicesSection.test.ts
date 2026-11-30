@@ -51,7 +51,10 @@ describe('a device row (§5.2)', () => {
     ['cut off for its version', { needsUpdate: { who: 'there', since: 1 }, state: 'offline', online: false }, 'Needs update', ['check', 'remove']],
     ['cut off, this computer is older', { needsUpdate: { who: 'here', since: 1 }, unreachable: 'out', online: false }, 'Needs update', ['check', 'remove']],
     ['cut off, it only uses this computer', { needsUpdate: { who: 'there', since: 1 }, direction: 'in', state: 'offline', online: false }, 'Needs update', ['remove']],
-    ['cut off while removing', { needsUpdate: { who: 'there', since: 1 }, state: 'removing', online: false }, 'Removing…', []]
+    ['cut off while removing', { needsUpdate: { who: 'there', since: 1 }, state: 'removing', online: false }, 'Removing…', []],
+    // Paired with this computer's old network key: only Remove, whatever else its row would say.
+    ['paired with the old key', { keyReplaced: true, state: 'offline', online: false }, 'Pair again', ['remove']],
+    ['paired with the old key, refused too', { keyReplaced: true, notAccepted: true, state: 'offline', online: false }, 'Pair again', ['remove']]
   ]
   it.each(rows)('%s', (_name, fields, line, actions) => {
     const view = engineRow(device({ node: 'n1', ...fields }))
@@ -273,6 +276,23 @@ describe('Settings → Devices, new networking', () => {
     expect(d.called('netEngine.loginStart')).toEqual([{ start }])
     await d.change({ loginStart: undefined })
     expect(host.textContent).not.toContain(question)
+  })
+
+  it('says once that this computer has a new network key, until Dismiss', async () => {
+    const notice = 'This computer has a new network key. Pair your other computers with it again.'
+    const d = daemon({ keyReplaced: { at: 1 } })
+    await mount()
+    expect(host.textContent).toContain(notice)
+    await click(button('Dismiss'))
+    expect(d.called('netEngine.keyNotice.dismiss')).toEqual([{}])
+    await d.change({ keyReplaced: undefined })
+    expect(host.textContent).not.toContain(notice)
+  })
+
+  it('says why networking stopped when the network key can\'t be read or saved', async () => {
+    daemon({ helper: { state: 'failed', text: "This build can't read this computer's network key" } })
+    await mount()
+    expect(host.textContent).toContain("This build can't read this computer's network key")
   })
 
   it('shows "Let my other devices work here" while v1 is off, and turning it off goes to the daemon', async () => {

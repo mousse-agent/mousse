@@ -990,7 +990,10 @@ export class EnginePairing {
   private linkRow(node?: NodeId, endpoint?: string): EnginePeerRow | undefined {
     const usable = (row: EnginePeerRow): boolean =>
       isServingState(row.state) ||
-      (row.source === 'ssh' && row.state !== 'removing' && row.state !== 'removed')
+      (row.source === 'ssh' &&
+        row.state !== 'removing' &&
+        row.state !== 'removed' &&
+        row.state !== 'key_replaced')
     if (node !== undefined) {
       const row = this.port.peers.get(node)
       return row && usable(row) ? row : undefined
@@ -1858,6 +1861,13 @@ export class EnginePairing {
     const row = peers.get(node)
     if (!row) throw new NetError('bad_request', 'Unknown device.')
     if (row.state === 'removed') return
+    // Made with this computer's old key: the new key's helper holds nothing of it (a grant or peer of the same
+    // computer it holds now is a new pairing's), so only the row goes here.
+    if (row.state === 'key_replaced') {
+      this.port.peers.prune(node)
+      this.port.changed()
+      return
+    }
     const under = this.removals.get(node)
     if (under) return under
     const run = this.removing(node).finally(() => this.removals.delete(node))

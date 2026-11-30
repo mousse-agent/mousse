@@ -116,6 +116,14 @@ const cutOffActions = (device: NetEngineDevice, side?: EngineSide): EngineRowAct
 export function engineRow(device: NetEngineDevice): EngineRowView {
   const name = device.name
   if (device.state === 'removing') return { line: 'Removing…', actions: [] }
+  // Paired with this computer's old key: nothing on it works again until it is paired anew.
+  if (device.keyReplaced)
+    return {
+      line: 'Pair again',
+      detail: `This computer has a new network key, so ${name} can't connect with the old pairing. Remove it, then pair again.`,
+      warn: true,
+      actions: ['remove']
+    }
   if (device.needsUpdate)
     return {
       line: NEEDS_UPDATE_LINE,

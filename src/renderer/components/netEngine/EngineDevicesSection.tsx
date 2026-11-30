@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone } from '../../lib/icons'
+import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone, X } from '../../lib/icons'
 import type {
   NetEngineDevice,
   NetEngineRemoval,
@@ -105,6 +105,9 @@ function helperLine(status: NetEngineStatus): string | undefined {
 }
 
 const NOT_IN_BUILD = "Networking isn't in this build."
+
+/** Shown once after this computer's lost network key was replaced, until dismissed. */
+export const KEY_REPLACED_NOTICE = 'This computer has a new network key. Pair your other computers with it again.'
 
 /** "Agigo", "Agigo or Agiro", "Agigo, Agiro or Agira". */
 function orList(names: string[]): string {
@@ -806,6 +809,24 @@ export function EngineDevicesSection() {
 
   // What waits on this owner and belongs to no device in the list, above it.
   const notices = [
+    status?.keyReplaced && (
+      <SettingsRow
+        key="key-replaced"
+        title={KEY_REPLACED_NOTICE}
+        control={
+          <button
+            type="button"
+            className="settings-icon-btn"
+            disabled={busy}
+            title="Dismiss"
+            aria-label="Dismiss"
+            onClick={() => void action('netEngine.keyNotice.dismiss', {})}
+          >
+            <X size={14} />
+          </button>
+        }
+      />
+    ),
     status?.enabled && status.loginStart === 'ask' && (
       <SettingsRow
         key="login-start"

@@ -20,6 +20,11 @@ export type EnginePeerState =
   | 'ssh_granted'
   | 'removing'
   | 'removed'
+  /**
+   * This computer's network key was replaced (its old one was lost): the pairing was made with the old key, so it
+   * never serves or dials again and shows "Pair again". The row and what it held stay (`retired`).
+   */
+  | 'key_replaced'
 
 /**
  * An SSH add's journal on a row (§3.4). On A (`ssh_requested` → `ssh_granted` → `connected`): the request it sent
@@ -102,6 +107,19 @@ export interface EnginePeerRow {
    * says or serves puts that direction back, until this owner asks for it again.
    */
   stoppedUsing?: boolean
+  /** On a `key_replaced` row: when and why it was retired, and the grant and ceremony state it held then. */
+  retired?: EngineRetired
+}
+
+/** What a row held when this computer's key was replaced, kept off the columns the new key's grants are matched on. */
+export interface EngineRetired {
+  reason: 'key_replaced'
+  at: number
+  state: EnginePeerState
+  grant?: string
+  revoking?: string
+  ticket?: string
+  link?: EngineLink
 }
 
 export type EngineWays = 'in' | 'out'
@@ -195,11 +213,24 @@ const ADDED_COLUMNS = [
   'ways',
   'one_way',
   'revoking',
-  'stopped_using'
+  'stopped_using',
+  'retired'
 ]
 
 export const isServingState = (state: EnginePeerState): boolean =>
-  state !== 'removing' && state !== 'removed'
+  state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
+
+/** The states a pairing serves in: the ones a replaced key retires. */
+const SERVING_STATES: readonly EnginePeerState[] = [
+  'consented',
+  'joined',
+  'granted',
+  'awaiting_pairback',
+  'connected',
+  'ssh_requested',
+  'ssh_granting',
+  'ssh_granted'
+]
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -246,7 +277,7 @@ export class EnginePeerStore {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -547,6 +578,38 @@ export class EnginePeerStore {
     })
   }
 
+  /**
+   * This computer's key was replaced: every serving row becomes `key_replaced`, in one transaction. What it held for
+   * the old key (its grant, a revoke or a ceremony in progress) moves to `retired`, so nothing of the new key's (a
+   * grant numbered the same, a recovery step) ever matches it. Rows being removed finish as they were. Answers the
+   * ids retired.
+   */
+  retireForNewKey(at: number): NodeId[] {
+    const retired: NodeId[] = []
+    this.db.transaction(() => {
+      for (const row of this.all()) {
+        if (!SERVING_STATES.includes(row.state)) continue
+        this.db.charge(1)
+        const kept: EngineRetired = {
+          reason: 'key_replaced',
+          at,
+          state: row.state,
+          ...(row.grant ? { grant: row.grant } : {}),
+          ...(row.revoking ? { revoking: row.revoking } : {}),
+          ...(row.ticket ? { ticket: row.ticket } : {}),
+          ...(row.link ? { link: row.link } : {})
+        }
+        this.db.database
+          .prepare(
+            "UPDATE net_engine_peers SET state='key_replaced',grant='',revoking=NULL,ticket=NULL,link=NULL,retired=? WHERE local_id=?"
+          )
+          .run(JSON.stringify(kept), row.localId)
+        retired.push(row.localId)
+      }
+    })
+    return retired
+  }
+
   /** Every row in `state`, oldest first. */
   inState(state: EnginePeerState): EnginePeerRow[] {
     return this.all().filter((row) => row.state === state)
@@ -681,7 +744,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     share = readAddresses(row.share),
     offered = readAddresses(row.offered),
     ssh = readJournal(row.ssh),
-    link = readLink(row.link)
+    link = readLink(row.link),
+    retired = readRetired(row.retired)
   return {
     localId: row.local_id as NodeId,
     endpoint: String(row.endpoint),
@@ -704,7 +768,18 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     ...(row.ways === 'in' || row.ways === 'out' ? { ways: row.ways } : {}),
     ...(row.one_way === 'true' ? { oneWay: true } : {}),
     ...(typeof row.revoking === 'string' ? { revoking: row.revoking } : {}),
-    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {})
+    ...(row.stopped_using === 'true' ? { stoppedUsing: true } : {}),
+    ...(retired ? { retired } : {})
+  }
+}
+
+function readRetired(value: unknown): EngineRetired | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const retired = JSON.parse(value) as EngineRetired
+    return retired?.reason === 'key_replaced' ? retired : undefined
+  } catch {
+    return undefined
   }
 }
 

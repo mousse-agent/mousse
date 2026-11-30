@@ -378,7 +378,7 @@ export class SshAdd {
       // Removed meanwhile: B's pin and route go again, unless another live row still uses them.
       const other = this.port.peers
         .all()
-        .some((item) => item.endpoint === identity && item.state !== 'removed')
+        .some((item) => item.endpoint === identity && item.state !== 'removed' && item.state !== 'key_replaced')
       if (!other) await helper.request('peer.forget', { identity }).catch(() => undefined)
       throw removedHere()
     }
