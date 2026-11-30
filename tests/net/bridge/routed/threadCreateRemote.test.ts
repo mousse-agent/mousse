@@ -478,12 +478,28 @@ describe('thread_create on another computer (issue #1160)', () => {
       return { ...data, message: refused.message, refused }
     }
 
-    it('offline', async () => {
-      const body = await refusal({}, {}, () => {
-        const port = portOf()
-        vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
+    it('offline, or needing an update: the first call\'s own refusal, whatever the list of computers shows', async () => {
+      const listedOnline = () => vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'online' }])
+      const offline = await refusal({}, {}, () => {
+        listedOnline()
+        t.statusIs('offline')
       })
-      expect(body).toMatchObject({ ok: false, code: 'computer_offline', computer: 'Linux box', message: expect.stringContaining('Linux box is offline'), refused: { code: 'unavailable', retry: 'later' } })
+      expect(offline).toMatchObject({ ok: false, code: 'computer_offline', computer: 'Linux box', message: expect.stringContaining('is offline'), refused: { code: 'unavailable', retry: 'later' } })
+      vi.restoreAllMocks()
+      const update = await refusal({}, {}, () => {
+        listedOnline()
+        t.statusIs('update')
+      })
+      expect(update).toMatchObject({ ok: false, code: 'computer_needs_update', computer: 'Linux box' })
+    }, 120_000)
+
+    it('a computer the list shows offline that answers is started on: the call decides, not the list', async () => {
+      standInForTurns()
+      const { create } = await caller()
+      vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
+      const out = await create({ computer: t.node, title: 'Listed offline', clientRequestId: `listed-offline-${Math.random()}` })
+      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
+      expect(out.body).toMatchObject({ computer: 'Linux box', threadId: expect.stringContaining(`${t.node}:`) })
     }, 120_000)
 
     it('a thread another device started reaches that device and a third computer alike: each decides for itself', async () => {
@@ -540,8 +556,9 @@ describe('thread_create on another computer (issue #1160)', () => {
     it('a projectId of that computer still meets the checks of who may start threads there', async () => {
       const direct = { projectId: ownerProject }
       expect(await refusal(direct, { project: null }, () => policy.set(t.callerNode, { agentReach: 'none' }))).toMatchObject({ code: 'computer_not_allowed' })
+      policy.set(t.callerNode, { maxPermissionMode: 'accept_edits', agentReach: 'launched' })
       const offline = await refusal(direct, { project: null }, () => {
-        vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
+        t.statusIs('offline')
       })
       expect(offline).toMatchObject({ code: 'computer_offline' })
     }, 120_000)

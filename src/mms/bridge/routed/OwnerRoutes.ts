@@ -7,6 +7,7 @@ import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_DISPLAY_ONLY_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   routedKeyForbidden,
@@ -336,6 +337,12 @@ export function validateRoutedParams(
   return value
 }
 
+/** `params` without `keys`, for what a retry is matched on; anything but a plain object is kept as it is. */
+function withoutKeys(params: unknown, keys: readonly string[]): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !keys.includes(key)))
+}
+
 /**
  * The owner side of the routed API: every row of `ROUTED_METHODS` is a Net method `routed.<method>`
  * that runs the same protocol handler a Mousse window on this computer would, as a person on another
@@ -622,6 +629,8 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
+      ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>
         this.options.track(this.run(method, row, params as Record<string, unknown>, context))
     }

@@ -997,6 +997,11 @@ export interface RpcMethod {
    * the whole result is kept, as long as it fits an RPC reply.
    */
   ledgerResultMaxBytes?: number
+  /**
+   * The part of the (validated) params a retry is matched on in the ledger; absent, all of them. A field that only
+   * changes how the result is shown stays out, so a retry under the same key after it changed finds the first result.
+   */
+  ledgerMatch?(params: unknown): unknown
   /** Explicitly registered methods may accept request-scoped input artifacts. */
   uploadEnabled?: boolean
   /** Pure exact DTO validation, before admission or any execution state exists. */

@@ -14,7 +14,8 @@
  * - stopping: an agent-started run, a run a person there started, a person's Stop of the launcher with the link up and
  *   with the link down (kept, delivered after a restart), the launcher deleted;
  * - the working count of thread_create's cap: a run going there, a thread idle there, a computer that cannot be asked;
- * - reachability: offline (tried twice, named), a qualified id of a thread nobody here launched, approval_respond;
+ * - reachability: offline (named from the call's own refusal, asked once: the routed client owns retries), a qualified
+ *   id of a thread nobody here launched, approval_respond;
  * - a subagent there: named by its id here with that computer's id, and by the id there the delegation tools give.
  * - archiving (`thread_archive`, the app's Archive): an agent's archive and unarchive of a subagent's stand-in (there
  *   first, here once that computer took it; one archived here before), its thread there still working, that computer
@@ -28,7 +29,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { qualifyId } from '../../../../src/shared/threadRef'
+import { parseQualifiedId, qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
@@ -287,6 +288,27 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
   }, 120_000)
 
+  it('a bot\'s retry under the same request id finds its first message after the bot was renamed (#2010)', async () => {
+    standInForTurns()
+    const { thread, runId, launch } = await launcher()
+    const { far, id } = await launch()
+    const target = remoteOf().reach(thread.id, id)
+    if (!target.ok) throw new Error(target.message)
+    const mark = { thread: thread.id, run: runId, title: thread.name, hops: 1, mode: 'auto' }
+    const first = await remoteOf().send(target, { content: 'Ship it.' }, { clientRequestId: 'bot-send-1', mark, bot: { id: 'bot-pip', name: 'Pip' } })
+    expect(first).toMatchObject({ status: 'sent', runId: expect.any(String), replayed: false })
+    // Its name and face are display only: renamed, or sent without them (to a computer before they were taken), the
+    // retry finds the first message.
+    for (const bot of [{ id: 'bot-pip', name: 'Pippa' }, undefined]) {
+      const again = await remoteOf().send(target, { content: 'Ship it.' }, { clientRequestId: 'bot-send-1', mark, ...(bot ? { bot } : {}) })
+      expect(again, bot?.name ?? 'no bot').toMatchObject({ status: 'sent', runId: (first as { runId: string }).runId })
+    }
+    expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
+    // What it says is still what the request is matched on.
+    await expect(remoteOf().send(target, { content: 'Ship something else.' }, { clientRequestId: 'bot-send-1', mark, bot: { id: 'bot-pip', name: 'Pip' } })).rejects.toBeInstanceOf(RemoteThreadRefusal)
+    expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
+  }, 120_000)
+
   /** A launcher whose run is the last agent message in a row the limit allows, so its next message there is held. */
   async function atTheLimit() {
     const launched = await launcher()
@@ -434,7 +456,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const down = await second.launch('Build it too.')
     running(down.runId!)
     const port = portOf()
-    vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const offline = t.statusIs('offline')
     await t.caller.orchestrator.stopThread(second.thread.id, 'user', { clientRequestId: `person-stop-${++seq}` })
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(second.thread.id)[0]!.creationKey
     await vi.waitFor(() => expect(t.caller.runEngine.remoteLaunches.get(key)!.stop).toMatchObject({ state: 'pending', result: expect.stringContaining('undelivered') }), { timeout: 20_000 })
@@ -445,7 +467,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     // A restart: the old service is gone; a new one reads the kept Stop from the run database alone and sends it once
     // that computer answers, however long that took (issue #685: no day-long cutoff).
     remoteOf().close()
-    vi.mocked(port.versions!).mockRestore()
+    offline.restore()
     const fresh = new RemoteLaunchedThreads({
       records: t.caller.runEngine.remoteLaunches,
       port: () => port,
@@ -472,12 +494,12 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const { runId } = await launch('Build it.')
     running(runId!)
     const port = portOf()
-    vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const offline = t.statusIs('offline')
     await t.caller.orchestrator.stopThread(thread.id, 'user', { clientRequestId: `person-stop-${++seq}` })
     const key = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.creationKey
     await vi.waitFor(() => expect(t.caller.runEngine.remoteLaunches.get(key)!.stop).toMatchObject({ state: 'pending' }), { timeout: 20_000 })
     remoteOf().close()
-    vi.mocked(port.versions!).mockRestore()
+    offline.restore()
     // That computer was removed from the device list: nothing can deliver the Stop any more.
     const listed = vi.spyOn(port, 'computers').mockReturnValue([])
     const fresh = new RemoteLaunchedThreads({
@@ -537,17 +559,35 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       expect((await tool('approval_respond', { threadId: t.qualified(own.id), requestId: 'q-1', answers: { a: 'allow_once' } })).refusal).toMatchObject({ code: 'mousse_scope_denied' })
     }, 120_000)
 
-    it('offline: tried once more a second later, then named offline, from this call\'s answer', async () => {
+    it('offline: named offline from the call\'s own refusal, asked once (its waits and retries are the routed client\'s)', async () => {
       const { tool, launch } = await launcher()
       const { id } = await launch()
       const port = portOf()
       // Listed as online: the refusal comes from the call, not from the list.
       vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'online' }])
-      const versions = vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'Linux box is offline.'))
+      t.statusIs('offline')
+      const calls = vi.spyOn(port, 'call')
       const out = await tool('thread_read', { threadId: id })
       expect(out).toMatchObject({ isError: true, body: { ok: false, code: 'computer_offline', message: expect.stringContaining('is offline') } })
       expect(out.body.computer).toBeDefined()
-      expect(versions).toHaveBeenCalledTimes(2)
+      expect(calls).toHaveBeenCalledTimes(1)
+    }, 120_000)
+
+    it('a computer connecting is waited for, and one that needs an update is refused as such, sending nothing', async () => {
+      const { tool, launch } = await launcher()
+      const { id } = await launch()
+      const status = t.statusIs('connecting')
+      const read = tool('thread_read', { threadId: id })
+      await vi.waitFor(() => expect(status.waiting()).toBeGreaterThan(0))
+      status.becomes('online')
+      const out = await read
+      expect(out.isError, out.text).toBeUndefined()
+      expect(out.body).toMatchObject({ threadId: id, view: 'events' })
+      status.becomes('update')
+      const before = t.owner.runEngine.listRuns(parseQualifiedId(id)!.id, { limit: 10 }).length
+      const sent = await tool('thread_send', { threadId: id, content: 'Anything there?', clientRequestId: `needs-update-${++seq}` })
+      expect(sent).toMatchObject({ isError: true, body: { code: 'computer_needs_update', computer: nameOf() } })
+      expect(t.owner.runEngine.listRuns(parseQualifiedId(id)!.id, { limit: 10 })).toHaveLength(before)
     }, 120_000)
 
     it('a list of computers that can\'t be read is named so, never taken as a refusal there, and nothing is asked', async () => {
@@ -781,22 +821,32 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const { tool } = await launcher()
     expect((await tool('thread_list', { computer: 'No such box' })).body).toMatchObject({ code: 'unknown_computer' })
 
+    // The list of computers decides nothing: one it shows offline that answers is listed and searched.
     const port = portOf()
     const computers = vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: nameOf(), status: 'offline' }])
-    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_offline', computer: nameOf() })
-    const offline = await tool('thread_search', { computer: nameOf(), query: 'Person' })
-    expect(offline.isError).toBeUndefined()
-    expect(offline.body).toMatchObject({ results: [], notSearched: { code: 'computer_offline' } })
-    // Its status says why: one that needs an update or no longer lets this computer in is refused as such.
-    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'update' }])
-    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_needs_update', computer: nameOf() })
-    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'denied' }])
-    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_forbidden', computer: nameOf() })
-    // One connecting is listed: the call waits for it rather than being refused as offline.
-    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'connecting' }])
-    const connecting = await tool('thread_list', { computer: nameOf() })
-    expect(connecting.isError, connecting.text).toBeUndefined()
+    const listedOffline = await tool('thread_list', { computer: nameOf() })
+    expect(listedOffline.isError, listedOffline.text).toBeUndefined()
+    const searchedOffline = await tool('thread_search', { computer: nameOf(), query: 'Person' })
+    expect(searchedOffline.body.notSearched).toBeUndefined()
     computers.mockRestore()
+
+    // The call's own refusal says why, from the status the routed client gates it on.
+    for (const [kind, code] of [['offline', 'computer_offline'], ['update', 'computer_needs_update'], ['denied', 'computer_not_shared']] as const) {
+      const status = t.statusIs(kind)
+      expect((await tool('thread_list', { computer: nameOf() })).body, kind).toMatchObject({ code, computer: nameOf() })
+      const search = await tool('thread_search', { computer: nameOf(), query: 'Person' })
+      expect(search.isError, kind).toBeUndefined()
+      expect(search.body, kind).toMatchObject({ results: [], notSearched: { code } })
+      status.restore()
+    }
+    // One connecting is listed once it connects: the call waits for it rather than being refused as offline.
+    const connecting = t.statusIs('connecting')
+    const listing = tool('thread_list', { computer: nameOf() })
+    await vi.waitFor(() => expect(connecting.waiting()).toBeGreaterThan(0))
+    connecting.becomes('online')
+    const listed = await listing
+    expect(listed.isError, listed.text).toBeUndefined()
+    connecting.restore()
 
     // A computer that does not answer: named as not searched once the search's deadline passes.
     const real = port.call.bind(port)
@@ -952,7 +1002,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
     expect(archivedHere(sub.childThreadId)).toBe(false)
     versions.mockRestore()
 
-    vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('outcome_uncertain', 'The other computer did not confirm this.'))
     const lost = await tool('thread_archive', { threadId: sub.childThreadId })
     expect(lost.body).toMatchObject({ ok: false, status: 'uncertain', computer: nameOf() })
     expect(archivedHere(sub.childThreadId)).toBe(false)
@@ -1094,7 +1144,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
     for (const [threadId, far] of [[sub.childThreadId, sub.far], [launched.id, launched.far]] as const) {
       const lose = vi.spyOn(port, 'call').mockImplementation((async (node: string, method: string, params: Record<string, unknown>, options?: Loose) => {
         const result = await real(node, method, params, options as never)
-        if (method === 'threads.archive') throw new DomainRpcError('computer_offline', 'The link dropped.')
+        if (method === 'threads.archive') throw new DomainRpcError('outcome_uncertain', 'The link dropped before the answer.')
         return result
       }) as never)
       const clientRequestId = `archive-${++seq}`
@@ -1240,12 +1290,11 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
       expect(t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId).every((row) => row.state === 'done')).toBe(true)
     }, { timeout: 20_000 })
 
-    const port = portOf()
-    vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
-    vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const offline = t.statusIs('offline')
     await t.caller.orchestrator.archiveThread(childThreadId, true)
     await service.pass()
     expect(t.caller.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ state: 'pending' })
+    offline.restore()
     vi.restoreAllMocks()
 
     const home = homeOf.get(t.caller)!
@@ -1260,6 +1309,7 @@ describe('the app\'s Archive of a stand-in across a real restart', () => {
     expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
     // Its own passes send it, once the link is up again.
     await vi.waitFor(() => expect(Boolean(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt)).toBe(true), { timeout: 60_000, interval: 500 })
-    expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ state: 'sent' })
+    // Recorded here once that computer's answer arrives, a moment after it archived the thread.
+    await vi.waitFor(() => expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ state: 'sent' }))
   }, 180_000)
 })

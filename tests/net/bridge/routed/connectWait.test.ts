@@ -169,3 +169,28 @@ describe('a computer without a status (a v1 device)', () => {
     expect(error?.code).toBe('computer_offline')
   })
 })
+
+describe('the versions a caller reads before its calls', () => {
+  it('are read once per session, through the same gate: many reads and calls ask net.info once', async () => {
+    const c = client('online')
+    for (let i = 0; i < 3; i++) {
+      await c.routed.versionsOrRefusal(node)
+      await c.routed.call(node, 'pullRequests.list', { projectId: 'p1' })
+    }
+    // One net.info, then the three calls themselves.
+    expect(c.sent()).toBe(4)
+  })
+
+  it('a caller giving up ends only its own wait for a computer connecting', async () => {
+    const c = client('connecting')
+    c.onlyChanges()
+    const gaveUp = new AbortController()
+    const mine = failure(c.routed.versionsOrRefusal(node, gaveUp.signal))
+    const other = c.routed.versionsOrRefusal(node)
+    await vi.waitFor(() => expect(c.heardCount()).toBe(2))
+    gaveUp.abort()
+    expect((await mine)?.code).toBe('cancelled')
+    c.becomes('online')
+    await expect(other).resolves.toMatchObject({ 'pullRequests.list': expect.any(Number) })
+  })
+})

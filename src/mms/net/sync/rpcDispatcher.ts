@@ -207,7 +207,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     }
     this.pruneIfDue()
     const payloadHash = createHash('sha256')
-      .update(canonicalJson({ method: name, params }))
+      .update(canonicalJson({ method: name, params: method.ledgerMatch ? method.ledgerMatch(params) : params }))
       .digest('hex')
     const outcome = this.options.db.transaction(() => {
       const prior = this.alias(context.id, context.caller)

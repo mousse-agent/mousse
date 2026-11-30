@@ -241,6 +241,16 @@ describe('the merged list', () => {
     expect(again.items.some((item: { id: string }) => item.id === t.qualified(weekly.id))).toBe(true)
   }, 60_000)
 
+  it('asks a computer it shows offline: one that answers lists its rows as they are now', async () => {
+    const fresh = t.owner.scheduled.createJob({ name: 'Made just now', prompt: 'x', schedule: { kind: 'manual' } })
+    vi.spyOn(t.router, 'isOnline').mockReturnValue(false)
+    const index = await t.dispatch('automations.list', {})
+    const row = index.items.find((item: { id: string }) => item.id === t.qualified(fresh.id))
+    expect(row).toMatchObject({ computer: { node: t.node, local: false } })
+    expect(row.computer.offline).toBeUndefined()
+    vi.restoreAllMocks()
+  }, 60_000)
+
   it('keeps nothing of another computer while routing is off', async () => {
     t.routing(false)
     try {
