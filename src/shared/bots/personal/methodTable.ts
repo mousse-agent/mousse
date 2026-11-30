@@ -1,7 +1,7 @@
 import type { NodeCapability } from '../../net/capabilities'
 import type { AccessClass } from '../../net/accessClasses'
 import { BOTS_PERSONAL_V2_CAPABILITY, type BotsPersonalV2Method } from './methods'
-import type { BotDeviceMethod } from './deviceAccess'
+import type { BotDeviceLocalMethod } from './deviceAccess'
 import {
   BOTS_BROWSER_HOLD_CAPABILITY,
   BOTS_BROWSER_STREAM_CAPABILITY,
@@ -126,7 +126,8 @@ export const BOT_METHODS = {
     local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
     // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent'], 2)
+    // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers'], 3)
   },
   'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']) },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']) },
@@ -228,10 +229,12 @@ export const BOT_METHODS = {
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
   'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
 
-  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`)
+  // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
   'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']) },
   'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access']) },
+  // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
+  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']) },
 
   // ---------------------------------------------------------------- the bot's browser (`BOTS_BROWSER_METHODS`)
   // Taking over, input, a fresh picture, opening and closing are the desktop app's on this computer alone; each handler
@@ -265,7 +268,7 @@ export type LocalBotMethod<By extends BotMethodLocal['by']> = { [M in BotMethod]
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const LISTS_MATCH: [
   Same<LocalBotMethod<'chat'>, BotsPersonalV2Method>,
-  Same<LocalBotMethod<'devices'>, BotDeviceMethod>,
+  Same<LocalBotMethod<'devices'>, BotDeviceLocalMethod>,
   Same<LocalBotMethod<'browser'>, BotsBrowserMethod | typeof BOT_BROWSER_WINDOW_METHOD | typeof BOT_BROWSER_FILES_METHOD>
 ] = [true, true, true]
 void LISTS_MATCH

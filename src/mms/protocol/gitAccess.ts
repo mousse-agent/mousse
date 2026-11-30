@@ -68,6 +68,8 @@ export const GIT_ACCESS = {
   'bots.transfer': 'none',
   'bots.remote.applet': 'none',
   'bots.remote.appletState': 'none',
+  'bots.remote.offerSend': 'none',
+  'bots.remote.offerState': 'none',
   'bots.marks.list': 'none',
   'bots.marks.set': 'none',
   'threads.markSeen': 'none',

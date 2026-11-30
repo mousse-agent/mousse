@@ -196,6 +196,12 @@ export interface BotToolHost {
      * (`replayed`), whether it was delivered or held, and sends nothing.
      */
     send(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
+    /**
+     * `bot_offer` (issue #2490): the chat turn `from`, started by the owner's message from another computer, offers a
+     * message for a bot there, kept in this bot's chat for the owner to send from that computer. `computer`: its name.
+     * Throws, with why in words for the bot, when it can't be offered. Absent: no offers here.
+     */
+    offer?(botId: string, from: string, input: { message: string; to?: string; requestKey?: string }): { offerId: string; computer: string; replayed?: true }
   }
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {

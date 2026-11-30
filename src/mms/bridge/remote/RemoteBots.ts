@@ -1,5 +1,6 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
+import { BOT_OFFERS_VERSION, offerCardFor } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
@@ -308,6 +309,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Files alone are a message too.
       ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || sent !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
+      // The sending computer takes offered messages (its router's mark, version 3).
+      if (p.offers !== undefined) ok(p.offers === BOT_OFFERS_VERSION)
       break
     }
     // A piece of work, or a background command (a watcher, `rem_…`): `/stop` and its line's Stop name either. The bot's
@@ -550,9 +553,10 @@ export type RemoteBotMessage = Omit<BotChatMessage, 'attachments' | 'applets' | 
  * path on this computer; an error without an instance id; each applet by its reference alone (never the bot's thread
  * here), which a Mousse window opens through the bot by this message (`bots.applets.*`), and as one plain line naming
  * it after `plainFrom`, for an app that doesn't run applets; and a gallery card's pictures by their places. A place is
- * only ever in the files folder of `botId`, the bot whose chat the message is in.
+ * only ever in the files folder of `botId`, the bot whose chat the message is in. An offer (`bot_offer`) names no
+ * device, and says `forYou` to `reader` when it is that device's (`offerCardFor`); with no reader, to nobody.
  */
-export function remoteBotMessage(message: BotChatMessage, botId: string): RemoteBotMessage {
+export function remoteBotMessage(message: BotChatMessage, botId: string, reader?: string): RemoteBotMessage {
   const { attachments, error, applets, cards, ...rest } = message
   // The title is the bot's words: plain, so it can't add a link or an image to the line.
   const named = applets?.length ? applets.map((applet) => `_Applet: ${applet.reference.title.replace(/[\\`*_[\]()<>!#|~]/g, '').trim()}. It opens on the computer._`).join('\n') : undefined
@@ -560,7 +564,7 @@ export function remoteBotMessage(message: BotChatMessage, botId: string): Remote
     const inside = botFileRef(path, botId)
     return inside ? { path: inside } : {}
   }
-  const remoteCards = cards?.map((card): RemoteBotCard => card.type !== 'gallery' ? card : {
+  const remoteCards = cards?.map((card): RemoteBotCard => card.type === 'offer' ? offerCardFor(card, reader) : card.type !== 'gallery' ? card : {
     type: 'gallery',
     ...(card.title ? { title: card.title } : {}),
     files: card.files.map((file) => {
@@ -608,14 +612,14 @@ type RemotePage = Omit<BotsPersonalV2Api['bots.chat.list']['result'], 'messages'
 /** A page of a bot's chat as another device gets it (`bots.chat.list`, a bot stream's snapshot). */
 export type RemoteBotPage = RemotePage
 
-/** A chat row as another device gets it, within one reply or one stream record. */
-export const fittedBotMessage = (message: BotChatMessage, botId: string): RemoteBotMessage => fitted(remoteBotMessage(message, botId))
-/** The newest messages of a page that fit one reply or one snapshot, as `bots.chat.list` answers another device. */
-export const fittedBotPage = (page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string): RemotePage => fittedPage(page, botId)
+/** A chat row as `reader` gets it, within one reply or one stream record. */
+export const fittedBotMessage = (message: BotChatMessage, botId: string, reader: string | undefined): RemoteBotMessage => fitted(remoteBotMessage(message, botId, reader))
+/** The newest messages of a page that fit one reply or one snapshot, as `bots.chat.list` answers `reader`. */
+export const fittedBotPage = (page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string, reader: string | undefined): RemotePage => fittedPage(page, botId, reader)
 
 /** A page within one reply: the newest messages that fit; the device asks for the older ones with `beforeSeq`. */
-function fittedPage(page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string): RemotePage {
-  const messages = page.messages.map((message) => remoteBotMessage(message, botId))
+function fittedPage(page: BotsPersonalV2Api['bots.chat.list']['result'], botId: string, reader: string | undefined): RemotePage {
+  const messages = page.messages.map((message) => remoteBotMessage(message, botId, reader))
   const result = { ...page, messages }
   if (bytes(result) <= RESULT_BYTES) return result
   const kept: RemoteBotMessage[] = []
@@ -1081,12 +1085,12 @@ export function remoteBotMethods(options: {
     const view = await botDevicesView(devicesWithCaller(node), bot)
     return { ...view, devices: withCaller(view.devices, node) }
   }
-  const actionSize = (p: Record<string, unknown>, port: RemoteBotsPort): void => {
+  const actionSize = (p: Record<string, unknown>, port: RemoteBotsPort, reader: string): void => {
       if (p.answer === 'send') {
         const message = port.actionMessage(botId(p), p.actionId as string)
         // Include the page envelope too: fittedPage may cut its only message to leave room for it.
         const page = port.chatList(botId(p), { limit: 1, beforeSeq: message.seq + 1 })
-        if (bytes({ ...page, messages: [remoteBotMessage(message, botId(p))] }) + 1 > RESULT_BYTES)
+        if (bytes({ ...page, messages: [remoteBotMessage(message, botId(p), reader)] }) + 1 > RESULT_BYTES)
           throw new NetError('conflict', botActionRefusalText('bot_action_too_large'), { details: { reason: 'bot_action_too_large' } })
       }
   }
@@ -1152,13 +1156,14 @@ export function remoteBotMethods(options: {
       browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
     ),
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
-    method('bots.chat.list', async (p, port) =>
+    method('bots.chat.list', async (p, port, context) =>
       fittedPage(
         port.chatList(botId(p), {
           ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}),
           ...(p.limit !== undefined ? { limit: p.limit as number } : {})
         }),
-        botId(p)
+        botId(p),
+        context.caller.node
       )
     ),
     method('bots.chat.attachment', async (p, port) =>
@@ -1252,8 +1257,9 @@ export function remoteBotMethods(options: {
           ...(files.length ? { attachments: files } : {}),
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
-          // The device it came from: a message still queued when the device loses the bot is not delivered.
-          from: { limit: limitOf(context), node: context.caller.node }
+          // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
+          // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`).
+          from: { limit: limitOf(context), node: context.caller.node, ...(p.offers === BOT_OFFERS_VERSION ? { offers: BOT_OFFERS_VERSION } : {}) }
         }))
         kept = true
       } finally {
@@ -1266,7 +1272,7 @@ export function remoteBotMethods(options: {
           else options.sends?.release(ids)
         }
       }
-      return { message: fitted(remoteBotMessage(message, botId(p))) }
+      return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)) }
     }, first((p, _port, context) => {
       const staged = p.staged as string[] | undefined
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
@@ -1305,9 +1311,9 @@ export function remoteBotMethods(options: {
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
     method(
       'bots.asks.answer',
-      async (p, port) => {
+      async (p, port, context) => {
         const { message } = await port.answer(botId(p), p.askId as string, p.answer as BotAskAnswer)
-        return { message: fitted(remoteBotMessage(message, botId(p))) }
+        return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)) }
       },
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
@@ -1331,17 +1337,17 @@ export function remoteBotMethods(options: {
           clientRequestId: p.clientRequestId as string,
           from: { limit: limitOf(context), node: context.caller.node }
         })
-        return { message: fitted(remoteBotMessage(message, botId(p))), ...(question ? { question: fitted(remoteBotMessage(question, botId(p))) } : {}) }
+        return { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)), ...(question ? { question: fitted(remoteBotMessage(question, botId(p), context.caller.node)) } : {}) }
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
     method('bots.actions.answer', async (p, port, context) => {
-      actionSize(p, port)
+      actionSize(p, port, context.caller.node)
       // The tap is the owner's, from this device: the result turn is held to its limit, as a message from it would be.
       return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { limit: limitOf(context), node: context.caller.node } })
-    }, first((p, port) => {
+    }, first((p, port, context) => {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
-      actionSize(p, port)
+      actionSize(p, port, context.caller.node)
     })),
     // The owner's Continue or Stop on what the bot holds past the limit between bots (#2045), as their Mousse window here
     // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; so
@@ -1362,8 +1368,8 @@ export function remoteBotMethods(options: {
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
-    method('bots.chat.react', async (p, port) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p))) })),
-    method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
+    method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
+    method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
     method('bots.create', async (p, port, context) => {

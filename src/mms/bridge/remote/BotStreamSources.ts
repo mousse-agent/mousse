@@ -285,7 +285,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         kind: 'mousse.bot',
         version: 1,
         bot,
-        page: fittedBotPage(port().service.chatList(botId), botId)
+        page: fittedBotPage(port().service.chatList(botId), botId, reader)
       }
       return mmsJson(snapshot)
     },
@@ -335,7 +335,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       }
       const message = (event: { botId?: unknown; message?: BotChatMessage }): void => {
         if (event?.botId !== botId || !event.message) return
-        send({ type: 'bots.message', data: { botId, message: fittedBotMessage(event.message, botId) } satisfies BotStreamEvents['bots.message'] })
+        send({ type: 'bots.message', data: { botId, message: fittedBotMessage(event.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
         // Its unread count, last line and telling metadata move with it.
         refreshRow()
       }

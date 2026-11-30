@@ -340,6 +340,10 @@ describe('who changes it', () => {
     expect(NET_LOCAL_METHODS).toContain('bridge.policy')
     expect(classifyRoutedMethod('bridge.policy')).toMatchObject({ kind: 'local' })
     expect(classifyRoutedMethod('settings.set')).toMatchObject({ kind: 'local' })
+    // Whether a bot takes offered messages is this computer's alone: no device sets it, at any bot access.
+    expect(BOT_METHODS['bots.devices.offers'].level).toBe('local')
+    expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain('bots.devices.offers')
+    expect(classifyRoutedMethod('bots.devices.offers')).toMatchObject({ kind: 'local' })
     for (const extra of [{ access: { mode: 'all' } }, { devices: [PHONE] }, { mode: 'all' }])
       expect(() => validateRemoteBotParams('bots.update', { botId: 'bot-0123456789ab', name: 'Pip', ...extra })).toThrow(NetError)
     expect(() => validateRemoteBotParams('bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1', access: { mode: 'all' } })).toThrow(NetError)

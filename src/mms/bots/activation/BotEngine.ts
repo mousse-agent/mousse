@@ -120,6 +120,7 @@ import { addedPermissions, BOT_FULL_TRUST_PERMISSION, intersectManifest, manifes
 import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyOf, limitOnPick, pickProblemText, plainLabel, rowName, samePick, samePickTarget, sameStoredPick, slotsOf, slotsWith, startDepthOf, stuckRowsOf, turnModelOf, UNPICKED_SLOTS, withCustomSlot, withImagePick, withSlots, type BotPickMiss, type BotStuckEntry, type BotTurnModel } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
+import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
@@ -130,6 +131,7 @@ import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
+import { BOT_OFFERS_VERSION, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -230,6 +232,17 @@ interface HeldBotMessage { to: string; toName: string; message: string; sender: 
 function requestedMessageId(sender: string, requestKey: string): string {
   const hex = createHash('sha256').update(`${sender}\n${requestKey}`).digest('hex')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
+}
+
+/**
+ * The device to keep on a chat turn the owner's message starts (`deviceToSave`), with `offers` when that device takes
+ * offered messages: kept on that turn's own trigger alone, never with what the turn sets up (a reminder, a schedule,
+ * work), so only a chat turn the owner started from that device offers it a message (`offerBotMessage`).
+ */
+function turnOwnerToSave(owner: BotOwnerTurn | undefined): BotOwnerTurn | undefined {
+  const saved = deviceToSave(owner)
+  if (!saved) return undefined
+  return saved.node && !saved.readOnly && owner?.offers === BOT_OFFERS_VERSION ? { ...saved, offers: BOT_OFFERS_VERSION } : saved
 }
 
 /** The hold of a message held under its id: one per message, so a retry never holds it twice. */
@@ -354,6 +367,8 @@ export interface BotEngineHost {
    * one reach, and a message sent to the bot's own computer. Absent, or undefined now: only this computer's bots.
    */
   otherComputersBots?(): OtherComputersBotsPort | undefined
+  /** Another device's name, as Settings, Devices names it (an offer names the computer it is for). Absent: none known. */
+  deviceName?(node: string): string | undefined
   /**
    * The bots' schedules, in the shared scheduled-job store (`BotScheduleBook`): automations whose Who is the bot. The
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
@@ -442,6 +457,8 @@ export interface BotEngineHost {
    * and the bot's menu reads it (Make private). Absent: no bot is given a choice when it is made, and none is listed with one.
    */
   deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
+  /** Which bots take offered messages from bots of the owner's other computers (`BotOfferAccessStore`). Absent: none does. */
+  offerAccess?: Pick<BotOfferAccessStore, 'open'>
   /** The owner's other devices, for New bot's Devices step (`BotReachPort.devices`); undefined while Bridge is off. */
   devices?(): Promise<BotDeviceChoice[] | undefined>
   /** The secrets a thread's agents may use (the bot's home thread: the bot's), by name and label, never a value. */
@@ -1187,6 +1204,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
       ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
+      ...(host.offerAccess ? { offerAccess: host.offerAccess } : {}),
       ...(host.devices ? { devices: host.devices } : {}),
       ...(host.webPictures ? { webPictures: host.webPictures } : {})
     })
@@ -2014,7 +2032,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * repeat of `key` returns the same activation; messages in the chat lane run in order.
    */
   async enqueueChat(botId: string, key: string, input: string, activationId?: string, owner?: BotOwnerTurn): Promise<BotActivationSummary> {
-    return this.enqueue(botId, key, { kind: 'manual', input, ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}) }, 'chat', activationId)
+    const saved = turnOwnerToSave(owner)
+    return this.enqueue(botId, key, { kind: 'manual', input, ...(saved ? { owner: saved } : {}) }, 'chat', activationId)
   }
 
   /**
@@ -2105,9 +2124,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // A message from another device holds what the turn starts or messages to that device's limit (`BotOwnerTurn`).
     // One another bot's message started says who sent it, and which turn in a row without the owner it is.
+    const saved = turnOwnerToSave(owner)
     const trigger: BotActivationTrigger = {
       kind: 'manual', input,
-      ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}),
+      ...(saved ? { owner: saved } : {}),
       ...(options?.fromBot ? { fromBot: options.fromBot } : {}),
       ...(options?.fast ? { fast: true } : {}),
       ...(options?.spoken ? { spoken: true } : {})
@@ -10635,7 +10655,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         ...(bot.elsewhere ? { computer: bot.elsewhere.computer, ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
       })),
       elsewhere: () => this.computersElsewhere(),
-      send: (botId, from, input) => this.sendBotMessage(botId, from, input)
+      send: (botId, from, input) => this.sendBotMessage(botId, from, input),
+      offer: (botId, from, input) => this.offerBotMessage(botId, from, input)
     },
     jobs: {
       open: (botId, from, input) => this.openJob(botId, from, input),
@@ -11897,6 +11918,64 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
       throw error
     }
+  }
+
+  /**
+   * `bot_offer` (issue #2490): the chat turn `from`, which the owner's message from another computer started, offers a
+   * message for a bot of that computer. It is kept as a row of this bot's own chat (`bm_offer_<offerId>`) with an
+   * `offer` card naming that device; that device's window shows it with Send, and only that computer keeps it for one of
+   * its bots, when the owner sends it there (`BotRouter.offerSend`). Nothing is sent from here: the owner's computer
+   * reads the offer on the chat stream it opened. Refused, in words for the bot: any other turn (work, a schedule, a
+   * wake, another bot's message, a message written on this computer), a device that takes no offers (a phone, an older
+   * Mousse) or no longer reaches the bot, an empty or too long message, or more than `MAX_OFFERS_PER_TURN` in one turn.
+   *
+   * `requestKey` (the call's key): a retry under it is the same offer (`replayed`), never a second row.
+   */
+  offerBotMessage(botId: string, from: string, input: { message: string; to?: string; requestKey?: string }): { offerId: string; computer: string; replayed?: true } {
+    const row = this.store.activation(from)
+    if (!row || row.botId !== botId) throw new BotEngineError('invalid_params', 'Only a chat turn your owner started from another computer can offer a message there. Nothing was offered.')
+    if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was offered.')
+    const trigger = row.trigger
+    const owner = trigger.kind === 'manual' && ownerChatTurn(row) ? trigger.owner : undefined
+    const device = savedDevice(owner)
+    if (!device?.node || device.readOnly)
+      throw new BotEngineError('offer_not_here', "Your owner didn't write this from another of their computers, so there is nowhere to offer it. Nothing was offered: use bot_send for your owner's bots you can reach, or tell your owner.")
+    const computer = this.deviceName(device.node)
+    if (owner?.offers !== BOT_OFFERS_VERSION)
+      throw new BotEngineError('offer_unsupported', `${computer} can't take offered messages: it needs a newer Mousse, or it is a phone. Nothing was offered: tell your owner instead.`)
+    // The device must still reach this bot: one taken off it, or blocked here, is offered nothing.
+    if (this.deviceLimitNow(row) === null)
+      throw new BotEngineError('offer_unsupported', `${computer} can no longer reach me here. Nothing was offered: tell your owner instead.`)
+    const message = input.message.trim()
+    const problem = offerMessageProblem(message)
+    if (problem) throw new BotEngineError('invalid_params', problem)
+    const to = input.to?.replace(/\s+/g, ' ').trim()
+    if (to !== undefined && to.length > MAX_OFFER_TO_CHARS) throw new BotEngineError('invalid_params', `Name the bot in at most ${MAX_OFFER_TO_CHARS} characters. Nothing was offered.`)
+    const offerId = input.requestKey ? requestedMessageId(`offer:${botId}:${row.id}`, input.requestKey) : randomUUID()
+    const id = `${OFFER_ROW_PREFIX}${offerId}`
+    return this.store.db.transaction(() => {
+      const kept = this.store.message(id)
+      if (kept) {
+        if (kept.botId !== botId) throw new BotEngineError('client_request_id_conflict', 'This clientRequestId was used for another offer. Nothing was offered.')
+        return { offerId, computer, replayed: true as const }
+      }
+      if (this.store.countMessagesWithPrefix(row.id, OFFER_ROW_PREFIX) >= MAX_OFFERS_PER_TURN)
+        throw new BotEngineError('invalid_params', `You offered ${MAX_OFFERS_PER_TURN} messages in this turn already. Nothing more was offered: put what is left in one of them next time.`)
+      const card: BotOfferCard = { type: 'offer', offerId, message, ...(to ? { to } : {}), computer, node: device.node! }
+      this.chat.post({ id, botId, author: 'bot', kind: 'notice', text: offerRowText(computer), cards: [card], activationId: row.id, lane: 'chat' })
+      return { offerId, computer }
+    })
+  }
+
+  /** A device's name as this computer knows it (Settings, Devices), for a bot's words; never its id. */
+  private deviceName(node: string): string {
+    let name: string | undefined
+    try {
+      name = this.host.otherComputersBots?.()?.computerName(node) ?? this.host.deviceName?.(node)
+    } catch {
+      name = undefined
+    }
+    return plainOfferName(name ?? '', 'your other computer')
   }
 
   /**

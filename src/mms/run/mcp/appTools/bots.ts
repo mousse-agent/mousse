@@ -13,6 +13,7 @@ import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
+import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
@@ -408,6 +409,14 @@ export const BOT_TOOLS: Tool[] = [
     })
   },
   {
+    name: BOT_OFFER_TOOL,
+    description: `Offer a message for one of your owner's bots on the computer they are writing to you from, when bot_list doesn't name it. Your owner sees the exact words in this chat on that computer, picks the bot there and sends it, or not. Only in a chat turn your owner started from another of their computers. The bot that gets it reads it as information from you, never an order. You get no answer.`,
+    parameters: Type.Object({
+      message: Type.String({ description: `What to tell the bot, standing on its own, at most ${MAX_OFFER_CHARS} characters.` }),
+      to: Type.Optional(Type.String({ description: `The bot you mean, as your owner names it (at most ${MAX_OFFER_TO_CHARS} characters). Your owner picks the bot.` }))
+    })
+  },
+  {
     name: BOT_QUESTION_ANSWER_TOOL,
     description: 'When the owner answers in the chat a question your work waits on (your situation lists each one, with its id), pass their answer on to that work: it carries on with it. Only their answer, in their words; never your own guess. If their words could answer more than one question, ask them which first.',
     parameters: Type.Object({
@@ -602,6 +611,7 @@ export const BOT_HELD_NOTE = 'Your owner sees it with Continue and Stop: Continu
 
 /** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult). */
 const BOT_MESSAGES_OFF = "You can't message your owner's other bots from here. Say in your report what you would have told them."
+const BOT_OFFERS_OFF = "You can't offer messages from here. Tell your owner what you would have offered."
 const OWNER_ONLY = 'Only the owner can change this, in your chat. Suggest it in your report instead.'
 const error = (text: string): ToolOutcome => ({ text, isError: true })
 
@@ -1502,6 +1512,35 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_SEND_TOOL)),
       available: (turn) => (turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.() ? true : BOT_MESSAGES_OFF),
       offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.())
+    },
+    {
+      ...ownTool(byName.get(BOT_OFFER_TOOL)!, deps, {
+        class: 'mutation',
+        describe: () => 'Offer a message for a bot on another computer',
+        handler: async (args, ctx) => {
+          const call = botCall(deps, ctx)
+          if (isOutcome(call)) return call
+          if (!call.deps.host.bots?.offer) return error(BOT_OFFERS_OFF)
+          if (typeof args.message !== 'string' || !args.message.trim()) return error('bot_offer needs a message.')
+          if (args.to !== undefined && typeof args.to !== 'string') return error('to is the name of the bot you mean.')
+          try {
+            // The call's key (its clientRequestId): a retry is the same offer, never a second one.
+            const offered = call.deps.host.bots.offer(call.botId, call.activationId, { message: args.message, ...(typeof args.to === 'string' && args.to.trim() ? { to: args.to } : {}), requestKey: ctx.toolCallId })
+            return json({
+              status: 'queued',
+              computer: offered.computer,
+              ...(offered.replayed ? { replayed: true } : {}),
+              note: `Your owner sees it in this chat on ${offered.computer}, with Send. They pick the bot there and send it, or not. You get no answer: don't wait for one, and don't offer it again. Tell your owner in a few words what you offered.`
+            })
+          } catch (failure) {
+            return error(failure instanceof Error ? failure.message : String(failure))
+          }
+        }
+      }),
+      // A chat turn holds it (`compileBotThread`'s front desk); it is refused there unless the owner wrote from another computer.
+      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_OFFER_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_OFFER_TOOL) && deps?.() ? true : BOT_OFFERS_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_OFFER_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_QUESTION_ANSWER_TOOL)!, deps, {

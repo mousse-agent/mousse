@@ -1,3 +1,4 @@
+import type { BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
@@ -44,4 +45,8 @@ export interface BotRouterPort {
   applet?(ctx: HandlerContext, botId: string, ids: RemoteAppletIds): Promise<RemoteAppletOpened>
   /** Saves such an applet's state on the bot's computer (`bots.remote.appletState`); refused at once while it is away. */
   appletSave?(ctx: HandlerContext, botId: string, ids: RemoteAppletIds, state: unknown): Promise<{ saved: true }>
+  /** Send on a message a bot of another computer offered for a bot here (`bots.remote.offerSend`, issue #2490). */
+  offerSend?(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
+  /** The bots here an offer may go to, and which offers of one chat are kept here (`bots.remote.offerState`). */
+  offerState?(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerState']['params']): BotOfferApi['bots.remote.offerState']['result']
 }

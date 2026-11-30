@@ -258,6 +258,18 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.bots = fake.bots.map((bot) => (bot.id === botId && bot.reach !== undefined ? { ...bot, reach: access.mode } : bot))
       return next
     })),
+    // Whether a bot here takes offered messages (issue #2490): open unless set closed.
+    setOffers: vi.fn((botId, open) => record('setOffers', [botId, open], () => {
+      const next = { ...(fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] }), offers: open }
+      fake.devices[botId] = next
+      return next
+    })),
+    // An offered message's Send and state, as this computer's daemon answers them; a test replaces them to script one.
+    offerSend: vi.fn((input) => record('offerSend', [input], () => ({ state: 'delivered' as const, delivered: { to: { botId: input.to, name: fake.bots.find((bot) => bot.id === input.to)?.name ?? input.to }, at: '2026-12-01T10:00:00.000Z' } }))),
+    offerState: vi.fn((botId, offerIds) => record('offerState', [botId, offerIds], () => ({
+      recipients: fake.bots.filter((bot) => !bot.lives && fake.devices[bot.id]?.offers !== false).map((bot) => ({ botId: bot.id, name: bot.name })),
+      delivered: {}
+    }))),
     systemInstructions: vi.fn((botId) => record('systemInstructions', [botId], () => systemOf(botId))),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
