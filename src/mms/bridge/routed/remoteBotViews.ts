@@ -6,7 +6,8 @@ import { engineLimits } from '../../netEngine/limits'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import type { BotViewMessage, BotViewWatch } from '../remote/RemoteBotBrowsers'
 import { qualifyBotResult } from './botIds'
-import { computerOffline, type ComputerRef } from './computerErrors'
+import { computerConnecting, computerOffline, statusRefusal, type ComputerRef } from './computerErrors'
+import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
 /**
  * This computer's windows watching the browser of a bot on another computer (`docs/plans/remote-bots.md`, live view).
@@ -66,6 +67,13 @@ interface View {
 export interface RemoteBotViewsOptions {
   /** Opens a `mousse.botview` stream to `node`; throws when it is not connected. */
   open(node: NodeId): EngineStream
+  /**
+   * The computer's one status (`shared/netEngine/computerStatus.ts`), the gate of a new view: one that is offline, cut
+   * off for its version, no longer letting this one in or still connecting is refused with that kind, and no stream is
+   * opened. Undefined for a computer without one, whose stream is tried as it is.
+   */
+  status(node: NodeId): ComputerStatus | undefined
+  /** Whether `node` is reached now: a view whose stream alone ended opens again only then. */
   online(node: NodeId): boolean
   computer(node: NodeId): ComputerRef
   answerMs?: number
@@ -89,7 +97,9 @@ export class RemoteBotViews {
     const key = RemoteBotViews.keyOf(window.id, node, botId, input.watchId)
     let view = this.views.get(key)
     if (!view || view.ended) {
-      if (!this.options.online(node)) return Promise.reject(computerOffline(this.options.computer(node)))
+      const status = this.options.status(node)
+      const refused = status && (statusRefusal(status, this.options.computer(node)) ?? (status.kind === 'connecting' ? computerConnecting(this.options.computer(node)) : undefined))
+      if (refused) return Promise.reject(refused)
       // A window shows one view of a bot at a time: a new watch of it replaces the old one.
       for (const other of [...this.views.values()]) if (other.window.id === window.id && other.node === node && other.botId === botId) this.close(other)
       let stream: EngineStream

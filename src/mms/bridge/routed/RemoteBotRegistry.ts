@@ -3,7 +3,7 @@ import { qualifyId } from '../../../shared/threadRef'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BridgeHub } from '../hub'
-import type { BridgeClient } from '../peers'
+import type { RoutedClient } from './RoutedClient'
 import type { BotFeedRow, BotsFeedSnapshot } from '../remote/BotStreamSources'
 import { PRIVATE_BOTS_SUBJECT } from '../remote/privateStreams'
 import type { ComputerRef } from './computerErrors'
@@ -14,7 +14,7 @@ import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteBotApplets } from './remoteBotApplets'
 import type { RemoteBotTellings } from './RemoteBotTellings'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
-import { computerFailureKindOfCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
+import { computerFailureKindOfCode, isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -28,6 +28,12 @@ const SAVE_SETTLE_MS = 5_000
 
 const codeOf = (error: unknown): string =>
   error instanceof NetError || error instanceof DomainRpcError ? error.code : error instanceof Error ? error.name : 'internal'
+
+/**
+ * Whether a feed that could not open or ended says its computer can't be reached now: a call refused for its status
+ * (offline, still connecting, cut off for its version), or a stream that ended as its link went.
+ */
+const unreached = (code: string): boolean => isUnreachedCode(code) || code === 'peer_offline' || code === 'route_unreachable'
 
 /** A bot of another computer as this one lists it. */
 export type RemoteBotRow = Omit<BotFeedRow, 'id'> & {
@@ -221,10 +227,11 @@ interface PendingDrop {
 export interface RemoteBotRegistryOptions {
   hub: Pick<BridgeHub, 'attach' | 'dropCopy'>
   /**
-   * A client for calls to `node`, on the transport the threads of that computer use (`PeerDirectory.client`): an
-   * engine pairing when it is one, else the v1 session.
+   * Calls to the bots of another computer (`RoutedClient.callBot`): each gated on that computer's one status, so one that
+   * can't be reached is refused with its kind (`computer_offline`, `computer_connecting`, `computer_needs_update`,
+   * `computer_forbidden`) and nothing is sent.
    */
-  client(node: NodeId): Pick<BridgeClient, 'rpc'>
+  client: Pick<RoutedClient, 'callBot'>
   store: SqliteRemoteBots
   /** What this computer marks on bots (`bot-marks.json`): a bot dropped here takes its marks with it. */
   marks?: Pick<BotMarksStore, 'dropBots' | 'dropComputer' | 'keepComputers'>
@@ -770,7 +777,7 @@ export class RemoteBotRegistry {
     return {
       room: 'bots' as const,
       open: async () => {
-        const opened = await askOwner(() => this.options.client(c.node).rpc('bridge.bots.open', {}, { id: newId('rpc'), deadlineMs: 30_000 }))
+        const opened = await askOwner(() => this.options.client.callBot(c.node, 'bridge.bots.open', {}, { write: false, deadlineMs: 30_000 }))
         const { descriptor, head } = (isRecord(opened) ? opened : {}) as { descriptor?: StreamDescriptor; head?: { epoch: number; seq: number } }
         return { descriptor: descriptor as StreamDescriptor, head: head as { epoch: number; seq: number } }
       }
@@ -820,24 +827,26 @@ export class RemoteBotRegistry {
 
   /**
    * The feed of `c` could not be opened. The computer's no (`forbidden`: its bot level for this one is Off, it blocked
-   * this one) drops its bots; this computer's own failures keep them, and reset the Bridge's copy of the feed once.
+   * this one) drops its bots; a computer the call could not reach is away; this computer's own failures keep them, and
+   * reset the Bridge's copy of the feed once.
    */
   private unopened(c: Computer, error: unknown): void {
     const code = codeOf(error)
     const said = ownerSaid(error)
     if (said === 'refused') return this.refuse(c, code)
-    if (!this.options.online(c.node)) return this.away(c)
+    if (unreached(code)) return this.away(c)
     this.move(c, { type: 'failed', code })
     if (!said && !PASSING_END_CODES.has(code) && !c.copyDropped) return this.reopenFresh(c)
     this.backOff(c)
   }
 
   /**
-   * The feed of `c` ended. Its rows stay: while the computer is reached, the Bridge's copy of the feed is reset once
-   * and the feed opened again at once, and the computer's answer to that open decides.
+   * The feed of `c` ended. Its rows stay: unless its link went, the Bridge's copy of the feed is reset once and the feed
+   * opened again at once, and the computer's answer to that open decides (a computer that can't be reached now is
+   * refused that open by its status, and is away).
    */
   private ended(c: Computer, code: string): void {
-    if (!this.options.online(c.node)) return this.away(c)
+    if (unreached(code)) return this.away(c)
     this.move(c, { type: 'failed', code })
     if (!PASSING_END_CODES.has(code) && !c.copyDropped) return this.reopenFresh(c)
     this.backOff(c)
@@ -923,7 +932,7 @@ export class RemoteBotRegistry {
     void (async () => {
       let event: GrantEvent
       try {
-        const mine = await this.options.client(c.node).rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 15_000 })
+        const mine = await this.options.client.callBot(c.node, 'bridge.access.mine', {}, { write: false, deadlineMs: 15_000 })
         const bots = isRecord(mine) ? mine.bots : undefined
         // An answer without a bot level gives no bot access, as `bridge.access.there` reads it.
         event = { type: 'answered', id, level: isBotLevel(bots) ? bots : 'off' }

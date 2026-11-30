@@ -6,6 +6,7 @@ import type { NodeId } from '../../../shared/net'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
 import { REMOTE_BOT_FILE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { looksLikeSvg, remoteFileType, sniffImage } from '../remote/botFiles'
 import { Lanes } from './lanes'
 
@@ -36,8 +37,12 @@ export interface RemoteBotFilesOptions {
   folder: string
   /** Reads one page of `ref` from the bot's computer (`bots.chat.file`). */
   read(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal): Promise<RemoteFilePage>
-  /** Whether the bot's computer is reached now; while it is not, a copy kept here is answered as it is. */
-  online(node: NodeId): boolean
+  /**
+   * Whether Bridge is on here; while it is off, a copy kept here is answered as it is. Whether the bot's computer can be
+   * reached is the read's to say (`read`, gated on its status): one that can't, or does not answer in time, answers with
+   * the copy too.
+   */
+  enabled(): boolean
   /** Reads at once to one computer; the rest wait. Default 2. */
   readsPerComputer?: number
   /** The bytes all copies may take. Default `REMOTE_BOT_FILES_BYTES`. */
@@ -251,7 +256,7 @@ export class RemoteBotFiles {
     const signal = given ? AbortSignal.any([given, run.stop.signal]) : run.stop.signal
     try {
       const kept = await this.copyAt(place)
-      if (kept && !this.options.online(node)) return await this.shown(place, kept, (await stat(kept)).size)
+      if (kept && !this.options.enabled()) return await this.shown(place, kept, (await stat(kept)).size)
       const release = await this.reads.enter(node, signal)
       try {
         let first: RemoteFilePage
@@ -259,9 +264,10 @@ export class RemoteBotFiles {
           first = await this.page(node, botId, ref, 0, signal)
         } catch (error) {
           if (this.stamp(node, botId) !== stamp) throw dropped()
-          // The computer went away meanwhile: the copy here still shows. A refusal (the bot lost, the file gone) does not.
+          // The computer can't be reached or did not answer: the copy here still shows. A refusal (the bot lost, the file
+          // gone) does not.
           const code = error instanceof DomainRpcError ? error.code : undefined
-          if (kept && (code === 'computer_offline' || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
           throw error
         }
         const head = Buffer.from(first.dataB64, 'base64')

@@ -16,6 +16,7 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { Lanes } from './lanes'
 
 /** Which applet of a bot of another computer: the message of that bot that shows it, and its id and revision. */
@@ -38,8 +39,12 @@ export interface RemoteBotAppletsOptions {
   folder: string
   /** A call to a bot's computer (`bots.applets.*`); `write` for a save. */
   call(node: NodeId, method: 'bots.applets.get' | 'bots.applets.state.get' | 'bots.applets.state.save', params: Record<string, unknown>, options: { write: boolean; signal?: AbortSignal }): Promise<unknown>
-  /** Whether the bot's computer is reached now; while it is not, a copy kept here opens read-only. */
-  online(node: NodeId): boolean
+  /**
+   * Whether Bridge is on here; while it is off, a copy kept here opens read-only. Whether the bot's computer can be
+   * reached is the call's to say (`call`, gated on its status): one that can't, or does not answer in time, opens the
+   * copy too.
+   */
+  enabled(): boolean
   /** Reads at once to one computer; the rest wait. Default 2. */
   readsPerComputer?: number
   /** The bytes all copies may take. Default `REMOTE_BOT_APPLETS_BYTES`. */
@@ -72,7 +77,7 @@ const sha = (value: string | Buffer): string => createHash('sha256').update(valu
 /** The computer is away (not a refusal): a copy kept here may show instead. */
 const away = (error: unknown): boolean => {
   const code = error instanceof DomainRpcError ? error.code : undefined
-  return code === 'computer_offline' || code === 'deadline_exceeded'
+  return isUnreachedCode(code) || code === 'deadline_exceeded'
 }
 
 /**
@@ -130,7 +135,7 @@ export class RemoteBotApplets {
     const stamp = this.stamp(node, botId)
     const place = this.placeOf(node, botId, ids)
     const copy = await this.copyAt(place, node, botId, ids)
-    if (copy && !this.options.online(node)) return this.fromCopy(place, copy)
+    if (copy && !this.options.enabled()) return this.fromCopy(place, copy)
     const run = { node, botId, stop: new AbortController() }
     this.running.add(run)
     const stop = signal ? AbortSignal.any([signal, run.stop.signal]) : run.stop.signal

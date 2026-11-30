@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RemoteBotFiles, type RemoteFilePage } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import type { NodeId } from '../../../../src/shared/net'
+import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 
 const NODE = 'n_laptop' as NodeId
 const BOT = 'bot-0123456789ab'
@@ -24,7 +25,10 @@ describe('the copies of another computer’s bots’ files', () => {
   let folder: string
   let there: Map<string, { name: string; data: Buffer }>
   let reads: string[]
+  /** The bot's computer can be reached: while not, a read is refused at once, as its status gate refuses it, nothing sent. */
   let online: boolean
+  /** While set, what a read is refused with before anything is sent (the call's status gate, or a refusal there). */
+  let refusal: DomainRpcError | undefined
   /** While set, a read of a first page waits for it. */
   let gate: Promise<void> | undefined
   /** While set, a read of a later page waits for it. */
@@ -37,6 +41,7 @@ describe('the copies of another computer’s bots’ files', () => {
     there = new Map()
     reads = []
     online = true
+    refusal = undefined
     gate = undefined
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
@@ -44,9 +49,11 @@ describe('the copies of another computer’s bots’ files', () => {
   const files = (limits: { maxBytes?: number; maxFiles?: number } = {}): RemoteBotFiles =>
     new RemoteBotFiles({
       folder,
-      online: () => online,
+      enabled: () => true,
       ...limits,
       read: async (_node, _botId, ref, offset): Promise<RemoteFilePage> => {
+        if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
+        if (refusal) throw refusal
         reads.push(`${ref}@${offset}`)
         if (offset === 0 && gate) await gate
         if (offset > 0 && later) await later
@@ -146,5 +153,21 @@ describe('the copies of another computer’s bots’ files', () => {
     const again = await files().fetch(NODE, BOT, 'notes.part')
     expect(again.path).toBe(first.path)
     expect(reads).toEqual([])
+  })
+
+  // Whether the bot's computer can be reached is the read's to say: nothing is asked of the computer before it.
+  it.each([
+    ['offline', 'computer_offline', true],
+    ['still connecting past the wait', 'computer_connecting', true],
+    ['cut off for its version', 'computer_needs_update', true],
+    ['not answering in time', 'deadline_exceeded', true],
+    ['refusing this device', 'computer_forbidden', false]
+  ] as const)('a read of a computer %s (%s) answers with the copy kept here: %s', async (_name, code, copied) => {
+    const cache = files()
+    there.set('photo.png', { name: 'photo.png', data: png(100) })
+    const first = await cache.fetch(NODE, BOT, 'photo.png')
+    refusal = new DomainRpcError(code, 'refused', { node: NODE, name: 'Laptop' })
+    if (copied) expect((await cache.fetch(NODE, BOT, 'photo.png')).path).toBe(first.path)
+    else await expect(cache.fetch(NODE, BOT, 'photo.png')).rejects.toMatchObject({ code })
   })
 })

@@ -21,7 +21,8 @@ import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
 import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
-import { translateNetError } from '../../src/mms/bridge/routed/computerErrors'
+import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
+import type { ComputerStatus } from '../../src/shared/netEngine/computerStatus'
 import type { OtherComputersBotsPort } from '../../src/mms/protocol/otherComputersBotsPort'
 import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
@@ -51,10 +52,14 @@ interface Computer {
 
 let laptop: Computer
 let pc: Computer
-/** Whether the two computers reach each other now. */
-let linked: boolean
+/** The other computer's one status here: a call to it goes only when it is online, as `RoutedClient` gates it. */
+let reach: ComputerStatus
 let loki: string
 let alpha: string
+
+function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'): ComputerStatus {
+  return { kind, since: 0, links: { out: kind === 'online' ? 'ready' : 'down', in: false }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side } : {}) } as ComputerStatus
+}
 
 function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>() } as Computer
@@ -70,6 +75,11 @@ function computer(name: string): Computer {
 /** A bot call from `from` to `to`, as the dispatcher there runs a new execution and as `callBot` here fails it. */
 async function callBot(from: Computer, to: Computer, name: string, params: Record<string, unknown>): Promise<unknown> {
   const context = { caller: { node: from.node, user: 'usr_owner' }, signal: new AbortController().signal } as unknown as RpcContext
+  // Refused before anything is sent: offline, cut off for its version, no longer letting this one in, or still
+  // connecting once the call's wait for it is over.
+  const computer = { node: to.node, name: to.name }
+  const refused = statusRefusal(reach, computer) ?? (reach.kind === 'connecting' ? computerConnecting(computer) : undefined)
+  if (refused) throw refused
   try {
     const method = to.missing.has(name) ? undefined : to.methods.find((entry) => entry.method === name)
     // Deny-default: a method a computer does not offer is refused with no reason.
@@ -102,12 +112,12 @@ function join(from: Computer, to: Computer): OtherComputersBotsPort {
     registry: { rows, reach: () => [{ node: to.node, name: to.name, feed: from.feed, bots: rows().length }] },
     callBot: (_node, method, params) => callBot(from, to, method, params),
     offers: async (_node, method) => !to.missing.has(method),
-    online: () => linked
+    enabled: () => true
   })
 }
 
 beforeEach(async () => {
-  linked = true
+  reach = statusOf('online')
   laptop = computer('LAPTOP-HIEROJK7')
   pc = computer('ANIMATRIX')
   laptop.port = join(laptop, pc)
@@ -245,7 +255,7 @@ describe('a message to a bot on another computer', () => {
 
 describe('a message that can\'t go says why, and nothing is posted', () => {
   it.each([
-    ['computer_offline', () => { linked = false }],
+    ['computer_offline', () => { reach = statusOf('offline') }],
     ['bots_off_there', () => { pc.level = 'off' }],
     ['bot_not_shared', () => { pc.hidden.add(alpha) }],
     ['computer_outdated', () => { pc.missing.add('bots.botMessage.send') }],
@@ -257,6 +267,21 @@ describe('a message that can\'t go says why, and nothing is posted', () => {
     change()
     if (code === 'bot_not_shared') laptop.port = { ...laptop.port!, list: () => ({ ...join(laptop, pc).list(), bots: listed }) }
     await expect(send(laptop, loki, turn.activation.id, 'Alpha')).rejects.toMatchObject({ code })
+    expect(messageRows(pc, alpha)).toEqual([])
+  })
+})
+
+describe("a message to a computer whose status says it can't be reached is refused with its kind, and nothing is sent there", () => {
+  it.each([
+    ['offline', statusOf('offline'), 'computer_offline', 'ANIMATRIX is offline'],
+    ['still connecting', statusOf('connecting'), 'computer_offline', 'ANIMATRIX is still connecting'],
+    ['cut off, older there', statusOf('update', 'there'), 'computer_outdated', 'ANIMATRIX needs a Mousse update'],
+    ['cut off, older here', statusOf('update', 'here'), 'computer_outdated', 'This computer needs a Mousse update'],
+    ['no longer letting this one in', statusOf('denied'), 'bots_off_there', "doesn't let this computer reach its bots"]
+  ] as const)('%s', async (_name, status, code, words) => {
+    const turn = await chat(laptop, loki, 'Tell Alpha.', 'm1')
+    reach = status
+    await expect(send(laptop, loki, turn.activation.id, 'Alpha')).rejects.toMatchObject({ code, message: expect.stringContaining(words) })
     expect(messageRows(pc, alpha)).toEqual([])
   })
 })

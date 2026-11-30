@@ -51,7 +51,10 @@ describe('an applet of another computer’s bot', () => {
   let published: Map<string, AppletReference>
   /** The device's bot level on the bot's computer. */
   let level: BotLevel
-  /** Whether the bot's computer is reached: what the Bridge says, and whether a call gets there. */
+  /**
+   * Whether the bot's computer can be reached: a call to it is refused at once while it is offline (`online`), and after
+   * a short wait while its connection is still coming up (`reachable`), as the routed client's status gate refuses it.
+   */
   let online: boolean
   let reachable: boolean
   let methods: RpcMethod[]
@@ -92,10 +95,10 @@ describe('an applet of another computer’s bot', () => {
     // This computer: each call goes there, unless that computer is away.
     viewer = new RemoteBotApplets({
       folder,
-      online: () => online,
+      enabled: () => true,
       call: async (_node, method, params) => {
-        // As the routed client refuses a call to a computer it has no session with.
-        if (!online || !reachable) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
+        if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
+        if (!reachable) throw new DomainRpcError('computer_connecting', 'Laptop is still connecting. Try again in a moment.')
         return call(methods, method, params)
       }
     })
@@ -162,7 +165,7 @@ describe('an applet of another computer’s bot', () => {
     expect(await refused(viewer.save(NODE, pip.botId, pip.ids, { rent: 1 }))).toMatchObject({ code: 'computer_offline' })
     expect(await refused(viewer.open(NODE, tom.botId, tom.ids))).toMatchObject({ code: 'computer_offline' })
 
-    // Listed online, but a call doesn't get there: the copy too.
+    // Still connecting, past the call's wait: the copy too, with nothing saved there.
     online = true
     reachable = false
     expect(await viewer.open(NODE, pip.botId, pip.ids)).toMatchObject({ readOnly: true, state: { rent: 900 } })
@@ -197,7 +200,7 @@ describe('an applet of another computer’s bot', () => {
   it('keeps the copies within their count: the least recently opened goes', async () => {
     const pip = await botWithApplet('Pip')
     const tom = await botWithApplet('Tom')
-    const kept = new RemoteBotApplets({ folder, online: () => online, maxCount: 1,
+    const kept = new RemoteBotApplets({ folder, enabled: () => true, maxCount: 1,
       call: async (_node, method, params) => {
         if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.')
         return call(methods, method, params)
@@ -220,7 +223,7 @@ describe('an applet of another computer’s bot', () => {
       const calls: string[] = []
       const applets = new RemoteBotApplets({
         folder: join(dir, `tiny-${slow}`),
-        online: () => true,
+        enabled: () => true,
         call: async (_node, method, params) => {
           calls.push(method)
           const page = (await call(methods, method, params)) as { dataB64: string }

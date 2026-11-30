@@ -90,7 +90,7 @@ it('ends a blocked device’s view and hold as the block is saved, and refuses i
   const link = fakeLink({ ownerOnCaller: self.node, callerOnOwner: joined.node, grant: '1', endpoint: 'e' })
   link.inbound.onStream((stream) => bridge!.botViews.accept(joined.node, stream))
   const shown: BotBrowserFrameEvent[] = []
-  const viewer = new RemoteBotViews({ open: () => link.outbound.open('mousse.botview'), online: () => true, computer: (node) => ({ node, name: 'Desk' }) })
+  const viewer = new RemoteBotViews({ open: () => link.outbound.open('mousse.botview'), status: () => undefined, online: () => true, computer: (node) => ({ node, name: 'Desk' }) })
   const window = { id: 'window-1', emit: (_type: string, data: unknown) => void shown.push(data as BotBrowserFrameEvent) }
   await viewer.watch(window, self.node, bot.id, { watchId: 'w1', width: 480, fps: 5 })
   await phone.session(self.node).rpc('bots.browser.hold', { botId: bot.id, viewId: 'v1', request: { op: 'take' } }, { id: newId('rpc'), deadlineMs: 10_000 })
