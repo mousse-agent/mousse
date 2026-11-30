@@ -1,18 +1,21 @@
 #!/usr/bin/env node
-// The oldest glibc the Linux native helpers (mousse-helper, mousse-input, mousse-voice) must load on, and the check
-// that a built helper does. Ubuntu 22.04 LTS has glibc 2.35, so the Linux packages build on ubuntu-22.04 runners.
+// The oldest glibc and libstdc++ the Linux native helpers (mousse-helper, mousse-input, mousse-voice) must load on,
+// and the check that a built helper does. Ubuntu 22.04 LTS has glibc 2.35 and GCC 12's libstdc++ (GLIBCXX_3.4.30),
+// so the Linux packages build on ubuntu-22.04 runners.
 //
-//   node scripts/glibc-floor.mjs <file>...   exits 1 when a file needs a glibc above the floor, or is not an ELF file
+//   node scripts/glibc-floor.mjs <file>...   exits 1 when a file needs more than the floor, or is not an ELF file
 //
-// A file needs a glibc version when its `.gnu.version_r` section names it: the dynamic loader refuses to start it,
-// with "version `GLIBC_x.y' not found", on a glibc without that version. A need marked weak (VER_FLG_WEAK) does not
-// stop the loader and is not counted.
+// A file needs a version when its `.gnu.version_r` section names it: the dynamic loader refuses to start it, with
+// "version `GLIBC_x.y' not found" (or `GLIBCXX_`), where the library lacks that version. A need marked weak
+// (VER_FLG_WEAK) does not stop the loader and is not counted.
 import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** The newest glibc version a packaged Linux helper may need. */
 export const GLIBC_FLOOR = '2.35'
+/** The newest libstdc++ version a packaged Linux helper may need, when it links libstdc++ at all. */
+export const GLIBCXX_FLOOR = '3.4.30'
 
 const VER_FLG_WEAK = 0x2
 const SHT_GNU_VERNEED = 0x6ffffffe
@@ -29,11 +32,11 @@ export function compareVersions(a, b) {
 }
 
 /**
- * The glibc versions (`2.34`, ...) an ELF file needs, as its `.gnu.version_r` section lists them, without weak ones.
- * Throws when `bytes` is not an ELF file. An ELF file without the section (static, or no versioned symbols) needs
- * none.
+ * The versions of `prefix` (`GLIBC`: `2.34`, ...; `GLIBCXX`: `3.4.30`, ...) an ELF file needs, as its
+ * `.gnu.version_r` section lists them, without weak ones. Throws when `bytes` is not an ELF file. An ELF file without
+ * the section (static, or no versioned symbols) needs none.
  */
-export function glibcVersionsNeeded(bytes) {
+export function glibcVersionsNeeded(bytes, prefix = 'GLIBC') {
   const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (buf.length < 64 || buf.readUInt32BE(0) !== 0x7f454c46) throw new Error('not an ELF file')
   const is64 = buf[4] === 2
@@ -69,8 +72,8 @@ export function glibcVersionsNeeded(bytes) {
       let aux = entry + u32(entry + 8)
       for (let a = 0; a < u16(entry + 2); a++) {
         const name = cString(strings + u32(aux + 8))
-        const match = /^GLIBC_(\d+\.\d+(?:\.\d+)?)$/.exec(name)
-        if (match && !(u16(aux + 4) & VER_FLG_WEAK)) versions.add(match[1])
+        const version = name.startsWith(`${prefix}_`) ? name.slice(prefix.length + 1) : ''
+        if (/^\d+(?:\.\d+)+$/.test(version) && !(u16(aux + 4) & VER_FLG_WEAK)) versions.add(version)
         const next = u32(aux + 12)
         if (!next) break
         aux += next
@@ -83,9 +86,9 @@ export function glibcVersionsNeeded(bytes) {
   return [...versions].sort(compareVersions)
 }
 
-/** The newest glibc version an ELF file needs, or undefined when it needs none. */
-export function newestGlibcNeeded(bytes) {
-  return glibcVersionsNeeded(bytes).at(-1)
+/** The newest version of `prefix` (glibc by default) an ELF file needs, or undefined when it needs none. */
+export function newestGlibcNeeded(bytes, prefix = 'GLIBC') {
+  return glibcVersionsNeeded(bytes, prefix).at(-1)
 }
 
 /** Whether a file is an ELF executable (Linux), not a Windows or macOS one. */
@@ -99,15 +102,18 @@ export function isElf(file) {
   }
 }
 
-/** Answers `undefined` when the file loads on the floor's glibc, else why not. */
-export function glibcFloorProblem(file, floor = GLIBC_FLOOR) {
-  let newest
+/** Answers `undefined` when the file loads on the floor's glibc and libstdc++, else why not. */
+export function glibcFloorProblem(file) {
   try {
-    newest = newestGlibcNeeded(readFileSync(file))
+    const bytes = readFileSync(file)
+    const glibc = newestGlibcNeeded(bytes)
+    if (glibc && compareVersions(glibc, GLIBC_FLOOR) > 0) return `${file} needs glibc ${glibc}, above the floor ${GLIBC_FLOOR}`
+    const cxx = newestGlibcNeeded(bytes, 'GLIBCXX')
+    if (cxx && compareVersions(cxx, GLIBCXX_FLOOR) > 0)
+      return `${file} needs libstdc++ GLIBCXX_${cxx}, above the floor ${GLIBCXX_FLOOR}`
   } catch (error) {
     return `${file}: ${error.message}`
   }
-  if (newest && compareVersions(newest, floor) > 0) return `${file} needs glibc ${newest}, above the floor ${floor}`
   return undefined
 }
 
@@ -122,7 +128,11 @@ function main(files) {
     if (problem) {
       console.log(`glibc floor: FAIL ${problem}`)
       process.exitCode = 1
-    } else console.log(`glibc floor: ok ${file} (needs ${newestGlibcNeeded(readFileSync(file)) ?? 'no glibc version'})`)
+    } else {
+      const bytes = readFileSync(file)
+      const cxx = newestGlibcNeeded(bytes, 'GLIBCXX')
+      console.log(`glibc floor: ok ${file} (needs glibc ${newestGlibcNeeded(bytes) ?? 'none'}${cxx ? `, GLIBCXX_${cxx}` : ''})`)
+    }
   }
 }
 

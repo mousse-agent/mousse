@@ -94,6 +94,16 @@ describe('the glibc a Linux helper needs', () => {
     expect(floor.glibcFloorProblem(file) === undefined).toBe(loads)
   })
 
+  // libstdc++'s versions: Ubuntu 22.04 has GLIBCXX_3.4.30; a voice engine linked to GCC 14's libstdc++ needs 3.4.31+.
+  it.each([
+    ['libstdc++ up to the floor', [['GLIBCXX_3.4.29'], ['GLIBCXX_3.4.30']], true],
+    ['libstdc++ above it', [['GLIBCXX_3.4.9'], ['GLIBCXX_3.4.31']], false]
+  ] as Array<[string, Array<[string, number?]>, boolean]>)('%s', (name, versions, loads) => {
+    const file = join(root, name.replace(/\W+/g, '-'))
+    writeFileSync(file, elf([libc(['GLIBC_2.34']), ['libstdc++.so.6', versions]]))
+    expect(floor.glibcFloorProblem(file) === undefined).toBe(loads)
+  })
+
   it('refuses a file that is not ELF', () => {
     const file = join(root, 'script')
     writeFileSync(file, '#!/bin/sh\n')
