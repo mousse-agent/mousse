@@ -5,7 +5,7 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), request: (async () => ({})) as (method: string, params?: unknown) => Promise<unknown> }))
 vi.mock('electron', () => ({
-  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, on() {} },
+  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, removeAllListeners() {}, on() {} },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: class { static isSupported() { return false } },
   powerMonitor: {}, app: { getPath: () => '', getVersion: () => 'test', on() {} }, shell: {}, dialog: {}, clipboard: {}, nativeTheme: { on() {} }, screen: { on() {}, getAllDisplays: () => [] }, session: {}, webContents: {}

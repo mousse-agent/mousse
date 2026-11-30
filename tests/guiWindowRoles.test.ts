@@ -27,7 +27,7 @@ const electron = vi.hoisted(() => ({
 vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
 vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: electron.sound }))
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, on() {} },
+  ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, removeAllListeners() {}, on() {} },
   ipcRenderer: { invoke: electron.preloadInvoke, on() {} },
   contextBridge: { exposeInMainWorld: electron.expose },
   webFrame: {},
