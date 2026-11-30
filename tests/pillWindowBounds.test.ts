@@ -112,3 +112,31 @@ it('still saves where the person drags the bead', () => {
 
   expect(saved).toEqual([{ x: rest.x - 300, y: rest.y + 150 }])
 })
+
+// Chromium keeps zoom per host, so a page zoom the main window set reaches the pill page in development: 1.5 levels is
+// about 131%. The window must hold the zoomed page, and the bead stays where it was.
+it.each([
+  ['the default zoom', 1],
+  ['the main window zoomed in 1.5 levels', 1.2 ** 1.5],
+  ['the main window zoomed out', 1 / 1.2]
+])('sizes the window for the page at %s, so the whole pill shows', (_label, zoom) => {
+  electron.scale = 1
+  electron.zoom = zoom
+  const { pill, saved } = makePill()
+  const bead = pill.window.getBounds()
+
+  for (const request of [capsule, { ...capsule, layout: 'bead', width: 56 } as const]) {
+    const content = pill.resize(request)
+    const window = pill.window.getBounds()
+    // The page's whole request fits in the window, and the window is the content main reports back.
+    expect(window.width).toBeGreaterThanOrEqual(request.width * zoom)
+    expect(window.height).toBeGreaterThanOrEqual(request.height * zoom)
+    expect(content.width * zoom).toBeCloseTo(window.width)
+    expect((content.beadX + request.beadSize) * zoom).toBeLessThanOrEqual(window.width + 0.001)
+    // The bead's box keeps its top left on screen.
+    expect(window.x + content.beadX * zoom).toBeCloseTo(bead.x)
+    expect(window.y + content.beadY * zoom).toBeCloseTo(bead.y)
+  }
+  vi.advanceTimersByTime(500)
+  expect(saved).toEqual([])
+})
