@@ -859,8 +859,10 @@ describe('CodexAdapter', () => {
   it('runs a read-only child read-only and declines approvals without asking', async () => {
     const replay = transport([
       ...handshake(),
-      ...threadStart(4, threadParams({ approvalPolicy: 'on-request', sandbox: 'read-only' })),
-      ...turnStart(5, 'check it', 'turn-1', { approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: { owner_tools: { enabled: true } } }, layers: [] } }),
+      ...threadStart(5, threadParams({ approvalPolicy: 'on-request', sandbox: 'read-only', config: { model_provider: 'openai', 'mcp_servers.owner_tools.enabled': false } })),
+      ...turnStart(6, 'check it', 'turn-1', { approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } }),
       inn({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-1', startedAtMs: 0, environmentId: null, command: 'touch x' } }),
       out({ id: 'srv-1', result: { decision: 'decline' } }),
       ...message('msg-1', ['Checked']),
