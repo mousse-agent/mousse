@@ -59,10 +59,13 @@ export function Modal({
   )
 }
 
-/** The dialog close button: a 28px icon button with a tooltip. Shared with the integrations dialog. */
-export function ModalClose({ onClose, disabled = false }: { onClose: () => void; disabled?: boolean }) {
+/**
+ * The dialog close button: a 28px icon button with a tooltip. Shared with the integrations dialog and the update list,
+ * whose close says what it does (`label`).
+ */
+export function ModalClose({ onClose, disabled = false, label = 'Close' }: { onClose: () => void; disabled?: boolean; label?: string }) {
   return (
-    <button type="button" className="settings-icon-btn modal-close" title="Close" aria-label="Close" disabled={disabled} onClick={onClose}>
+    <button type="button" className="settings-icon-btn modal-close" title={label} aria-label={label} disabled={disabled} onClick={onClose}>
       <X size={16} />
     </button>
   )

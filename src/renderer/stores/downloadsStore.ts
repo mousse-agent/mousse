@@ -7,11 +7,12 @@ import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { HarnessDriverKind, ProviderOperationEvent } from '../../shared/harness/types'
 import { useProviderSnapshotsStore, watchDeviceSnapshots } from '../lib/providerSnapshots'
 import { followComputerChanges, useComputersStore } from '../lib/computers'
-import { computersBehind } from '../lib/netDevices'
+import { computersBehind, computersToUpdate, type Device } from '../lib/netDevices'
 import { useAppStore } from './appStore'
+import { profileBound } from '../lib/readAfterBinding'
 import { ipcErrorLine, errorText } from '../lib/errorText'
 import { subscribeToUpdates, updateActions, useUpdateStore } from './updateStore'
-import type { Rollout } from '../../shared/updateRollout'
+import type { Rollout, RolloutRow } from '../../shared/updateRollout'
 import { compareVersions } from '../../shared/net/version'
 import { followRollout, readRollout, rolloutActions, rolloutSummary, useRolloutStore } from '../lib/updateRollout'
 
@@ -24,7 +25,7 @@ import { followRollout, readRollout, rolloutActions, rolloutSummary, useRolloutS
  */
 
 /**
- * `computers`: the user's other computers that are online and behind this one, as one row. `rollout`: Update
+ * `computers`: the user's other computers that are online, behind this one and updatable from here, as one row. `rollout`: Update
  * everywhere under way or finished, with a row per computer, until dismissed.
  */
 export type DownloadKind = 'update' | 'dictation-model' | 'voice-model' | 'agent' | 'computers' | 'rollout'
@@ -520,6 +521,24 @@ function saveDismissal(dismissal: BehindDismissal): void {
 }
 
 let lastRolloutRecheck: string | undefined
+let lastPlanRead: string | undefined
+
+/**
+ * Reads the service's plan for `release` once for the computers behind that it does not have yet and whose app does not
+ * take update requests: only the plan knows the ones this computer updates over SSH. Never before the profile is bound.
+ */
+function readPlanFor(release: string, devices: readonly Device[], known: readonly RolloutRow[] | undefined): void {
+  const planned = new Set((known ?? []).map((row) => row.node))
+  const unknown = computersBehind(devices, release)
+    .filter((device) => !device.update?.requests && !planned.has(device.node))
+    .map((device) => device.node)
+    .sort()
+  if (!unknown.length || !profileBound()) return
+  const key = `${useAppStore.getState().profileId}:${release}:${unknown.join(',')}`
+  if (key === lastPlanRead) return
+  lastPlanRead = key
+  void readRollout(release)
+}
 
 /** Recomputes the computers row from the computers list, this computer's release and the last dismissal. */
 export function receiveComputers(): void {
@@ -553,9 +572,13 @@ export function receiveComputers(): void {
   }
   // An active rollout, or a done one for this release, stands for the computers while it shows.
   const blocksComputers = rollout !== null && (rollout.step !== 'done' || !release || rollout.version === release)
+  const { plan, planFor } = useRolloutStore.getState()
+  const known = planFor === release ? plan : undefined
+  if (!blocksComputers && release) readPlanFor(release, devices, known)
+  // Only computers Update everywhere can update light the button; the rest show their reason in the list.
   const next = blocksComputers
     ? null
-    : computersEntry(computersBehind(devices, release), release, readDismissal())
+    : computersEntry(computersToUpdate(devices, release, known), release, readDismissal())
   const current = useDownloadsStore.getState().entries.find((entry) => entry.id === 'computers')
   if (JSON.stringify(next ?? null) === JSON.stringify(current ?? null)) return
   setEntries((entries) => (next ? [...without(entries, 'computers'), next] : without(entries, 'computers')))
@@ -690,6 +713,7 @@ export function resetDownloadsStore(): void {
   agentQueue = Promise.resolve()
   lastOffers = []
   lastRolloutRecheck = undefined
+  lastPlanRead = undefined
   operationWaiters.clear()
   settledOperations.clear()
   if (pruneTimer !== undefined) clearTimeout(pruneTimer)

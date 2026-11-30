@@ -21,6 +21,7 @@ import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { InstallConfirm, ReleaseNotes, RolloutConfirm, restartToUpdate, useComputerUpdateRows } from '../updates/InstallConfirm'
 import { formatVersion, iconIdOf } from '../providers/providerView'
+import { ModalClose } from '../ui/Modal'
 import '../../styles/downloads.css'
 
 /**
@@ -200,6 +201,7 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
           plan={plan}
           computers={computers}
           onEverywhere={onEverywhere}
+          onHide={() => onClose(true)}
           notesOpen={notesOpen}
           onToggleNotes={() => setNotesOpen((value) => !value)}
           onInstall={onInstall}
@@ -218,7 +220,7 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
  * shows once on top with what it brings, then one row per computer (the version it runs, then how it updates or why
  * it can't, each on its own line), with this computer's update as its row, and Update everywhere… under them.
  */
-export function DownloadsList({ entries, target, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere }: {
+export function DownloadsList({ entries, target, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere, onHide }: {
   entries: readonly DownloadEntry[]
   /** The version Update everywhere would bring computers to. */
   target?: string
@@ -232,6 +234,8 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   /** Opens the Settings section an entry belongs to (`speech` for a model). */
   onOpen: (section: 'speech') => void
   onEverywhere?: () => void
+  /** Closes the list after its computers were hidden until a newer version. */
+  onHide?: () => void
 }) {
   const rolloutItem = entries.find((entry) => entry.kind === 'rollout')
   // An active rollout, or a done one for this target, stands for the computers while it shows.
@@ -253,17 +257,24 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
     <>
       {section && (
         <>
-          <UpdateRelease target={target} notesOpen={notesOpen} onToggleNotes={onToggleNotes} />
+          <UpdateRelease
+            target={target}
+            notesOpen={notesOpen}
+            onToggleNotes={onToggleNotes}
+            close={behind && <ModalClose label="Hide until a newer version" onClose={() => {
+              downloadsActions.dismiss(behind.id)
+              onHide?.()
+            }} />}
+          />
           <ul className="downloads-list" aria-label="Computers">
             {own
-              ? <DownloadRow key={own.id} entry={own} name="This computer" version={self?.from ?? own.fromVersion} way={self?.updates ? self.how : undefined} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
-              : self && <ComputerRow key={SELF_NODE} row={self} self />}
+              ? <DownloadRow key={own.id} entry={own} name="This computer" version={self?.from ?? own.fromVersion} way={self?.state === 'available' ? self.how : undefined} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
+              : self && <ComputerRow key={SELF_NODE} row={self} />}
             {section.filter((row) => row.node !== SELF_NODE).map((row) => <ComputerRow key={row.node} row={row} />)}
           </ul>
-          {(everywhere || behind) && (
+          {everywhere && (
             <div className="downloads-everywhere-row">
-              {everywhere && <button type="button" className="downloads-btn primary downloads-everywhere" onClick={onEverywhere}>Update everywhere…</button>}
-              {behind && <IconAction label="Hide until a newer version" onClick={() => downloadsActions.dismiss(behind.id)}><X size={14} /></IconAction>}
+              <button type="button" className="downloads-btn primary downloads-everywhere" onClick={onEverywhere}>Update everywhere…</button>
             </div>
           )}
         </>
@@ -369,16 +380,21 @@ function CommandLine({ command }: { command: string }) {
 
 /**
  * The version the computers update to, once, above them, with what it brings: the newest release's first items, the
- * rest on request. Only an update offered here has notes.
+ * rest on request. Only an update offered here has notes. `close` sits in the header's top-right corner, as a dialog's.
  */
-function UpdateRelease({ target, notesOpen, onToggleNotes }: { target?: string; notesOpen: boolean; onToggleNotes: () => void }) {
+function UpdateRelease({ target, notesOpen, onToggleNotes, close }: { target?: string; notesOpen: boolean; onToggleNotes: () => void; close?: ReactNode }) {
   const offered = useUpdateStore((s) => Boolean(s.availableVersion))
   const notes = useUpdateStore((s) => s.releaseNotes)
   const omitted = useUpdateStore((s) => s.omittedReleaseCount)
   const version = formatVersion(target)
   return (
     <section className="downloads-release" aria-label="Update">
-      {version && <h3 className="downloads-release-name">Mousse {version}</h3>}
+      {(version || close) && (
+        <header className="modal-header downloads-release-header">
+          {version && <h3 className="downloads-release-name">Mousse {version}</h3>}
+          {close}
+        </header>
+      )}
       {offered && <ReleaseNotes state={{ releaseNotes: notes, omittedReleaseCount: omitted }} clip={RELEASE_CLIP} expanded={notesOpen} onToggle={onToggleNotes} />}
     </section>
   )
@@ -492,18 +508,18 @@ function DownloadRow({ entry, name, version, way, notesOpen, onToggleNotes, onIn
  * One computer of the list: the version it runs, then how it updates or why it can't (muted, the full reason in the
  * tooltip), each on its own line. The version they update to shows once, above the list.
  */
-function ComputerRow({ row, self = false }: { row: ComputerUpdateRow; self?: boolean }) {
+function ComputerRow({ row }: { row: ComputerUpdateRow }) {
   const from = formatVersion(row.from)
   return (
     <li className="downloads-row-item">
       <div className="downloads-row">
         <span className="downloads-row-glyph">
-          {self ? <ArrowUp size={15} strokeWidth={1.8} aria-hidden="true" /> : <Laptop size={15} strokeWidth={1.8} aria-hidden="true" />}
+          <Laptop size={15} strokeWidth={1.8} aria-hidden="true" />
         </span>
         <span className="downloads-row-text">
           <span className="downloads-row-name">{row.name}</span>
           {from && <span className="downloads-row-detail">{from}</span>}
-          <span className={`downloads-row-detail${row.updates ? '' : ' downloads-row-skip'}`} title={row.detail}>{row.how}</span>
+          <span className={`downloads-row-detail${row.state === 'available' ? '' : ' downloads-row-skip'}`} title={row.detail}>{row.how}</span>
         </span>
       </div>
     </li>

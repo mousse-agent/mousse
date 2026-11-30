@@ -376,6 +376,8 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
+/* The version as the dialog's title, with the close in its top-right corner (app.css styles .modal-close). */
+.downloads-popover .downloads-release-header { padding: 0; min-height: 28px; }
 .downloads-release .update-notes { padding: 6px 4px 0 0; }
 /* The glyph sits by the name, not halfway down its lines. */
 .downloads-popover.computers .downloads-row-glyph { align-self: flex-start; margin-top: -5px; }
