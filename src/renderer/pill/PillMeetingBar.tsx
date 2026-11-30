@@ -30,9 +30,12 @@ function MeetingTime({ elapsedMs, runningSince }: { elapsedMs: number; runningSi
 const RING_R = 7
 const RING_C = 2 * Math.PI * RING_R
 
-/** The share of the recording turned into text after Stop: a small ring and the percentage. */
+/**
+ * The share of the recording turned into text after Stop: a small ring and the percentage. Until the recorder has
+ * counted the pieces left (total 0), the ring is empty and no percentage shows.
+ */
 function Progress({ completed, total }: { completed: number; total: number }) {
-  const percent = total > 0 ? Math.min(100, Math.round((100 * completed) / total)) : 100
+  const percent = total > 0 ? Math.min(100, Math.round((100 * completed) / total)) : 0
   return (
     <>
       <svg className="pill-meeting-ring" viewBox="0 0 18 18" aria-hidden="true">
@@ -40,7 +43,7 @@ function Progress({ completed, total }: { completed: number; total: number }) {
         <circle className="pill-meeting-ring-fill" cx="9" cy="9" r={RING_R} strokeDasharray={RING_C} strokeDashoffset={RING_C * (1 - percent / 100)} />
       </svg>
       <span className="pill-meeting-label">Transcribing</span>
-      <span className="pill-meeting-percent">{percent}%</span>
+      {total > 0 && <span className="pill-meeting-percent">{percent}%</span>}
     </>
   )
 }

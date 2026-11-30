@@ -261,7 +261,9 @@ export function stopMeeting(): void {
     phase: 'transcribing',
     elapsedMs: elapsedMs + (runningSince === null ? 0 : Date.now() - runningSince),
     runningSince: null,
-    progress: running.snapshot.progress
+    // The count before Stop leaves out the last piece, which Stop queues: the share would step back once it is added.
+    // The recorder's own count comes with its "transcribing" state.
+    progress: { completed: 0, total: 0 }
   })
   usePillStore.getState().setSigns({ recording: false })
   running.stop().then((record) => {
