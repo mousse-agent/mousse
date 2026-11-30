@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { ArrowLeft, CircleAlert, CircleCheck } from '../../lib/icons'
 import { qrSvgPath } from '../../lib/plusQr'
@@ -26,17 +26,57 @@ export function useNow(until: number | undefined): number {
   return now
 }
 
+/** Gets or makes the invitation for one key (`link:lan`, `ip:tailnet`); `fresh` always makes a new one. */
+export type TakeInvite = (<T extends { invitation: string }>(
+  key: string,
+  make: () => Promise<T>,
+  fresh?: boolean
+) => Promise<T>) & {
+  /** The invitation last made for `key` ended (listed once, no longer): the panel offers a new one. */
+  ended?: (key: string) => boolean
+}
+
 /**
- * Ends an invitation that is still open (a code or link nobody used), and forgets it. keepAllowed: a Pair with IP
- * invitation whose device the owner already allowed stays open (the daemon decides, so an Allow on its way counts).
+ * The invitations a dialog shows, kept above its tabs: a panel that goes away and comes back (another tab, another
+ * way and back) gets the same one, even while it is still being made, until it ended. Ended means the daemon listed
+ * it among the open invitations once and no longer does (used, expired or revoked). Nothing is ended here: an
+ * invitation outlives the dialog, and Active invites lists it.
  */
-export function endInvitation(ref: { current: string | undefined }, keepAllowed = false): void {
-  const open = ref.current
-  ref.current = undefined
-  if (open)
-    void window.mousse.platformRequest
-      .request('netEngine.invite.cancel', { invitation: open, ...(keepAllowed ? { keepAllowed: true } : {}) })
-      .catch(() => undefined)
+export function useInviteKeeper(open: readonly { invitation: string }[] | undefined): TakeInvite {
+  const kept = useRef({
+    runs: new Map<string, Promise<{ invitation: string }>>(),
+    made: new Map<string, string>(),
+    seen: new Set<string>(),
+    listed: new Set<string>()
+  })
+  const listed = new Set((open ?? []).map((item) => item.invitation))
+  for (const invitation of listed) kept.current.seen.add(invitation)
+  kept.current.listed = listed
+  const endedFor = useCallback((key: string) => {
+    const state = kept.current
+    const invitation = state.made.get(key)
+    return !!invitation && state.seen.has(invitation) && !state.listed.has(invitation)
+  }, [])
+  const take = useCallback(<T extends { invitation: string }>(key: string, make: () => Promise<T>, fresh = false) => {
+    const state = kept.current
+    const held = state.runs.get(key) as Promise<T> | undefined
+    const ended = endedFor(key)
+    if (held && !fresh && !ended) return held
+    const run = make()
+    state.runs.set(key, run)
+    state.made.delete(key)
+    run.then(
+      (value) => {
+        if (state.runs.get(key) === run) state.made.set(key, value.invitation)
+      },
+      () => {
+        if (state.runs.get(key) === run) state.runs.delete(key)
+      }
+    )
+    return run
+  }, [endedFor])
+  // A panel that comes back to one that ended says so, rather than making another unasked.
+  return useMemo(() => Object.assign(take, { ended: endedFor }), [take, endedFor])
 }
 
 /** "Also let <name> use this computer": off, this computer only uses the other one. */

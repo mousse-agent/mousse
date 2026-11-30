@@ -396,7 +396,7 @@ arguments are rejected.
 export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
-  mousse-cli net-engine invite [--link]
+  mousse-cli net-engine invite
   mousse-cli net-engine join <link> [--both] [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
@@ -411,11 +411,12 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. invite --link makes a link to send in a chat, and shows a six-digit code to read to the other
-person another way; after a wrong code it shows a new one. Both wait until the pairing finishes or you press Ctrl+C, which ends the invitation.
-join opens a link made with invite --link. It lists the addresses it will contact and asks before dialling, then
-asks for the code shown on the other computer. The code is read from the terminal only, never from an argument or
-a pipe; without a terminal join refuses. --yes skips the address question and also needs a terminal. join pairs one
+you to confirm. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
+join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
+whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
+asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
+checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
+the address question and also needs a terminal. join pairs one
 way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
 lets the other computer use this one.
 remove ends a pairing on both computers.

@@ -435,7 +435,7 @@ describe("a grant's role follows the device's level", () => {
     await eventually(() =>
       expect(caller.mms.netEngine.status().joins?.find((one) => one.invitation === link.invitation)?.needsCode).toBe(true)
     )
-    const code = host.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)?.code
+    const code = host.mms.netEngine.pairing().inviteShare(link.invitation).code
     await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
     await joined
     await eventually(() => expect(rowFor(host, caller)?.state).toBe('connected'))

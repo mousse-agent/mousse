@@ -50,11 +50,14 @@ export const COPY_FAILED_SELECTED = "Couldn't copy. Copy the selected text inste
  * a "Copied" word also shows beside it and is read out, for copies that matter (an invitation).
  * A refused copy says so until the next try; `onFailed` can select the text so it can be copied by hand.
  */
-export function CopyButton({ text, label = 'Copy', announce = false, onFailed }: {
-  text: string
+export function CopyButton({ text, label = 'Copy', announce = false, onFailed, tone = 'primary' }: {
+  /** The text, or how to get it when it is copied (a secret the daemon gives only on request). */
+  text: string | (() => Promise<string>)
   label?: string
   announce?: boolean
   onFailed?: () => void
+  /** `neutral` beside other icon buttons of equal weight (Copy and Revoke), so neither stands out at rest. */
+  tone?: 'primary' | 'neutral'
 }) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   useEffect(() => {
@@ -66,7 +69,9 @@ export function CopyButton({ text, label = 'Copy', announce = false, onFailed }:
     setState('idle')
     try {
       if (!navigator.clipboard) throw new Error('No clipboard')
-      await navigator.clipboard.writeText(text)
+      const value = typeof text === 'string' ? text : await text()
+      if (!value) throw new Error('Nothing to copy')
+      await navigator.clipboard.writeText(value)
       setState('copied')
     } catch {
       setState('failed')
@@ -76,7 +81,7 @@ export function CopyButton({ text, label = 'Copy', announce = false, onFailed }:
   const failedText = onFailed ? COPY_FAILED_SELECTED : COPY_FAILED
   const name = state === 'copied' ? 'Copied' : state === 'failed' && !announce ? failedText : label
   const button = (
-    <button type="button" className="settings-icon-btn primary" title={name} aria-label={name} onClick={() => void copy()}>
+    <button type="button" className={`settings-icon-btn${tone === 'primary' ? ' primary' : ''}`} title={name} aria-label={name} onClick={() => void copy()}>
       {state === 'copied' ? <Check size={14} className="settings-status-ok" /> : <Copy size={14} />}
     </button>
   )

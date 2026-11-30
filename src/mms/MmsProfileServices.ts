@@ -1671,10 +1671,15 @@ export class MmsProfileServices {
         const profile = shared.listProfiles?.().find((item) => item.id === this.profileId)?.displayName
         return profile ? `${computer} (${profile})` : computer
       },
+      // With the devices asking in on an open invitation (names and ids, never a link or code): the desktop
+      // notifies each once, across its windows.
       onChanged: () =>
         this.events.emit({
           channel: 'protocol:event',
-          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
+          data: {
+            type: 'ui.notify',
+            data: { kind: 'net-engine', profileId: this.profileId, asks: this.netEngine?.inviteAsks() ?? [] }
+          }
         }),
       // Each computer's one status, pushed as it changes (`docs/plans/online-status.md`).
       onStatus: (node, status) =>
