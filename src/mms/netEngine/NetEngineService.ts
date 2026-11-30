@@ -2693,10 +2693,6 @@ export class NetEngineService implements EngineDirectoryPort {
   online(node: NodeId): boolean {
     return this.computerStatus(node)?.kind === 'online'
   }
-  /** A pairing whose client is not ready yet but is coming: a call may wait a moment for it. */
-  connecting(node: NodeId): boolean {
-    return this.computerStatus(node)?.kind === 'connecting'
-  }
   /** Binds a stream this computer reads to the pairing it reads it from (in the caller's transaction). */
   bind(stream: StreamId, node: NodeId): void {
     this.require().peers.bind(stream, node)

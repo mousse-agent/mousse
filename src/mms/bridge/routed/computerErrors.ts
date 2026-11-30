@@ -1,6 +1,7 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
 /**
  * Errors of a call that goes to another computer, with words a person can act on. Their codes name one of the fixed
@@ -44,6 +45,24 @@ export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here'
     who === 'here' ? `Update Mousse here to use ${computer.name}.` : `${computer.name} needs a Mousse update.`,
     { node: computer.node, name: computer.name, needsUpdate: who }
   )
+}
+
+/**
+ * What a call to a computer whose status is not callable is refused with, before anything is sent: offline (since when
+ * it was last seen), cut off for its version (which side is older), or no longer letting this computer in. Undefined for
+ * a status a call goes on with (online, or connecting, which it waits for).
+ */
+export function statusRefusal(status: ComputerStatus, computer: ComputerRef): DomainRpcError | undefined {
+  switch (status.kind) {
+    case 'offline':
+      return computerOffline(computer, status.lastSeenAt)
+    case 'update':
+      return computerNeedsUpdate(computer, status.side)
+    case 'denied':
+      return computerForbidden(computer, 'blocked')
+    default:
+      return undefined
+  }
 }
 
 const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string> = {
