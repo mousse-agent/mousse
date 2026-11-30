@@ -901,7 +901,7 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-grant-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-grant-row:hover:not(:disabled), .bot-grant-row:focus-visible { background: color-mix(in srgb, var(--text-secondary) 14%, transparent); outline: none; }
 .bot-grant-row:disabled { opacity: .45; }
-.bot-grant-row svg { flex-shrink: 0; color: var(--success, var(--text-primary)); }
+.bot-grant-row svg { flex-shrink: 0; color: var(--text-primary); }
 .bot-grant-allow { align-self: flex-end; }
 
 /* The owner's reaction on a bot's message: "Add reaction" beside the bubble on hover or focus opens the quick emoji and
