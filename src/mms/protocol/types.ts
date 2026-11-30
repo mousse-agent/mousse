@@ -59,6 +59,12 @@ export const MMS_PROTOCOL_REPLAY_RING_SIZE = 512
  */
 export const MMS_PROTOCOL_REPLAY_RING_BYTES = 8 * 1024 * 1024
 export const MMS_PROTOCOL_MAX_PENDING_REQUESTS = 64
+/**
+ * A window opens a thread at its newest messages (`thread.snapshot` with `newest`), and a whole transcript sent as an
+ * event (`thread.messages` that is not `partial`) carries only that many of the newest too, with `earlier` naming the
+ * rest: a long thread's window keeps the page it shows and loads older messages as it scrolls back.
+ */
+export const MMS_TRANSCRIPT_NEWEST_MESSAGES = 200
 /** Per-connection outbound write backlog before disconnecting a slow client. */
 export const MMS_PROTOCOL_MAX_OUTBOUND_QUEUED_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MMS_PROTOCOL_MAX_ID_LENGTH = 128

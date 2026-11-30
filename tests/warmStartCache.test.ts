@@ -70,6 +70,14 @@ describe('the warm start file', () => {
     expect(next.lastActiveThread('prf_a')).toBe('t1')
   })
 
+  it("keeps the transcript it holds when a turn's end sends only the rows that turn changed", async () => {
+    const cache = new WarmStartCache(file, { fs, log })
+    showWindow(cache)
+    cache.observe('prf_a', 'orchestrator:thread-messages', { threadId: 't1', messages: [message('m2', 'edited'), message('m3')], partial: true })
+    await cache.flush()
+    expect((await new WarmStartCache(file, { fs, log }).view())?.messages).toEqual([message('m1'), message('m2', 'edited'), message('m3')])
+  })
+
   it('ignores branch names left by an earlier warm view', async () => {
     const cache = new WarmStartCache(file, { fs, log })
     showWindow(cache)

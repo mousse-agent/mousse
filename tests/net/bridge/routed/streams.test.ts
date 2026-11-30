@@ -844,7 +844,7 @@ describe('a long thread on a private stream', () => {
     expect([...older.map((row) => row.id), ...newest]).toEqual(all.map((row) => row.id))
   }, 180_000)
 
-  it('sends a sync of the whole transcript after a turn only from where the reader holds it', async () => {
+  it("sends a turn's changed rows as they are, and a sync of the whole transcript only from where the reader holds it", async () => {
     const { ok, thread, f } = await routedOwner({ streams: true })
     const t = thread()
     const session = f.mms.orchestrator.getOrCreateSession(t.id)
@@ -854,27 +854,41 @@ describe('a long thread on a private stream', () => {
     const view = new RemoteThreadView()
     view.install(readStream(f, stream, t.id).snapshot)
     expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
+    const syncs = () => readStream(f, stream, t.id).events.filter((event) => event.type === 'thread.messages')
 
-    // A turn completes: one new message, and the whole transcript synced, as the orchestrator does.
+    // A turn completes: it sends the row it added (`partial`), as the orchestrator does. It reaches the reader as an
+    // event, never as a fresh snapshot, though it does not reach back to where the reader's part begins.
+    const snapshotId = () => (recordsOf(f, stream).find((record) => record.type === 'thread.snapshot.begin')!.body as { snapshot: string }).snapshot
+    const opening = snapshotId()
     session.messages = [...session.messages, message(202, 'reply')] as never
-    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
-    const sync = readStream(f, stream, t.id).events.filter((event) => event.type === 'thread.messages')
-    expect(sync).toHaveLength(1)
-    const sent = (sync[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)
-    expect(sent[0]).toBe('m-2')
-    expect(sent.at(-1)).toBe('m-202')
-    view.apply('thread.messages', sync[0]!.data)
+    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: [message(202, 'reply')], partial: true })
+    expect(snapshotId()).toBe(opening)
+    const partial = syncs()
+    expect(partial).toHaveLength(1)
+    expect((partial[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)).toEqual(['m-202'])
+    view.apply('thread.messages', partial[0]!.data)
     expect(view.read()?.messages).toHaveLength(201)
     expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
 
+    // A whole transcript (a plain sync) goes from where the reader's part begins.
+    session.messages = [...session.messages, message(203, 'more')] as never
+    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
+    const sync = syncs().slice(1)
+    expect(sync).toHaveLength(1)
+    const sent = (sync[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)
+    expect(sent[0]).toBe('m-2')
+    expect(sent.at(-1)).toBe('m-203')
+    view.apply('thread.messages', sync[0]!.data)
+    expect(view.read()?.messages).toHaveLength(202)
+    expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
+
     // The message the reader's part began at is gone (a rewind): a fresh snapshot says where its part begins now.
-    const snapshotId = () => (recordsOf(f, stream).find((record) => record.type === 'thread.snapshot.begin')!.body as { snapshot: string }).snapshot
     const first = snapshotId()
     session.messages = (session.messages as Array<{ id: string }>).filter((row) => row.id !== 'm-2') as never
     f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
     expect(snapshotId()).not.toBe(first)
     const { snapshot } = readStream(f, stream, t.id)
-    expect(snapshot.earlier).toEqual({ before: 'm-3', count: 2 })
+    expect(snapshot.earlier).toEqual({ before: 'm-4', count: 3 })
   }, 120_000)
 
   it('carries the newest 200 of 450 messages kept in thread.db, read without loading the thread', async () => {

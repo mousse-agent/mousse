@@ -910,7 +910,9 @@ export interface ThreadMessagesSnapshot {
   threadId: string
   messages: ChatMessage[]
   replace?: boolean
-  /** With `replace`: a long thread of another computer was sent as its newest part; the rest loads from `before`. */
+  /** The rows a turn changed, to merge into what the window holds; not the whole transcript. */
+  partial?: boolean
+  /** With `replace`: a long thread was sent as its newest part; the rest loads from `before`. */
   earlier?: { before: string; count: number }
 }
 

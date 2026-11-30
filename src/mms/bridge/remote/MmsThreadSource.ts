@@ -238,7 +238,7 @@ export class MmsThreadSource implements ThreadSourcePort {
   }
 }
 
-type TranscriptSync = { threadId?: string; messages?: Array<{ id: string }>; replace?: boolean }
+type TranscriptSync = { threadId?: string; messages?: Array<{ id: string }>; replace?: boolean; partial?: boolean }
 
 /**
  * A sync of the whole transcript (`thread-messages`) as a private stream's reader is sent it: from the message its
@@ -251,7 +251,8 @@ function fromBoundary(sync: TranscriptSync, boundary: SnapshotBoundary): Transcr
     boundary.before = undefined
     return sync
   }
-  if (boundary.before === undefined || !Array.isArray(sync.messages)) return sync
+  // The rows a turn changed (`partial`) are merged where they belong; they need not reach back to the boundary.
+  if (sync.partial === true || boundary.before === undefined || !Array.isArray(sync.messages)) return sync
   const at = cursorIndex(sync.messages, boundary.before)
   if (at < 0) return undefined
   return at === 0 ? sync : { ...sync, messages: sync.messages.slice(at) }
