@@ -2629,7 +2629,8 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   /**
    * `net.update.there` for a pairing: asks it again what it runs (`refresh`), or one step of updating it (`update.*`).
-   * Only a computer this one uses (its client here) can be asked.
+   * Only a computer this one uses (its client here) can be asked, and only as its status lets a call through
+   * (`updateThereGated`).
    */
   async updateThere(params: UpdateThereParams): Promise<unknown> {
     return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
