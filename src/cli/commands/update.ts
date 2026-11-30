@@ -8,7 +8,7 @@ import { UPDATE_HELP } from '../help'
 import { channelForVersion } from '../../shared/updates'
 import { isReleaseVersion, remoteUpdateLimits, type RemoteUpdateStatus } from '../../shared/remoteUpdates'
 import { mousseVersion } from '../../mms/appVersion'
-import { detectSelfInstall } from '../../mms/updates/selfInstall'
+import { consumeInstalledResult, detectSelfInstall } from '../../mms/updates/selfInstall'
 import { fetchText } from '../../mms/updates/selfInstall/download'
 import { messageOf, settleSwitch, type BaseInstaller } from '../../mms/updates/selfInstall/installer'
 import { readJournal, type SwitchKind } from '../../mms/updates/selfInstall/linuxLayout'
@@ -56,9 +56,12 @@ function say(mode: Mode, line: string): void {
   if (mode !== 'json') process.stdout.write(`${line}\n`)
 }
 
-function support(): { installer: BaseInstaller } | { reason: string } {
+async function support(): Promise<{ installer: BaseInstaller } | { reason: string }> {
   const detected = detectSelfInstall()
-  return detected.ok ? { installer: detected.installer } : { reason: detected.reason }
+  if (!detected.ok) return { reason: detected.reason }
+  // An installed Windows app's handoff that ended while no service ran left its result for whoever comes first.
+  await consumeInstalledResult(detected.installer).catch(() => false)
+  return { installer: detected.installer }
 }
 
 /** Where the install is and how it starts, in a few words. */
@@ -83,7 +86,7 @@ async function newest(): Promise<string> {
 
 async function status(home: string, mode: Mode): Promise<void> {
   const version = mousseVersion()
-  const found = support()
+  const found = await support()
   const service = readyService(home)
   const installer = 'installer' in found ? found.installer : undefined
   const journal = installer ? readJournal(installer.root) : undefined
@@ -168,7 +171,7 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
     exitWithError(refused, mode)
   }
   if (readyService(home)) return installThroughService(home, target, yes, mode)
-  const found = support()
+  const found = await support()
   if ('reason' in found) exitWithError(found.reason, mode)
   // No service runs: install here; it starts on the new version next time.
   const { installer } = found
@@ -200,7 +203,7 @@ function stepPrinter(mode: Mode): (step: string) => void {
 async function switchOutside(home: string, installer: BaseInstaller, target: string, kind: SwitchKind, supervisor: Supervisor, mode: Mode): Promise<boolean> {
   const started = Date.now()
   const limits = remoteUpdateLimits()
-  const switched = installer.activate(target, kind)
+  const switched = await installer.activate(target, kind)
   try {
     await spawnHandoff({
       home,
@@ -316,7 +319,7 @@ function fail(state: RemoteUpdateStatus, mode: Mode): never {
 }
 
 async function rollback(home: string, yes: boolean, mode: Mode): Promise<void> {
-  const found = support()
+  const found = await support()
   if ('reason' in found) exitWithError(found.reason, mode)
   const { installer } = found
   const target = installer.rollbackVersion()

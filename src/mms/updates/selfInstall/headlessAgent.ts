@@ -119,7 +119,7 @@ export class HeadlessUpdateAgent {
     const kind: SwitchKind = job.rollback ? 'rollback' : 'update'
     try {
       const node = hub.requester(job.id)
-      switched = installer.activate(job.version, kind, node ? { id: job.id, node } : undefined)
+      switched = await installer.activate(job.version, kind, node ? { id: job.id, node } : undefined)
       hub.installStep(SELF_INSTALLER, job.id, 'restarting')
       // The service stops during the handoff, which takes the install lock over from this process.
       await this.deps.handoff({ from: switched.from, to: job.version, kind })

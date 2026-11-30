@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { basename, dirname, join } from 'node:path'
 import { BaseInstaller, childEnvironment, reportedVersion, runProgram, type InstallerDeps, type Report, type RunOptions } from './installer'
-import type { ReleaseRecord } from './integrity'
+import { treeDigest, writeReleaseRecord, type ReleaseRecord } from './integrity'
 import { STAGING_PREFIX } from './linuxLayout'
 import type { LinuxArch } from './releaseAssets'
 import type { InstallTarget } from './target'
@@ -168,13 +168,14 @@ export class MacInstaller extends BaseInstaller {
     if (!existsSync(join(staging, 'Mousse.app', 'Contents', 'Info.plist'))) throw new Error('The zip holds no Mousse.app.')
   }
 
-  /** A kept bundle (a clone of a running one has no release file): its signature is what is checked again. */
-  override async verifyKept(version: string): Promise<void> {
-    await this.signature.check(join(this.root, version, 'Mousse.app'))
+  /** The bundle as unpacked from the checked zip, digested before anything of it runs. */
+  protected async treeOf(directory: string): Promise<string> {
+    return treeDigest(join(directory, 'Mousse.app'), [])
   }
 
-  protected async checkKept(directory: string, _record: ReleaseRecord): Promise<void> {
-    await this.signature.check(join(directory, 'Mousse.app'))
+  /** A kept bundle is used again only while it is, file for file, what was checked (`checkBundle`). */
+  protected async checkKept(directory: string, record: ReleaseRecord): Promise<void> {
+    await checkBundle(join(directory, 'Mousse.app'), record, this.signature)
   }
 
   protected async validate(directory: string, version: string): Promise<void> {
@@ -187,12 +188,15 @@ export class MacInstaller extends BaseInstaller {
     if (reported !== version) throw new Error(`The release zip for ${version} reports version ${reported}.`)
   }
 
-  /** The running bundle, cloned into `root/<current>` and checked: what Roll back swaps in, and where the handoff runs from. */
+  /**
+   * The running bundle, cloned into `root/<current>`, checked and digested (its record says it is a copy of the running
+   * version): what Roll back swaps in, and where the handoff runs from.
+   */
   protected async keepCurrent(_report: Report): Promise<void> {
     const kept = join(this.root, this.current, 'Mousse.app')
     if (this.hasVersion(this.current)) {
       try {
-        await this.signature.check(kept)
+        await this.verifyKept(this.current)
         return
       } catch {
         rmSync(join(this.root, this.current), { recursive: true, force: true })
@@ -200,12 +204,23 @@ export class MacInstaller extends BaseInstaller {
     }
     await cloneBundle(this.app, kept, this.env, this.deps.run)
     await this.signature.check(kept)
+    writeReleaseRecord(dirname(kept), { version: this.current, asset: this.assetName(this.current), tree: await treeDigest(kept, []), source: 'running' })
   }
 
   /** The kept bundle of `version`'s CLI: the handoff runs from it, never from the bundle it swaps. */
   cliOf(version: string): string {
     return join(this.root, version, 'Mousse.app', 'Contents', 'Resources', 'mousse-cli')
   }
+}
+
+/**
+ * A bundle is what its record says, with no network: the same files (`treeDigest`, taken when it was unpacked from
+ * the checked zip or cloned from the running bundle and checked), still signed as this app. Throws why not.
+ */
+export async function checkBundle(bundle: string, record: ReleaseRecord, signature: Pick<MacSignature, 'check'>): Promise<void> {
+  if (!record.tree) throw new Error(`The record of ${record.version} has no digest of its bundle.`)
+  if ((await treeDigest(bundle, [])) !== record.tree) throw new Error(`${bundle} is not the ${record.version} bundle that was checked.`)
+  await signature.check(bundle)
 }
 
 /** Copies a bundle as an APFS clone (`cp -c`), falling back to `ditto`; the copy appears in one rename. */

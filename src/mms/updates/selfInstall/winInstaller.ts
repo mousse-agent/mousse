@@ -79,6 +79,7 @@ export async function productVersion(
 /** Checks that a kept file is still the release file its record names. */
 async function checkFile(file: string, record: ReleaseRecord): Promise<void> {
   if (!existsSync(file)) throw new Error(`${file} is missing.`)
+  if (!record.sha256) throw new Error(`${file} has no checksum of its release.`)
   if ((await fileSha256(file)) !== record.sha256) throw new Error(`${file} changed since it was checked against its release.`)
 }
 
@@ -242,7 +243,7 @@ export class WinInstalledInstaller extends BaseInstaller {
   /** The SHA-256 of a kept setup program, as its record has it (the handoff checks it again right before it runs). */
   setupSha256(version: string): string {
     const record = readReleaseRecord(join(this.root, version))
-    if (!record || record.version !== version) throw new Error(`The setup program of ${version} has no record of its release.`)
+    if (!record || record.version !== version || !record.sha256) throw new Error(`The setup program of ${version} has no record of its release.`)
     return record.sha256
   }
 
@@ -279,28 +280,66 @@ export const INSTALLED_HANDOFF = {
   state: 'handoff-state.json',
   result: 'handoff-result.json',
   log: 'handoff.log',
-  /** HKCU RunOnce value: `!` keeps it until the command ends, so a restart in the middle runs it again. */
+  /**
+   * HKCU RunOnce values, one per attempt (`!MousseUpdateRecovery-<n>`). Windows runs each once at the next sign-in
+   * and, for a name starting with `!`, deletes it only after its command ended; so a retry is armed under the next
+   * name, which that deletion does not touch.
+   */
   runOnce: '!MousseUpdateRecovery'
 } as const
 
+/** How many sign-ins the installed handoff tries to put a version back before it stops and says so. */
+const MAX_RECOVERY_ATTEMPTS = 5
+
 /**
- * The handoff of an installed Windows app, as a PowerShell script in `root`, outside the install. Before it touches
- * the install it records where it is (`handoff-state.json`) and arms itself to run again at the next sign-in (HKCU
- * RunOnce), so a restart in the middle is recovered without Mousse. Then it:
+ * What the setup program runs with: silent, the update path (no license page, the old version removed first), this
+ * user's install (`/currentuser`, never all users), into exactly `installDir`. NSIS reads `/D=` only last and raw: no
+ * quotes, spaces and all. Never `--force-run`: the handoff starts the service itself, not the desktop app.
+ */
+export function setupArguments(installDir: string): string {
+  if (/["\r\n]/u.test(installDir)) throw new Error(`The install folder can't be passed to its setup program: ${installDir}`)
+  return `--updated /S /currentuser /D=${installDir}`
+}
+
+/** The FileVersion a Windows program carries (`<version>.<build>` on Mousse's programs), read from its resources. */
+export async function fileVersion(
+  file: string,
+  run: (command: string, args: string[], options: { env: NodeJS.ProcessEnv; timeoutMs: number }) => Promise<string>,
+  env: NodeJS.ProcessEnv
+): Promise<string> {
+  const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Item -LiteralPath ${psQuote(file)}).VersionInfo.FileVersion`], {
+    env,
+    timeoutMs: TOOL_TIMEOUT_MS
+  })
+  return out.trim().split(/\r?\n/u)[0]!.trim()
+}
+
+/** Whether a FileVersion (`<version>.<build>`, or the version itself) names `version`. */
+export function carriesVersion(fileVersionText: string, version: string): boolean {
+  return fileVersionText === version || fileVersionText.startsWith(`${version}.`)
+}
+
+/**
+ * The handoff of an installed Windows app, as a PowerShell script in `root`, outside the install. It runs in this
+ * user's session: started by a scheduled task of this user, and, after an interruption, again at this user's next
+ * sign-in (a computer nobody signs in to stays as it was until someone does). Before it touches the install it records
+ * where it is (`handoff-state.json`) and arms that retry (HKCU RunOnce). Then it:
  *
  * 1. waits for the commands that started it to end (they hold the folder's programs), takes the install lock over;
- * 2. stops the service cleanly with the installed CLI when there is one, then ends whatever still runs from the
- *    install folder (nothing else is there);
- * 3. checks the kept setup program of `to` by its SHA-256 and runs it silently into exactly `installDir`
- *    (`--updated /S /D=<installDir>`, `/D` raw and last as NSIS requires), and accepts the install only when the
- *    folder's `Mousse.exe` carries version `to` (its FileVersion, `<version>.<build>`) and `mousse-cli.exe`, which
- *    the setup program makes from it, is there;
+ * 2. stops this home's service: cleanly with the installed CLI when there is one, else by its own process (the pid
+ *    its owner file names, checked to run from the install folder, with the processes it started). Anything else
+ *    that runs from the folder (the desktop app, a service of another home) is left alone: the switch is refused and
+ *    the version that ran starts again;
+ * 3. checks the kept setup program of `to` by its SHA-256 and runs it with `setupArguments`, and accepts the install
+ *    only when `Mousse.exe` and `mousse-cli.exe` both carry version `to` and `mousse-cli.exe --version` runs and says
+ *    so;
  * 4. starts the service the way it ran (its scheduled task, or `Mousse.exe --cli` with the same arguments) and waits
  *    for it to report ready on `to`.
  *
  * Anything else puts `from` back the same way with its kept setup program, and the result with the reason goes to
- * `handoff-result.json`, which the service settles when it starts. Run again after an interruption (`-Recover`), it
- * finishes a confirmed `to`, else puts `from` back; a failed put-back stays armed for the next sign-in.
+ * `handoff-result.json`, which the service or the next `mousse-cli update` command settles. Run again after an
+ * interruption (`-Recover`), it finishes a confirmed `to`, else puts `from` back. A put-back that fails is armed again
+ * under the next attempt's name, up to `MAX_RECOVERY_ATTEMPTS`; both setup programs stay.
  */
 export function installedHandoffScript(input: {
   home: string
@@ -319,8 +358,6 @@ export function installedHandoffScript(input: {
   lockHolder: number
   waitPids?: readonly number[]
   env?: Record<string, string>
-  /** The scheduled task that started this script, removed once it ends. */
-  launchTask?: string
 }): string {
   const app = join(input.installDir, 'Mousse.exe')
   const startArgs = ['--cli', ...(input.supervisor.kind === 'process' ? input.supervisor.args : ['service', 'run'])].map(winArg).join(' ')
@@ -328,12 +365,13 @@ export function installedHandoffScript(input: {
   const names = INSTALLED_HANDOFF
   const lines = [
     '# mousse: update handoff (installed app)',
-    'param([switch]$Recover)',
+    'param([switch]$Recover, [int]$Attempt = 1)',
     "$ErrorActionPreference = 'Stop'",
     ...Object.entries(input.env ?? {}).map(([key, value]) => `$env:${key} = ${psQuote(value)}`),
     `$env:MOUSSE_HOME = ${psQuote(input.home)}`,
     `$InstallDir = ${psQuote(input.installDir)}`,
     `$App = ${psQuote(app)}; $Cli = Join-Path $InstallDir 'mousse-cli.exe'`,
+    `$SetupArgs = ${psQuote(setupArguments(input.installDir))}`,
     `$Root = ${psQuote(input.root)}`,
     `$From = ${psQuote(input.from)}; $To = ${psQuote(input.to)}; $Kind = ${psQuote(input.kind)}`,
     `$SetupTo = ${psQuote(input.setupTo)}; $SetupToSha = ${psQuote(input.setupToSha256)}`,
@@ -342,7 +380,7 @@ export function installedHandoffScript(input: {
     `$TimeoutMs = ${Math.max(1000, Math.floor(input.timeoutMs))}`,
     `$Lock = ${psQuote(input.lockPath)}; $LockHolder = ${input.lockHolder}; $Me = $PID`,
     `$WaitPids = @(${(input.waitPids ?? []).filter((pid) => Number.isSafeInteger(pid) && pid > 0).join(',')})`,
-    `$LaunchTask = ${psQuote(input.launchTask ?? '')}`,
+    `$MaxAttempts = ${MAX_RECOVERY_ATTEMPTS}`,
     `$State = Join-Path $Root ${psQuote(names.state)}; $Result = Join-Path $Root ${psQuote(names.result)}; $Log = Join-Path $Root ${psQuote(names.log)}`,
     "$RunOnce = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'",
     `$RunOnceName = ${psQuote(names.runOnce)}`,
@@ -352,14 +390,18 @@ export function installedHandoffScript(input: {
     '  Set-Content -LiteralPath $part -Value (ConvertTo-Json $value -Compress) -NoNewline',
     '  Move-Item -LiteralPath $part -Destination $path -Force',
     '}',
-    "function SetPhase($p) { WriteJson $State @{ from = $From; to = $To; kind = $Kind; phase = $p; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }",
+    "function SetPhase($p) { WriteJson $State @{ from = $From; to = $To; kind = $Kind; phase = $p; attempt = $Attempt; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() } }",
     "function Phase { try { (Get-Content -LiteralPath $State -Raw | ConvertFrom-Json).phase } catch { '' } }",
-    'function Arm {',
-    "  $cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"' + $PSCommandPath + '\" -Recover'",
+    // One value per attempt: Windows deletes the value it ran after its command ends, never the next one armed here.
+    'function Arm($n) {',
+    "  $cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"' + $PSCommandPath + '\" -Recover -Attempt ' + $n",
     '  New-Item -Path $RunOnce -Force | Out-Null',
-    '  Set-ItemProperty -Path $RunOnce -Name $RunOnceName -Value $cmd',
+    "  Set-ItemProperty -Path $RunOnce -Name ($RunOnceName + '-' + $n) -Value $cmd",
     '}',
-    'function Disarm { Remove-ItemProperty -Path $RunOnce -Name $RunOnceName -ErrorAction SilentlyContinue }',
+    'function Disarm {',
+    '  $values = Get-ItemProperty -Path $RunOnce -ErrorAction SilentlyContinue',
+    "  if ($values) { $values.PSObject.Properties | Where-Object { $_.Name -like ($RunOnceName + '*') } | ForEach-Object { Remove-ItemProperty -Path $RunOnce -Name $_.Name -ErrorAction SilentlyContinue } }",
+    '}',
     'function TakeLock {',
     '  try { $held = Get-Content -LiteralPath $Lock -Raw | ConvertFrom-Json } catch { $held = $null }',
     '  if ($held -and $held.pid -ne $LockHolder -and $held.pid -ne $Me -and (Get-Process -Id $held.pid -ErrorAction SilentlyContinue)) { return $false }',
@@ -369,34 +411,56 @@ export function installedHandoffScript(input: {
     '  return $true',
     '}',
     'function ReleaseLock { try { $held = Get-Content -LiteralPath $Lock -Raw | ConvertFrom-Json; if ($held.pid -eq $Me) { Remove-Item -LiteralPath $Lock -Force } } catch {} }',
-    'function Status { if (-not (Test-Path -LiteralPath $Cli)) { return $null }; try { (& $Cli service status --json 2>$null | Out-String | ConvertFrom-Json) } catch { $null } }',
-    'function FromInstall { Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($InstallDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) } }',
-    'function StopAll {',
+    // A program of the folder, run to its end with a time limit; its output.
+    'function RunHere($exe, [string]$arguments, [int]$seconds) {',
+    '  $info = New-Object System.Diagnostics.ProcessStartInfo',
+    '  $info.FileName = $exe; $info.Arguments = $arguments; $info.UseShellExecute = $false',
+    '  $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true; $info.CreateNoWindow = $true',
+    '  $p = [System.Diagnostics.Process]::Start($info)',
+    '  $out = $p.StandardOutput.ReadToEndAsync()',
+    "  if (-not $p.WaitForExit($seconds * 1000)) { try { $p.Kill() } catch {}; throw ((Split-Path $exe -Leaf) + ' ' + $arguments + ' did not end.') }",
+    '  return $out.Result',
+    '}',
+    'function Status { if (-not (Test-Path -LiteralPath $Cli)) { return $null }; try { (RunHere $Cli \'service status --json\' 60) | ConvertFrom-Json } catch { $null } }',
+    "function InFolder($path) { $path -and $path.StartsWith($InstallDir + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }",
+    'function FromInstall { @(Get-CimInstance Win32_Process | Where-Object { InFolder $_.ExecutablePath }) }',
+    // This home's service: the pid its owner file names, when that process runs from the folder; and what it started.
+    'function ServiceTree {',
+    "  try { $owner = [int](Get-Content -LiteralPath (Join-Path $env:MOUSSE_HOME 'mms.owner.json') -Raw | ConvertFrom-Json).pid } catch { return @() }",
+    '  $all = @(Get-CimInstance Win32_Process)',
+    '  $root = $all | Where-Object { $_.ProcessId -eq $owner -and (InFolder $_.ExecutablePath) }',
+    '  if (-not $root) { return @() }',
+    '  $tree = @($owner); $added = $true',
+    '  while ($added) { $added = $false; foreach ($p in $all) { if ($tree -contains $p.ParentProcessId -and -not ($tree -contains $p.ProcessId)) { $tree += $p.ProcessId; $added = $true } } }',
+    '  return $tree',
+    '}',
+    'function StopService {',
     '  if (Test-Path -LiteralPath $Cli) {',
-    '    try { & $Cli service stop 2>$null | Out-Null } catch {}',
+    "    try { RunHere $Cli 'service stop' 120 | Out-Null } catch {}",
     '    $deadline = (Get-Date).AddSeconds(90)',
     '    while ((Get-Date) -lt $deadline) { $s = Status; if (-not $s -or -not $s.running) { break }; Start-Sleep -Seconds 1 }',
     '  }',
-    // Whatever still runs from the folder (no CLI left to ask, or a service that did not stop) holds its files.
-    '  FromInstall | Stop-Process -Force -ErrorAction SilentlyContinue',
+    // No CLI left to ask, or a service that did not stop: only this home's service process and what it started.
+    '  foreach ($id in (ServiceTree)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }',
     '  $deadline = (Get-Date).AddSeconds(30)',
-    '  while ((FromInstall) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }',
-    "  if (FromInstall) { throw ('Programs in ' + $InstallDir + ' did not end.') }",
+    '  while ((FromInstall).Count -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }',
+    '  $left = FromInstall',
+    "  if ($left.Count) { throw ('Mousse is running from ' + $InstallDir + ' (pid ' + (($left | ForEach-Object { $_.ProcessId }) -join ', ') + '), not as this home''s service; close it, then update again.') }",
     '}',
     'function Install($setup, $sha, $version) {',
     "  if (-not (Test-Path -LiteralPath $setup)) { throw ('The setup program of ' + $version + ' is missing.') }",
     "  if ((Get-FileHash -Algorithm SHA256 -LiteralPath $setup).Hash -ne $sha.ToUpperInvariant()) { throw ('The setup program of ' + $version + ' changed since it was checked.') }",
-    // NSIS reads /D= raw: last, never quoted, spaces and all.
-    "  $p = Start-Process -FilePath $setup -ArgumentList ('--updated /S /D=' + $InstallDir) -Wait -PassThru",
+    '  $p = Start-Process -FilePath $setup -ArgumentList $SetupArgs -Wait -PassThru',
     "  if ($p.ExitCode -ne 0) { throw ('The setup program of ' + $version + ' ended with ' + $p.ExitCode + '.') }",
     '  Confirm $version',
     '}',
-    // Mousse.exe carries the full version in FileVersion (`<version>.<build>`); its ProductVersion is numbers only.
-    'function Installed { try { (Get-Item -LiteralPath $App).VersionInfo.FileVersion } catch { $null } }',
+    // Both programs carry the version (FileVersion: `<version>.<build>`), and the CLI runs and says so.
+    "function Carries($exe, $version) { try { $v = (Get-Item -LiteralPath $exe).VersionInfo.FileVersion } catch { return $false }; return ($v -eq $version -or $v.StartsWith($version + '.')) }",
     'function Confirm($version) {',
-    '  $v = Installed',
-    "  if (-not $v -or ($v -ne $version -and -not $v.StartsWith($version + '.'))) { throw ('The folder holds ' + $(if ($v) { 'version ' + $v } else { 'no Mousse.exe' }) + ', not ' + $version + '.') }",
-    "  if (-not (Test-Path -LiteralPath $Cli)) { throw ('mousse-cli.exe is missing from ' + $InstallDir + '.') }",
+    "  if (-not (Carries $App $version)) { throw ('Mousse.exe in ' + $InstallDir + ' is not version ' + $version + '.') }",
+    "  if (-not (Carries $Cli $version)) { throw ('mousse-cli.exe in ' + $InstallDir + ' is missing or not version ' + $version + '.') }",
+    "  $said = (RunHere $Cli '--version' 120).Trim()",
+    "  if ($said -ne ('mousse-cli ' + $version)) { throw ('mousse-cli.exe --version says ' + $(if ($said) { $said } else { 'nothing' }) + ', not ' + $version + '.') }",
     '}',
     'function StartService {',
     "  if ($StartKind -eq 'task') { schtasks.exe /Run /TN $TaskName | Out-Null; if ($LASTEXITCODE -ne 0) { throw ('schtasks /Run ' + $TaskName + ' failed.') } }",
@@ -413,7 +477,6 @@ export function installedHandoffScript(input: {
     '  Remove-Item -LiteralPath $State -Force -ErrorAction SilentlyContinue',
     '  Disarm',
     '  ReleaseLock',
-    "  if ($LaunchTask) { schtasks.exe /Delete /TN $LaunchTask /F 2>$null | Out-Null }",
     '  Say ($result + $(if ($reason) { ": " + $reason } else { "" }))',
     '}',
     '',
@@ -421,11 +484,11 @@ export function installedHandoffScript(input: {
     'if (-not (TakeLock)) { Say "Another update holds the install."; exit 2 }',
     'if (-not $Recover) {',
     '  foreach ($w in $WaitPids) { Wait-Process -Id $w -Timeout 60 -ErrorAction SilentlyContinue }',
-    '  Arm',
+    '  Arm 1',
     "  SetPhase 'stopping'",
     "  Say ('Installing ' + $To)",
     '  try {',
-    '    StopAll',
+    '    StopService',
     "    SetPhase 'installing'",
     '    Install $SetupTo $SetupToSha $To',
     "    SetPhase 'starting'",
@@ -436,12 +499,13 @@ export function installedHandoffScript(input: {
     '} else {',
     '  $phase = Phase',
     '  if (-not $phase) { Disarm; ReleaseLock; exit 0 }',
-    "  Say ('Resuming after an interruption (' + $phase + ')')",
+    "  Say ('Resuming after an interruption (' + $phase + ', attempt ' + $Attempt + ')')",
     "  if ($phase -ne 'reverting') {",
     '    try {',
     '      Confirm $To',
     "      SetPhase 'starting'",
-    '      if (-not (Status) -or -not (Status).running) { StartService }',
+    '      $s = Status',
+    '      if (-not $s -or -not $s.running) { StartService }',
     "      if (WaitFor $To) { Finish 'updated' $null; exit 0 }",
     '    } catch {}',
     '  }',
@@ -452,17 +516,20 @@ export function installedHandoffScript(input: {
     "$untouched = (Phase) -eq 'stopping'",
     "SetPhase 'reverting'",
     'try {',
-    '  StopAll',
     '  $whole = $false',
     '  if ($untouched) { try { Confirm $From; $whole = $true } catch {} }',
-    '  if (-not $whole) { Install $SetupFrom $SetupFromSha $From }',
+    '  if (-not $whole) { StopService; Install $SetupFrom $SetupFromSha $From }',
     '  StartService',
     "  if (-not (WaitFor $From)) { $reason += ' ' + $From + ' did not come back either; check the service log.' }",
     "  Finish 'rolled_back' $reason",
     '  exit 1',
     '} catch {',
-    // Still armed: the next sign-in tries the put-back again.
     "  $reason += ' Putting ' + $From + ' back failed too: ' + $_.Exception.Message",
+    '  if ($Attempt -lt $MaxAttempts) {',
+    // Armed again under the next attempt's name: the value that ran this attempt is deleted once it ends.
+    '    Arm ($Attempt + 1)',
+    "    $reason += ' It tries again at the next sign-in.'",
+    "  } else { $reason += ' It stopped trying after ' + $MaxAttempts + ' sign-ins; run the setup program of ' + $From + ' in ' + $Root + '.' }",
     "  WriteJson $Result @{ from = $From; to = $To; kind = $Kind; result = 'failed'; reason = $reason; at = [DateTimeOffset]::Now.ToUnixTimeMilliseconds() }",
     '  ReleaseLock',
     '  Say $reason',

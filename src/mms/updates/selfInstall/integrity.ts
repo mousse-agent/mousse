@@ -15,9 +15,15 @@ import { replaceFile } from './linuxLayout'
 export interface ReleaseRecord {
   version: string
   asset: string
-  sha256: string
-  /** `treeDigest` of the unpacked folder, for a version kept unpacked (Linux). */
+  /** The release file's SHA-256, as its SHA256SUMS lists it; absent only for a copy of the running version. */
+  sha256?: string
+  /** `treeDigest` of the unpacked folder, for a version kept unpacked (Linux's folder, macOS's bundle). */
   tree?: string
+  /**
+   * `running`: a copy of the version that ran (macOS keeps the running bundle for Roll back), digested right after it
+   * was copied and its signature checked; it has a tree and no release checksum.
+   */
+  source?: 'running'
 }
 
 export const RECORD_FILE = '.mousse-release.json'
@@ -30,9 +36,17 @@ export function writeReleaseRecord(directory: string, record: ReleaseRecord): vo
 export function readReleaseRecord(directory: string): ReleaseRecord | undefined {
   try {
     const value = JSON.parse(readFileSync(join(directory, RECORD_FILE), 'utf8')) as Partial<ReleaseRecord>
-    if (!isReleaseVersion(value.version) || typeof value.asset !== 'string' || typeof value.sha256 !== 'string' || !SHA256.test(value.sha256)) return undefined
+    if (!isReleaseVersion(value.version) || typeof value.asset !== 'string') return undefined
     if (value.tree !== undefined && (typeof value.tree !== 'string' || !SHA256.test(value.tree))) return undefined
-    return { version: value.version, asset: value.asset, sha256: value.sha256, ...(value.tree ? { tree: value.tree } : {}) }
+    const running = value.source === 'running'
+    if (running ? value.sha256 !== undefined || value.tree === undefined : typeof value.sha256 !== 'string' || !SHA256.test(value.sha256)) return undefined
+    return {
+      version: value.version,
+      asset: value.asset,
+      ...(value.sha256 ? { sha256: value.sha256 } : {}),
+      ...(value.tree ? { tree: value.tree } : {}),
+      ...(running ? { source: 'running' as const } : {})
+    }
   } catch {
     return undefined
   }

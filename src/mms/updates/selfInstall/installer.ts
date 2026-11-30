@@ -314,9 +314,11 @@ export abstract class BaseInstaller {
 
   /**
    * Journals the switch to `version` (prepared, or the one kept for Roll back) and holds the install lock until the
-   * handoff takes it over (`release` when nothing will). Throws when it cannot.
+   * handoff takes it over (`release` when nothing will). Under the lock, right before anything switches or runs, the
+   * kept version is checked again against its record (`verifyKept`): bytes changed since `prepare` are refused, with
+   * nothing journaled and nothing switched. Throws when it cannot.
    */
-  activate(version: string, kind: SwitchKind, request?: SwitchRequest): { from: string; release: () => void } {
+  async activate(version: string, kind: SwitchKind, request?: SwitchRequest): Promise<{ from: string; release: () => void }> {
     const release = this.lock('install')
     if (!release) throw new Error('Another update of this install is under way.')
     try {
@@ -324,8 +326,19 @@ export abstract class BaseInstaller {
       const from = this.current
       const journal = this.journal()
       if (journal.pending) throw new Error(`A switch ${journal.pending.from} → ${journal.pending.to} is not settled yet; run mousse-cli update status.`)
+      try {
+        await this.verifyKept(version)
+      } catch (error) {
+        throw new Error(`Mousse ${version} no longer matches what was checked; prepare it again. ${messageOf(error)}`)
+      }
       writeJournal(this.root, { ...journal, pending: { kind, from, to: version, at: Date.now(), ...(request ? { request } : {}) } })
-      this.afterJournal(version)
+      try {
+        this.afterJournal(version)
+      } catch (error) {
+        // Nothing switched (the launcher is replaced in one rename, or not at all): the switch is not journaled either.
+        writeJournal(this.root, journal)
+        throw error
+      }
       return { from, release }
     } catch (error) {
       release()

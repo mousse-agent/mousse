@@ -12,12 +12,12 @@ import { Writable } from 'node:stream'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { installFolderLockPath, takeInstallFolderLock, takeOverInstallFolderLock } from '../../src/main/updates/installFolderLock'
 import { downloadVerified, DownloadError } from '../../src/mms/updates/selfInstall/download'
-import { launchdPrintMatches, serviceArguments, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
+import { launchdPrintMatches, serviceArguments, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
 import { lockFolderOf } from '../../src/mms/updates/selfInstall/installer'
-import { writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
-import { atomicExchange, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
+import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
+import { atomicExchange, checkBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
 import { parseSupervisor, parseTarget } from '../../src/mms/updates/selfInstall/target'
-import { installedHandoffScript, psQuote, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
+import { carriesVersion, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
 import { buildSystemdUnitContent, parseExecStart, systemdWord } from '../../src/mms/startup/linuxSystemd'
 import { pointUnitAtLauncher, unitExecutable } from '../../src/mms/updates/selfInstall/linuxLayout'
 
@@ -232,6 +232,40 @@ describe('macOS: the signed bundle', () => {
     }
   })
 
+  it('accepts a kept bundle only while it is, file for file, the one its record names, with no network', async () => {
+    const dir = temp('mousse-receipt-')
+    try {
+      const app = join(dir, 'Mousse.app')
+      mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true })
+      writeFileSync(join(app, 'Contents', 'Info.plist'), '0.2.0')
+      writeFileSync(join(app, 'Contents', 'MacOS', 'Mousse'), 'program')
+      const record = { version: '0.2.0', asset: macAssetName('0.2.0', 'arm64'), sha256: 'c'.repeat(64), tree: await treeDigest(app, []) }
+      const signed: string[] = []
+      const signature = { check: async (bundle: string) => void signed.push(bundle) }
+      await expect(checkBundle(app, record, signature)).resolves.toBeUndefined()
+      expect(signed).toEqual([app])
+      // One byte changed since prepare, or a file added: refused before its signature is even read.
+      writeFileSync(join(app, 'Contents', 'MacOS', 'Mousse'), 'programX')
+      await expect(checkBundle(app, record, signature)).rejects.toThrow(/is not the 0.2.0 bundle that was checked/)
+      writeFileSync(join(app, 'Contents', 'MacOS', 'Mousse'), 'program')
+      writeFileSync(join(app, 'Contents', 'MacOS', 'extra'), '')
+      await expect(checkBundle(app, record, signature)).rejects.toThrow(/is not the 0.2.0 bundle/)
+      rmSync(join(app, 'Contents', 'MacOS', 'extra'))
+      const { tree: _tree, ...bare } = record
+      await expect(checkBundle(app, bare, signature)).rejects.toThrow(/no digest/)
+      expect(signed).toEqual([app])
+      // The copy of the running bundle kept for Roll back has a digest and no release checksum; nothing else may.
+      writeReleaseRecord(dir, { version: '0.1.0', asset: macAssetName('0.1.0', 'arm64'), tree: record.tree, source: 'running' })
+      expect(readReleaseRecord(dir)).toEqual({ version: '0.1.0', asset: macAssetName('0.1.0', 'arm64'), tree: record.tree, source: 'running' })
+      writeReleaseRecord(dir, { version: '0.1.0', asset: macAssetName('0.1.0', 'arm64'), tree: record.tree })
+      expect(readReleaseRecord(dir)).toBeUndefined()
+      writeReleaseRecord(dir, { version: '0.1.0', asset: macAssetName('0.1.0', 'arm64'), source: 'running' })
+      expect(readReleaseRecord(dir)).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform === 'darwin')('exchanges two folders atomically with renameatx_np on this Mac', () => {
     const dir = temp('mousse-swap-')
     try {
@@ -330,32 +364,66 @@ describe('Windows', () => {
     at('$WaitPids = @(4242,4241)')
   })
 
-  it('pins the setup program to the install folder (/D= raw and last) and checks each setup program by its SHA-256 first', () => {
-    at("-ArgumentList ('--updated /S /D=' + $InstallDir)")
-    at(`$InstallDir = '${installDir}'`)
+  it('runs the setup program for this user, pinned to the install folder (/D= raw and last), each checked by its SHA-256 first', () => {
+    // The exact command line the setup program gets: per user, and NSIS's /D= unquoted and last, spaces and all.
+    expect(setupArguments('C:\\Users\\Ada Lovelace\\AppData\\Local\\Programs\\Mousse')).toBe(
+      '--updated /S /currentuser /D=C:\\Users\\Ada Lovelace\\AppData\\Local\\Programs\\Mousse'
+    )
+    expect(() => setupArguments('C:\\a"b')).toThrow(/can't be passed/)
+    expect(() => setupArguments('C:\\a\nb')).toThrow(/can't be passed/)
+    at(`$SetupArgs = '--updated /S /currentuser /D=${installDir}'`)
+    at('$p = Start-Process -FilePath $setup -ArgumentList $SetupArgs -Wait -PassThru')
     expect(script).not.toContain('--force-run')
     expect(at('Get-FileHash -Algorithm SHA256 -LiteralPath $setup')).toBeLessThan(at('$p = Start-Process -FilePath $setup'))
     at(`$SetupToSha = '${'b'.repeat(64)}'`)
     at(`$SetupFromSha = '${'a'.repeat(64)}'`)
   })
 
-  it('arms its own recovery before it touches the install, and confirms the installed version before it starts the service', () => {
-    at('param([switch]$Recover)')
-    at("$RunOnceName = '!MousseUpdateRecovery'")
-    expect(at('  Arm\r\n')).toBeLessThan(at('    StopAll\r\n'))
-    // Without the CLI (the setup program removed it) whatever runs from the folder is ended by its path.
-    at('FromInstall | Stop-Process -Force')
-    // The install counts only once the folder's Mousse.exe carries the version and mousse-cli.exe is there.
+  it('accepts an install only when both programs carry the version and the CLI runs and says so', () => {
+    // FileVersion is `<version>.<build>` (`0.1.5-nightly.20261130.195.195`); ProductVersion holds only numbers there.
+    expect(carriesVersion('0.1.5-nightly.20261130.195.195', '0.1.5-nightly.20261130.195')).toBe(true)
+    expect(carriesVersion('0.1.5-nightly.20261130.1950.1950', '0.1.5-nightly.20261130.195')).toBe(false)
+    expect(carriesVersion('0.1.5.195', '0.1.5-nightly.20261130.195')).toBe(false)
+    const confirm = script.slice(at('function Confirm($version) {'), at('function StartService {'))
+    expect(confirm).toContain('Carries $App $version')
+    expect(confirm).toContain('Carries $Cli $version')
+    expect(confirm).toContain("RunHere $Cli '--version' 120")
+    expect(confirm).toContain("-ne ('mousse-cli ' + $version)")
     expect(at('function Install(')).toBeLessThan(at('  Confirm $version'))
-    at("if (-not (Test-Path -LiteralPath $Cli)) { throw ('mousse-cli.exe is missing from '")
-    // The full version is in FileVersion (`0.1.5-nightly.20261130.195.195`); ProductVersion holds only numbers there.
-    at('(Get-Item -LiteralPath $App).VersionInfo.FileVersion')
-    at("$v.StartsWith($version + '.')")
     expect(at('    Install $SetupTo $SetupToSha $To')).toBeLessThan(at("    SetPhase 'starting'\r\n    StartService"))
-    // Run again after an interruption: a confirmed new version is finished, anything else is put back.
+    // After an interruption the new version counts only once confirmed the same way.
+    expect(at("  if ($phase -ne 'reverting') {")).toBeLessThan(at('      Confirm $To'))
+  })
+
+  it("stops only this home's service, and refuses while anything else runs from the folder", () => {
+    expect(script).not.toContain('FromInstall | Stop-Process')
+    const tree = script.slice(at('function ServiceTree {'), at('function StopService {'))
+    expect(tree).toContain("Join-Path $env:MOUSSE_HOME 'mms.owner.json'")
+    expect(tree).toContain('InFolder $_.ExecutablePath')
+    const stop = script.slice(at('function StopService {'), at('function Install('))
+    expect(stop).toContain('foreach ($id in (ServiceTree)) { Stop-Process -Id $id -Force')
+    expect(stop).toContain("not as this home''s service; close it, then update again.")
+    // With no CLI left (an interrupted setup removed it) and no service, the put-back still runs its setup program.
+    expect(script.slice(at("SetPhase 'reverting'"))).toContain('if (-not $whole) { StopService; Install $SetupFrom $SetupFromSha $From }')
+  })
+
+  it('arms its recovery before it touches the install, and a failed put-back arms the next attempt under its own name', () => {
+    at('param([switch]$Recover, [int]$Attempt = 1)')
+    at("$RunOnceName = '!MousseUpdateRecovery'")
+    at("Set-ItemProperty -Path $RunOnce -Name ($RunOnceName + '-' + $n) -Value $cmd")
+    at("'\" -Recover -Attempt ' + $n")
+    expect(at('  Arm 1\r\n')).toBeLessThan(at('    StopService\r\n'))
     at("$reason = 'The update was interrupted before Mousse ' + $To")
-    // A put-back that fails stays armed for the next sign-in.
-    expect(script.slice(at("result = 'failed'"))).not.toContain('Disarm')
+    // Windows deletes a `!` value once the command it ran ended: the retry goes under the next name, and the state
+    // and both setup programs stay.
+    const failed = script.slice(at("} catch {\r\n  $reason += ' Putting '"))
+    expect(failed).toContain('if ($Attempt -lt $MaxAttempts) {')
+    expect(failed).toContain('Arm ($Attempt + 1)')
+    expect(failed).not.toContain('Disarm')
+    expect(failed).not.toContain('Remove-Item -LiteralPath $State')
+    at('$MaxAttempts = 5')
+    // Only a settled switch disarms, every attempt's name.
+    expect(script.slice(at('function Disarm {'), at('function TakeLock {'))).toContain("-like ($RunOnceName + '*')")
   })
 
   it.runIf(process.platform === 'win32')('is a script PowerShell parses without errors', () => {
@@ -374,20 +442,39 @@ describe('Windows', () => {
     }
   })
 
-  it('starts the service through the scheduled task only when the task runs this install for this home', () => {
-    const installed = { platform: 'win32' as const, shape: 'installed' as const, root: 'C:\\r', installDir: 'C:\\Users\\a\\AppData\\Local\\Programs\\Mousse', arch: 'x64' as const }
+  it('restarts through the scheduled task only when it runs exactly this service, for this home, and runs it now', () => {
+    const dir = 'C:\\Users\\a\\AppData\\Local\\Programs\\Mousse'
+    const installed = { platform: 'win32' as const, shape: 'installed' as const, root: 'C:\\r', installDir: dir, arch: 'x64' as const }
     const portable = { platform: 'win32' as const, shape: 'portable' as const, root: 'C:\\t\\.mousse-versions', exe: 'C:\\t\\mousse-cli.exe', arch: 'x64' as const }
     const home = 'C:\\Users\\a\\.mousse'
     const task = (execute: string, args = 'service run', userHome?: string) => ({ execute, arguments: args, ...(userHome ? { userHome } : {}) })
-    expect(taskStartsThis(task('"C:\\Users\\a\\AppData\\Local\\Programs\\Mousse\\mousse-cli.cmd"'), installed, home, 'C:\\Users\\a')).toBe(true)
-    expect(taskStartsThis(task('C:\\Users\\a\\AppData\\Local\\Programs\\Mousse\\Mousse.exe', '--cli service run'), installed, home, 'C:\\Users\\a')).toBe(true)
+    const starts = (t: ReturnType<typeof task>, target: typeof installed | typeof portable = installed, h = home) => taskStartsThis(t, target, h, 'C:\\Users\\a')
+    expect(starts(task(`"${dir}\\mousse-cli.cmd"`))).toBe(true)
+    expect(starts(task(`${dir}\\mousse-cli.exe`, 'service run --home "C:\\Users\\a\\.mousse"'))).toBe(true)
+    expect(starts(task(`${dir}\\Mousse.exe`, '--cli service run'))).toBe(true)
+    expect(starts(task('C:\\t\\mousse-cli.exe', 'service run --home=C:\\Users\\a\\.mousse'), portable)).toBe(true)
+    // The desktop app, another command of the same program, or more arguments: not this service.
+    expect(starts(task(`${dir}\\Mousse.exe`, ''))).toBe(false)
+    expect(starts(task(`${dir}\\Mousse.exe`, '--hidden'))).toBe(false)
+    expect(starts(task(`${dir}\\Mousse.exe`, 'service run'))).toBe(false)
+    expect(starts(task(`${dir}\\mousse-cli.cmd`, 'update'))).toBe(false)
+    expect(starts(task(`${dir}\\mousse-cli.cmd`, 'service stop'))).toBe(false)
+    expect(starts(task(`${dir}\\mousse-cli.cmd`, 'service run --foreground'))).toBe(false)
+    expect(starts(task(`${dir}\\mousse-cli.cmd`, 'service run --home'))).toBe(false)
     // Another install, another home, or someone else's program: never run.
-    expect(taskStartsThis(task('C:\\Other\\Mousse\\mousse-cli.cmd'), installed, home, 'C:\\Users\\a')).toBe(false)
-    expect(taskStartsThis(task('C:\\Users\\a\\AppData\\Local\\Programs\\Mousse\\evil.exe'), installed, home, 'C:\\Users\\a')).toBe(false)
-    expect(taskStartsThis(task('C:\\t\\mousse-cli.exe', 'service run --home "D:\\Other Home"'), portable, home, 'C:\\Users\\a')).toBe(false)
-    expect(taskStartsThis(task('C:\\t\\mousse-cli.exe', 'service run --home "C:\\Users\\a\\.mousse"'), portable, home, 'C:\\Users\\a')).toBe(true)
-    expect(taskStartsThis(task('C:\\t\\mousse-cli.exe', 'service run', 'D:\\Set By User'), portable, home, 'C:\\Users\\a')).toBe(false)
-    expect(taskStartsThis(task('C:\\t\\mousse-cli.exe', 'service run', 'D:\\Set By User'), portable, 'D:\\Set By User', 'C:\\Users\\a')).toBe(true)
+    expect(starts(task('C:\\Other\\Mousse\\mousse-cli.cmd'))).toBe(false)
+    expect(starts(task(`${dir}\\evil.exe`))).toBe(false)
+    expect(starts(task('C:\\t\\mousse-cli.exe', 'service run --home "D:\\Other Home"'), portable)).toBe(false)
+    expect(starts(task('C:\\t\\mousse-cli.exe', 'service run', 'D:\\Set By User'), portable)).toBe(false)
+    expect(starts(task('C:\\t\\mousse-cli.exe', 'service run', 'D:\\Set By User'), portable, 'D:\\Set By User')).toBe(true)
+    // The right task, but the service that runs is not its own (started by hand, or the task is not running): the
+    // service restarts itself the way it runs.
+    const right = task(`"${dir}\\mousse-cli.cmd"`)
+    expect(supervisingTask({ ...right, runsService: true }, installed, home, 'C:\\Users\\a')).toBe(true)
+    expect(supervisingTask({ ...right, runsService: false }, installed, home, 'C:\\Users\\a')).toBe(false)
+    expect(supervisingTask(right, installed, home, 'C:\\Users\\a')).toBe(false)
+    expect(supervisingTask(undefined, installed, home, 'C:\\Users\\a')).toBe(false)
+    expect(supervisingTask({ ...task(`${dir}\\Mousse.exe`, ''), runsService: true }, installed, home, 'C:\\Users\\a')).toBe(false)
   })
 })
 

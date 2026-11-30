@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { readReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
 import type { RunOptions } from '../../src/mms/updates/selfInstall/installer'
 import { LinuxInstaller } from '../../src/mms/updates/selfInstall/linuxInstaller'
-import { writeJournal } from '../../src/mms/updates/selfInstall/linuxLayout'
+import { readJournal, writeJournal } from '../../src/mms/updates/selfInstall/linuxLayout'
 import { checksumsName, linuxAssetName } from '../../src/mms/updates/selfInstall/releaseAssets'
 
 /** A release file: the program's content an unpack writes out (the test's `--appimage-extract`). */
@@ -118,6 +118,36 @@ describe('the kept version', () => {
       expect((await offline.prepare('0.1.0', {}, undefined, { rollback: true })).ok).toBe(false)
       expect(readFileSync(join(root, '0.1.0', 'squashfs-root', 'mousse-cli'), 'utf8')).toBe('by hand\n')
       expect(existsSync(join(root, '0.1.0'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('a prepared version at the switch', () => {
+  it('is checked again under the install lock before anything switches or runs: bytes changed since prepare are refused', async () => {
+    const { dir, root, probes, installer } = setup()
+    try {
+      const launcher = join(dir, 'launcher')
+      const before = `#!/bin/sh\n# mousse-managed manual\nexec "${join(root, '0.1.0', 'squashfs-root', 'mousse-cli')}" "$@"\n`
+      writeFileSync(launcher, before)
+      const running = installer('0.1.0')
+      expect(await running.prepare('0.2.0')).toEqual({ ok: true })
+      // Changed after it was checked (one byte of its program), before the switch.
+      writeFileSync(join(root, '0.2.0', 'squashfs-root', 'mousse-cli'), 'program of 0.2.0 (changed)\n')
+      probes.length = 0
+      await expect(running.activate('0.2.0', 'update')).rejects.toThrow(/no longer matches what was checked; prepare it again/)
+      // Nothing journaled, the launcher untouched, nothing of it ran.
+      expect(readJournal(root).pending).toBeUndefined()
+      expect(readFileSync(launcher, 'utf8')).toBe(before)
+      expect(probes).toEqual([])
+      // Prepared again: it is downloaded and checked again, and the switch goes ahead (a POSIX launcher).
+      expect(await running.prepare('0.2.0')).toEqual({ ok: true })
+      if (process.platform === 'win32') return
+      const switched = await running.activate('0.2.0', 'update')
+      switched.release()
+      expect(readJournal(root).pending).toMatchObject({ from: '0.1.0', to: '0.2.0' })
+      expect(readFileSync(launcher, 'utf8')).toContain(join(root, '0.2.0', 'squashfs-root', 'mousse-cli'))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

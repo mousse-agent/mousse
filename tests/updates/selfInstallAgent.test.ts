@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { restoreFailedRequest, settleInterruptedSwitch } from '../../src/mms/updates/selfInstall'
+import { consumeInstalledResult, restoreFailedRequest, settleInterruptedSwitch, switchWatchTick } from '../../src/mms/updates/selfInstall'
 import { runHandoff } from '../../src/mms/updates/selfInstall/handoff'
 import { RemoteUpdates, type UpdateRequester } from '../../src/mms/updates/remoteUpdates'
 import { HeadlessUpdateAgent, SELF_INSTALLER } from '../../src/mms/updates/selfInstall/headlessAgent'
@@ -214,6 +214,148 @@ describe('a switch left in the journal', () => {
       await settleInterruptedSwitch(installer('0.2.0'), 1_000, 10_000)
       expect(readJournal(root)).toMatchObject({ previous: '0.1.0', last: { result: 'updated', from: '0.1.0', to: '0.2.0' } })
       expect(readJournal(root).pending).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+/** An installed Windows app in a temporary folder; `holds` is the FileVersion of the folder's Mousse.exe. */
+function winInstalled() {
+  const dir = mkdtempSync(join(tmpdir(), 'mousse-wininst-'))
+  const root = join(dir, 'updates')
+  mkdirSync(root)
+  const target = { platform: 'win32' as const, shape: 'installed' as const, root, installDir: join(dir, 'Programs', 'Mousse'), arch: 'x64' as const }
+  const state = { busy: false, holds: '0.2.0.195', locks: 0 }
+  const installer = (current = '0.1.0') =>
+    ({
+      current,
+      root,
+      target,
+      lockFolder: target.installDir,
+      switchesAtActivate: false,
+      lock: () => {
+        if (state.busy) return null
+        state.locks++
+        return () => undefined
+      }
+    }) as unknown as BaseInstaller
+  const readVersion = async () => state.holds
+  const result = (value: Record<string, unknown>) => writeFileSync(join(root, 'handoff-result.json'), JSON.stringify({ from: '0.1.0', to: '0.2.0', kind: 'update', at: 1, ...value }))
+  const hasResult = () => existsSync(join(root, 'handoff-result.json'))
+  const armed = (on: boolean) => (on ? writeFileSync(join(root, 'handoff-state.json'), '{"phase":"reverting"}') : rmSync(join(root, 'handoff-state.json'), { force: true }))
+  return { dir, root, state, installer, readVersion, result, hasResult, armed }
+}
+
+describe("an installed Windows app's handoff result", () => {
+  const pending = { kind: 'update' as const, from: '0.1.0', to: '0.2.0', at: Date.now(), request: { id: 'job-1', node: 'laptop' } }
+
+  it('is settled by whoever comes first (a command with no service, or the service), once, and only for the switch it ended', async () => {
+    const { dir, root, state, installer, readVersion, result, hasResult, armed } = winInstalled()
+    try {
+      writeJournal(root, { pending })
+      result({ result: 'updated' })
+      // Still armed (the script runs, or waits for the next sign-in): left to it.
+      armed(true)
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(readJournal(root).pending).toBeDefined()
+      armed(false)
+      // Another update holds the install: nothing read or changed until it lets go.
+      state.busy = true
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(hasResult()).toBe(true)
+      state.busy = false
+      // The result of another switch: never applied to this one.
+      result({ result: 'updated', to: '0.3.0' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(readJournal(root).pending).toMatchObject({ from: '0.1.0', to: '0.2.0' })
+      expect(readJournal(root).pending?.failure).toBeUndefined()
+      // Its own result, with the folder confirmed to hold 0.2.0: settled with the request, the result file gone.
+      result({ result: 'updated' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(true)
+      expect(readJournal(root)).toMatchObject({ previous: '0.1.0', last: { result: 'updated', from: '0.1.0', to: '0.2.0', request: { id: 'job-1' } } })
+      expect(hasResult()).toBe(false)
+      // Again (the service and a command both looking): nothing more happens.
+      const settled = readFileSync(join(root, '.mousse-update.json'), 'utf8')
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(readFileSync(join(root, '.mousse-update.json'), 'utf8')).toBe(settled)
+      // A copy of the same result appearing late is removed without touching the journal.
+      result({ result: 'updated' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(hasResult()).toBe(false)
+      expect(readFileSync(join(root, '.mousse-update.json'), 'utf8')).toBe(settled)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the switch pending with why when the folder does not hold the version the result names', async () => {
+    const { dir, root, state, installer, readVersion, result } = winInstalled()
+    try {
+      writeJournal(root, { pending })
+      result({ result: 'updated' })
+      state.holds = '0.1.0.190'
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(readJournal(root).pending).toMatchObject({ from: '0.1.0', to: '0.2.0', failure: expect.stringContaining('holds version 0.1.0.190, not 0.2.0') })
+      expect(readJournal(root).last).toBeUndefined()
+      // Put back, and the folder confirmed to hold 0.1.0: settled as rolled back with the script's reason.
+      result({ result: 'rolled_back', reason: 'Mousse 0.2.0 did not report ready within 180 s.' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(true)
+      expect(readJournal(root).last).toMatchObject({ result: 'rolled_back', reason: 'Mousse 0.2.0 did not report ready within 180 s.', request: { id: 'job-1' } })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('records a failed put-back while the script stays armed for the next sign-in, and settles once that one succeeds', async () => {
+    const { dir, root, state, installer, readVersion, result, hasResult, armed } = winInstalled()
+    try {
+      writeJournal(root, { pending })
+      armed(true)
+      result({ result: 'failed', reason: 'Putting 0.1.0 back failed too: Mousse is running. It tries again at the next sign-in.' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(false)
+      expect(readJournal(root).pending).toMatchObject({ failure: expect.stringContaining('tries again at the next sign-in') })
+      expect(hasResult()).toBe(true)
+      // The next attempt put 0.1.0 back and ended.
+      armed(false)
+      state.holds = '0.1.0.190'
+      result({ result: 'rolled_back', reason: 'The update was interrupted.' })
+      expect(await consumeInstalledResult(installer(), readVersion)).toBe(true)
+      expect(readJournal(root).last).toMatchObject({ result: 'rolled_back', from: '0.1.0', to: '0.2.0' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('the service following a pending switch', () => {
+  const pending = { kind: 'update' as const, from: '0.1.0', to: '0.2.0', at: Date.now() }
+  it('keeps watching while a newer request is pending, whatever an older failure restored, and settles it as soon as its result is written', async () => {
+    const { dir, root, installer, readVersion, result } = winInstalled()
+    try {
+      const restoreFailed = vi.fn(() => true)
+      const hub = { restoreFailed } as unknown as RemoteUpdates
+      const restored = new Set<string>()
+      // The service came back after an older request failed, and a newer request's switch is under way.
+      writeJournal(root, {
+        last: { kind: 'update', from: '0.1.0', to: '0.1.5', result: 'rolled_back', reason: 'old', at: Date.now(), request: { id: 'job-old', node: 'laptop' } },
+        pending: { ...pending, request: { id: 'job-new', node: 'desk' } }
+      })
+      expect(await switchWatchTick(installer('0.2.0'), hub, restored, 60_000, readVersion)).toBe(true)
+      expect(restoreFailed).toHaveBeenCalledTimes(1)
+      expect(restoreFailed).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'job-old' }))
+      // Nothing yet: still watching, the old failure not restored twice.
+      expect(await switchWatchTick(installer('0.2.0'), hub, restored, 60_000, readVersion)).toBe(true)
+      expect(restoreFailed).toHaveBeenCalledTimes(1)
+      // The new request's script put 0.1.0 back: settled on the next tick, and that failure answered too.
+      result({ result: 'rolled_back', reason: 'Mousse 0.2.0 did not report ready within 180 s.' })
+      expect(await switchWatchTick(installer('0.1.0'), hub, restored, 60_000, async () => '0.1.0.190')).toBe(false)
+      expect(readJournal(root).last).toMatchObject({ result: 'rolled_back', request: { id: 'job-new' } })
+      expect(restoreFailed).toHaveBeenCalledTimes(2)
+      expect(restoreFailed).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'job-new', detail: 'Mousse 0.2.0 did not report ready within 180 s.' }))
+      // The same failure is answered once, however often it is read.
+      expect(restoreFailedRequest(installer('0.1.0'), hub, restored)).toBe(false)
+      expect(restoreFailed).toHaveBeenCalledTimes(2)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

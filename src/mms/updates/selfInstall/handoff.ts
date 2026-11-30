@@ -1,5 +1,5 @@
 import { spawn, type SpawnOptions } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { resolveRuntimeStatus } from '../../../cli/mmsRuntime'
@@ -11,7 +11,7 @@ import { fileSha256, readReleaseRecord } from './integrity'
 import { childEnvironment, keepUnsettled, lockDirectory, lockFolderOf, messageOf, runProgram, settleSwitch } from './installer'
 import { cliArguments } from './linuxInstaller'
 import { launcherTarget, readJournal, switchLauncher, writeJournal, type SwitchKind } from './linuxLayout'
-import { MacSignature, swapBundle } from './macInstaller'
+import { checkBundle, MacSignature, swapBundle } from './macInstaller'
 import { describeSupervisor, type InstallTarget, type Supervisor } from './target'
 import { INSTALLED_HANDOFF, installedHandoffScript, psQuote, swapPortable, winArg, WinInstalledInstaller, winSetupAssetName } from './winInstaller'
 
@@ -135,40 +135,86 @@ export function launchdPrintMatches(printed: string, cli: string, pid?: number):
   return pid === undefined || new RegExp(`^\\s*pid = ${pid}$`, 'mu').test(printed)
 }
 
-/** What the `MousseMMS` scheduled task runs, and the home this user's environment gives a program it starts. */
-export async function windowsTask(name = WINDOWS_TASK_NAME): Promise<{ execute: string; arguments: string; userHome?: string } | undefined> {
+/** The `MousseMMS` scheduled task: what it runs, the home this user's environment gives it, and who it runs. */
+export interface WindowsTask {
+  execute: string
+  arguments: string
+  userHome?: string
+  /** Whether the task is running now and its process is the service `servicePid`, or an ancestor of it. */
+  runsService?: boolean
+}
+
+/**
+ * Reads the `MousseMMS` task. With `servicePid`, also whether that service is the task's own: the task is running and
+ * its process (`IRunningTask.EnginePID`) is the service or one of its parents (`mousse-cli.cmd` runs it under cmd).
+ */
+export async function windowsTask(name = WINDOWS_TASK_NAME, servicePid?: number): Promise<WindowsTask | undefined> {
   const script = [
-    `$a = Get-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction Stop | Select-Object -ExpandProperty Actions | Select-Object -First 1`,
+    `$t = Get-ScheduledTask -TaskName ${psQuote(name)} -ErrorAction Stop | Select-Object -First 1`,
+    '$a = $t.Actions | Select-Object -First 1',
     "$h = [Environment]::GetEnvironmentVariable('MOUSSE_HOME', 'User')",
-    "ConvertTo-Json -Compress @{ execute = [string]$a.Execute; arguments = [string]$a.Arguments; userHome = $h }"
-  ].join('; ')
+    '$owns = $false',
+    `$p = ${servicePid && Number.isInteger(servicePid) && servicePid > 0 ? servicePid : 0}`,
+    'if ($p -gt 0) { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $path = $t.TaskPath + $t.TaskName',
+    '  $engines = @($s.GetRunningTasks(0) | Where-Object { $_.Path -eq $path } | ForEach-Object { [int]$_.EnginePID })',
+    '  for ($i = 0; $i -lt 8 -and $p -gt 0; $i++) { if ($engines -contains $p) { $owns = $true; break }; $p = [int](Get-CimInstance Win32_Process -Filter "ProcessId=$p").ParentProcessId } }',
+    'ConvertTo-Json -Compress @{ execute = [string]$a.Execute; arguments = [string]$a.Arguments; userHome = $h; owns = $owns }'
+  ].join('\n')
   const out = await runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]).catch(() => undefined)
   if (out?.code !== 0) return undefined
   try {
-    const value = JSON.parse(out.stdout.trim()) as { execute?: unknown; arguments?: unknown; userHome?: unknown }
+    const value = JSON.parse(out.stdout.trim()) as { execute?: unknown; arguments?: unknown; userHome?: unknown; owns?: unknown }
     if (typeof value.execute !== 'string' || !value.execute) return undefined
-    return { execute: value.execute, arguments: typeof value.arguments === 'string' ? value.arguments : '', ...(typeof value.userHome === 'string' && value.userHome ? { userHome: value.userHome } : {}) }
+    return {
+      execute: value.execute,
+      arguments: typeof value.arguments === 'string' ? value.arguments : '',
+      ...(typeof value.userHome === 'string' && value.userHome ? { userHome: value.userHome } : {}),
+      ...(servicePid ? { runsService: value.owns === true } : {})
+    }
   } catch {
     return undefined
   }
 }
 
+/** The words of a task's arguments (Task Scheduler passes them as written; quotes group). */
+function taskWords(text: string): string[] {
+  return [...text.matchAll(/"([^"]*)"|(\S+)/gu)].map((m) => (m[1] ?? m[2])!)
+}
+
 /**
- * Whether the scheduled task starts this install's service for `home`: its program is the portable file itself, or
- * one of the installed app's programs in its folder; and its home (`--home`, else this user's `MOUSSE_HOME`, else
- * `~/.mousse`) is `home`. Any other task is someone else's and is never run.
+ * Whether the scheduled task starts this install's service for `home`, and nothing else: its program is the portable
+ * file itself, or the installed app's `mousse-cli.cmd`/`mousse-cli.exe` (or `Mousse.exe --cli`) in its folder; its
+ * arguments are exactly `service run`, with at most `--home <home>`; and its home (`--home`, else this user's
+ * `MOUSSE_HOME`, else `~/.mousse`) is `home`. A task that opens the desktop app, runs another command or another home
+ * is someone else's and is never run.
  */
-export function taskStartsThis(task: { execute: string; arguments: string; userHome?: string }, target: InstallTarget, home: string, userHome = homedir()): boolean {
+export function taskStartsThis(task: Pick<WindowsTask, 'execute' | 'arguments' | 'userHome'>, target: InstallTarget, home: string, userHome = homedir()): boolean {
   if (target.platform !== 'win32') return false
   const program = task.execute.replace(/^"(.*)"$/u, '$1')
+  const name = basename(program).toLowerCase()
   const ours =
     target.shape === 'portable'
       ? samePath(program, target.exe)
-      : samePath(dirname(program), target.installDir) && ['mousse-cli.cmd', 'mousse-cli.exe', 'mousse.exe'].includes(basename(program).toLowerCase())
+      : samePath(dirname(program), target.installDir) && ['mousse-cli.cmd', 'mousse-cli.exe', 'mousse.exe'].includes(name)
   if (!ours) return false
-  const flag = /(?:^|\s)--home(?:=|\s+)(?:"([^"]*)"|(\S+))/u.exec(task.arguments)
-  const taskHome = flag ? (flag[1] ?? flag[2])! : (task.userHome ?? join(userHome, '.mousse'))
-  return samePath(taskHome, home)
+  let words = taskWords(task.arguments)
+  if (target.shape === 'installed' && name === 'mousse.exe') {
+    if (words[0] !== '--cli') return false
+    words = words.slice(1)
+  }
+  if (words[0] !== 'service' || words[1] !== 'run') return false
+  const rest = words.slice(2)
+  let taskHome: string
+  if (rest.length === 0) taskHome = task.userHome ?? join(userHome, '.mousse')
+  else if (rest.length === 2 && rest[0] === '--home') taskHome = rest[1]!
+  else if (rest.length === 1 && rest[0]!.startsWith('--home=')) taskHome = rest[0]!.slice('--home='.length)
+  else return false
+  return !!taskHome && samePath(taskHome, home)
+}
+
+/** Whether the task supervises the service of `home`: it runs exactly that service (`taskStartsThis`) and is running it now. */
+export function supervisingTask(task: WindowsTask | undefined, target: InstallTarget, home: string, userHome = homedir()): boolean {
+  return !!task?.runsService && taskStartsThis(task, target, home, userHome)
 }
 
 /** This service's supervisor, as it knows it from inside; started again by hand, it keeps its arguments and `home`. */
@@ -180,8 +226,8 @@ export async function ownSupervisor(home: string, target: InstallTarget, env: No
   const label = env.XPC_SERVICE_NAME
   if (process.platform === 'darwin' && target.platform === 'darwin' && label && (await launchdJobRuns(label, target))) return { kind: 'launchd', label }
   if (process.platform === 'win32') {
-    const task = await windowsTask()
-    if (task && taskStartsThis(task, target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
+    // Only the task that started this very service runs it again; otherwise this service restarts itself as it runs.
+    if (supervisingTask(await windowsTask(WINDOWS_TASK_NAME, process.pid), target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
   }
   const args = serviceArguments()
   return { kind: 'process', args: args.includes('--home') || args.some((arg) => arg.startsWith('--home=')) ? args : [...args, '--home', home] }
@@ -210,8 +256,7 @@ export async function detectSupervisor(home: string, target?: InstallTarget): Pr
     if (label && (await launchdJobRuns(label, target, pid))) return { kind: 'launchd', label }
   }
   if (process.platform === 'win32' && target) {
-    const task = await windowsTask()
-    if (task && taskStartsThis(task, target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
+    if (supervisingTask(await windowsTask(WINDOWS_TASK_NAME, pid), target, home)) return { kind: 'task', name: WINDOWS_TASK_NAME }
   }
   return again
 }
@@ -350,7 +395,13 @@ export async function switchTo(target: InstallTarget, version: string, env: Node
     }
     case 'darwin': {
       const signature = new MacSignature(target.app, runProgram, env)
-      return swapBundle(target, version, { env, check: (bundle) => signature.check(bundle) })
+      // The clone about to be swapped in is checked against the record of the bundle prepare checked: no network.
+      const check = async (bundle: string) => {
+        const record = readReleaseRecord(join(target.root, version))
+        if (!record || record.version !== version) throw new Error(`Mousse ${version} in ${target.root} has no record of the bundle that was checked.`)
+        await checkBundle(bundle, record, signature)
+      }
+      return swapBundle(target, version, { env, check })
     }
     case 'win32':
       if (target.shape === 'portable') {
@@ -419,6 +470,8 @@ export async function spawnHandoff(input: HandoffInput): Promise<void> {
     const script = join(target.root, INSTALLED_HANDOFF.script)
     if (target.shape === 'installed') {
       const setups = new WinInstalledInstaller(target, input.from)
+      // A result left from a switch settled before (the journal held none pending when this one was journaled).
+      rmSync(join(target.root, INSTALLED_HANDOFF.result), { force: true })
       writeFileSync(
         script,
         installedHandoffScript({
