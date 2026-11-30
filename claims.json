@@ -198,20 +198,6 @@
       "expiresAt": "2026-11-30T01:33:12.789Z"
     },
     {
-      "task": "issue-565-pill-voice-chat",
-      "session": "Aeonix-a37edf",
-      "machine": "Aeonix",
-      "branch": "issue-565-pill-voice-chat",
-      "paths": [
-        "src/renderer/pill",
-        "src/renderer/styles/pill.css",
-        "tests/renderer/pillVoiceChat.test.ts",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-30T00:48:21.214Z",
-      "expiresAt": "2026-11-30T03:39:23.440Z"
-    },
-    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
