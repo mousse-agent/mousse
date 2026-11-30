@@ -539,6 +539,8 @@ export function manifestProblem(value: unknown): string | undefined {
   const manifest = value as Partial<BotManifest>
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 256)
   if (!Array.isArray(manifest.tools) || !manifest.tools.every((tool) => typeof tool === 'string' && isNeutralTool(tool))) return 'A built-in tool is not one Mousse knows.'
+  // "Full commands" is "Run commands" without asking: it never comes alone.
+  if (manifest.tools.includes('shell_full') && !manifest.tools.includes('shell')) return 'Full commands needs Run commands.'
   if (!strings(manifest.appTools)) return 'An app tool name is invalid.'
   // A grant an older build approved may name a tool by its old name (`canonicalGrantName`): it is that tool (or, for a variant, that variant).
   const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool))

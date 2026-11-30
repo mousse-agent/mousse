@@ -239,6 +239,9 @@ describe('a stored workspace (an older build\'s file access) grants nothing', ()
   it('an Allow of Full commands brings Run commands with it', () => {
     const after = withPermission(two(null), { tool: 'shell_full' })
     expect(after.tools).toEqual(expect.arrayContaining(['shell', 'shell_full']))
+    expect(manifestProblem(after)).toBeUndefined()
+    // Full commands alone is no valid grant.
+    expect(manifestProblem({ ...after, tools: ['read', 'shell_full'] })).toBe('Full commands needs Run commands.')
   })
 })
 
