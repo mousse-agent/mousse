@@ -3,6 +3,8 @@ import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
+import { McpToolError } from '../../src/mms/run/mcp/appTools'
+import { questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { Thread } from '../../src/shared/types'
@@ -24,14 +26,17 @@ describe('personal bot owner asks', () => {
     const initial = await start(f, owner.id)
     memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
     const policy = f.bots.tools.ownerAsks!
-    const [ask] = policy.save(botId, owner.id, ['Start the project job'], memory)
-    const q = f.bots.askOwner(botId, owner.id, [{ spec: { question: 'Which project?', choices: [{ label: 'A' }, { label: 'B' }], other: false } }])
+    const [ask, otherAsk] = policy.save(botId, owner.id, ['Start the project job', 'Review a separate change'], memory)
+    const question = questionAsksOf({ question: 'Which project?', choices: ['A', 'B'], other: false, ask: ask!.ask })
+    if ('problem' in question) throw new Error(question.problem)
+    const q = f.bots.askOwner(botId, owner.id, question)
     expect(q.asked).toBe(true)
     await finish(f, initial.payload, 'completed', { text: 'Which project?' })
     await f.bots.service.answerQuestion({ botId, questionId: q.questionIds![0]!, choice: 'A', clientRequestId: 'project-answer' })
     const tap = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.provenance === 'owner_tap')!
     const answer = await start(f, tap.id)
     const launchInput = { ask: ask!.ask, kind: 'remote' as const, destination: 'laptop', payload: { title: 'Project work' } }
+    expect(() => policy.reserve(botId, tap.id, answer.payload.threadId, { ...launchInput, ask: otherAsk!.ask })).toThrow('not assigned')
     const launch = policy.reserve(botId, tap.id, answer.payload.threadId, launchInput)!
     const thread = 'nod_laptop:worker-a'
     const job = policy.settle(botId, tap.id, launch, { threadId: thread, runId: 'run-a', sent: 'Build it.', title: 'Project work' })!
@@ -49,6 +54,12 @@ describe('personal bot owner asks', () => {
     expect(f.bots.ownerAskLaunchAllowed(botId, retry.id, second.key)).toBe(true)
     const completion = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith(`job:${job.jobId}:`))!
     expect(() => policy.checkThread(botId, completion.id, thread)).toThrow('earlier attempt')
+    const separate = policy.reserve(botId, retry.id, initial.payload.threadId, {
+      ask: otherAsk!.ask, kind: 'send', destination: thread, payload: { content: 'Review the other change.' }
+    })!
+    policy.settle(botId, retry.id, separate, { threadId: thread, runId: 'run-b', sent: 'Review the other change.' })
+    expect(() => policy.checkThread(botId, completion.id, thread)).toThrow('not assigned')
+    expect(() => policy.item(botId, completion.id, { ask: otherAsk!.ask })).toThrow('not assigned')
   })
 
   it('reopens the committed list and frozen launches after the store restarts', () => {
@@ -72,7 +83,7 @@ describe('personal bot owner asks', () => {
       const other = after.reserve({ ...request, ask: asks[1]!.ask })
       expect(other.key).not.toBe(intent.key)
       after.settle(botId, other.key, { failure: 'refused' })
-      expect(after.currentLaunch(botId, other.key)).toBeUndefined()
+      expect(after.currentLaunch(other.key)).toBeUndefined()
       expect(after.reserve({ ...request, ask: asks[1]!.ask, payload: { title: 'Corrected after refusal' } }))
         .toMatchObject({ key: expect.not.stringMatching(other.key), payload: { title: 'Corrected after refusal' } })
     } finally {
@@ -129,13 +140,21 @@ describe('personal bot owner asks', () => {
     let finishFirst!: () => void
     const firstMessage = new Promise<void>((resolve) => { finishFirst = resolve })
     const started = new Map<string, string>()
-    const sent = vi.fn(async () => ({ runId: 'follow-up', sequence: 1, queued: false, replayed: false }))
+    const remote = vi.fn(async () => ({
+      status: 'launched' as const, threadId: 'nod_laptop:remote-job', computer: 'Laptop', title: 'Remote job',
+      permissionMode: 'ask' as const, model: null, runId: 'remote-run', firstMessage: 'sent' as const, replayed: false
+    }))
+    const sent = vi.fn(async (threadId: string) => {
+      if (threadId === 'full-thread') throw new McpToolError('mousse_conflict', 'Thread is above the device limit.', { conflict: 'device_limit', noEffect: true })
+      return { runId: 'follow-up', sequence: 1, queued: false, replayed: false }
+    })
     const { host } = fakeAppToolHost({
       botRole: (id) => f.bots.roleOf(id),
       listProjects: () => [{ id: 'project', name: 'Mousse' }],
-      threadMeta: (id) => id === priorThread
+      threadMeta: (id) => id === priorThread || id === 'full-thread'
         ? { id, name: notice, projectId: 'project' } as Thread
         : undefined,
+      createRemoteThread: remote,
       createThread: async (request, { clientRequestId }) => {
         const existing = started.get(clientRequestId)
         if (!existing) started.set(clientRequestId, `thread-${started.size + 1}`)
@@ -209,14 +228,21 @@ describe('personal bot owner asks', () => {
         sourceKey: `bm:${followUp.message.id}`, text: followUp.message.text
       })
       const toExisting = bind(nextTurn)
-      const plan = JSON.parse((await toExisting('asks_save', { asks: ['Give the old thread a separate job'] })).text).asks[0]
+      const [plan, remotePlan] = JSON.parse((await toExisting('asks_save', { asks: ['Give the old thread a separate job', 'Do another job on the laptop'] })).text).asks
       expect(await toExisting('thread_send', { threadId: priorThread, content: 'Start now.' })).toMatchObject({ isError: true })
+      expect(await toExisting('thread_send', { threadId: 'full-thread', ask: plan.ask, content: 'Start now.' })).toMatchObject({ isError: true })
       const handoff = await toExisting('thread_send', { threadId: priorThread, ask: plan.ask, content: 'Start now.' })
       expect(handoff.isError).toBeFalsy()
       const again = await toExisting('thread_send', { threadId: priorThread, ask: plan.ask, content: 'Different wording.' })
       expect(JSON.parse(again.text)).toMatchObject({ threadId: priorThread, runId: 'follow-up', replayed: true })
-      expect(sent).toHaveBeenCalledTimes(1)
+      expect(sent.mock.calls.map(([threadId]) => threadId)).toEqual(['full-thread', priorThread])
       expect(f.store.jobsOfOwnerAsk(botId, plan.ask)).toHaveLength(1)
+      const startRemote = () => toExisting('thread_create', {
+        kind: 'thread', computer: 'Laptop', title: 'Remote job', message: 'Do another job on the laptop.', ask: remotePlan.ask
+      })
+      expect(JSON.parse((await startRemote()).text)).toMatchObject({ runId: 'remote-run' })
+      expect(JSON.parse((await startRemote()).text)).toMatchObject({ runId: 'remote-run', replayed: true })
+      expect(remote).toHaveBeenCalledTimes(1)
       expect(botItems(memory, botId).find((item) => item.id === plan.item)?.links).toEqual([`mousse://thread/${priorThread}`])
     }
   })

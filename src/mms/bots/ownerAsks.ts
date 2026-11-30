@@ -177,14 +177,14 @@ export class OwnerAsks {
     return typeof row?.ask_id === 'string' ? row.ask_id : undefined
   }
 
-  currentLaunch(botId: string, key: string): string | undefined {
+  currentLaunch(key: string): { botId: string; ask: string; activationId: string } | undefined {
     const row = this.store.get(
-      `SELECT ask_id FROM bot_owner_ask_launches AS launch WHERE bot_id = ? AND request_key = ?
+      `SELECT bot_id, ask_id, activation_id FROM bot_owner_ask_launches AS launch WHERE request_key = ?
        AND state NOT IN ('refused', 'transferred') AND attempt = (
-         SELECT MAX(attempt) FROM bot_owner_ask_launches WHERE ask_id = launch.ask_id AND bot_id = launch.bot_id
-       )`, botId, key
+         SELECT MAX(attempt) FROM bot_owner_ask_launches WHERE ask_id = launch.ask_id
+       )`, key
     )
-    return typeof row?.ask_id === 'string' ? row.ask_id : undefined
+    if (row) return { botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id) }
   }
 
   limit(botId: string, key: string): PermissionMode | undefined {

@@ -688,14 +688,21 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     standInForTurns()
     const key = `${OWNER_ASK_REQUEST_PREFIX}remote-create:1`
     let allowed = false
+    const client = t.client()
+    const versions = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
+      ...await versions(node, session),
+      'orchestrator.send': ROUTED_AGENT_BOT_SINCE - 1
+    }))
     const { chat, host, runId } = await botCaller(undefined, {
       ownerAskLaunchAllowed: (_bot, _activation, request) => request === key,
-      ownerAskRemoteAllowed: () => allowed
+      ownerAskRemoteAllowed: (request) => request === key && allowed
     })
     const actor = { kind: 'agent' as const, threadId: chat.id, runId, toolCallId: 'saved-create' }
     const create = () => host.createRemoteThread!({ computer: t.node, projectId: ownerProject, workspace: 'project', firstMessage: 'Build it.' }, { actor, clientRequestId: key })
     expect(await create()).toMatchObject({ status: 'uncertain' })
-    expect(t.caller.runEngine.remoteLaunches.get(key)?.state).toBe('starting')
+    expect(t.caller.runEngine.remoteLaunches.get(key)).toMatchObject({ state: 'starting' })
+    expect(t.caller.runEngine.remoteLaunches.get(key)?.senderBot).toBeUndefined()
     const localOnly = vi.spyOn(t.caller.orchestrator, 'isLocalOnly').mockReturnValue(true)
     const refused = await create()
     expect(refused).toMatchObject({ status: 'refused', code: 'private_thread' })

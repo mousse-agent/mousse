@@ -359,9 +359,11 @@ export const BOT_TOOLS: Tool[] = [
     parameters: Type.Object({
       question: Type.Optional(Type.String({ description: `The question, at most ${MAX_QUESTION_CHARS} characters. It must read on its own: the owner may see it in a notification. Leave it out when you give questions.` })),
       ...questionFields,
+      ask: Type.Optional(Type.String()),
       // Each entry takes what question does, without a card; kept bare so the tool stays small in every turn's prompt.
       questions: Type.Optional(Type.Array(Type.Object({
         question: Type.String(),
+        ask: Type.Optional(Type.String()),
         choices: Type.Optional(Type.Array(Type.Union([Type.String(), Type.Object({ label: Type.String(), detail: Type.Optional(Type.String()) })]))),
         yesNo: Type.Optional(Type.Literal(true)),
         other: Type.Optional(Type.Boolean()),

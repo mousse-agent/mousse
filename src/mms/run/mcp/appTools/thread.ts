@@ -1346,7 +1346,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
       : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
     if (saved?.launch.threadId) return json({
-      threadId: saved.launch.threadId, link: threadLink(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
+      threadId: saved.launch.threadId, runId: saved.launch.runId, link: threadLink(saved.launch.threadId), replayed: true,
+      ask: saved.launch.ask, attempt: requestKey
     })
     try {
       result = await host.createRemoteThread(saved?.launch.payload ?? request, { clientRequestId: requestKey, actor })
@@ -2344,6 +2345,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // A message held for the person keeps its notify watch: Continue makes it when it sends the message.
           sent = await host.sendToThread(threadId, saved?.launch.payload ?? { content: args.content }, { clientRequestId: sendKey, actor, ...(notify && !ctx.turn.bot ? { notify: { messageKey: requestKey } } : {}) })
         } catch (error) {
+          if (saved && error instanceof McpToolError && error.details?.noEffect)
+            saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
           // Past its chain's budget the message waits for the person's Continue or Stop: nothing was dropped.
           if (isAgentMessageHeld(error)) return json(heldResult(threadId, 'work', error))
           throw sendConflict(error) ?? error

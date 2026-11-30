@@ -9774,9 +9774,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (ask) asks.add(ask)
     if (row.provenance === 'owner_tap') {
       const answer = this.ownerMessageOf(from)
-      const question = answer ? this.store.get('SELECT q.activation_id FROM bot_messages m JOIN bot_questions q ON q.id = m.question_id AND q.bot_id = m.bot_id WHERE m.bot_id = ? AND m.id = ?', botId, answer) : undefined
-      if (typeof question?.activation_id === 'string')
-        for (const ask of this.ownerAsks.forActivation(botId, question.activation_id)) asks.add(ask)
+      const questionId = answer ? this.store.message(answer)?.questionId : undefined
+      const question = questionId ? this.store.question(questionId) : undefined
+      if (question?.botId === botId && question.spec.ownerAsk) asks.add(question.spec.ownerAsk)
     }
     if (!ask && row.trigger.kind === 'work') {
       const parent = this.store.activation(row.trigger.from)
@@ -9790,10 +9790,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const key of keys) {
       if (key.startsWith('job:')) {
         const job = this.store.job(key.slice(4).split(':')[0]!)
-        if (job?.botId !== botId) continue
-        if (job.ownerAsk && !this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId)) continue
+        if (job?.botId !== botId || this.store.latestJobOn(botId, job.threadId) !== job.id) continue
+        if (job.ownerAsk) {
+          if (!this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId) ||
+              this.ownerAsks.forThread(botId, job.threadId) !== job.ownerAsk) continue
+          asks.add(job.ownerAsk)
+        }
         threads.add(job.threadId)
-        if (job.ownerAsk) asks.add(job.ownerAsk)
       } else if (key.startsWith(THREAD_MESSAGE_KEY_PREFIX)) {
         const threadId = key.slice(THREAD_MESSAGE_KEY_PREFIX.length).split(':')[0]!
         if (this.store.openJobOn(botId, threadId) || this.ownerAsks.forThread(botId, threadId)) threads.add(threadId)
@@ -9818,8 +9821,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The receipt can be used only by a current turn assigned to the saved request. */
   ownerAskLaunchAllowed(botId: string, from: string, key: string): boolean {
-    const ask = this.ownerAsks.currentLaunch(botId, key)
-    return ask !== undefined && this.mayUseOwnerAsk(botId, from, ask)
+    const launch = this.ownerAsks.currentLaunch(key)
+    return launch?.botId === botId && this.mayUseOwnerAsk(botId, from, launch.ask)
   }
 
   ownerAskLaunchLimit(botId: string, key: string): PermissionMode | undefined {
@@ -9827,9 +9830,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** A resumed remote effect is held to the original device and to the grant the owner currently allows. */
-  ownerAskRemoteAllowed(botId: string, key: string, mode: PermissionMode): boolean {
-    const from = this.ownerAsks.currentLaunch(botId, key) ? this.ownerAsks.launchActivation(botId, key) : undefined
-    const row = from ? this.store.activation(from) : undefined
+  ownerAskRemoteAllowed(key: string, mode: PermissionMode): boolean {
+    const launch = this.ownerAsks.currentLaunch(key)
+    if (!launch) return false
+    const { botId, activationId } = launch
+    const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || this.store.registry(botId)?.deletedAt ||
         this.permissionOff(botId, { tool: BOT_THREADS_PERMISSION }) ||
         !this.store.activeGrant(botId)?.manifest.appTools.includes(BOT_THREADS_PERMISSION)) return false
@@ -10846,10 +10851,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!given.length || given.length > MAX_QUESTIONS_PER_CALL) return { asked: false, text: `Ask 1 to ${MAX_QUESTIONS_PER_CALL} questions at once.` }
     // Each card, a gallery's pictures checked as `show_card` checks them.
     const asks: BotQuestionAsk[] = []
+    const registered = row.lane === 'chat' && ownerChatTurn(row) ? this.ownerAsks.forActivation(botId, activationId) : []
     for (const ask of given) {
       const card = ask.spec.card ? checkedCard(this.filesFolder(botId), ask.spec.card) : undefined
       if (card && 'problem' in card) return { asked: false, text: `card: ${card.problem}` }
-      asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}) }, follow: ask.follow })
+      const ownerAsk = ask.spec.ownerAsk ?? (given.length === 1 && registered.length === 1 ? registered[0] : undefined)
+      if (ownerAsk && (row.lane !== 'chat' || !this.ownerAsks.item(botId, ownerAsk) || !this.mayUseOwnerAsk(botId, activationId, ownerAsk)))
+        return { asked: false, text: 'This ask is not assigned to this turn.' }
+      asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}) }, follow: ask.follow })
     }
     // A run whose schedule the owner removed while it ran would park on a question nobody's answer could carry on.
     if (this.scheduleGone(row)) return { asked: false, text: SCHEDULE_GONE_TEXT }
@@ -10893,6 +10902,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const same = earlier.filter((question) => questionIdentity(question.spec) === questionIdentity(ask.spec))
       const open = same.find((question) => question.status === 'open')
       if (open) {
+        if (open.spec.ownerAsk !== ask.spec.ownerAsk) return undefined
         kept.push(open.id)
         continue
       }

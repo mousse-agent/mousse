@@ -2182,6 +2182,12 @@ export class BotStore {
     return this.all('SELECT * FROM bot_jobs WHERE bot_id = ? AND owner_ask_id = ? ORDER BY created_at DESC, rowid DESC', botId, ownerAsk).map(jobOf)
   }
 
+  /** Which job owns the latest handoff to this thread, even after it ends. */
+  latestJobOn(botId: string, threadId: string): string | undefined {
+    const id = this.get('SELECT id FROM bot_jobs WHERE bot_id = ? AND thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, threadId)?.id
+    return typeof id === 'string' ? id : undefined
+  }
+
   /** The bot's newest job on `threadId` not ended: the one `openJob` joins. */
   openJobOn(botId: string, threadId: string): BotJob | undefined {
     const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)

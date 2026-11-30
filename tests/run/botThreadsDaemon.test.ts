@@ -151,6 +151,34 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     await expect(create()).rejects.toThrow('not assigned')
   })
 
+  it('uses the new device ceiling if it changes while a saved launch checks its project', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-ceiling:1`
+    const sendKey = `${OWNER_ASK_REQUEST_PREFIX}ask-send:1`
+    let limit: PermissionMode = 'full'
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({ limit }),
+      ownerAskLaunchAllowed: (_bot, _activation, request) => request === key || request === sendKey
+    })
+    const probe = vi.spyOn(w.d.orch as unknown as { projectGitBacked(project: string): Promise<boolean> }, 'projectGitBacked')
+      .mockImplementation(async () => {
+        limit = 'ask'
+        return false
+      })
+    try {
+      const made = await w.orch.createThreadAsAgent({ projectId: w.project.id, title: 'Saved job', workspace: 'project' }, { clientRequestId: key, actor: w.actor })
+      expect(made.permissionMode).toBe('ask')
+      const full = w.d.store.createThread('Full thread', w.project.id)
+      w.d.orch.setThreadPermissionMode(full.id, 'full')
+      await expect(w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor }))
+        .rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
+    } finally {
+      probe.mockRestore()
+    }
+  })
+
   it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {
     const w = world()
     const full = w.d.store.createThread('Full thread', w.project.id)

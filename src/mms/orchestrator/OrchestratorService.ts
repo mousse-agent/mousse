@@ -3336,8 +3336,7 @@ export class OrchestratorService extends EventEmitter {
       records: engine.remoteLaunches,
       port: () => this.remoteComputers,
       mayAdvance: (record) => !record.creationKey.startsWith(OWNER_ASK_REQUEST_PREFIX) ||
-        (record.senderBot !== undefined &&
-          this.botThreads?.ownerAskRemoteAllowed?.(record.senderBot.id, record.creationKey, record.permissionMode) === true),
+        this.botThreads?.ownerAskRemoteAllowed?.(record.creationKey, record.permissionMode) === true,
       launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
@@ -5629,8 +5628,12 @@ export class OrchestratorService extends EventEmitter {
     const bot = options.bot ?? turnBot
     // A turn another device's message started runs no wider than that device may: a message into a thread that runs
     // wider is refused, so a phone held to Ask never gets a Full access turn through its bot.
-    if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId)))
-      throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`)
+    if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId))) {
+      const message = `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`
+      if (savedSend && !engine.store.getReceipt(options.clientRequestId))
+        throw new McpToolError('mousse_conflict', message, { conflict: 'device_limit', noEffect: true })
+      throw new DomainRpcError('device_limit', message)
+    }
     // A repeat that joined an earlier copy of its message replays that copy (Continue's own send never is one).
     const joined = bot || options.chainHold ? undefined : this.joinedSend(threadId, options.clientRequestId)
     if (joined) return this.replayJoined(threadId, input, options, joined)
@@ -6156,7 +6159,11 @@ export class OrchestratorService extends EventEmitter {
         throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
     }
     const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
-    if (ownerAskLaunch) this.assertOwnerAskLaunch(key, this.botSenderOf(options.actor, 'thread_create'))
+    if (ownerAskLaunch) {
+      const refreshed = this.botSenderOf(options.actor, 'thread_create')
+      this.assertOwnerAskLaunch(key, refreshed)
+      if (refreshed) bot = { ...refreshed, limit: narrowPermissionMode(bot?.limit ?? 'full', refreshed.limit ?? 'full') }
+    }
     const stored = engine.store.getReceipt(key)
     let intent: AgentThreadIntent
     if (stored) {
