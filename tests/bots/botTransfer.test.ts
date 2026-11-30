@@ -254,6 +254,10 @@ describe('personal bot transfer engine', () => {
       createdAt: '2026-11-07T09:07:00.000Z'
     })
 
+    // The notices thread, made at the bot's first notice turn: archived with the source copy, taken again when it comes back.
+    const notices = (f: BotFixture) => (f.bots as unknown as { ensureNotices(botId: string, name: string, home: string): string }).ensureNotices(botId, 'Notices', f.store.registry(botId)!.homeThreadId!)
+    notices(src.fixture)
+
     // 7. Execute transfer Source -> Target
     const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01')
     expect(committed.imported).toBe(true)
@@ -330,6 +334,7 @@ describe('personal bot transfer engine', () => {
     expect(dst.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(readFileSync(join(src.fixture.bots.filesFolder(botId), 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
+    expect(() => notices(src.fixture)).not.toThrow()
   })
 
   it('flags modelsNeedPick when the destination lacks the source model entry', async () => {
