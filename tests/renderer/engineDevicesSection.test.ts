@@ -13,9 +13,13 @@ import { accessPreset } from '../../src/shared/net/accessPresets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+/** The QR decoder the scanner loads: it reads `qr.text` off any frame, once a test sets it. */
+const qr = vi.hoisted(() => ({ text: undefined as string | undefined }))
+vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
+
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
-const { UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
+const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
 const { engineRow, engineSideRow, engineSides, clockMessage, SHARED_ACCOUNT_LINE } = await import(
@@ -103,6 +107,16 @@ describe('a direction of a pairing', () => {
     expect(engineSideRow(old, 'in')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
   })
 
+  it('says a pasted link’s pairing waits for networking that takes its id, or a scan, with only Remove', () => {
+    const held = device({ node: 'n1', waitsForConfirmedLink: true, state: 'connecting', online: false })
+    expect(engineRow(held)).toEqual({
+      line: "Pairing didn't finish",
+      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
+      warn: true,
+      actions: ['remove']
+    })
+  })
+
   it('says on Can use when a level change is not applied yet, keeping Access and Remove', () => {
     const pending = device({ node: 'n1', accessPending: true })
     expect(engineSideRow(pending, 'in')).toMatchObject({
@@ -157,7 +171,16 @@ function daemon(
           ]
         }
       case 'netEngine.join.preview':
-        return { kind: 1, destinations: [], shareable: [] }
+        return { kind: 1, device: DEVICE, destinations: [], shareable: [] }
+      case 'netEngine.join.check':
+        // As the helper: the id of a code-free link, read off the ticket where networking confirms it.
+        return {
+          kind: 1,
+          device: DEVICE,
+          ...(state.status.features?.includes(CONFIRMS) ? { hostDevice: DEVICE } : {}),
+          ...(params?.arrival === 'link' && !params?.confirmed ? { needsConfirm: true } : {}),
+          hints: [{ route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
+        }
       case 'net.status':
         return { enabled: false }
       case 'bridge.activity':
@@ -683,12 +706,19 @@ describe('Settings → Devices, new networking', () => {
   })
 })
 
-/** A Use another computer dialog, on its Scan step. */
+/** The short device id of the computer a link names, as the daemon reads it from the ticket. */
+const DEVICE = '0a1b2c3d4e5f6071'
+/** Networking that pairs from a pasted in-person link once its host's id is confirmed. */
+const CONFIRMS = 'confirmed-link'
 /** Use another computer, on its Link tab. */
 const useDialog = async (status: NetEngineStatus, camera: () => Promise<MediaStream | undefined> = async () => undefined) => {
   const onClose = vi.fn()
   await mount(createElement(UseComputerDialog, { status, onClose, camera }))
   return onClose
+}
+/** The step after this computer's scanner read a link from the other screen. */
+const scanned = async (status: NetEngineStatus, ticket = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA') => {
+  await mount(createElement(CheckStep, { status, ticket, host: 'Studio', arrival: 'scan', onJoined: () => undefined }))
 }
 const pasteLink = async (link = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA') => {
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Pairing link"]')!, link)
@@ -701,19 +731,13 @@ const ALSO_LET = (name: string) =>
   [...document.querySelectorAll<HTMLElement>('[role="switch"]')].find(
     (item) => document.getElementById(item.getAttribute('aria-labelledby') ?? '')?.textContent === `Also let ${name} use this computer`
   )
-/** Let a device in's way menu: its value, and picking an entry. */
-const wayMenu = () => document.querySelector<HTMLButtonElement>('.engine-pair-row [role="combobox"]')
-const pickFromWayMenu = async (label: string) => {
-  await click(wayMenu() ?? undefined)
-  await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes(label)))
-}
-const wayMenuOptions = async () => {
-  await click(wayMenu() ?? undefined)
-  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((item) => item.textContent)
-  await act(async () => {
-    wayMenu()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-  })
-  return options
+/** Let a device in's way row: "Connects over <way>" and Pick another way, which opens the list of ways. */
+const wayRow = () => document.querySelector<HTMLElement>('.engine-pair-row')
+const pickAnotherWay = () => click(button('Pick another way'))
+/** Use another computer: More options, then one of the ways it opens (Scan QR code, SSH). */
+const openMore = async (name: string) => {
+  await click(button('More options'))
+  await click(button(name))
 }
 
 describe('Let a device in', () => {
@@ -735,7 +759,7 @@ describe('Let a device in', () => {
       )
       await mount()
       await click(button(/Let a device in/))
-      await pickFromWayMenu('Set up another way…')
+      await pickAnotherWay()
       expect(document.body.textContent).toContain('Needs networking restarted')
       if (tailnet) expect(button('Turn on')).toBeFalsy()
       else {
@@ -750,21 +774,22 @@ describe('Let a device in', () => {
     }
   })
 
-  it('opens on a code for the nearest ready way, with the ready ways in a menu and nothing else around it', async () => {
+  it('opens on a link for the nearest ready way, with Pick another way and nothing else around it', async () => {
     const d = daemon({ features: ['route-readiness', 'invite-way'], sendLink: true }, { 'netEngine.routes.available': () => ways })
     await mount()
     await click(button(/Let a device in/))
     expect(document.querySelector('[role="dialog"] h3')?.textContent).toBe('Let a device in')
-    expect(tabs()).toEqual(['QR code', 'Link'])
+    // One way to share without Pair with IP: no tabs.
+    expect(tabs()).toEqual([])
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeTruthy()
-    // The QR code alone: its link is not offered to copy, since the Link tab sends one guarded by a code.
-    expect(document.querySelector('input[aria-label="Link to share"]')).toBeNull()
+    // The link to copy, its QR code only on request.
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Link"]')?.value).toContain('mousse://pair')
+    expect(button('Copy link')).toBeTruthy()
+    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeNull()
+    expect(button('Show QR')).toBeTruthy()
     expect(document.querySelector('[role="timer"]')?.textContent).toMatch(/^Used once · expires in [45]:\d\d$/)
-    expect(document.querySelector('.engine-pair-row')?.textContent).toContain('Connects over')
-    expect(wayMenu()?.textContent).toContain('Same Wi-Fi')
-    // Only the ready ways, then the list of every way.
-    expect(await wayMenuOptions()).toEqual(['Same Wi-Fi', 'Set up another way…'])
+    expect(wayRow()?.textContent).toContain('Connects over Same Wi-Fi')
+    expect(button('Pick another way')).toBeTruthy()
     expect(document.body.textContent).not.toContain('Can you SSH into this computer?')
     expect(document.querySelector('[role="dialog"] [aria-label="Back"]')).toBeNull()
   })
@@ -776,7 +801,7 @@ describe('Let a device in', () => {
     )
     await mount()
     await click(button(/Let a device in/))
-    await pickFromWayMenu('Set up another way…')
+    await pickAnotherWay()
     expect(document.body.textContent).toContain('How will it connect?')
     const choice = (label: string) =>
       [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((row) => row.textContent?.startsWith(label))
@@ -800,18 +825,18 @@ describe('Let a device in', () => {
     await click(button('Turn on'))
     expect(d.called('netEngine.routes.config')).toEqual([{ tailnet: true }])
 
-    // The code that showed ended with the list; Make code makes a new one for the way picked.
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv1' }])
-    expect(button('Make code')!.classList.contains('ui-btn-primary')).toBe(true)
-    await click(button('Make code'))
-    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }, { way: 'lan' }])
-    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeTruthy()
+    // The link that showed stays open; Make link for the same way shows it again.
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(button('Make link')!.classList.contains('ui-btn-primary')).toBe(true)
+    await click(button('Make link'))
+    expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
 
-    // Back from the list returns to a code too.
-    await pickFromWayMenu('Set up another way…')
+    // Back from the list returns to the link too.
+    await pickAnotherWay()
     await click(button('Back'))
-    expect(document.querySelector('[aria-label="Pairing QR code"]')).toBeTruthy()
-    expect(d.called('netEngine.invite')).toHaveLength(3)
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
+    expect(d.called('netEngine.invite')).toHaveLength(1)
   })
 
   it('opens on the list of ways when none is ready, making no code', async () => {
@@ -820,20 +845,22 @@ describe('Let a device in', () => {
     await mount()
     await click(button(/Let a device in/))
     expect(document.body.textContent).toContain('How will it connect?')
-    expect(button('Make code')!.disabled).toBe(true)
+    expect(button('Make link')!.disabled).toBe(true)
     expect(document.querySelector('[role="dialog"] [aria-label="Back"]')).toBeNull()
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
-  it('makes a new code when another way is picked, ending the one shown', async () => {
+  it('makes a link for another way picked, and the one shown stays open', async () => {
     const both = { ways: [ways.ways[2], { way: 'tailnet', state: 'ready', routes: ['tcp://100.84.12.7:47100'] }] }
     const d = daemon({ features: ['route-readiness', 'invite-way'] }, { 'netEngine.routes.available': () => both })
     await mount()
     await click(button(/Let a device in/))
-    await pickFromWayMenu('Tailscale')
+    await pickAnotherWay()
+    await click(radio('Tailscale'))
+    await click(button('Make link'))
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }, { way: 'tailnet' }])
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv1' }])
-    expect(wayMenu()?.textContent).toContain('Tailscale')
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(wayRow()?.textContent).toContain('Connects over Tailscale')
   })
 
   it('makes a code at once, and says so, where networking can’t pick the way', async () => {
@@ -844,7 +871,7 @@ describe('Let a device in', () => {
     expect(d.called('netEngine.invite')).toEqual([{}])
     expect(document.querySelector('[role="timer"]')?.textContent).toMatch(/^Used once · expires in [45]:\d\d$/)
     expect(document.body.textContent).toContain('Update networking to pick how it connects.')
-    expect(wayMenu()).toBeNull()
+    expect(button('Pick another way')).toBeUndefined()
   })
 
   it('opened while networking starts, waits for the ways, then makes a code for the nearest ready one', async () => {
@@ -855,14 +882,14 @@ describe('Let a device in', () => {
     expect(d.called('netEngine.invite')).toEqual([])
     await d.change({ helper: { state: 'running' }, features: ['route-readiness', 'invite-way'] })
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(wayMenu()?.textContent).toContain('Same Wi-Fi')
+    expect(wayRow()?.textContent).toContain('Same Wi-Fi')
   })
 
   it('asks Allow with Work on threads picked, sends the level with Allow, and says it can use this computer', async () => {
     const d = daemon({ sendLink: true })
     await mount()
     await click(button(/Let a device in/))
-    expect(tabs()).toEqual(['QR code', 'Link'])
+    expect(button('Pick another way') ?? document.querySelector('input[aria-label="Link"]')).toBeTruthy()
     await d.change({ approvals: [{ request: 'r1', invitation: 'inv1', name: 'Laptop (Work)', device: 'ffee0011' }] })
     expect(document.body.textContent).toContain('Let Laptop (Work) use this computer?')
     // Only the question: no tabs to share it another way, and no id nothing else shows.
@@ -928,12 +955,12 @@ describe('Let a device in', () => {
     expect(label()).toBe('Full control')
   })
 
-  it('ends the invitation when the dialog closes before anyone joined', async () => {
+  it('keeps the invitation open when the dialog closes before anyone joined', async () => {
     const d = daemon()
     await mount()
     await click(button(/Let a device in/))
     await click(button('Close'))
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv1' }])
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 })
 
@@ -945,11 +972,13 @@ describe('Use another computer', () => {
     'netEngine.join.probe': () => probe
   })
 
-  it('offers Link, Scan and SSH as tabs, and joins one way unless "Also let" is on', async () => {
-    const d = daemon({ reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
+  it('opens on the link, with Scan QR code and SSH under More options, and joins one way unless "Also let" is on', async () => {
+    const d = daemon({ features: ['route-readiness', CONFIRMS], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    expect(tabs()).toEqual(['Link', 'Scan', 'SSH'])
+    expect(tabs()).toEqual([])
+    await click(button('More options'))
+    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code', 'SSH'])
     // The link field under its label, and Continue at the bottom with what to do on the other computer.
     expect(document.querySelector('.engine-field-label')?.textContent).toBe('Link')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Pairing link"]')?.placeholder).toBe('Paste its link')
@@ -958,15 +987,15 @@ describe('Use another computer', () => {
     expect(button('Continue')!.disabled).toBe(true)
     const link = 'mousse://pair?n=Studio%20Mac#AAAAAAAAAAAAAAAAAAAAAAAA'
     await pasteLink(link)
-    expect(document.body.textContent).toContain('Use Studio Mac from here')
+    expect(document.body.textContent).toContain('Studio Mac (from the link) · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
     expect(ALSO_LET('Studio Mac')!.getAttribute('aria-checked')).toBe('false')
     expect(d.called('netEngine.join')).toEqual([])
-    // Back returns to the tabs, the link to paste again.
+    // Back returns to the link to paste again.
     await click(button('Back'))
-    expect(tabs()).toEqual(['Link', 'Scan', 'SSH'])
+    expect(document.querySelector('input[aria-label="Pairing link"]')).toBeTruthy()
     await pasteLink(link)
     await click(button('Connect'))
-    expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false }])
+    expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false, arrival: 'link', confirmed: DEVICE }])
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -980,8 +1009,7 @@ describe('Use another computer', () => {
 
   it('says it can be reached only when the check from here answered, and which way it connects', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: true, route: 'tcp://192.168.1.20:47100' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(d.called('netEngine.join.check')).toHaveLength(1)
     expect(d.called('netEngine.join.probe')).toHaveLength(1)
     expect(document.body.textContent).toContain('Connects over Same Wi-Fi')
@@ -997,12 +1025,14 @@ describe('Use another computer', () => {
     expect(over?.getAttribute('title')).toBe('tcp://192.168.1.20:47100')
     expect(button('Connect')!.disabled).toBe(false)
     expect(button('Connect')!.classList.contains('ui-btn-primary')).toBe(true)
+    // A scan joins as the scan it is.
+    await click(button('Connect'))
+    expect(d.called('netEngine.join')).toEqual([{ ticket: 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA', back: false }])
   })
 
   it('says a neutral line when the check couldn’t tell', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: null, reason: 'timeout' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.body.textContent).not.toContain('can be reached')
     expect(document.body.textContent).toContain('Couldn’t check from here. Connect still tries.')
     expect(button('Connect')!.disabled).toBe(false)
@@ -1010,8 +1040,7 @@ describe('Use another computer', () => {
 
   it('says why it can’t work and what to do, with Check again, before anything is sent', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: false, reason: 'refused' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('Studio didn’t answer over Same Wi-Fi.')
     // A warning icon before the failure.
     expect(document.querySelector('[role="alert"] > .engine-check-icon.warn')).toBeTruthy()
@@ -1025,8 +1054,7 @@ describe('Use another computer', () => {
   it('doesn’t try a link this computer has no way to use', async () => {
     const tailnetOnly = { route: 'tcp://100.101.7.2:47100', way: 'tailnet', eligibility: 'skip', local: 'no_matching_interface' }
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: true, route: 'x' }, [tailnetOnly]))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('This computer isn’t on Tailscale.')
     expect(d.called('netEngine.join.probe')).toEqual([])
     expect(button('Connect')!.disabled).toBe(true)
@@ -1040,7 +1068,7 @@ describe('Use another computer', () => {
     const stream = { getTracks: () => [] } as unknown as MediaStream
     try {
       await useDialog(d.state.status, async () => stream)
-      await click(button('Scan'))
+      await openMore('Scan QR code')
       await act(async () => undefined)
       expect(every.mock.calls.map(([, ms]) => ms)).toContain(75)
     } finally {
@@ -1048,10 +1076,44 @@ describe('Use another computer', () => {
     }
   })
 
+  it('joins a QR code read by the mounted scanner as a scan, checked as a scan', async () => {
+    const d = daemon(
+      { features: ['route-readiness', 'join-probe', 'confirmed-link'], scanIntervalMs: 10 },
+      checked({ reachable: true, route: 'tcp://192.168.1.20:47100' })
+    )
+    const link = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA'
+    // A camera whose frames hold that code.
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => undefined,
+      getImageData: () => ({ data: new Uint8ClampedArray(64), width: 4, height: 4 })
+    } as unknown as CanvasRenderingContext2D)
+    const stream = { getTracks: () => [] } as unknown as MediaStream
+    qr.text = link
+    try {
+      await useDialog(d.state.status, async () => stream)
+      await openMore('Scan QR code')
+      for (let i = 0; i < 50 && !d.called('netEngine.join.check').length; i++)
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 10)))
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+      expect(d.called('netEngine.join.check')).toEqual([{ ticket: link, arrival: 'scan' }])
+      // A scan asks nothing to compare: it came from the other screen.
+      expect(document.body.textContent).not.toContain('same as on the other screen')
+      await click(button('Connect'))
+      expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false }])
+    } finally {
+      qr.text = undefined
+      vi.restoreAllMocks()
+    }
+  })
+
   it('without a camera, says to scan from the other computer instead', async () => {
     const d = daemon()
     await useDialog(d.state.status)
-    await click(button('Scan'))
+    await openMore('Scan QR code')
     expect(document.body.textContent).toContain('Scan from the other computer instead.')
     // The link is pasted on its own tab, not under the camera.
     expect(document.querySelector('input[aria-label="Pairing link"]')).toBeNull()
@@ -1063,9 +1125,10 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('lists the ticket destinations, says how it reaches this computer once "Also let" is ticked, and offers other ways unticked', async () => {
     const publicRoute = { route: 'tcp://203.0.113.7:7443', label: '203.0.113.7:7443', cls: 'public' as const }
-    const d = daemon({}, {
+    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
       'netEngine.join.preview': () => ({
         kind: 1,
+        device: DEVICE,
         destinations: [{ ...tailnet('100.101.7.2'), automatic: false }],
         sameWay: [tailnet('100.101.7.9')],
         shareable: [publicRoute]
@@ -1087,12 +1150,12 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(box.checked).toBe(false)
 
     await click(button('Connect'))
-    expect(d.called('netEngine.join').at(-1)).toEqual({ ticket: link, back: true })
+    expect(d.called('netEngine.join').at(-1)).toEqual({ ticket: link, back: true, arrival: 'link', confirmed: DEVICE })
   })
 
   it('sends a ticked route in the join', async () => {
-    const d = daemon({}, {
-      'netEngine.join.preview': () => ({ kind: 1, destinations: [], shareable: [tailnet('100.101.7.9')] }),
+    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
+      'netEngine.join.preview': () => ({ kind: 1, device: DEVICE, destinations: [], shareable: [tailnet('100.101.7.9')] }),
       'netEngine.join': () => {
         throw new Error('stop here')
       }
@@ -1137,18 +1200,18 @@ describe('routes (1b §1.3, §1.5)', () => {
     await click(button(/Let a device in/))
     // It opens on a code for the same network; the tunnel is set up from the list of ways.
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    await pickFromWayMenu('Set up another way…')
+    await pickAnotherWay()
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     // The setup is a step of the dialog: the tunnel on the owner's own domain is picked.
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Cloudflare Tunnel')
     expect(radio('Set one up')!.getAttribute('aria-checked')).toBe('true')
-    expect(button('Make code')).toBeUndefined()
+    expect(button('Make link')).toBeUndefined()
     await click(button('Sign in to Cloudflare'))
     expect(d.called('netEngine.cloudflare.connect')).toEqual([{}])
 
     for (const state of ['preparing', 'sign_in', 'connecting'] as const) {
       await d.change({ cloudflare: { state } })
-      expect(button('Make code')).toBeUndefined()
+      expect(button('Make link')).toBeUndefined()
       if (state === 'sign_in') {
         // Closed mid-way, Reach this computer opens the same step again.
         await click(button('Close'))
@@ -1157,22 +1220,18 @@ describe('routes (1b §1.3, §1.5)', () => {
         expect(button('Cancel')).toBeTruthy()
       }
     }
-    // Only the first code, ended when the dialog closed.
+    // Only the first link, still open after the dialog closed.
     expect(d.called('netEngine.invite')).toEqual([{ way: 'lan' }])
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv1' }])
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
 
     // The tunnel is published: the helper reports the tunnel way ready.
     tunnel = { way: 'tunnel', state: 'ready', routes: ['wss://mousse.example.net/mousse-net/1'] }
     await d.change({ cloudflare: { state: 'connected', hostname: 'mousse.example.net' } })
     expect(document.body.textContent).toContain('mousse.example.net is running')
-    await click(button('Make code'))
-    expect(d.called('netEngine.invite').at(-1)).toEqual({ way: 'tunnel' })
-    expect(wayMenu()?.textContent).toContain('Cloudflare Tunnel')
-    expect(await wayMenuOptions()).toEqual(['Same Wi-Fi', 'Cloudflare Tunnel', 'Set up another way…'])
-    // A link instead carries the same way alone.
-    await click(button('Link'))
     await click(button('Make link'))
-    expect(d.called('netEngine.invite').at(-1)).toMatchObject({ kind: 'link', way: 'tunnel' })
+    expect(d.called('netEngine.invite').at(-1)).toEqual({ way: 'tunnel' })
+    expect(wayRow()?.textContent).toContain('Connects over Cloudflare Tunnel')
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
   })
 
   it('makes no code for a running tunnel the helper does not report ready, and says why', async () => {
@@ -1192,7 +1251,7 @@ describe('routes (1b §1.3, §1.5)', () => {
     await click(button(/Let a device in/))
     await click(radio('Cloudflare Tunnel')!.querySelector<HTMLButtonElement>('button')!)
     expect(document.body.textContent).toContain('mousse.example.net · Tunnel isn’t answering')
-    expect(button('Make code')!.disabled).toBe(true)
+    expect(button('Make link')!.disabled).toBe(true)
     expect(d.called('netEngine.invite')).toEqual([])
   })
 
@@ -1246,9 +1305,10 @@ describe('routes (1b §1.3, §1.5)', () => {
       expect(button('Send pairing link')).toBeUndefined()
 
       await d.change({ reach: { ...reach, tunnels: ['wss://x.example/mousse-net/1'] } })
+      // The code-free link over the tunnel, at once: no code, no level picked before it.
       await click(button('Send pairing link'))
-      await click(button('Make link'))
-      expect(d.called('netEngine.invite')).toEqual([expect.objectContaining({ kind: 'link', way: 'tunnel' })])
+      expect(d.called('netEngine.invite')).toEqual([{ way: 'tunnel' }])
+      expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
     } finally {
       Reflect.deleteProperty(navigator, 'clipboard')
     }
@@ -1278,6 +1338,22 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(d.called('netEngine.routes.test')).toEqual([{ route: 'wss://x.example/mousse-net/1' }])
     const failed = [...host.querySelectorAll<HTMLElement>('[role="status"]')].find((item) => item.textContent === "Couldn't confirm from this network")
     expect(failed?.title).toMatch(/Saving still works/)
+  })
+
+  it('says Tailscale isn’t running, not Off, when its switch is on but this computer has no Tailscale address', async () => {
+    const reach = { lan: true, tailnet: true, public: [], tunnels: [], port: 47100 }
+    const d = daemon({ routes: ['tcp://192.168.1.20:47100'], reach })
+    await mount()
+    const tailscale = () =>
+      [...host.querySelectorAll<HTMLElement>('.settings-item')].find((row) =>
+        row.querySelector('[role="switch"][aria-label="Tailscale"]')
+      )
+    expect(tailscale()!.textContent).toContain('Tailscale isn’t running')
+    expect(tailscale()!.textContent).not.toContain('Off')
+    await d.change({ routes: ['tcp://192.168.1.20:47100', 'tcp://100.101.7.2:47100'], reach })
+    expect(tailscale()!.textContent).toContain('100.101.7.2:47100')
+    await d.change({ routes: ['tcp://192.168.1.20:47100'], reach: { ...reach, tailnet: false } })
+    expect(tailscale()!.textContent).toContain('Off')
   })
 })
 
@@ -1502,7 +1578,7 @@ describe('SSH (1b §3.4)', () => {
     )
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
-    await click(button('SSH'))
+    await openMore('SSH')
     expect(document.body.textContent).toContain('Uses your SSH keys or agent, never a password.')
     expect(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')?.placeholder).toBe('Host or SSH config alias')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
@@ -1547,7 +1623,7 @@ describe('SSH (1b §3.4)', () => {
       }
     )
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
-    await click(button('SSH'))
+    await openMore('SSH')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="SSH address"]')!, 'me@box.example')
     await click(button('Continue'))
     await click(button('Connect'))
@@ -1559,8 +1635,9 @@ describe('SSH (1b §3.4)', () => {
   it('offers SSH only when the helper speaks protocol 1.1', async () => {
     const d = daemon()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
+    await click(button('More options'))
     expect(button('SSH')).toBeUndefined()
-    expect(tabs()).toEqual(['Link', 'Scan'])
+    expect([...document.querySelectorAll('.engine-more .settings-btn')].map((item) => item.textContent)).toEqual(['Scan QR code'])
   })
 })
 

@@ -5,8 +5,6 @@
  */
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import { engineLimits } from '../../src/mms/netEngine/limits'
-import { dispatchMethod } from '../../src/mms/protocol/handlers'
-import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import type { NetEngineDevice, NetEngineStatus } from '../../src/shared/netEngine/local'
 import { eventually, Fabric, REAL_HELPER, type Computer } from './checks/harness'
 
@@ -90,31 +88,6 @@ describeFake('engine device rows', () => {
     await eventually(async () =>
       expect((await status(owner)).approvals[0]?.name).toBe('Studio Mac')
     )
-  }, 60_000)
-
-  it('ends the invitation a window showed once that window closes or switches profile', async () => {
-    const owner = await fabric.computer('closing-owner')
-    const lifetime = new AbortController()
-    const invite = await dispatchMethod(
-      {
-        mms: owner.mms,
-        connection: {
-          id: 'settings-closing',
-          clientType: 'gui',
-          capabilities: new Set([NET_LOCAL_CAPABILITY]),
-          binding: { profileId: owner.mms.profileId, epoch: 1 },
-          lifetime: lifetime.signal
-        },
-        globalSequence: () => 0
-      },
-      'netEngine.invite',
-      {}
-    )
-    const open = () =>
-      [...fabric.network.invitations.values()].some((item) => item.invitation === invite.invitation)
-    expect(open()).toBe(true)
-    lifetime.abort()
-    await eventually(() => expect(open()).toBe(false))
   }, 60_000)
 
   it('adds a local network address with the helper, and refuses others', async () => {

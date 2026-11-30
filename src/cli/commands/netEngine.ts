@@ -8,12 +8,13 @@ import { netCliFailure } from './net'
 import { runNetEngineCommand } from './netEngineSsh'
 import { engineLimits } from '../../mms/netEngine/limits'
 import { readTicket } from '../../mms/netEngine/ticket'
-import type {
-  NetEngineDevice,
-  NetEngineLinkInvite,
-  NetEngineJoinPreview,
-  NetEngineReach,
-  NetEngineStatus
+import {
+  groupedId,
+  type NetEngineDevice,
+  type NetEngineJoinCheck,
+  type NetEngineJoinPreview,
+  type NetEngineReach,
+  type NetEngineStatus
 } from '../../shared/netEngine/local'
 import { NET_ENGINE_HELP } from '../help'
 
@@ -21,7 +22,7 @@ import { NET_ENGINE_HELP } from '../help'
 export type NetEngineCliRequest =
   | { kind: 'status' }
   | { kind: 'devices' }
-  | { kind: 'invite'; link: boolean }
+  | { kind: 'invite' }
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
   | { kind: 'remove'; device: string }
@@ -98,22 +99,18 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       return { kind: sub }
     case 'invite': {
       none()
-      const link = args.flags.get('link')
-      if (link !== undefined && link !== true) invalid('--link takes no value.')
-      return { kind: 'invite', link: link === true }
+      // A link with a six-digit code is no longer made: the code belongs only to Pair with IP.
+      if (args.flags.has('link')) invalid('net-engine invite no longer makes a link with a code. Run it without --link.')
+      return { kind: 'invite' }
     }
     case 'join': {
       if (!first || rest.length) invalid('net-engine join takes one link.')
       // Read here so a damaged link is refused before the service is asked anything.
-      let kind: number | undefined
       try {
-        kind = readTicket(first).kind
+        readTicket(first)
       } catch {
         invalid('This link is damaged. Ask for a new one.')
       }
-      // An in-person code proves the two computers are side by side only when a camera reads it (§5).
-      if (kind === 1)
-        invalid('This is an in-person pairing code: scan it with Use another computer in Mousse. Use invite --link to pair from a terminal.')
       const yes = args.flags.get('yes')
       const both = args.flags.get('both')
       if (both !== undefined && both !== true) invalid('--both takes no value.')
@@ -218,6 +215,8 @@ export const NET_ENGINE_CLI_METHODS = {
   approve: 'netEngine.approve',
   join: 'netEngine.join',
   joinPreview: 'netEngine.join.preview',
+  /** What networking here reads off a link before anything is dialled: for a code-free link, its computer's id. */
+  joinCheck: 'netEngine.join.check',
   /** The code a Send link's join waits for (Phase 1b M9). */
   joinCode: 'netEngine.join.code',
   remove: 'netEngine.remove',
@@ -307,9 +306,6 @@ export function terminalQr(text: string): string {
   return lines.join('\n')
 }
 
-/** A six-digit code as the dialog shows it, `123 456`. */
-const spaced = (code: string): string => (/^[0-9]{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code)
-
 async function status(client: NetEngineCliClient): Promise<NetEngineStatus> {
   return client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.status)
 }
@@ -342,7 +338,7 @@ export async function executeNetEngineCommand(
     case 'routes':
       return routes(request, client, io)
     case 'invite':
-      return invite(request, client, io)
+      return invite(client, io)
     case 'join':
       return join(request, client, io)
     case 'ssh-add':
@@ -446,42 +442,27 @@ async function routes(
   return 0
 }
 
-/** The invitation as the service reports it now, or undefined once it ended. */
-const inviteOf = (value: NetEngineStatus, invitation: string): NetEngineLinkInvite | undefined =>
-  value.links?.find((open) => open.invitation === invitation)
-
-async function invite(
-  request: Extract<NetEngineCliRequest, { kind: 'invite' }>,
-  client: NetEngineCliClient,
-  io: NetEngineCliIO
-): Promise<number> {
+/**
+ * A QR code to scan (kind 1), under the service's cap on open invitations like any other. It asks here before letting
+ * a device in, and ends when one joins, it is refused, it expires or Ctrl+C. Links with a six-digit code (kind 2) are
+ * no longer made; `join` still opens one made before.
+ */
+async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<number> {
   const before = new Set((await status(client)).devices.map((device) => device.node))
-  const created = await client.request<{
-    invitation: string
-    uri: string
-    code?: string
-    attemptsLeft?: number
-    expiresAt?: number
-  }>(NET_ENGINE_CLI_METHODS.invite, request.link ? { kind: 'link' } : {})
-  const shown = (code?: string, left?: number): string =>
-    code ? `Code: ${spaced(code)}${left !== undefined ? ` (${left} ${left === 1 ? 'try' : 'tries'} left)` : ''}` : ''
+  const created = await client.request<{ invitation: string; uri: string; expiresAt?: number }>(
+    NET_ENGINE_CLI_METHODS.invite,
+    {}
+  )
   io.emit(
     {
       invitation: created.invitation,
       uri: created.uri,
-      ...(created.code ? { code: created.code } : {}),
-      ...(created.attemptsLeft !== undefined ? { attemptsLeft: created.attemptsLeft } : {}),
       ...(created.expiresAt !== undefined ? { expiresAt: created.expiresAt } : {})
     },
-    request.link
-      ? [created.uri, shown(created.code, created.attemptsLeft), 'Send the link in a chat. Read the code to them another way.']
-          .filter(Boolean)
-          .join('\n')
-      : [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
+    [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
   )
-  let code = created.code
-  let left = created.attemptsLeft
   const answered = new Set<string>()
+  let allowed = false
   for (;;) {
     if (io.interrupted.aborted) {
       await client.request(NET_ENGINE_CLI_METHODS.inviteCancel, { invitation: created.invitation }).catch(() => undefined)
@@ -501,16 +482,13 @@ async function invite(
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined
       const yes = /^y(es)?$/i.test(answer?.trim() ?? '')
       await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes })
-      if (!yes) io.say(`${approval.name} was not let in.`)
+      if (yes) allowed = true
+      else io.say(`${approval.name} was not let in.`)
     }
-    const open = inviteOf(now, created.invitation)
-    if (request.link && open?.code && (open.code !== code || open.attemptsLeft !== left)) {
-      code = open.code
-      left = open.attemptsLeft
-      io.say(`That code didn't work there. ${shown(code, left)}`)
-    }
-    if (open?.ended && open.ended !== 'used') {
-      io.say(open?.ended === 'attempts_exhausted' ? 'Three wrong codes. This link no longer works.' : 'The invitation ended.')
+    // Gone from the open invitations with nobody allowed: it expired, was refused or revoked. Once one was allowed,
+    // its row comes next.
+    if (!allowed && !now.invites?.some((open) => open.invitation === created.invitation)) {
+      io.say('The invitation ended.')
       return 1
     }
     await io.changed(io.interrupted)
@@ -522,21 +500,41 @@ async function join(
   client: NetEngineCliClient,
   io: NetEngineCliIO
 ): Promise<number> {
-  // The code is what proves the link was not swapped: it is typed by a person, never passed in (§8).
+  // What proves the link was not swapped is checked by a person at a terminal, never passed in (§8): the code of a
+  // link with one, or the other computer's id for a code-free link.
   if (!io.tty)
     invalid(
       request.yes
-        ? '--yes needs a terminal too: the code is typed there.'
-        : 'net-engine join needs a terminal to type the code in (no_tty).'
+        ? '--yes needs a terminal too: the code or id is checked there.'
+        : 'net-engine join needs a terminal to check the link (no_tty).'
     )
   const facts = readTicket(request.ticket)
   // Where the link would dial, by class, as the join dialog lists it: the service decides, not this command.
   const preview = await client.request<NetEngineJoinPreview>(NET_ENGINE_CLI_METHODS.joinPreview, {
     ticket: request.ticket
   })
-  if (preview.kind === 1)
-    invalid('This is an in-person pairing code: scan it with Use another computer in Mousse.')
   if (preview.expired) invalid('This link has expired. Ask for a new one.')
+  // A code-free link: networking here reads its computer's id off it, and the person compares that id with the other
+  // screen. --yes never skips this; the link's name is its own, so it is labelled.
+  let confirmed: string | undefined
+  if (preview.kind === 1) {
+    const check = await client.request<NetEngineJoinCheck>(NET_ENGINE_CLI_METHODS.joinCheck, {
+      ticket: request.ticket,
+      arrival: 'link'
+    })
+    if (!check.hostDevice) {
+      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code with Use another computer in Mousse.")
+      return 1
+    }
+    const said = check.name ?? preview.name ?? facts.name
+    io.say(`${said ? `${said} (from the link) · ` : ''}${groupedId(check.hostDevice)}`)
+    const same = await io.ask('Is this the id on the other computer\'s screen? [y/N] ')
+    if (!/^y(es)?$/i.test(same?.trim() ?? '')) {
+      io.say('Nothing was sent.')
+      return 1
+    }
+    confirmed = check.hostDevice
+  }
   const destination = (entry: NetEngineJoinPreview['destinations'][number]): string => `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
   io.say(
@@ -587,7 +585,7 @@ async function join(
     // Connect approves the destinations listed above (§1.3); nothing of this computer's is shared beyond the LAN.
     const answer = await client.request<{ node: string; status: NetEngineStatus }>(
       NET_ENGINE_CLI_METHODS.join,
-      { ticket: request.ticket, arrival: 'link', back: request.both },
+      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), back: request.both },
       engineLimits().cliJoinWaitMs
     )
     const row = answer.status?.devices?.find((device) => device.node === answer.node)

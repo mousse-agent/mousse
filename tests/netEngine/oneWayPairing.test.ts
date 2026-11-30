@@ -81,7 +81,7 @@ async function joinLink(
       true
     )
   )
-  const code = owner.mms.netEngine.status().links?.find((one) => one.invitation === link.invitation)?.code
+  const code = owner.mms.netEngine.pairing().inviteShare(link.invitation).code
   await caller.dispatch('netEngine.join.code', { invitation: link.invitation, code }, true)
   return joined
 }

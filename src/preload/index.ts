@@ -1726,7 +1726,17 @@ const api = {
       return () => ipcRenderer.removeListener('netEngine:pairLink', handler)
     },
     /** The `mousse://pair` link waiting for a window, once (null when none). */
-    takePairLink: (): Promise<string | null> => invoke('netEngine:takePairLink')
+    takePairLink: (): Promise<string | null> => invoke('netEngine:takePairLink'),
+    /** This window's Let a device in dialog shows (or stopped showing) an invitation: no notification for its asks. */
+    inviteShown: (profileId: string, invitation: string, shown: boolean): void =>
+      ipcRenderer.send('netEngine:inviteShown', { profileId, invitation, shown }),
+    /** A notification about a device asking in was clicked: open that profile's Active invites at that request. */
+    onOpenInviteAsk: (cb: (target: { profileId: string; invitation: string; request: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, target: { profileId: string; invitation: string; request: string }) =>
+        cb(target)
+      ipcRenderer.on('netEngine:openInviteAsk', handler)
+      return () => ipcRenderer.removeListener('netEngine:openInviteAsk', handler)
+    }
   },
   /** In-app updates from GitHub Releases (src/main/updates). */
   updates: {
