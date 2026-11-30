@@ -5,7 +5,8 @@
  * line; the host's tab shows the address, the code, the expiry and tries, then the Allow prompt with the device id,
  * "Waiting for <name> to reconnect" for a device allowed while away, and the code again once the request ended;
  * the joiner's tab shows each step, its own device id while it waits for Allow, and Cancel; closing the dialog drops
- * the typed code. The daemon is stubbed at `platformRequest`.
+ * the typed code, but never ends the host's code: it stays open until used, expired or cancelled. The daemon is
+ * stubbed at `platformRequest`.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -205,24 +206,34 @@ describe('how a join ended, in one line', () => {
 })
 
 describe('the tabs', () => {
+  /** The buttons More options opens, by name. */
+  const moreOptions = async () => {
+    await click(button('More options'))
+    return [...document.querySelectorAll<HTMLButtonElement>('.engine-more .settings-btn')].map((item) => item.textContent?.trim())
+  }
+
   it('show no Pair with IP, and SSH keeps its name, when the helper does not list pair-with-ip', async () => {
     const d = daemon({ features: ['invite-way', 'route-readiness'] })
     await dialog(d, 'in')
-    expect(tabNames()).toEqual(['QR code', 'Link'])
+    // The link alone: no tabs to pick from.
+    expect(tabNames()).toEqual([])
+    expect(document.querySelector('input[aria-label="Link"]')).toBeTruthy()
     act(() => root.unmount())
     root = createRoot(host)
     await dialog(d, 'out')
-    expect(tabNames()).toEqual(['Link', 'Scan', 'SSH'])
+    expect(tabNames()).toEqual([])
+    expect(await moreOptions()).toEqual(['Scan QR code', 'SSH'])
   })
 
-  it('show Pair with IP in both dialogs, and Pair with SSH beside it, when it does', async () => {
+  it('show Pair with IP in both dialogs, and Pair with SSH under More options, when it does', async () => {
     const d = daemon()
     await dialog(d, 'in')
-    expect(tabNames()).toEqual(['QR code', 'Link', 'Pair with IP'])
+    expect(tabNames()).toEqual(['Link', 'Pair with IP'])
     act(() => root.unmount())
     root = createRoot(host)
     await dialog(d, 'out')
-    expect(tabNames()).toEqual(['Link', 'Scan', 'Pair with IP', 'Pair with SSH'])
+    expect(tabNames()).toEqual(['Link', 'Pair with IP'])
+    expect(await moreOptions()).toEqual(['Scan QR code', 'Pair with SSH'])
   })
 })
 
@@ -260,7 +271,7 @@ describe('Let a device in → Pair with IP', () => {
     expect(text()).toContain(CODE)
   })
 
-  it('opens on the invitation already shown, and closing asks the daemon to keep an allowed device’s invitation', async () => {
+  it('opens on the invitation already shown, and closing ends nothing', async () => {
     const d = daemon({
       directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 4 }],
       approvals: [approval({ state: 'away', decision: 'allowed' })]
@@ -272,7 +283,7 @@ describe('Let a device in → Pair with IP', () => {
     act(() => root.unmount())
     root = createRoot(host)
     await flush()
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-ip', keepAllowed: true }])
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 
   it('Cancel while waiting for an allowed device ends the invitation', async () => {
@@ -286,7 +297,7 @@ describe('Let a device in → Pair with IP', () => {
     expect(text()).toContain('Code cancelled.')
   })
 
-  it('makes a new code after another tab ended the one it opened on, even before the status says so', async () => {
+  it('keeps the same code through a tab switch: nothing ends, nothing new is made', async () => {
     const d = daemon({
       directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 5 }]
     })
@@ -294,22 +305,21 @@ describe('Let a device in → Pair with IP', () => {
     // Its code comes by its own call, never in the status.
     expect(d.called('netEngine.invite.code')).toEqual([{ invitation: 'inv-open' }])
     expect(text()).toContain('AAAA-BBBB-CCCC')
-    await click(tab('QR code'))
-    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-open', keepAllowed: true })
-    // The status still lists it: the cancel has not come back yet.
+    await click(tab('Link'))
     await click(tab('Pair with IP'))
-    expect(text()).not.toContain('AAAA-BBBB-CCCC')
-    expect(text()).toContain(CODE)
+    expect(text()).toContain('AAAA-BBBB-CCCC')
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(d.called('netEngine.invite').filter((params) => params?.kind === 'direct')).toEqual([])
   })
 
   it('Cancel ends the invitation and offers a new code', async () => {
     const d = daemon()
     await dialog(d, 'in')
     await click(tab('Pair with IP'))
-    // Switching to the tab ended the QR code nobody saw.
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-qr' }])
+    // Switching tabs ends nothing: the link stays open.
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
     await click(button('Cancel'))
-    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-qr' }, { invitation: 'inv-ip' }])
+    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-ip' }])
     expect(text()).toContain('Code cancelled.')
     await click(button('New code'))
     expect(d.called('netEngine.invite').filter((params) => params?.kind === 'direct')).toHaveLength(2)
@@ -386,7 +396,7 @@ describe('Use another computer → Pair with IP', () => {
 })
 
 describe('review fixes', () => {
-  const wayMenu = () => document.querySelector<HTMLButtonElement>('.engine-pair-row [role="combobox"]')
+
   const choices = () => [...document.querySelectorAll<HTMLElement>('[role="radio"]')]
   const checked = (label: string) =>
     choices().find((row) => row.textContent?.startsWith(label))?.getAttribute('aria-checked')
@@ -399,23 +409,19 @@ describe('review fixes', () => {
     expect(text()).not.toContain('0a1b')
   })
 
-  it('ends an invitation whose reply comes after the dialog closed or the tab changed', async () => {
+  it('keeps a code whose reply came after the tab changed, and shows it when the tab comes back', async () => {
     let answer: (value: unknown) => void = () => undefined
     const late = () => new Promise((resolve) => (answer = resolve))
     const d = daemon({}, { invite: late })
     await dialog(d, 'in')
     await click(tab('Pair with IP'))
-    await click(tab('QR code'))
-    await act(async () => answer({ invitation: 'inv-late-1', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
+    await click(tab('Link'))
+    await act(async () => answer({ invitation: 'inv-late', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
     await flush()
-    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-late-1' })
-
     await click(tab('Pair with IP'))
-    act(() => root.unmount())
-    root = createRoot(host)
-    await act(async () => answer({ invitation: 'inv-late-2', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
-    await flush()
-    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-late-2' })
+    expect(text()).toContain(CODE)
+    expect(d.called('netEngine.invite').filter((params) => params?.kind === 'direct')).toHaveLength(1)
+    expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 
   it('lets the owner pick among devices that passed the code, each keeping its own level when picked again', async () => {
@@ -463,12 +469,11 @@ describe('review fixes', () => {
     }
   })
 
-  it('offers only the same network and Tailscale under Set up another way… on the Pair with IP tab', async () => {
+  it('offers only the same network and Tailscale under Pick another way on the Pair with IP tab', async () => {
     const d = daemon()
     await dialog(d, 'in')
     await click(tab('Pair with IP'))
-    await click(wayMenu())
-    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes('Set up another way')))
+    await click(button('Pick another way'))
     expect(text()).toContain('How will it connect?')
     expect(text()).toContain('Same Wi-Fi')
     expect(text()).not.toContain('Cloudflare Tunnel')

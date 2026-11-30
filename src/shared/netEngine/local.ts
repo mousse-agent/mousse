@@ -116,6 +116,23 @@ export interface NetEngineDirectInvite {
   enrolled?: { name: string; node?: string }
 }
 
+/**
+ * An invitation this computer made that is still open (Active invites): a code-free link, used with Allow, or a Pair
+ * with IP code. It stays open after its dialog closes, until it is used, expires or is revoked. Never with its link
+ * or code: Copy asks `netEngine.invite.code` for them.
+ */
+export interface NetEngineInvite {
+  invitation: string
+  /** `link`: a code-free pairing link (QR code and link); `ip`: a Pair with IP code. */
+  kind: 'link' | 'ip'
+  /** The one way it carries, when it names one. */
+  way?: NetEngineWay
+  /** Seconds since 1970. */
+  expiresAt?: number
+  /** A Pair with IP code: the tries left. */
+  attemptsLeft?: number
+}
+
 /** Where a Pair with IP join is (`join.progress`). */
 export type NetEngineDirectStep = 'connecting' | 'checking_code' | 'awaiting_approval' | 'reconnecting'
 
@@ -619,6 +636,8 @@ export interface NetEngineStatus {
   joins?: NetEngineLinkJoin[]
   /** Pair with IP invitations this computer shows. */
   directs?: NetEngineDirectInvite[]
+  /** Active invites: every open invitation this computer made, newest first, without its link or code. */
+  invites?: NetEngineInvite[]
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */

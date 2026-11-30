@@ -32,8 +32,9 @@ const UNNAMED_HOST = 'the other computer'
 const OTHER_SIDE = 'On the other computer, choose Let a device in.'
 
 /**
- * Use another computer from here: Link, Scan or SSH along the top. A link is read and, where networking can,
- * checked from here before anything is sent; this computer only uses it unless "Also let" is on.
+ * Use another computer from here: the link pasted first (Pair with IP beside it when the helper offers it), and Scan
+ * QR code and SSH under More options. A link is read and, where networking can, checked from here before anything is
+ * sent; this computer only uses it unless "Also let" is on.
  */
 export function UseComputerDialog({
   status,
@@ -82,37 +83,47 @@ export function UseComputerDialog({
 
   // SSH needs a helper that speaks protocol 1.1, which reports Reach.
   const ssh = !!(status?.on && status.reach)
-  // Pair with IP, only from a helper that lists it; SSH sits next to it as Pair with SSH.
+  // Pair with IP, only from a helper that lists it; SSH is named Pair with SSH next to it.
   const ip = hasFeatures(status, 'pair-with-ip')
   const tabs: Array<{ value: Tab; label: string; title: string }> = [
     { value: 'link', label: 'Link', title: 'Paste the link the other computer shows or sent' },
-    { value: 'scan', label: 'Scan', title: 'Scan its QR code with this computer’s camera' },
-    ...(ip ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'Type the address and code the other computer shows' }] : []),
+    ...(ip ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'Type the address and code the other computer shows' }] : [])
+  ]
+  const more: Array<{ value: Tab; label: string; title: string }> = [
+    { value: 'scan', label: 'Scan QR code', title: 'Scan its QR code with this computer’s camera' },
     ...(ssh
       ? [{ value: 'ssh' as const, label: ip ? 'Pair with SSH' : 'SSH', title: 'No code needed. Uses your SSH keys or agent.' }]
       : [])
   ]
+  const [moreOpen, setMoreOpen] = useState(false)
+  const pick = (next: Tab) => {
+    setNotRead('')
+    setMoreOpen(false)
+    setTab(next)
+  }
   const choosing = step.kind === 'choose'
+  // Scan and SSH are a step away from the link: Back returns to it.
+  const aside = choosing && (tab === 'scan' || tab === 'ssh')
   return (
     <Modal
       open
       className="engine-pair-modal"
-      title="Use another computer"
-      headerStart={choosing ? undefined : <BackButton onBack={() => setStep({ kind: 'choose' })} />}
+      title={aside ? (more.find((item) => item.value === tab)?.label ?? 'Use another computer') : 'Use another computer'}
+      headerStart={
+        !choosing ? (
+          <BackButton onBack={() => setStep({ kind: 'choose' })} />
+        ) : aside ? (
+          <BackButton onBack={() => pick('link')} />
+        ) : undefined
+      }
       onClose={onClose}
     >
       <div className="engine-dialog" data-step={choosing ? tab : step.kind}>
         {choosing && (
           <>
-            <Segmented
-              ariaLabel="How to connect"
-              value={tab}
-              options={tabs}
-              onChange={(next) => {
-                setNotRead('')
-                setTab(next)
-              }}
-            />
+            {!aside && tabs.length > 1 && (
+              <Segmented ariaLabel="How to connect" value={tab} options={tabs} onChange={pick} />
+            )}
             {tab === 'link' && <LinkForm onText={read} hint={OTHER_SIDE} />}
             {tab === 'scan' && (
               <>
@@ -122,6 +133,30 @@ export function UseComputerDialog({
             )}
             {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} />}
             {tab === 'ssh' && <SshAddSteps onDone={onClose} />}
+            {!aside && (
+              <div className="engine-more">
+                <button
+                  type="button"
+                  className="engine-text-btn"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen(!moreOpen)}
+                >
+                  More options
+                </button>
+                {moreOpen &&
+                  more.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      className="settings-btn"
+                      title={item.title}
+                      onClick={() => pick(item.value)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+              </div>
+            )}
           </>
         )}
         {step.kind === 'enter' && (

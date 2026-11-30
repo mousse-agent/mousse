@@ -16,7 +16,7 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
 }
 
 /**
- * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make code once it runs),
+ * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make link once it runs),
  * or use a tunnel they already run (its address is pasted in Reach this computer).
  */
 export function CloudflareSetup({
@@ -122,7 +122,7 @@ export function CloudflareSetup({
   )
 }
 
-/** The one action for the tunnel's state (Sign in, Make code, Cancel, Stop), with Open Cloudflare and Forget. */
+/** The one action for the tunnel's state (Sign in, Make link, Cancel, Stop), with Open Cloudflare and Forget. */
 function SetupActions({
   state,
   hostname,
@@ -160,7 +160,7 @@ function SetupActions({
       )}
       {state === 'connected' ? (
         <button type="button" className="settings-btn ui-btn-primary" disabled={!canMake} onClick={onMake}>
-          Make code
+          Make link
         </button>
       ) : canConnect ? (
         <button

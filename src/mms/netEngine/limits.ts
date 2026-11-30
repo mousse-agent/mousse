@@ -138,6 +138,11 @@ export interface EngineLimits {
   rowStuckMs: number
   /** Most addresses the user may add for one paired computer (Add address). */
   maxManualAddresses: number
+  /**
+   * Most invitations open at once, code-free links and Pair with IP codes together (Active invites): they stay open
+   * after their dialog closes, so one more asks to revoke one first. The helper keeps its own caps under it.
+   */
+  maxOpenInvites: number
   /** How long Test on one of this computer's routes waits for its helper to reach itself (`routes.test`). */
   routeTestDeadlineMs: number
   /** The deadline for each ssh.* request and one SSH add try (1b §13.3): 1000 to 600000. */
@@ -287,6 +292,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   pathDrainMs: 25 * 60_000,
   rowStuckMs: 2 * 60_000,
   maxManualAddresses: 8,
+  maxOpenInvites: 8,
   routeTestDeadlineMs: 20_000,
   sshRequestDeadlineMs: 120_000,
   sshRequestMaxAgeSecs: 86_400,
@@ -367,6 +373,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   pathDrainMs: 'MOUSSE_NET_ENGINE_PATH_DRAIN_MS',
   rowStuckMs: 'MOUSSE_NET_ENGINE_ROW_STUCK_MS',
   maxManualAddresses: 'MOUSSE_NET_ENGINE_MAX_MANUAL_ADDRESSES',
+  maxOpenInvites: 'MOUSSE_NET_ENGINE_MAX_OPEN_INVITES',
   routeTestDeadlineMs: 'MOUSSE_NET_ENGINE_ROUTE_TEST_DEADLINE_MS',
   sshRequestDeadlineMs: 'MOUSSE_NET_ENGINE_SSH_REQUEST_DEADLINE_MS',
   sshRequestMaxAgeSecs: 'MOUSSE_NET_ENGINE_SSH_REQUEST_MAX_AGE_SECS',
@@ -475,6 +482,9 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
     keep('sshRequestMaxAgeSecs', 'is outside 60 to 86400 (it may only be lowered)')
   if (limits.sshRequestKeepSecs < 2 * limits.sshRequestMaxAgeSecs)
     keep('sshRequestKeepSecs', 'is less than twice the maximum request age')
+  // Each open invitation is a secret someone could still use: the cap may only be lowered.
+  if (limits.maxOpenInvites > ENGINE_LIMIT_DEFAULTS.maxOpenInvites)
+    keep('maxOpenInvites', 'is above 8 (it may only be lowered)')
   return { limits, problems }
 }
 

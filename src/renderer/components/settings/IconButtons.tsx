@@ -51,7 +51,8 @@ export const COPY_FAILED_SELECTED = "Couldn't copy. Copy the selected text inste
  * A refused copy says so until the next try; `onFailed` can select the text so it can be copied by hand.
  */
 export function CopyButton({ text, label = 'Copy', announce = false, onFailed }: {
-  text: string
+  /** The text, or how to get it when it is copied (a secret the daemon gives only on request). */
+  text: string | (() => Promise<string>)
   label?: string
   announce?: boolean
   onFailed?: () => void
@@ -66,7 +67,9 @@ export function CopyButton({ text, label = 'Copy', announce = false, onFailed }:
     setState('idle')
     try {
       if (!navigator.clipboard) throw new Error('No clipboard')
-      await navigator.clipboard.writeText(text)
+      const value = typeof text === 'string' ? text : await text()
+      if (!value) throw new Error('Nothing to copy')
+      await navigator.clipboard.writeText(value)
       setState('copied')
     } catch {
       setState('failed')

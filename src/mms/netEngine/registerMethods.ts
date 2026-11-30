@@ -130,8 +130,6 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // Pair with IP: one way, the local network or the tailnet; the level is picked in Allow.
   if (method === 'netEngine.invite' && fields.kind === 'direct' && fields.way !== 'lan' && fields.way !== 'tailnet')
     throw new DomainRpcError('bad_request', `${method} with kind "direct" takes way "lan" or "tailnet"`)
-  if (method === 'netEngine.invite.cancel' && fields.keepAllowed !== undefined && fields.keepAllowed !== true)
-    throw new DomainRpcError('bad_request', `${method} takes keepAllowed as true`)
   if (method === 'netEngine.join.direct' && (String(fields.address).length > 256 || String(fields.code).length > 64))
     throw new DomainRpcError('bad_request', `${method}: address or code too long`)
   if (method === 'netEngine.invite' && fields.way !== undefined && !isNetEngineWay(fields.way))
@@ -214,39 +212,24 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.invite': {
               await engine.tellName()
-              if (p.kind === 'direct') {
-                const direct = await engine.pairing().inviteDirect(p.way)
-                // As for a QR code: the window that showed it closed, so it ends, unless its device was allowed. A
-                // window gone while it was made gets no reply: it ends now. The listener holds the id only, never
-                // the reply with its code.
-                const invitation = direct.invitation
-                const lifetime = context.connection?.lifetime
-                if (lifetime?.aborted) {
-                  void engine.cancelInvite(invitation)
-                  return direct
-                }
-                lifetime?.addEventListener('abort', () => void engine.cancelInvite(invitation), { once: true })
-                return direct
-              }
+              // An invitation stays open after the window that made it closes, until it is used, expires or is
+              // revoked: Active invites lists it (without its link or code) and offers Copy and Revoke.
+              if (p.kind === 'direct') return await engine.pairing().inviteDirect(p.way)
               await engine.leakBeforeInvite()
-              const invite = await engine
+              return await engine
                 .pairing()
                 .invite(engine.ownName(), p.kind === 'link' ? 'link' : undefined, p.way, p.access)
-              // The window that showed the code closed, or switched profile: its invitation ends (§8).
-              context.connection?.lifetime?.addEventListener(
-                'abort',
-                () => void engine.cancelInvite(invite.invitation),
-                { once: true }
-              )
-              return invite
             }
             case 'netEngine.invite.cancel':
-              // A dialog closing: a Pair with IP invitation whose device was allowed stays open.
-              if (p.keepAllowed === true) await engine.pairing().closeInvite(p.invitation)
-              else await engine.pairing().cancelInvite(p.invitation)
+              // Revoke: Cancel in a dialog, or Revoke in Active invites.
+              await engine.pairing().cancelInvite(p.invitation)
               return engine.status()
-            case 'netEngine.invite.code':
-              return { code: engine.pairing().directCode(p.invitation) ?? null }
+            case 'netEngine.invite.code': {
+              // Copy, for this computer's windows only: an open link's text, or a Pair with IP code (never in the
+              // status). `code` is null when there is none to give.
+              const share = engine.pairing().inviteShare(p.invitation)
+              return { code: share.code ?? null, ...(share.uri ? { uri: share.uri } : {}) }
+            }
             case 'netEngine.approve':
               await engine.tellName()
               await engine.pairing().approve(p.request, p.yes, p.access)

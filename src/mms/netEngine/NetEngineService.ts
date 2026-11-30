@@ -402,6 +402,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.started?.pairing.links().length ? { links: this.started.pairing.links() } : {}),
       ...(this.started?.pairing.joins().length ? { joins: this.started.pairing.joins() } : {}),
       ...(this.started?.pairing.directs().length ? { directs: this.started.pairing.directs() } : {}),
+      ...(this.started?.pairing.invites().length ? { invites: this.started.pairing.invites() } : {}),
       ...(this.started?.pairing.directJoins().length ? { directJoins: this.started.pairing.directJoins() } : {}),
       ...(this.reach() ? { reach: this.reach() } : {}),
       ...(cloudflare ? { cloudflare } : {}),
@@ -1444,15 +1445,6 @@ export class NetEngineService implements EngineDirectoryPort {
     }
     started.peers.setAddresses(row.localId, addresses)
     this.changed()
-  }
-
-  /**
-   * Ends an invitation if it is still open (the window that showed it went away); nothing if it ended, or if it is a
-   * Pair with IP invitation whose device the owner already allowed.
-   */
-  async cancelInvite(invitation: string): Promise<void> {
-    if (!this.started || !this.helper) return
-    await this.started.pairing.closeInvite(invitation).catch(() => undefined)
   }
 
   /** Pairing and removal for this run of the engine (§5). */

@@ -11,6 +11,7 @@ import {
   type NetEngineDirectInvite,
   type NetEngineDirectJoin,
   type NetEngineDirectStep,
+  type NetEngineInvite,
   type NetEngineLinkInvite,
   type NetEngineLinkJoin,
   type NetEngineSshParked
@@ -193,10 +194,12 @@ export class EnginePairing {
   /** Each shown Pair with IP invitation's code, for its own dialog only, until it ends or lets a device in. */
   private readonly directCodes = new Map<string, string>()
   /**
-   * Pair with IP invitations a closing window left open only because an Allow on them was on its way to the helper:
-   * if that Allow fails, the close finishes.
+   * Code-free pairing links (kind 1) this computer made, by invitation, with the link itself: open until used,
+   * expired, revoked or the helper goes, whether or not a dialog shows them. The status lists them without the link.
    */
-  private readonly closeAfterAllow = new Set<string>()
+  private readonly openLinks = new Map<string, { uri: string; way?: NetEngineWay; expiresAt?: number }>()
+  /** Wakes at the next expiry of an open invitation, so Active invites drops it then. */
+  private expiryTimer: ReturnType<typeof setTimeout> | undefined
   /**
    * Pair with IP grants being removed because the level picked for them could not be saved (`failClosed`): no row
    * is written for them meanwhile, whoever asks (the grant's commit, or a reconciliation an inbound stream started).
@@ -219,6 +222,8 @@ export class EnginePairing {
     this.stopped = true
     for (const timer of this.retries.values()) clearTimeout(timer)
     this.retries.clear()
+    clearTimeout(this.expiryTimer)
+    this.expiryTimer = undefined
     for (const wake of [...this.waiters]) wake()
   }
 
@@ -232,7 +237,7 @@ export class EnginePairing {
   helperGone(): void {
     this.approvals.clear()
     this.approvedNames.clear()
-    this.closeAfterAllow.clear()
+    this.openLinks.clear()
     try {
       this.port.peers.dropUnenrolledDirectChoices()
     } catch {
@@ -269,6 +274,81 @@ export class EnginePairing {
       ...(shown.enrolled ? { enrolled: { ...shown.enrolled } } : {})
     }))
   }
+  /**
+   * Active invites: every invitation this computer made that is still open (a code-free link, or a Pair with IP code
+   * not ended, not used and not expired), newest first, without its link or code. One past its expiry stays while a
+   * device's request on it waits for Allow.
+   */
+  invites(now = Date.now()): NetEngineInvite[] {
+    const asked = new Set([...this.approvals.values()].map((approval) => approval.invitation))
+    const open = (expiresAt: number | undefined, invitation: string) =>
+      expiresAt === undefined || expiresAt * 1000 > now || asked.has(invitation)
+    const list: NetEngineInvite[] = []
+    for (const [invitation, link] of this.openLinks)
+      if (open(link.expiresAt, invitation))
+        list.push({
+          invitation,
+          kind: 'link',
+          ...(link.way ? { way: link.way } : {}),
+          ...(link.expiresAt !== undefined ? { expiresAt: link.expiresAt } : {})
+        })
+    for (const direct of this.directInvites.values())
+      if (!direct.ended && !direct.enrolled && open(direct.expiresAt, direct.invitation))
+        list.push({
+          invitation: direct.invitation,
+          kind: 'ip',
+          way: direct.way,
+          attemptsLeft: direct.attemptsLeft,
+          ...(direct.expiresAt !== undefined ? { expiresAt: direct.expiresAt } : {})
+        })
+    return list.reverse()
+  }
+
+  /** What Copy gives for an open invitation, for this computer's own windows only: its link, or its code. */
+  inviteShare(invitation: string): { uri?: string; code?: string } {
+    const link = this.openLinks.get(invitation)
+    if (link) return { uri: link.uri }
+    const code = this.directCode(invitation)
+    return code ? { code } : {}
+  }
+
+  /** At most `maxOpenInvites` open at once, links and codes together: one more asks to revoke one first. */
+  private roomForInvite(): void {
+    if (this.invites().length < engineLimits().maxOpenInvites) return
+    throw new NetError('bad_request', 'Too many open invites. Revoke one first.', {
+      details: { reason: 'too_many' }
+    })
+  }
+
+  /**
+   * Drops the links that expired with nobody asking, and wakes again at the next expiry. Woken by its timer, it says
+   * the list changed (a Pair with IP code that expired leaves it too).
+   */
+  private expireInvites(woken = false): void {
+    clearTimeout(this.expiryTimer)
+    this.expiryTimer = undefined
+    if (this.stopped) return
+    const now = Date.now()
+    const asked = new Set([...this.approvals.values()].map((approval) => approval.invitation))
+    let dropped = false
+    for (const [invitation, link] of this.openLinks)
+      if (link.expiresAt !== undefined && link.expiresAt * 1000 <= now && !asked.has(invitation)) {
+        this.openLinks.delete(invitation)
+        dropped = true
+      }
+    const next = [
+      ...[...this.openLinks.values()].map((link) => link.expiresAt),
+      ...[...this.directInvites.values()].filter((item) => !item.ended && !item.enrolled).map((item) => item.expiresAt)
+    ]
+      .filter((at): at is number => at !== undefined && at * 1000 > now)
+      .sort((a, b) => a - b)[0]
+    if (next !== undefined) {
+      this.expiryTimer = setTimeout(() => this.expireInvites(true), next * 1000 - now + 50)
+      this.expiryTimer.unref?.()
+    }
+    if (dropped || woken) this.port.changed()
+  }
+
   /** Pair with IP joins run from here, until their dialog dismissed how they ended. */
   directJoins(): NetEngineDirectJoin[] {
     return [...this.directJoinList.values()].map((running) => ({
@@ -364,17 +444,27 @@ export class EnginePairing {
       this.port.changed()
       return { ...shown, uri: sendLink(ticket.slice(ticket.lastIndexOf('#') + 1)), ...ways(answer) }
     }
+    this.roomForInvite()
     const answer =
       way || role
         ? await this.helper().request('invite.create', wayFields)
         : await this.helper().request('invite.create')
     const ticket = String(answer.uri)
-    return {
+    const made = {
       invitation: String(answer.invitation),
       uri: name ? pairingLink(ticket.slice(ticket.lastIndexOf('#') + 1), name) : ticket,
       ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {}),
       ...ways(answer)
     }
+    // Open until used, expired or revoked, whatever happens to the window that showed it (Active invites).
+    this.openLinks.set(made.invitation, {
+      uri: made.uri,
+      ...(way ? { way } : made.ways?.length === 1 ? { way: made.ways[0] } : {}),
+      ...(made.expiresAt !== undefined ? { expiresAt: made.expiresAt } : {})
+    })
+    this.expireInvites()
+    this.port.changed()
+    return made
   }
 
   /**
@@ -389,6 +479,7 @@ export class EnginePairing {
       throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
         details: { reason: 'not_supported' }
       })
+    this.roomForInvite()
     const role = helper.has('grant-roles') ? this.roleOf(undefined) : undefined
     const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
     const shown: NetEngineDirectInvite = {
@@ -402,6 +493,7 @@ export class EnginePairing {
     const code = String(answer.code ?? '')
     this.directInvites.set(shown.invitation, shown)
     this.directCodes.set(shown.invitation, code)
+    this.expireInvites()
     this.port.changed()
     return { ...shown, addresses: [...shown.addresses], code }
   }
@@ -414,36 +506,21 @@ export class EnginePairing {
     return this.directCodes.get(invitation) || undefined
   }
 
+  /**
+   * Revoke (Cancel in a dialog, Revoke in Active invites): the invitation ends at once, with any request on it. A
+   * window closing ends nothing: an invitation stays open until it is used, expires or is revoked.
+   */
   async cancelInvite(invitation: string): Promise<void> {
     this.linkInvites.delete(invitation)
     this.triesBefore.delete(invitation)
     this.directInvites.delete(invitation)
     this.directCodes.delete(invitation)
-    this.closeAfterAllow.delete(invitation)
+    this.openLinks.delete(invitation)
     this.dropChoices(invitation)
     await this.helper().request('invite.cancel', { invitation })
     for (const [request, approval] of this.approvals)
       if (approval.invitation === invitation) this.approvals.delete(request)
     this.port.changed()
-  }
-
-  /**
-   * The window that showed an invitation went away. A Pair with IP invitation the owner already allowed a device on
-   * (allowed while it is away, or a grant waiting for its first stream) stays open: the device is let in when it
-   * reconnects, and the prompt shows again in the next window. One with an Allow on its way to the helper waits for
-   * its answer: kept if the helper takes it, closed if not. Any other open invitation ends.
-   */
-  async closeInvite(invitation: string): Promise<void> {
-    const allowed = [...this.approvals.values()].some(
-      (approval) => approval.invitation === invitation && approval.kind === 'direct' && approval.decision === 'allowed'
-    )
-    const choices = this.port.peers.directChoicesOf(invitation)
-    if (allowed || choices.some((choice) => choice.grant !== undefined)) return
-    if (choices.length) {
-      this.closeAfterAllow.add(invitation)
-      return
-    }
-    await this.cancelInvite(invitation)
   }
 
   /** Drops the Allows kept for invitation that enrolled nothing (its request ended). */
@@ -485,8 +562,13 @@ export class EnginePairing {
       await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
     } finally {
       this.approvals.delete(request)
+      // A link kept past its expiry only for this request leaves Active invites now.
+      this.expireInvites()
       this.port.changed()
     }
+    // Not now on a code-free link: whoever has it was refused, so it is revoked rather than left open to try again.
+    if (!yes && approval && this.openLinks.has(approval.invitation))
+      await this.cancelInvite(approval.invitation).catch(() => undefined)
   }
 
   /**
@@ -496,8 +578,7 @@ export class EnginePairing {
    * changes nothing. The level is applied only when the device's grant commits (`committed`). The request stays
    * until the helper ends it (`approval.ended`): allowed while its device is away, it reads "Waiting for <name> to
    * reconnect". An answer the helper refused for now (`paused`, a store failure) keeps the request; one it no longer
-   * has (`stale`, `no_request`) drops it. Either way the Allow kept for it goes, and a close that waited on it
-   * finishes.
+   * has (`stale`, `no_request`) drops it. Either way the Allow kept for it goes.
    */
   private async approveDirect(approval: NetEngineApproval, yes: boolean, access?: AccessPresetFields): Promise<void> {
     const { request } = approval
@@ -527,11 +608,9 @@ export class EnginePairing {
         }
       const code = helperCode(error)
       if (code === 'stale' || code === 'no_request') this.approvals.delete(request)
-      if (this.closeAfterAllow.delete(approval.invitation)) void this.closeInvite(approval.invitation).catch(() => undefined)
       this.port.changed()
       throw error
     }
-    this.closeAfterAllow.delete(approval.invitation)
     // The helper's own `approval` or `approval.ended` may have come first.
     const now = this.approvals.get(request)
     if (!yes) this.approvals.delete(request)
@@ -1222,6 +1301,8 @@ export class EnginePairing {
       (typeof event.name === 'string' && event.name) ||
       shortName(identity)
     if (invitation) this.approvedNames.delete(invitation)
+    // Used: a link works once, so it leaves Active invites.
+    if (invitation && this.openLinks.delete(invitation)) this.port.changed()
     const shown = invitation ? this.linkInvites.get(invitation) : undefined
     const { peers } = this.port
     this.letIn(identity, grant, name, invitation)
@@ -1768,6 +1849,7 @@ export class EnginePairing {
           // Used: its enrollment may still be on its way and takes the Allow's pick with it.
           if (event.reason !== 'used')
             this.dropChoices(String(event.invitation))
+          this.openLinks.delete(String(event.invitation))
           const shown = this.linkInvites.get(String(event.invitation))
           if (shown) shown.ended = String(event.reason ?? 'ended')
           const direct = this.directInvites.get(String(event.invitation))

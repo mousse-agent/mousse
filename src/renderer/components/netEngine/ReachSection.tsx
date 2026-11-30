@@ -14,6 +14,7 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
+import { hasFeatures } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"
@@ -255,7 +256,8 @@ function RouteRows({
           )
         }
         control={
-          tunnelNow && status.sendLink && (
+          // A code-free link over the tunnel: Let a device in on its Link (a helper that names the way).
+          tunnelNow && hasFeatures(status, 'invite-way') && (
             <button
               type="button"
               className="settings-btn"

@@ -1,22 +1,35 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import type {
+  NetEngineInvite,
   NetEngineStatus,
   NetEngineWay,
   NetEngineWayReadiness
 } from '../../../shared/netEngine/local'
 import { Modal } from '../ui/Modal'
-import { Select, type SelectOption } from '../ui/Select'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Segmented } from '../settings/SettingsRow'
+import { CopyButton } from '../settings/IconButtons'
 import { useDaemonCall } from '../devices/useDaemonCall'
+import { useShownInDialog } from './ActiveInvites'
 import { AllowPrompt } from './AllowPrompt'
 import { CloudflareSetup } from './CloudflareSetup'
-import { BackButton, ChoiceRow, clock, endInvitation, Preparing, QrCode, toMs, useNow } from './pairingParts'
+import {
+  BackButton,
+  ChoiceRow,
+  clock,
+  Preparing,
+  QrCode,
+  toMs,
+  useInviteKeeper,
+  useNow,
+  type TakeInvite
+} from './pairingParts'
 import { DirectInvitePanel, type DirectWay } from './PairWithIpParts'
-import { JoinedLine, SendLinkPanel } from './SendLinkParts'
+import { JoinedLine } from './SendLinkParts'
 import { hasFeatures, WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
 
+/** A code-free pairing link: the text to copy, which its QR code holds too. */
 interface Invite {
   invitation: string
   uri: string
@@ -24,14 +37,11 @@ interface Invite {
   ways?: NetEngineWay[]
 }
 
-/** What the dialog shows: a code to share, the list of ways (to set one up or turn it on), or the tunnel's setup. */
+/** What the dialog shows: the invitation to share, the list of ways (to pick or set one up), or the tunnel's setup. */
 type View = 'code' | 'ways' | 'tunnel'
 
-/**
- * How the code is shared: shown as a QR code, sent as a link with a code read out another way, or (Pair with IP) an
- * address and a code read out, with no link at all.
- */
-type Share = 'qr' | 'link' | 'ip'
+/** How it is shared: a code-free link (with its QR code), or (Pair with IP) an address and a code read out. */
+type Share = 'link' | 'ip'
 
 /** The ways Pair with IP shows an address for. */
 const DIRECT_WAYS: readonly NetEngineWay[] = ['lan', 'tailnet']
@@ -39,13 +49,12 @@ const DIRECT_WAYS: readonly NetEngineWay[] = ['lan', 'tailnet']
 /** Where the dialog opens when Reach this computer opens it: the tunnel's setup, or a link over one way. */
 export type LetDeviceInStart = { kind: 'tunnel' } | { kind: 'link'; way?: NetEngineWay }
 
-/** The way menu's last entry, which opens the list of ways. */
-const OTHER_WAYS = 'other'
-
 /**
- * Let a device in: QR code or Link along the top, the code under it, and the way it connects over as a menu of the
- * ready ways. It opens on a code for the nearest ready way; with none ready, on the list of ways with what fixes
- * each. The device's request is answered here with the access it gets. Closing ends the code it made.
+ * Let a device in: the link to copy, Show QR for the same invitation, and the way it connects over with Pick another
+ * way; Pair with IP beside it when the helper offers it. It opens on a link for the nearest ready way; with none
+ * ready, on the list of ways with what fixes each. The device's request is answered here with the access it gets.
+ * What it shows is kept above the tabs, and nothing ends when it closes: an invitation stays open until it is used,
+ * expires or is revoked (Active invites lists it).
  */
 export function LetDeviceInDialog({
   status,
@@ -54,7 +63,7 @@ export function LetDeviceInDialog({
   onSetUp
 }: {
   status: NetEngineStatus | undefined
-  /** Opens at this step instead of a code for the nearest ready way. */
+  /** Opens at this step instead of a link for the nearest ready way. */
   initial?: LetDeviceInStart
   onClose: () => void
   /** Opens Reach this computer for a way that needs setting up there (the dialog closes). */
@@ -63,25 +72,26 @@ export function LetDeviceInDialog({
   const engine = status && status.helper.state !== 'not_in_build' ? status : undefined
   const ready = engine?.helper.state === 'running'
   const picker = hasFeatures(status, 'route-readiness', 'invite-way')
-  // A code or link names its way only to a helper that takes one.
+  // A link names its way only to a helper that takes one.
   const pickWay = hasFeatures(status, 'invite-way')
   const [view, setView] = useState<View | undefined>(
     initial?.kind === 'tunnel' ? 'tunnel' : initial?.kind === 'link' ? 'code' : undefined
   )
-  // Pair with IP, only from a helper that lists it. A Pair with IP invitation this computer shows already (its window
-  // closed and opened again, its device allowed while away) opens on that tab.
+  // Pair with IP, only from a helper that lists it. A Pair with IP code this computer shows already opens that tab.
   const pairWithIp = hasFeatures(status, 'pair-with-ip')
   const shownDirect = pairWithIp
     ? engine?.directs?.find((item) => !item.ended && !item.enrolled)
     : undefined
-  const [share, setShare] = useState<Share>(
-    initial?.kind === 'link' ? 'link' : shownDirect ? 'ip' : 'qr'
+  const [share, setShare] = useState<Share>(initial?.kind !== 'link' && shownDirect ? 'ip' : 'link')
+  // The way of each tab, so switching tabs keeps the way each one shows.
+  const [wayOf, setWayOf] = useState<Partial<Record<Share, NetEngineWay>>>(() =>
+    initial?.kind === 'link' ? { link: initial.way } : shownDirect ? { ip: shownDirect.way } : {}
   )
-  const [way, setWay] = useState<NetEngineWay | undefined>(
-    initial?.kind === 'link' ? initial.way : shownDirect?.way
-  )
-  // That invitation is shown again only until the owner picks another tab or way: one ended since is never shown.
-  const [adoptable, setAdoptable] = useState(initial?.kind === 'link' ? undefined : shownDirect?.invitation)
+  const way = wayOf[share]
+  const setWay = (next: NetEngineWay) => setWayOf((all) => ({ ...all, [share]: next }))
+  // The QR code under the link stays open or hidden across tabs.
+  const [qr, setQr] = useState(false)
+  const take = useInviteKeeper(engine?.invites)
   const ways = useWays(picker && ready, status)
   // The tunnel's setup is a step here when this computer can run Cloudflare Tunnel itself.
   const managedTunnel = hasFeatures(status, 'managed-tunnel') && !!engine?.cloudflare
@@ -90,57 +100,28 @@ export function LetDeviceInDialog({
   const [answering, setAnswering] = useState(false)
   const { busy, error, setError, call } = useDaemonCall()
 
-  // Once networking runs, open on a code for the nearest ready way, or on the list when none is ready. A helper
-  // without the picker makes a code as before.
+  // Once networking runs, open on a link for the nearest ready way, or on the list when none is ready. A helper
+  // without the picker makes a link as before.
   const readyWays = (ways.list ?? []).filter((item) => item.state === 'ready').map((item) => item.way)
   const nearest = readyWays[0]
   useEffect(() => {
     if (view || !ready) return
     if (!picker) setView('code')
     else if (ways.list) {
-      // A Pair with IP code shown already keeps its own way.
-      if (nearest && !(share === 'ip' && way)) setWay(nearest)
-      setView(nearest || share === 'ip' ? 'code' : 'ways')
+      // A tab that shows a way already keeps it.
+      if (nearest && !way) setWayOf((all) => ({ ...all, [share]: nearest }))
+      setView(nearest || way ? 'code' : 'ways')
     }
   }, [view, ready, picker, ways.list, nearest, share, way])
 
-  // The code this dialog shows, a Send link and a Pair with IP code it made: closing ends whichever is still open.
-  const inviteRef = useRef<string | undefined>(undefined)
-  const linkRef = useRef<string | undefined>(undefined)
-  const directRef = useRef<string | undefined>(undefined)
-  useEffect(
-    () => () => {
-      endInvitation(inviteRef)
-      endInvitation(linkRef)
-      endInvitation(directRef, true)
-    },
-    []
-  )
-
   const pickShare = (next: Share) => {
     if (next === share) return
-    // Only the shown one stays open: a QR code nobody sees, a link nobody sent, an address nobody read, is ended.
-    if (next !== 'qr') endInvitation(inviteRef)
-    if (next !== 'link') endInvitation(linkRef)
-    if (next !== 'ip') endInvitation(directRef, true)
     // Pair with IP shows an address on the same network or the tailnet: the first of those that is ready.
-    if (next === 'ip' && !(way && DIRECT_WAYS.includes(way)))
-      setWay(readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan')
-    setAdoptable(undefined)
+    if (next === 'ip' && !(wayOf.ip && DIRECT_WAYS.includes(wayOf.ip)))
+      setWayOf((all) => ({ ...all, ip: readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan' }))
+    // The link takes the nearest ready way when the dialog opened on Pair with IP.
+    if (next === 'link' && !wayOf.link && nearest) setWayOf((all) => ({ ...all, link: nearest }))
     setShare(next)
-  }
-  const endShown = () => {
-    endInvitation(inviteRef)
-    endInvitation(linkRef)
-    endInvitation(directRef, true)
-  }
-  const pickWayFromMenu = (next: string) => {
-    if (next === way) return
-    setAdoptable(undefined)
-    // A code is valid only while it shows: the list of ways ends it, and coming back makes a new one.
-    endShown()
-    if (next === OTHER_WAYS) setView('ways')
-    else setWay(next as NetEngineWay)
   }
   const makeFor = (next: NetEngineWay) => {
     setWay(next)
@@ -150,17 +131,9 @@ export function LetDeviceInDialog({
   const back =
     view === 'tunnel' && picker
       ? () => setView('ways')
-      : view === 'ways' && nearest
+      : view === 'ways' && (nearest || way)
         ? () => setView('code')
         : undefined
-  // The way of the code shown stays listed while the helper's next answer says it is ready. Pair with IP lists only
-  // the same network and the tailnet.
-  const usable = share === 'ip' ? readyWays.filter((item) => DIRECT_WAYS.includes(item)) : readyWays
-  const listed = way && !usable.includes(way) ? [way, ...usable] : usable
-  const wayOptions: SelectOption[] = [
-    ...listed.map((item) => ({ value: item, label: WAY_LABEL[item] })),
-    { value: OTHER_WAYS, label: 'Set up another way…' }
-  ]
 
   return (
     <Modal
@@ -178,6 +151,8 @@ export function LetDeviceInDialog({
             // Pair with IP picks only among the ways it can show an address for.
             ways={share === 'ip' ? { ...ways, list: ways.list.filter((item) => DIRECT_WAYS.includes(item.way)) } : ways}
             reach={status?.reach}
+            current={way}
+            action={share === 'ip' ? 'Make code' : 'Make link'}
             onMake={makeFor}
             onSetUp={setUp}
           />
@@ -192,16 +167,13 @@ export function LetDeviceInDialog({
         )}
         {view === 'code' && engine && (
           <>
-            {engine.sendLink && !answering && (
+            {pairWithIp && !answering && (
               <Segmented
                 ariaLabel="How to share it"
                 value={share}
                 options={[
-                  { value: 'qr', label: 'QR code' },
-                  { value: 'link', label: 'Link' },
-                  ...(pairWithIp
-                    ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'An address and a code to read out' }]
-                    : [])
+                  { value: 'link', label: 'Link', title: 'A link to copy or scan. You allow the device.' },
+                  { value: 'ip' as const, label: 'Pair with IP', title: 'An address and a code to read out' }
                 ]}
                 onChange={pickShare}
               />
@@ -212,10 +184,7 @@ export function LetDeviceInDialog({
                   key={way}
                   status={engine}
                   way={way as DirectWay}
-                  adopt={adoptable}
-                  onInvitation={(invitation) => {
-                    directRef.current = invitation
-                  }}
+                  take={take}
                   onAnswering={setAnswering}
                 />
               ) : (
@@ -223,31 +192,32 @@ export function LetDeviceInDialog({
                   Needs the same network or Tailscale.
                 </p>
               )
-            ) : share === 'qr' || !engine.sendLink ? (
-              <CodeStep
+            ) : (
+              <LinkStep
                 key={way ?? 'any'}
                 status={engine}
                 ready={ready}
                 way={pickWay ? way : undefined}
                 picker={picker}
-                inviteRef={inviteRef}
+                take={take}
+                qr={qr}
+                onQr={setQr}
                 busy={busy}
                 call={call}
                 error={error}
                 setError={setError}
                 onAnswering={setAnswering}
               />
-            ) : (
-              <SendLinkPanel
-                status={status}
-                way={pickWay ? way : undefined}
-                onInvitation={(invitation) => {
-                  linkRef.current = invitation
-                }}
-              />
             )}
             {picker && !answering && (
-              <WayRow way={way} options={wayOptions} onPick={pickWayFromMenu} />
+              <div className="engine-pair-row">
+                <span title={way ? undefined : 'Any ready way'}>
+                  Connects over {way ? WAY_LABEL[way] : 'any ready way'}
+                </span>
+                <button type="button" className="engine-text-btn" onClick={() => setView('ways')}>
+                  Pick another way
+                </button>
+              </div>
             )}
           </>
         )}
@@ -258,33 +228,6 @@ export function LetDeviceInDialog({
         )}
       </div>
     </Modal>
-  )
-}
-
-/** "Connects over" and the way, as a menu of the ready ways; its last entry opens the list of every way. */
-function WayRow({
-  way,
-  options,
-  onPick
-}: {
-  way: NetEngineWay | undefined
-  options: SelectOption[]
-  onPick: (value: string) => void
-}) {
-  const labelId = useId()
-  return (
-    <div className="engine-pair-row">
-      <span id={labelId}>Connects over</span>
-      <Select
-        size="small"
-        value={way}
-        options={options}
-        placeholder="Any ready way"
-        align="end"
-        ariaLabelledBy={labelId}
-        onChange={onPick}
-      />
-    </div>
   )
 }
 
@@ -327,16 +270,22 @@ function useWays(enabled: boolean, status: NetEngineStatus | undefined): Ways {
 function WayPicker({
   ways,
   reach,
+  current,
+  action,
   onMake,
   onSetUp
 }: {
   ways: Ways
   reach: NetEngineStatus['reach'] | undefined
+  /** The way shown before, picked first while it is ready. */
+  current?: NetEngineWay
+  /** The button's words: Make link, or Make code for Pair with IP. */
+  action: string
   onMake: (way: NetEngineWay) => void
   onSetUp: (way: NetEngineWay) => void
 }) {
   const list = ways.list ?? []
-  const [picked, setPicked] = useState<NetEngineWay>()
+  const [picked, setPicked] = useState<NetEngineWay | undefined>(current)
   // The picked way stays while it is ready; otherwise the nearest ready one is picked.
   const chosen =
     picked && list.some((item) => item.way === picked && item.state === 'ready')
@@ -409,23 +358,35 @@ function WayPicker({
           disabled={!chosen || ways.busy}
           onClick={() => chosen && onMake(chosen)}
         >
-          Make code
+          {action}
         </button>
       </div>
     </div>
   )
 }
 
+/** The open link this computer made for `way` (any way when the helper names none), newest first. */
+const openLinkFor = (invites: NetEngineInvite[] | undefined, way: NetEngineWay | undefined, now: number) =>
+  invites?.find(
+    (item) =>
+      item.kind === 'link' &&
+      (way ? item.way === way : true) &&
+      (item.expiresAt === undefined || toMs(item.expiresAt) > now)
+  )
+
 /**
- * The QR code for one way and "Used once · expires in m:ss" under it; a new one when it runs out. The device's
- * request shows here as Allow; once allowed, its row's state.
+ * The code-free link for one way: the link with Copy, "Used once · expires in m:ss", and Show QR for the same
+ * invitation. The one this computer made already for that way (in this dialog or before it closed) is shown again;
+ * a new one when none is open. The device's request shows here as Allow; once allowed, its row's state.
  */
-function CodeStep({
+function LinkStep({
   status,
   ready,
   way,
   picker,
-  inviteRef,
+  take,
+  qr,
+  onQr,
   busy,
   call,
   error,
@@ -436,7 +397,9 @@ function CodeStep({
   ready: boolean
   way?: NetEngineWay
   picker: boolean
-  inviteRef: { current: string | undefined }
+  take: TakeInvite
+  qr: boolean
+  onQr: (open: boolean) => void
   busy: boolean
   call: ReturnType<typeof useDaemonCall>['call']
   error: string
@@ -446,36 +409,76 @@ function CodeStep({
 }) {
   const [invite, setInvite] = useState<Invite>()
   const [allowed, setAllowed] = useState<{ name: string }>()
+  // A new link, not the one shown before (that one expired, or was refused).
+  const [fresh, setFresh] = useState(false)
 
   useEffect(() => {
     if (!ready || invite || allowed) return
-    void call<Invite>('netEngine.invite', way ? { way } : {}).then((answer) => {
-      if (!answer) return
-      inviteRef.current = answer.value.invitation
-      setInvite(answer.value)
-    })
-  }, [ready, invite, allowed, way, call, inviteRef])
+    let live = true
+    const key = `link:${way ?? 'any'}`
+    const make = async (): Promise<Invite> => {
+      const open = fresh ? undefined : openLinkFor(status.invites, way, Date.now())
+      if (open) {
+        const share = await window.mousse.platformRequest
+          .request<{ uri?: string }>('netEngine.invite.code', { invitation: open.invitation })
+          .catch(() => undefined)
+        if (share?.uri) return { invitation: open.invitation, uri: share.uri, expiresAt: open.expiresAt }
+      }
+      const answer = await call<Invite>('netEngine.invite', way ? { way } : {})
+      if (!answer) throw new Error('not made')
+      return answer.value
+    }
+    void take(key, make, fresh).then(
+      (made) => {
+        if (!live) return
+        setFresh(false)
+        setInvite(made)
+      },
+      () => undefined
+    )
+    return () => {
+      live = false
+    }
+    // The open invitations are read when a link is needed, not each time they change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, invite, allowed, way, call, take, fresh])
 
+  // Its request is answered here: no notification for it.
+  useShownInDialog(invite?.invitation)
   const expiresAt = invite?.expiresAt === undefined ? undefined : toMs(invite.expiresAt)
   const now = useNow(expiresAt)
   const approval = invite && status.approvals.find((item) => item.invitation === invite.invitation)
   const answering = !!approval || !!allowed
   useEffect(() => onAnswering(answering), [answering, onAnswering])
   useEffect(() => () => onAnswering(false), [onAnswering])
+  // Revoked elsewhere (Active invites) or expired: a new link takes its place. Revoked means the status listed it
+  // once and no longer does, so a link just made is not taken for gone before the status catches up.
+  const listed = !!invite && !!status.invites?.some((item) => item.invitation === invite.invitation)
+  const [seen, setSeen] = useState<string>()
   useEffect(() => {
-    if (expiresAt === undefined || now < expiresAt || approval || allowed) return
-    inviteRef.current = undefined
+    if (listed && invite) setSeen(invite.invitation)
+  }, [listed, invite])
+  const gone =
+    !!invite &&
+    !approval &&
+    !allowed &&
+    ((expiresAt !== undefined && now >= expiresAt) || (seen === invite.invitation && !listed))
+  useEffect(() => {
+    if (!gone) return
+    setFresh(true)
     setInvite(undefined)
-  }, [now, expiresAt, approval, allowed, inviteRef])
+  }, [gone])
 
   const answer = async (yes: boolean, access?: AccessPresetFields) => {
     if (!approval) return
     setError('')
     if (await call('netEngine.approve', { request: approval.request, yes, ...(yes && access ? { access } : {}) })) {
-      // The invitation is used, or refused: closing no longer needs to end it.
-      inviteRef.current = undefined
       if (yes) setAllowed({ name: approval.name })
-      else setInvite(undefined)
+      else {
+        // Refused: the daemon revoked that link; the next device gets a new one.
+        setFresh(true)
+        setInvite(undefined)
+      }
     }
   }
 
@@ -491,24 +494,49 @@ function CodeStep({
         Letting {allowed.name} in…
       </p>
     )
-  if (approval) return <AllowPrompt approval={approval} busy={busy} onAnswer={(yes, access) => void answer(yes, access)} />
+  if (approval)
+    return (
+      <AllowPrompt
+        approval={approval}
+        busy={busy}
+        showDevice={hasFeatures(status, 'pair-with-ip')}
+        onAnswer={(yes, access) => void answer(yes, access)}
+      />
+    )
   return (
     <div className="engine-code">
       {invite ? (
-        <div className="engine-qr">
-          <QrCode text={invite.uri} />
-          <p className="settings-muted engine-code-line" role="timer" title="A new code shows when it runs out.">
+        <div className="engine-link">
+          <div className="engine-paste">
+            <input className="settings-input" readOnly value={invite.uri} aria-label="Link" />
+            <CopyButton text={invite.uri} label="Copy link" />
+          </div>
+          <p
+            className="settings-muted engine-code-line"
+            role="timer"
+            title="Whoever opens it asks you to Allow. It stays open after you close this, until it is used or expires."
+          >
             {expiresAt !== undefined ? `Used once · expires in ${clock(expiresAt - now)}` : 'Used once'}
           </p>
+          {qr && (
+            <div className="engine-qr">
+              <QrCode text={invite.uri} />
+            </div>
+          )}
+          <div className="engine-pair-foot">
+            <button type="button" className="engine-text-btn" aria-expanded={qr} onClick={() => onQr(!qr)}>
+              {qr ? 'Hide QR' : 'Show QR'}
+            </button>
+          </div>
           {!picker && (
             <p className="engine-hint" title="This networking version picks the way itself.">
               Update networking to pick how it connects.
             </p>
           )}
         </div>
-      ) : error ? null : busy && ready ? (
+      ) : error ? null : ready ? (
         <div className="engine-qr engine-preparing">
-          <DelayedLoader label="Making a code" delayMs={0} />
+          <DelayedLoader label="Making a link" delayMs={0} />
         </div>
       ) : (
         <Preparing helper={status.helper} ready={ready} />
@@ -521,3 +549,4 @@ function CodeStep({
     </div>
   )
 }
+

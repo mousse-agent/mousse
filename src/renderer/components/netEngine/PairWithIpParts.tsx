@@ -10,9 +10,10 @@ import {
 } from '../../../shared/netEngine/local'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
+import { useShownInDialog } from './ActiveInvites'
 import { AllowPrompt, defaultLevel } from './AllowPrompt'
 import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
-import { CheckIcon, ChoiceRow, clock, toMs, useNow } from './pairingParts'
+import { CheckIcon, ChoiceRow, clock, toMs, useNow, type TakeInvite } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
 
 /** A way Pair with IP can show an address for: the same network or the tailnet. */
@@ -85,30 +86,27 @@ const requestsOf = (status: NetEngineStatus | undefined, invitation: string) => 
   }
 }
 
-/** Ends an invitation a panel made after it went away (its reply came late): nobody can show its code. */
-const endLate = (invitation: string) =>
-  void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation }).catch(() => undefined)
+/** A Pair with IP code as the panel holds it: `lost` when an open one's code could not be had again. */
+type HeldDirect = NetEngineDirectInvite & { lost?: boolean }
 
 /**
  * Let a device in → Pair with IP: the address (other addresses under it), the code in groups, "Expires in m:ss · N
  * tries left" and Cancel; then the Allow prompt with the device's short id (one device picked by name and id when
  * several passed the code), "Waiting for <name> to reconnect" for a device allowed while away, and "Letting <name>
- * in…" until its grant commits. The code comes only in the reply that made the invitation; an invitation this
- * computer showed when the dialog opened is shown again, its code asked for by id.
+ * in…" until its grant commits. The code comes only in the reply that made the invitation; the open one this
+ * computer made for the way already (another tab and back, or the dialog closed and opened again) is shown again,
+ * its code asked for by id. Nothing ends when the panel goes: the code stays open until used, expired or cancelled.
  */
 export function DirectInvitePanel({
   status,
   way,
-  adopt,
-  onInvitation,
+  take,
   onAnswering
 }: {
   status: NetEngineStatus | undefined
   way: DirectWay
-  /** An invitation this computer showed already when the dialog opened: shown again instead of a new one. */
-  adopt?: string
-  /** The invitation the dialog closes with it (one whose device was allowed stays open), or undefined. */
-  onInvitation: (invitation: string | undefined) => void
+  /** The dialog's keeper: the same code again after a tab switch, even one still being made. */
+  take?: TakeInvite
   /** A device's request shows (or it was let in): the dialog shows nothing else with it. */
   onAnswering?: (answering: boolean) => void
 }) {
@@ -123,8 +121,6 @@ export function DirectInvitePanel({
   // The level picked for each request, kept here so switching between devices keeps each one's pick.
   const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
   const [codeLost, setCodeLost] = useState(false)
-  const onInvitationRef = useRef(onInvitation)
-  onInvitationRef.current = onInvitation
   const statusRef = useRef(status)
   statusRef.current = status
 
@@ -135,64 +131,54 @@ export function DirectInvitePanel({
     setCodeLost(false)
     setCancelled(false)
     setError('')
-    // The one this computer showed when the dialog opened (closed and opened again), else a new one.
-    const open =
-      adopt && round === 0
-        ? statusRef.current?.directs?.find(
-            (item) => item.invitation === adopt && item.way === way && !item.ended && !item.enrolled
-          )
-        : undefined
-    if (open) {
-      setMade(open)
-      void window.mousse.platformRequest
+    // The open one this computer made for this way, else a new one; New code (a later round) always makes one.
+    const make = async (): Promise<HeldDirect> => {
+      const open =
+        round === 0
+          ? statusRef.current?.directs?.find(
+              (item) =>
+                item.way === way &&
+                !item.ended &&
+                !item.enrolled &&
+                (item.expiresAt === undefined || toMs(item.expiresAt) > Date.now())
+            )
+          : undefined
+      if (!open)
+        return window.mousse.platformRequest.request<NetEngineDirectInvite>('netEngine.invite', { kind: 'direct', way })
+      const answer = await window.mousse.platformRequest
         .request<{ code: string | null }>('netEngine.invite.code', { invitation: open.invitation })
-        .then(
-          (answer) => {
-            if (!live) return
-            if (answer?.code) setCode(answer.code)
-            else setCodeLost(true)
-          },
-          () => {
-            if (live) setCodeLost(true)
-          }
-        )
-      return () => {
-        live = false
-      }
+        .catch(() => undefined)
+      return answer?.code ? { ...open, code: answer.code } : { ...open, lost: true }
     }
     setMaking(true)
-    void window.mousse.platformRequest
-      .request<NetEngineDirectInvite>('netEngine.invite', { kind: 'direct', way })
-      .then(
-        (answer) => {
-          // The tab or the dialog went away while it was made: nobody shows it, so it ends now.
-          if (!live) return endLate(answer.invitation)
-          setMade(answer)
-          setCode(answer.code ?? '')
-          setMaking(false)
-        },
-        (cause) => {
-          if (!live) return
-          setError(errorText(cause))
-          setMaking(false)
-        }
-      )
+    void (take ? take(`ip:${way}`, make, round > 0) : make()).then(
+      (answer) => {
+        if (!live) return
+        setMade(answer)
+        setCode(answer.code ?? '')
+        setCodeLost(!!answer.lost)
+        setMaking(false)
+      },
+      (cause) => {
+        if (!live) return
+        setError(errorText(cause))
+        setMaking(false)
+      }
+    )
     return () => {
       live = false
     }
-  }, [way, round, adopt, setError])
+  }, [way, round, take, setError])
 
   const shown = made && (status?.directs?.find((item) => item.invitation === made.invitation) ?? made)
+  // Its requests are answered here: no notification for them.
+  useShownInDialog(shown?.invitation)
   const { allowed, pending } = shown ? requestsOf(status, shown.invitation) : { allowed: undefined, pending: [] }
   const approval = pending.find((item) => item.request === picked) ?? pending[0]
   const expiresAt = shown?.expiresAt === undefined ? undefined : toMs(shown.expiresAt)
   const now = useNow(expiresAt)
   const expired = !!shown && expiresAt !== undefined && now >= expiresAt && !approval && !allowed
 
-  // Closing closes the invitation; the daemon keeps one whose device was allowed.
-  useEffect(() => {
-    onInvitationRef.current(shown && !cancelled ? shown.invitation : undefined)
-  }, [shown?.invitation, cancelled])
   const answering = !!approval || !!allowed || !!shown?.enrolled
   const onAnsweringRef = useRef(onAnswering)
   onAnsweringRef.current = onAnswering

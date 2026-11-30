@@ -46,6 +46,7 @@ import { AccessPanel, showsLevel } from './AccessPanel'
 import { DevicesPane, type PaneEntry, type PaneNeed, type PaneStatus } from './DevicesPane'
 import { AllowPrompt } from './AllowPrompt'
 import { EnginePlusGroup } from './EnginePlusGroup'
+import { ActiveInvites } from './ActiveInvites'
 import { LetDeviceInDialog, type LetDeviceInStart } from './LetDeviceInDialog'
 import { UseComputerDialog } from './UseComputerDialog'
 import { hasFeatures } from './ways'
@@ -1054,6 +1055,9 @@ export function EngineDevicesSection() {
           </p>
         )}
       </div>
+
+      {/* Invitations stay open after their dialog closes: each with Copy, Revoke and its Allow. */}
+      {status && <ActiveInvites status={status} onChanged={read} />}
 
       {thisComputer && (
         <SettingsGroup

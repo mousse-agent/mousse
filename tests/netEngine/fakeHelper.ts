@@ -186,6 +186,8 @@ export class FakeNetwork {
   readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
+  /** How long a new in-person or Pair with IP invitation lasts, in seconds (the helper's ticket lifetime, 600). */
+  inviteLifetimeSecs = 600
   /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
   readonly directDone = new Map<string, Array<Record<string, unknown>>>()
   /** Each joiner's flow records by ticket hash, kept across its helper's restarts. */
@@ -1733,7 +1735,7 @@ export class FakeHelper {
               addresses: listed.slice(1),
               code: direct.code,
               attempts_left: direct.attemptsLeft,
-              expires_at: Math.floor(Date.now() / 1000) + 600,
+              expires_at: Math.floor(Date.now() / 1000) + this.network.inviteLifetimeSecs,
               ways: [message.way]
             })
           }
@@ -1745,7 +1747,7 @@ export class FakeHelper {
             invitation,
             uri,
             routes: [],
-            expires_at: Math.floor(Date.now() / 1000) + 600,
+            expires_at: Math.floor(Date.now() / 1000) + this.network.inviteLifetimeSecs,
             ...(typeof message.way === 'string' ? { ways: [message.way] } : {})
           })
         }
