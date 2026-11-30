@@ -2437,6 +2437,7 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   // carries no extra authority. Calls from other devices never receive this token in their context.
   if (!ctx.ownerToken || ctx.connection?.bridgeCaller)
     throw new DomainRpcError('forbidden', 'Meetings can only be opened or recorded on this computer.')
+  if (method === 'meetings.active' && params === undefined) params = {}
   if (!isObject(params)) throw new DomainRpcError('invalid_params', 'Expected meeting parameters.')
   const expectedProfileId = asOptionalString(params.expectedProfileId, 256)
   if (expectedProfileId !== undefined && expectedProfileId !== ctx.mms.profileId)
