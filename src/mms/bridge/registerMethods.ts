@@ -1,10 +1,11 @@
 import { AppError } from '../../shared/errors'
-import { NET_ERRORS, NetError, isId, type NodeId } from '../../shared/net'
+import { NET_ERRORS, NetError, isId, isNetErrorCode, type NetErrorCode, type NodeId } from '../../shared/net'
+import { computerFailureKind } from '../../shared/bridge/computerErrors'
 import { NET_LOCAL_CAPABILITY } from '../../shared/net/local'
 import { BRIDGE_ACTIVITY_METHODS, BRIDGE_HUB_LOCAL_METHODS, BRIDGE_HUB_THREAD_EVENT } from '../../shared/bridge'
 import { validateActivityParams } from './deviceActivity'
 import { BRIDGE_LISTS_METHODS, type BridgeListsMethod } from '../../shared/bridge/computerProjects'
-import { DomainHandlerRegistry } from '../protocol/domainRegistry'
+import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import type { DomainConnectionContext, TrustedProfileBinding } from '../protocol/domainRegistry'
 import type { BridgeProfileService } from './BridgeProfileService'
 import { BridgeDisplayEmitter, executeBridgeHubLocal, validateBridgeHubLocal } from './hub'
@@ -23,8 +24,14 @@ const WORDED_REFUSAL_MAX = 1000
  * What a window is told: the code and its fixed message, never this computer's own error text. A refusal the
  * other computer worded for a person keeps its words, which are all that says why (a folder it will not open).
  */
-function publicError(error: unknown): AppError {
-  const code = error instanceof NetError ? error.code : 'internal',
+function publicError(error: unknown): AppError | DomainRpcError {
+  // A request another computer's status refused, or that failed on its way there, is told as any call to another
+  // computer is: its kind's code, the computer in the details, and fixed words naming it.
+  if (error instanceof DomainRpcError && computerFailureKind(error)) return error
+  const code =
+      error instanceof NetError || (error instanceof DomainRpcError && isNetErrorCode(error.code))
+        ? (error.code as NetErrorCode)
+        : 'internal',
     entry = NET_ERRORS[code]
   return new AppError({
     code,

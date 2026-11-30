@@ -196,6 +196,19 @@ export class RoutedClient {
     return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.bots
   }
 
+  /**
+   * The session with `node` for a caller that sends its own requests on it (the Bridge Hub), through the same status
+   * gate as every routed call (`sessionFor`).
+   */
+  reach(node: NodeId, signal?: AbortSignal): Promise<BridgeClient> {
+    return this.sessionFor(node, this.deps.computer(node), signal)
+  }
+
+  /** What an error a request to `node` failed with on its way means for the person, as a routed call is told it. */
+  explain(error: unknown, node: NodeId, method: string): unknown {
+    return translateNetError(error, this.deps.computer(node), method) ?? error
+  }
+
   private info(node: NodeId, session: BridgeClient): Promise<PeerVersions | undefined> {
     let held = this.infoCache.get(session)
     if (!held) {

@@ -116,6 +116,7 @@ function setup(options: { level?: BotLevel; credit?: boolean } = {}) {
   const window = { id: 'window-1', emit: (_type: string, data: unknown) => void shown.push(data as BotBrowserFrameEvent) }
   const viewer = new RemoteBotViews({
     open: () => link.outbound.open('mousse.botview'),
+    status: () => undefined,
     online: () => link.outbound.isOpen(),
     computer: (node) => ({ node, name: 'Owner' })
   })
@@ -304,10 +305,27 @@ describe('a device the bot’s computer lets go of', () => {
   it('says to update the other computer when its pairing has no view streams', async () => {
     const viewer = new RemoteBotViews({
       open: () => { throw new NetError('incompatible_peer') },
+      status: () => undefined,
       online: () => true,
       computer: (node) => ({ node, name: 'Studio' })
     })
     await expect(viewer.watch({ id: 'window-1', emit: () => undefined }, 'n_studio' as NodeId, BOT, { watchId: 'w1', width: 480, fps: 5 }))
       .rejects.toMatchObject({ code: 'incompatible_peer', message: "Update Mousse on Studio to watch its bots' browsers." })
+  })
+
+  // The computer's one status is the gate of a new view, whatever else says it is reached: no stream is opened.
+  it.each([
+    ['offline', 'computer_offline', 'Studio is offline.'],
+    ['connecting', 'computer_connecting', 'Studio is still connecting. Try again in a moment.'],
+    ['update', 'computer_needs_update', 'Studio needs a Mousse update.'],
+    ['denied', 'computer_forbidden', 'Studio refused this device.']
+  ] as const)('a computer whose status is %s is refused with %s, and no stream is opened', async (kind, code, message) => {
+    const open = vi.fn((): never => { throw new Error('no stream is opened') })
+    const status = { kind, since: 0, links: { out: 'down', in: false }, facts: { calls: true, accepted: kind !== 'denied' }, revision: 1, ...(kind === 'update' ? { side: 'there' } : {}) }
+    const viewer = new RemoteBotViews({ open, status: () => status as never, online: () => true, computer: (node) => ({ node, name: 'Studio' }) })
+    await expect(viewer.watch({ id: 'window-1', emit: () => undefined }, 'n_studio' as NodeId, BOT, { watchId: 'w1', width: 480, fps: 5 }))
+      .rejects.toMatchObject({ code, message })
+    expect(open).not.toHaveBeenCalled()
+    expect(viewer.viewCount).toBe(0)
   })
 })

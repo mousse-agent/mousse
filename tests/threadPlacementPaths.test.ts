@@ -111,6 +111,24 @@ describe('where a thread works', () => {
     expect(threadPlacement(undefined)).toBe('worktree')
   })
 
+  it('refuses a terminal in a folder that is not there instead of starting a shell that ends at once', async () => {
+    const off = thread(false)
+    const sent = await main.orchestrator.send({ content: 'edit something', mode: 'agent' }, false, { threadId: off.id })
+    expect(sent.error).toBeUndefined()
+    const create = vi.spyOn(main.ptyManager, 'create').mockReturnValue('pty-1')
+    await expect(dispatchMethod(ctx(), 'pty.create', { threadId: off.id, agentId: 'main', cwd: join(repo, 'gone') }))
+      .rejects.toMatchObject({ code: 'folder_missing' })
+    expect(create).not.toHaveBeenCalled()
+    // Opened together, only the terminal in the missing folder is refused.
+    const [missing, valid] = await Promise.allSettled([
+      dispatchMethod(ctx(), 'pty.create', { threadId: off.id, agentId: 'main', cwd: join(repo, 'gone') }),
+      dispatchMethod(ctx(), 'pty.create', { threadId: off.id, agentId: 'main', cwd: repo })
+    ])
+    expect(missing).toMatchObject({ status: 'rejected', reason: { code: 'folder_missing' } })
+    expect(valid.status).toBe('fulfilled')
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
   it('makes no worktree for a thread with its worktree off, by any path', async () => {
     const off = thread(false)
 

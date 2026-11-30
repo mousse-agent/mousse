@@ -143,7 +143,7 @@ export interface AppToolTurn {
   browserRuntime?: BrowserRuntimePort
   /** Stages an applet for the response (a subagent's too, in its own thread); absent when applets are off. */
   onPublishApplet?: (source: unknown) => unknown
-  /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off and for a bot. */
+  /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off. */
   onReadApplet?: (args: Record<string, unknown>) => unknown
   enabledSkills: SkillDescriptor[]
   loadedSkills: Array<{ name: string; content: string }>
@@ -381,6 +381,8 @@ export type McpToolErrorCode =
   | 'mousse_read_only'
   | 'mousse_conflict'
   | 'mousse_unknown_tool'
+  /** What the call's authority depends on could not be read (its run's permission mode): it is refused, never narrowed or widened. */
+  | 'mousse_unreadable'
 
 /**
  * A refusal a tool throws. The registry and the MCP server turn it into an error result in the refusal shape

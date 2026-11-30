@@ -43,7 +43,7 @@ function temp() {
 export async function fixture(
   caps: NodeCapability[] = ['read', 'chat', 'write'],
   fault?: (point: string) => void,
-  hubOptions: Pick<BridgeHubOptions, 'clock' | 'maxJournalRecords' | 'maxJournalBytes'> = {}
+  hubOptions: Pick<BridgeHubOptions, 'clock' | 'maxJournalRecords' | 'maxJournalBytes' | 'engine' | 'client'> = {}
 ) {
   const home = temp(),
     mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })

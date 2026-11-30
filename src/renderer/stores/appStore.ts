@@ -359,6 +359,32 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
   return true
 }
 
+/** Plain data (a thread as the service sends it) compared by value. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null || Array.isArray(a) !== Array.isArray(b)) return false
+  if (Array.isArray(a)) {
+    const other = b as unknown[]
+    return a.length === other.length && a.every((value, index) => sameData(value, other[index]))
+  }
+  const left = a as Record<string, unknown>
+  const right = b as Record<string, unknown>
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every((key) => Object.hasOwn(right, key) && sameData(left[key], right[key]))
+}
+
+/**
+ * `incoming` with each thread that reads the same as the one held kept as that same object. A list read or pushed again
+ * comes as new objects for every thread; kept, the sidebar draws again only the rows of threads that changed.
+ */
+export function withHeldThreadRows(held: Thread[], incoming: Thread[]): Thread[] {
+  const byId = new Map(held.map((thread) => [thread.id, thread]))
+  return incoming.map((thread) => {
+    const kept = byId.get(thread.id)
+    return kept && sameData(kept, thread) ? kept : thread
+  })
+}
+
 /** What is left before the oldest message a window was given of a long thread: load it from `before`. */
 export interface EarlierMessages {
   before: string
@@ -1501,7 +1527,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
     set((state) => {
       // A model pick still being saved stays as picked: a list read or pushed before it must not undo it.
       const threads = withHeldModelPicks(incoming)
-      return sameThreadSnapshot(state.threads, threads) ? state : { threads }
+      return sameThreadSnapshot(state.threads, threads) ? state : { threads: withHeldThreadRows(state.threads, threads) }
     }),
   upsertThread: (thread) =>
     set((s) => {

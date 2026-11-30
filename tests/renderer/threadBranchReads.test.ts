@@ -129,6 +129,41 @@ it('a run that ends reads its thread and the projects; a branch Mousse renamed i
   expect(shown()[1]).toBe('mousse/named-by-title')
 })
 
+it('draws no card again when the Git panel and the cards read again and name the same branches', async () => {
+  let renders = 0
+  const Card = ({ thread }: { thread: (typeof THREADS)[number] }) => {
+    renders += 1
+    const branch = hook.useThreadBranch(thread, thread.id)
+    return createElement('li', { 'data-id': thread.id }, branch?.branch ?? '')
+  }
+  act(() => root.render(createElement('ul', null, ...THREADS.map((thread) => createElement(Card, { key: thread.id, thread })))))
+  await settle()
+  const { useGitStatusStore } = await import('../../src/renderer/stores/gitStatusStore')
+  const { folderKey } = await import('../../src/renderer/lib/activeProject')
+  // The Git panel reads the projects' folders (a turn's end does), newer than the cards' reads.
+  const panelReads = () => act(() => {
+    vi.advanceTimersByTime(1000)
+    for (const projectId of ['p1', 'p2']) {
+      const key = folderKey({ projectId, workspaceThreadId: null })!
+      useGitStatusStore.setState((state) => ({
+        entries: { ...state.entries, [key]: { ...state.entries[key], status: { isRepo: true, branch: branches[projectId], tracking: 'upstream' } as never, fetchedAt: Date.now() } }
+      }))
+    }
+  })
+  const before = renders
+  panelReads()
+  // Then the cards read again (focus), which dates their reads after the panel's.
+  await act(async () => { vi.advanceTimersByTime(1000); window.dispatchEvent(new Event('focus')) })
+  await settle()
+  panelReads()
+  expect(renders).toBe(before)
+  expect(shown()).toEqual(['mousse/fix-build', 'mousse/docs', 'develop'])
+  // A branch that changed still shows.
+  branches.p2 = 'release'
+  panelReads()
+  expect(shown()).toEqual(['mousse/fix-build', 'mousse/docs', 'release'])
+})
+
 it('a thread in its project’s folder names the project’s branch', async () => {
   answer = async (request) => ({ ...(await fromBranches(request)), threads: Object.fromEntries((request.threadIds ?? []).map((id) => [id, { project: true as const }])) })
   showCards()

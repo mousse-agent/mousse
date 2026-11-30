@@ -1,51 +1,32 @@
-import { describeQuickActionKind, QuickActionTools, type StagedQuickAction } from '../../../orchestrator/QuickActionTools'
-import type { UserQuestionService } from '../../../orchestrator/UserQuestionService'
+import { describeQuickActionKind, QuickActionTools } from '../../../orchestrator/QuickActionTools'
+import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { RUNNING_LIST_TOOL } from '../../../running/RunningRegistry'
 import type { AppToolHost } from './host'
 import { disabledInSettings, plainSchema, truncateForDisplay, type MousseTool } from './types'
 
 /**
- * The approval an agent-created quick action needs: the same user-question flow as `question_ask`, so
- * it renders in the existing question UI (modal and inline question card).
+ * Agent-created quick actions: a button in the owner's Actions list. Adding one is an edit to Mousse's settings, so it asks
+ * first unless the run's permission mode allows edits, as any other edit does.
  */
-export function questionApproval(questions: Pick<UserQuestionService, 'requestAnswers'>) {
-  return async (staged: StagedQuickAction, threadId: string, signal?: AbortSignal): Promise<boolean> => {
-    const preview = staged.kind === 'bash' ? `$ ${staged.payload}` : staged.payload
-    const answers = await questions.requestAnswers(
-      [
-        {
-          id: 'approval',
-          prompt:
-            `Create quick action "${staged.label}" (${describeQuickActionKind(staged.kind)})? ` +
-            `Content: ${preview.slice(0, 300)}`,
-          options: [
-            { id: 'approve', label: 'Approve and create' },
-            { id: 'reject', label: 'Reject' }
-          ]
-        }
-      ],
-      threadId,
-      // The question goes away with the call that asked it.
-      signal ? { signal } : {}
-    )
-    const decision = answers['approval']
-    return decision === 'approve' || (Array.isArray(decision) && decision.includes('approve'))
-  }
-}
-
-/** Agent-created quick actions, for any thread's agent, subagents included. */
 export function quickActionTools(host: AppToolHost): MousseTool[] {
-  const definitions = new QuickActionTools(async () => false, () => undefined).getToolDefinitions()
+  const definitions = new QuickActionTools(() => undefined).getToolDefinitions()
   return definitions.map((tool): MousseTool => ({
     name: tool.name,
     description: tool.description,
     inputSchema: plainSchema(tool),
     definition: () => tool,
-    access: 'actsAsCaller',
+    access: 'changesSettings',
     class: 'mutation',
-    // Each quick action needs the user's approval. A personal bot's owner gave it once, allowing "add quick actions": the
-    // registry holds every call of a bot's turn to that grant, and nothing asks again.
-    asksUser: 'approval',
+    permissionKey: PERMISSION_KEYS.mousseQuickAction,
+    approvalPrompt: (args) => {
+      const kind = args.kind === 'send-current' || args.kind === 'send-new-chat' || args.kind === 'bash' ? args.kind : undefined
+      const payload = typeof args.payload === 'string' ? args.payload : ''
+      const label = typeof args.label === 'string' ? args.label.trim() : ''
+      return `Allow the agent to add the quick action "${label}"${kind ? ` (${describeQuickActionKind(kind)})` : ''}? `
+        + `Content: ${kind === 'bash' ? `$ ${payload}` : payload}`.slice(0, 600)
+    },
+    // A personal bot's owner allowed "add quick actions" once: the registry holds every call of a bot's turn to that grant,
+    // and nothing asks again.
     botGrantAnswers: true,
     botDescription: 'Add a quick action for your owner: a button in their Actions list that sends a message (send-current, send-new-chat) or runs a shell command (bash) when they press it. Your owner allowed "add quick actions", so nothing asks first; add one only when they ask for it, and say what you added.',
     listed: () => Boolean(host.quickActions),
@@ -63,7 +44,7 @@ export function quickActionTools(host: AppToolHost): MousseTool[] {
         response: JSON.stringify(args, null, 2)
       }, 'start')
       ctx.markEffect?.()
-      const result = await quickActions.execute(tool.name, args, ctx.turn.threadId || undefined, ctx.signal, { preApproved: ctx.turn.bot?.appTools.has(tool.name) === true })
+      const result = await quickActions.execute(tool.name, args, ctx.signal)
       ctx.timeline?.record({
         kind: 'build_tool_result',
         title: `Quick action ${tool.name}`,

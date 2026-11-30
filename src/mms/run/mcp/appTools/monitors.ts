@@ -2,12 +2,10 @@ import {
   BACKGROUND_DEFAULT_MINUTES,
   BACKGROUND_MAX_MINUTES,
   KEEP_WORKING_DEFAULT_MINUTES,
-  KEEP_WORKING_MAX_MINUTES,
   MONITOR_BATCH_MS,
   MONITOR_CHATTY_EVENTS_PER_MINUTE,
   MONITOR_CHATTY_NOTICES_PER_MINUTE,
   MONITOR_DEFAULT_MINUTES,
-  MONITOR_MAX_MINUTES,
   MonitorInputError,
   type MonitorView,
   type ThreadMonitors
@@ -93,7 +91,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
           description: { type: 'string', description: 'What it watches, in a few words; the user sees it, e.g. "CI for PR 12".' },
           command: { type: 'string', description: 'A shell script that prints a line per event. Give command or url.' },
           url: { type: 'string', description: 'A wss:// address (ws:// only for localhost). Give command or url.' },
-          timeoutMinutes: { type: 'number', description: `How long it may run: default ${MONITOR_DEFAULT_MINUTES}, at most ${MONITOR_MAX_MINUTES}.` },
+          timeoutMinutes: { type: 'number', description: `How long it may run, in minutes: default ${MONITOR_DEFAULT_MINUTES}; any longer time you need.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         },
         required: ['description']
@@ -193,7 +191,7 @@ export function monitorTools(host: AppToolHost): MousseTool[] {
         type: 'object',
         properties: {
           reason: { type: 'string', description: 'What the thread waits for, in a few words; the user sees it.' },
-          minutes: { type: 'number', description: `How long at most: default ${KEEP_WORKING_DEFAULT_MINUTES}, at most ${KEEP_WORKING_MAX_MINUTES}.` },
+          minutes: { type: 'number', description: `How long at most, in minutes: default ${KEEP_WORKING_DEFAULT_MINUTES}; any longer time you need.` },
           release: { type: 'boolean', description: 'End this thread\'s holds instead of adding one.' },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         }

@@ -674,6 +674,10 @@ export class BridgeProfileService {
       client: (node) => this.peers.client(node),
       engine: {
         isEngine: (node) => this.peers.isEngine(node),
+        // Through the one call path: the computer's status gates the request, and an error on the way is told as
+        // a routed call's is.
+        reach: (node, signal) => this.router.client.reach(node, signal),
+        explain: (error, node, method) => this.router.client.explain(error, node, method),
         bind: (stream, node) => this.peers.bind(stream, node),
         verifyStream: (stream) => this.peers.verifyStream(stream),
         resolveResult: (value, client, target, rpc, method, signal) =>
@@ -806,17 +810,17 @@ export class BridgeProfileService {
       folder: join(services.getProfileHomeDir(), 'bots', 'remote-files'),
       read: async (node, botId, path, offset, signal) =>
         (await this.router.client.callBot(node, 'bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteFilePage,
-      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+      enabled: () => this.bridgeOn()
     })
     // Their applets, read from the bot's computer when a window opens one, with a copy kept here for when it is away.
     const remoteBotApplets = new RemoteBotApplets({
       folder: join(services.getProfileHomeDir(), 'bots', 'remote-applets'),
       call: (node, method, params, { write, signal }) => this.router.client.callBot(node, method, params, { write, ...(signal ? { signal } : {}) }),
-      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+      enabled: () => this.bridgeOn()
     })
     this.remoteBots = new RemoteBotRegistry({
       hub: this.hub,
-      client: (node) => this.peers.client(node),
+      client: this.router.client,
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),
       marks: services.botMarks,
       files: remoteBotFiles,
@@ -842,6 +846,7 @@ export class BridgeProfileService {
     // The live views of those bots' browsers, each on a stream of its own, while a window shows one.
     const botViewsHere = new RemoteBotViews({
       open: (node) => this.peers.openBotView(node),
+      status: (node) => this.peers.status(node),
       online: (node) => this.router.isOnline(node),
       computer: (node) => this.router.computer(node),
       counted: (count) => {
@@ -872,7 +877,7 @@ export class BridgeProfileService {
       registry: this.remoteBots,
       callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
       offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
-      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+      enabled: () => this.bridgeOn()
     })
     services.otherComputersBots = otherBots
     // The windows list those bots beside this computer's own: a feed that arrived, a computer that went or came back,

@@ -142,14 +142,13 @@ interface Observed {
  * refused at the call. `say` (a schedule's fixed line) needs the owner's message or tap (`memoryLane`). `question_answer`
  * needs the owner's own message or (Δ #1360) tapped answer; past that rule, the made-up question is not found
  * (`refused:failed`). Δ #1360: the owner-only refusal is the registry's `not_granted`, as every other turn-kind
- * refusal is (master: the handler's `failed`, same words). Δ #1360: a start no build names (`unknown`) only reads and
- * answers: its reminders, background commands, questions, messages to bots and work are refused at the call
- * (`turnRefusals`); listing the other bots is reading, so it stays.
+ * refusal is (master: the handler's `failed`, same words). A start no build names (`unknown`) does not run at all
+ * (`UNREADABLE`).
  */
 const CHAT_HELD = ['bot_list', 'bot_schedule_add', 'bot_send', 'question_answer', 'question_ask', 'question_withdraw', 'remind', 'watch_start', 'work_start']
 function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, threadsReadOnly: 'not_owner' | null): Observed {
   const owner = provenance === 'owner_message' || provenance === 'owner_tap'
-  const acts = provenance === 'unknown' ? 'refused:not_granted' : 'ok'
+  const acts = 'ok'
   return {
     provenance, memoryLane, threadsReadOnly, held: CHAT_HELD, subagents: false,
     calls: {
@@ -178,7 +177,9 @@ function runTurn(provenance: 'work' | 'schedule' | 'manual'): Observed {
 }
 
 // One row per start, with the Δ cells of #1360 (in chatTurn and runTurn). A cell a later change moves is that change's decision.
-const EXPECTED: Record<Start, Observed> = {
+/** A start no build names does not run (`bot_turn_unreadable`): what it may do is not known. */
+const UNREADABLE = 'does not run: bot_turn_unreadable' as const
+const EXPECTED: Record<Start, Observed | typeof UNREADABLE> = {
   'chat:msg': chatTurn('owner_message', 'chat', null),
   'chat:after:msg': chatTurn('owner_message', 'chat', null),
   'answer:q': chatTurn('owner_tap', 'chat', null),
@@ -194,22 +195,15 @@ const EXPECTED: Record<Start, Observed> = {
   'resume:act1': chatTurn('botmsg', 'run', 'not_owner'),
   // Δ #1361: a held call's result (master: held as another bot's message is, reading the owner's threads only).
   'action:a1': chatTurn('action_result', 'run', null),
-  'future:start': chatTurn('unknown', 'run', 'not_owner'),
+  'future:start': UNREADABLE,
   'future:start as owner_message': chatTurn('owner_message', 'chat', null),
   'chat:other as botmsg': chatTurn('botmsg', 'run', 'not_owner'),
   work: runTurn('work'),
   schedule: runTurn('schedule'),
   manual: runTurn('manual'),
-  // A scheduled run whose row stores a provenance only a newer build writes reads as `unknown` (#1841): none of a
-  // scheduled run's rights, though its key and trigger name a schedule. Δ #1360: an unknown run also only reads the
-  // owner's threads and starts no subagents (master: every run acted on threads and split its job).
-  'sched stored as owner_voice': {
-    provenance: 'unknown', memoryLane: 'run', threadsReadOnly: 'not_owner', held: ['bot_schedule_add'], subagents: false,
-    calls: {
-      thread_change: 'refused:not_granted', say: 'refused:failed', remind: 'refused:not_granted', watch_start: 'refused:not_granted', question_ask: 'refused:unavailable', question_withdraw: 'refused:unavailable',
-      question_answer: 'refused:unavailable', bot_list: 'refused:unavailable', bot_send: 'refused:unavailable', work_start: 'refused:not_granted', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
-    }
-  }
+  // A scheduled run whose row stores a provenance only a newer build writes reads as `unknown` (#1841), though its key
+  // and trigger name a schedule: it does not run.
+  'sched stored as owner_voice': UNREADABLE
 }
 
 describe('the turn-kind matrix through registered dispatch', () => {
@@ -289,9 +283,15 @@ describe('the turn-kind matrix through registered dispatch', () => {
     return { call, queueCommands: host.queueCommands }
   }
 
-  async function observe(which: Start): Promise<Observed> {
+  async function observe(which: Start): Promise<Observed | typeof UNREADABLE> {
     const id = await begin(which)
-    const turn = await start(f, id)
+    let turn: Awaited<ReturnType<typeof start>>
+    try {
+      turn = await start(f, id)
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('bot_turn_unreadable:')) return UNREADABLE
+      throw error
+    }
     const row = f.store.activation(id)!
     const authority = turn.prepared.authority
     const { call, queueCommands } = registryFor(turn)

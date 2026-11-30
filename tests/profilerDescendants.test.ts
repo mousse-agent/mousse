@@ -37,7 +37,7 @@ it.skipIf(!['linux', 'darwin', 'win32'].includes(process.platform))('profiler_ch
     const [message] = await once(root, 'message')
     pids = message as number[]
     trackChildProcess(root, 'codex')
-    const settings = { ...normalizeProfilerSettings(), enabled: true, agentAccess: true }
+    const settings = { ...normalizeProfilerSettings(), enabled: true }
     const { registry } = createAppToolRegistry({ host: {
       profiler: () => ({ settings, service: { monitor: () => monitor } })
     } as unknown as AppToolHost })
