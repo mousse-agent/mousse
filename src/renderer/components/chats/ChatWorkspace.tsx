@@ -6,7 +6,6 @@ import { ChatAvatar } from './ChatsSidebar'
 import { NewChatDialog } from './NewChatDialog'
 import { ComposerQuestionModal } from '../ComposerQuestionModal'
 import { MarkdownPreview } from '../editors/MarkdownPreview'
-import { ChatBrowserAccess } from './ChatBrowserAccess'
 import { ChatResourcesPanel } from './ChatResourcesPanel'
 import { NetworkTranscript } from './NetworkTranscript'
 import { NetworkChatActions } from './NetworkChatActions'
@@ -78,7 +77,6 @@ export function ChatWorkspace() {
         </div>
         {error && <p role="alert" className="chat-error chat-composer-error">{error}</p>}
         {network && <NetworkTaskPicker key={chat.id} chatId={chat.id} readonly={network.readonly} />}
-        {chat.presentation !== 'network' && !network && <ChatBrowserAccess key={chat.threadId} threadId={chat.threadId} />}
         {chat.pendingQuestions?.[0] && <div className="chat-approval"><ComposerQuestionModal pending={chat.pendingQuestions[0]}
           onSubmit={(answers) => { void window.mousse.orchestrator.answerQuestions(chat.pendingQuestions![0]!.requestId, answers).then(() => useChatsStore.getState().refresh()).catch((error) => useChatsStore.setState(actionError(error))) }}
           onDismiss={() => { void window.mousse.orchestrator.dismissQuestions(chat.pendingQuestions![0]!.requestId).then(() => useChatsStore.getState().refresh()).catch((error) => useChatsStore.setState(actionError(error))) }} /></div>}

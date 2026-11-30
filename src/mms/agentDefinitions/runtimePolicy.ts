@@ -61,14 +61,18 @@ export function isFilesystemTool(classification: AgentRuntimeToolClassification)
   return classification === 'read' || classification === 'write' || classification === 'script'
 }
 
+/**
+ * Whether nobody is there to answer for a run of this source: a schedule's. A remote turn is the person's own, sent from
+ * their phone and verified as the owner by the remote bridge, so it is attended like a send from the window.
+ */
 export function isUnattendedSource(source: AgentExecutionSource): boolean {
-  return source === 'schedule' || source === 'remote'
+  return source === 'schedule'
 }
 
 /**
  * Whether nobody watches a definition run as it goes (`AgentRuntimePolicy.unattended`). Fails
  * closed: only a run whose host marks it attended (`AgentRuntimeHostBindings.attended`: Try Run, an
- * agent chat's reply) is watched, and never one from a schedule, a remote turn or a workflow, whatever
+ * agent chat's reply) is watched, and never one from a schedule or a workflow, whatever
  * its host says. Every other run (a workflow node, a bridge dispatch, any host added later) is
  * unattended. Wider than `isUnattendedSource`, whose approval rules do not change.
  */

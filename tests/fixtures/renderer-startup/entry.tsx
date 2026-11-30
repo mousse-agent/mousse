@@ -55,9 +55,9 @@ function api(path: string[] = []): unknown {
       if (method === 'platformRequest.request') {
         const [name, params] = args
         if (name === 'chats.snapshot') return Promise.resolve({ chats: [], agents: [], devices: [] })
-        if (name === 'browser.access.status') {
+        if (name === 'browser.tabRequests') {
           if (params.profileId !== profile.id) return Promise.reject(new Error('profile_mismatch'))
-          return Promise.resolve({ allowed: false, pending: [] })
+          return Promise.resolve({ tabRequests: [] })
         }
         return Promise.reject(new Error(`Unexpected platform method: ${name}`))
       }

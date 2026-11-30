@@ -171,6 +171,8 @@ describe('orchestrator and engine safety (review round 2)', () => {
     await waitFor(() => adapter.turns.length === 1, 'the remote turn')
     const run = d.engine.listRuns(threadId)[0]
     expect(run).toMatchObject({ source: 'remote', status: 'running' })
+    // A caller that was not verified as the owner (no `verifiedOwner`) is not the person.
+    expect(run.outcome?.sentByOwner).toBeUndefined()
     gate.resolve()
     expect(await turn).toMatchObject({ text: 'remote reply to From a phone' })
     expect(d.engine.getRun(run.runId)!.status).toBe('completed')

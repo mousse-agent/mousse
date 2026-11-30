@@ -5,7 +5,7 @@ import { botMayBeOffered, isBotThreadTool, isBotTurnHeldTool } from '../../../..
 import { botCoreTool } from '../../../../shared/bots/personal/catalogue'
 import { canonicalToolName, isBotVariant } from '../../../../shared/toolAliases'
 import type { McpToolDescriptor } from '../../../../shared/integrations'
-import { startedByPerson } from '../../approvalRights'
+import { startedByPerson, type PersonProvenance } from '../../approvalRights'
 import { familyMessageScope } from './family'
 import { refused } from './refusal'
 import { callerThreadOnly } from './thread'
@@ -457,15 +457,15 @@ export function userMcpForReader(tools: readonly McpToolDescriptor[], turn: AppT
 }
 
 /**
- * Who started the run (§1.3 "Provenance"): its origin and source, as `startedByPerson` reads them. Absent: unknown,
- * which grants no person authority.
+ * Who started the run (§1.3 "Provenance"): its origin, source and verified owner, as `startedByPerson` reads them.
+ * Absent: unknown, which grants no person authority.
  */
-export interface RunProvenance {
-  origin: string
-  source: string | null | undefined
-}
+export type RunProvenance = PersonProvenance
 
-/** Whether the run holds `person`: only a run a person started (`gui`, `cli`, `resume_now`) does. */
+/**
+ * Whether the run holds `person`: only a run a person started (`gui`, `cli`, `resume_now`, or a remote send from the
+ * verified owner) does.
+ */
 export function holdsPerson(provenance: RunProvenance | undefined): boolean {
   return provenance !== undefined && startedByPerson(provenance)
 }

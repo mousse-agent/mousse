@@ -3,6 +3,7 @@ import {
   approvalTooLongReason,
   authorizeTrustedToolDispatch,
   definitionRunUnattended,
+  isUnattendedSource,
   isShellTool,
   prepareTrustedToolDispatch,
   SHELL_APPROVAL_UNAVAILABLE,
@@ -36,7 +37,7 @@ const call = (runPolicy: AgentRuntimePolicy, uncontainedShell?: boolean) =>
   prepareTrustedToolDispatch({ policy: runPolicy, grants, toolName: 'bash', args: { command: 'npm test' }, isMcp: false, projectPath: root, ...(uncontainedShell ? { uncontainedShell } : {}) })
 
 describe('who watches a definition run', () => {
-  it('only a host that marks the run attended is watched; schedules, remote turns and workflows never are', () => {
+  it('only a host that marks the run attended is watched; schedules and workflows never are, the owner\'s remote turn is', () => {
     expect(definitionRunUnattended('editor', { attended: true })).toBe(false)
     expect(definitionRunUnattended('chat', { attended: true })).toBe(false)
     // A host without the mark (a workflow node from the CLI, a bridge dispatch, any later host) is unattended.
@@ -44,8 +45,12 @@ describe('who watches a definition run', () => {
       expect(definitionRunUnattended(source), source).toBe(true)
       expect(definitionRunUnattended(source, {}), source).toBe(true)
     }
-    for (const source of ['schedule', 'remote', 'workflow'] as const)
+    for (const source of ['schedule', 'workflow'] as const)
       expect(definitionRunUnattended(source, { attended: true }), source).toBe(true)
+    // A remote turn is the owner's own send from their phone, verified by the remote bridge: attended like the window's.
+    expect(definitionRunUnattended('remote', { attended: true })).toBe(false)
+    expect(isUnattendedSource('remote')).toBe(false)
+    expect(isUnattendedSource('schedule')).toBe(true)
   })
 })
 

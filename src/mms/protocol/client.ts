@@ -127,7 +127,7 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'actions.list',
   'agentDefinitions.list',
   'bridge.editorAsks',
-  'browser.access.status',
+  'browser.tabRequests',
   'capabilities',
   'chats.snapshot',
   'files.root',

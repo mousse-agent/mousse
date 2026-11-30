@@ -105,7 +105,6 @@ describe('profile cross-feature production composition', () => {
       await client.request('browser.attachments.register', { registrationId, registrationEpoch: 1,
         closureToken, uiTabId: 'cross-window:tab-a' })
       await client.request('browser.attachments.select', { uiTabId: 'cross-window:tab-a', threadId: aThread.id })
-      await client.request('browser.access.set', { allowed: true })
       const opened = await aServices.platform.browser.dispatch(browserContext(a.id, aThread.id), 'browser_open', {})
       expect(opened.ok).toBe(true)
 

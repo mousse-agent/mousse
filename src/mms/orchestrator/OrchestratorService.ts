@@ -759,6 +759,12 @@ export interface OrchestratorSendOptions extends TurnSender {
 export interface RemoteTurnOptions {
   modelOverride?: ModelOverride
   sentFrom?: Thread['sentFrom']
+  /**
+   * The sender was verified as this profile's own user in the owner's signed roster (`RemoteApi`, a linked phone): the
+   * run records it (`RunOutcome.sentByOwner`) and holds `person`, as a send from the window does. Without it a remote
+   * turn is not a person's.
+   */
+  verifiedOwner?: true
   /** Ends the turn; without one, only the profile's shutdown does. */
   signal?: AbortSignal
   drainSteer?: () => string | undefined
@@ -3490,7 +3496,7 @@ export class OrchestratorService extends EventEmitter {
           ...(currentMode ? { currentMode } : {}),
           approvals: binding?.policy.approvals ?? 'ask',
           // No binding, no known starter: not a person's turn.
-          startedByPerson: binding !== undefined && startedByPerson({ origin, source: run.source })
+          startedByPerson: binding !== undefined && startedByPerson({ origin, source: run.source, sentByOwner: run.outcome?.sentByOwner === true })
         }
       },
       effectDelivery: () => this.effectsEnabled(),
@@ -4969,7 +4975,7 @@ export class OrchestratorService extends EventEmitter {
       if (run && run.threadId !== caller.threadId && this.botThreads?.roleOf(run.threadId)) return false
       const binding = root ? engine?.bindingForRun(root) : undefined
       // Provenance the run cannot show (no run or no binding) holds no person authority.
-      return holdsPerson(run && binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
+      return holdsPerson(run && binding ? { origin: policyOrigin(binding.policy), source: run.source, sentByOwner: run.outcome?.sentByOwner === true } : undefined)
     } catch {
       return false
     }
@@ -4986,7 +4992,7 @@ export class OrchestratorService extends EventEmitter {
       if (engine.delegations.getLineage(caller.threadId)?.relationship === 'subagent') return false
       const run = engine.getRun(caller.runId)
       const binding = engine.bindingForRun(caller.runId)
-      return run?.threadId === caller.threadId && holdsPerson(binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
+      return run?.threadId === caller.threadId && holdsPerson(binding ? { origin: policyOrigin(binding.policy), source: run.source, sentByOwner: run.outcome?.sentByOwner === true } : undefined)
     } catch {
       return false
     }
@@ -5626,7 +5632,7 @@ export class OrchestratorService extends EventEmitter {
       const run = engine.getRun(runId)
       if (!run) return false
       const binding = engine.bindingForRun(runId)
-      return startedByPerson({ origin: binding ? policyOrigin(binding.policy) : 'interactive', source: run.source })
+      return startedByPerson({ origin: binding ? policyOrigin(binding.policy) : 'interactive', source: run.source, sentByOwner: run.outcome?.sentByOwner === true })
     } catch {
       return true
     }
@@ -15034,11 +15040,11 @@ export class OrchestratorService extends EventEmitter {
    * (`source: 'remote'`), so rule 4 and the rest of the engine see the thread busy. A run that
    * cannot be recorded leaves the turn to run without one, like any other bridge write.
    */
-  private async recordRemoteRun(threadId: string): Promise<string | undefined> {
+  private async recordRemoteRun(threadId: string, verifiedOwner?: true): Promise<string | undefined> {
     const engine = this.runEngine
     if (!engine) return undefined
     try {
-      const result = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `remote:${uuidv4()}`, source: 'remote' })
+      const result = await engine.dispatch({ kind: 'send', threadId, clientRequestId: `remote:${uuidv4()}`, source: 'remote', ...(verifiedOwner ? { sentByOwner: true as const } : {}) })
       return result.status === 'accepted' ? result.runId : undefined
     } catch (error) {
       console.warn('run engine could not record a remote turn', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -20237,7 +20243,7 @@ export class OrchestratorService extends EventEmitter {
         return workflow
       }
       let wasAborted = false
-      const runId = await this.recordRemoteRun(threadId)
+      const runId = await this.recordRemoteRun(threadId, opts?.verifiedOwner)
       admittedSession = null
       const result = await this.runTurnOnSession(
         session,
