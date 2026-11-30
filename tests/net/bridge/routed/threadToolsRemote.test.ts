@@ -789,7 +789,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect(offline.body).toMatchObject({ results: [], notSearched: { code: 'computer_offline' } })
     // Its status says why: one that needs an update or no longer lets this computer in is refused as such.
     computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'update' }])
-    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_outdated', computer: nameOf() })
+    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_needs_update', computer: nameOf() })
     computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'denied' }])
     expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_forbidden', computer: nameOf() })
     // One connecting is listed: the call waits for it rather than being refused as offline.
