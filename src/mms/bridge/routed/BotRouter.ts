@@ -6,7 +6,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComp
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
-import type { ComputerFailureKind } from '../../../shared/bridge/computerErrors'
+import { isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { Lanes } from './lanes'
@@ -132,10 +132,12 @@ export interface BotRouterOptions {
  * - A row the bot's computer keeps to its own window (`local`), or does not offer other devices yet (no `remote`), is
  *   refused here without asking.
  * - A plain id is this computer's bot: the call is not routed.
- * - A write to a computer that is not reached now fails at once with `computer_offline`; nothing is kept to send later.
- *   A write whose reply is lost is found again by the same request id (`RoutedClient.callBot`), never run twice.
+ * - Every call goes through `RoutedClient.callBot`, gated on the computer's one status: one that is offline, cut off for
+ *   its version or no longer letting this one in is refused at once with that kind, and nothing is sent or kept to send
+ *   later; one still connecting is waited for, briefly. A write whose reply is lost is found again by the same request
+ *   id, never run twice.
  * - A read of a bot's chat waits at most four seconds, then answers from the copy kept here (`RemoteBotChats`),
- *   marked `stale`; other reads of a computer that is not reached fail at once.
+ *   marked `stale`, also when its computer can't be reached now; other reads of such a computer fail at once.
  *
  * Nothing here is on a thread's or a turn's start, and a bot call takes none of the slots of large thread reads.
  */
@@ -321,8 +323,6 @@ export class BotRouter implements BotRouterPort {
   private async sendWithFiles(node: NodeId, botId: string, owner: Record<string, unknown>, files: readonly BotChatAttachment[], lifetime?: AbortSignal): Promise<unknown> {
     const request = owner.clientRequestId
     if (typeof request !== 'string' || !request) throw new DomainRpcError('invalid_params', 'bots.chat.send needs clientRequestId.')
-    const computer = this.computer(node)
-    if (!this.options.online(node)) throw computerOffline(computer)
     const sizes = await Promise.all(files.map((file) => sizeOf(file)))
     const send = async (round: string): Promise<unknown> => {
       const release = await this.uploads.enter(node, lifetime)
@@ -429,10 +429,13 @@ export class BotRouter implements BotRouterPort {
     return this.options.applets.open(node, id, ids, ctx.connection?.lifetime)
   }
 
-  /** Saves an applet's state on its bot's computer, which owns it. Refused at once while that computer is away. */
+  /**
+   * Saves an applet's state on its bot's computer, which owns it. Refused at once while that computer can't be reached
+   * (the call's status gate).
+   */
   async appletSave(ctx: HandlerContext, botId: string, ids: RemoteAppletIds, state: unknown): Promise<{ saved: true }> {
     const { node, id } = this.listedBot(ctx, botId)
-    if (!this.options.applets || !this.options.enabled() || !this.options.online(node)) throw computerOffline(this.computer(node))
+    if (!this.options.applets || !this.options.enabled()) throw computerOffline(this.computer(node))
     await this.options.applets.save(node, id, ids, state)
     return { saved: true }
   }
@@ -448,7 +451,7 @@ export class BotRouter implements BotRouterPort {
       return qualifyBotResult(node, raw)
     } catch (error) {
       const code = error instanceof DomainRpcError ? error.code : undefined
-      const away = code === 'computer_offline' || code === 'deadline_exceeded' || (code === 'cancelled' && wait.aborted)
+      const away = isUnreachedCode(code) || code === 'deadline_exceeded' || (code === 'cancelled' && wait.aborted)
       const copy = away && !lifetime?.aborted ? this.fromCopy(node, botId, owner) : undefined
       if (copy) return copy
       throw error

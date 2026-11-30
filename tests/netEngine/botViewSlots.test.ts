@@ -135,7 +135,7 @@ describe('a bot browser view shown and hidden', () => {
     const host = new RemoteBotBrowsers({ browsers: () => port, bot: () => undefined })
     link.inbound().onStream((stream) => host.accept('viewer', stream))
     // Lingering is not what this checks: a view whose other side never ends its half would be reset only after it.
-    const viewer = new RemoteBotViews({ open: () => link.outbound().open('mousse.botview'), online: () => true, computer: (node) => ({ node, name: 'Owner' }), lingerMs: 60_000 })
+    const viewer = new RemoteBotViews({ open: () => link.outbound().open('mousse.botview'), status: () => undefined, online: () => true, computer: (node) => ({ node, name: 'Owner' }), lingerMs: 60_000 })
     const window = { id: 'window-1', emit: () => undefined }
 
     for (let shown = 0; shown < places + 4; shown += 1) {

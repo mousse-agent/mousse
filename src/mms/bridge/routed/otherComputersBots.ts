@@ -42,8 +42,11 @@ export function otherComputersBots(options: {
   callBot(node: NodeId, method: string, params: Record<string, unknown>, options: { write: true; idem: string; deadlineMs: number }): Promise<unknown>
   /** Whether `node` offers `method` to other devices; false when it can't say (an older computer). */
   offers(node: NodeId, method: string): Promise<boolean>
-  /** Whether a session with the computer is open and Bridge is on here. */
-  online(node: NodeId): boolean
+  /**
+   * Whether Bridge is on here. Whether the bot's computer can be reached is its status's to say: the call is refused at
+   * once, nothing sent, when it can't (`callBot`).
+   */
+  enabled(): boolean
 }): OtherComputersBotsPort {
   const list = (): ReturnType<OtherComputersBotsPort['list']> => {
     const bots: OtherComputerBot[] = options.registry.rows().map((row) => ({
@@ -67,7 +70,7 @@ export function otherComputersBots(options: {
       const bot = options.registry.rows().find((row) => row.id === id)
       if (!bot) throw new OtherComputerBotRefusal('bot_not_shared', 'That bot is no longer shared with this computer. Nothing was sent.')
       const computer = bot.computerName
-      if (!options.online(node as NodeId)) throw new OtherComputerBotRefusal('computer_offline', `${computer} is offline, so ${bot.name} can't get messages now. Nothing was sent: tell your owner instead.`)
+      if (!options.enabled()) throw offline({ name: bot.name, computer })
       try {
         const result = await options.callBot(node as NodeId, BOT_MESSAGE_METHOD, paramsOf(botId, message), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
         return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
@@ -98,9 +101,17 @@ async function refusalOf(
   const reason = (error.details as { reason?: unknown } | undefined)?.reason
   switch (error.code) {
     case 'computer_offline':
-      return new OtherComputerBotRefusal('computer_offline', `${to.computer} is offline, so ${to.name} can't get messages now. Nothing was sent: tell your owner instead.`)
+      return offline(to)
+    case 'computer_connecting':
+      // Its connection did not come up within the wait: nothing was sent, as for a computer offline.
+      return new OtherComputerBotRefusal('computer_offline', `${to.computer} is still connecting, so ${to.name} can't get messages now. Nothing was sent: tell your owner instead.`)
     case 'computer_outdated':
       return outdated(to)
+    case 'computer_needs_update':
+      // Cut off for its version, this computer's or that one's: no bot message goes either way until one is updated.
+      return (error.details as { needsUpdate?: unknown } | undefined)?.needsUpdate === 'here'
+        ? new OtherComputerBotRefusal('computer_outdated', `This computer needs a Mousse update before its bots can message bots on ${to.computer}, so nothing was sent to ${to.name}. Tell your owner.`)
+        : outdated(to)
     case 'computer_forbidden':
       // Refused with no reason: a computer from before bot messages does not list the method; one that does refused
       // this computer's bot access there.
@@ -115,6 +126,10 @@ async function refusalOf(
   if (error.code === 'outcome_uncertain' || error.code === 'deadline_exceeded')
     return new OtherComputerBotRefusal('not_delivered', `${to.computer} did not confirm that ${to.name} got your message. It may have; tell your owner instead of sending it again.`)
   return new OtherComputerBotRefusal('not_delivered', `${to.name} on ${to.computer} did not take your message (${error.message}). Tell your owner instead.`)
+}
+
+function offline(to: { name: string; computer: string }): OtherComputerBotRefusal {
+  return new OtherComputerBotRefusal('computer_offline', `${to.computer} is offline, so ${to.name} can't get messages now. Nothing was sent: tell your owner instead.`)
 }
 
 function outdated(to: { name: string; computer: string }): OtherComputerBotRefusal {
