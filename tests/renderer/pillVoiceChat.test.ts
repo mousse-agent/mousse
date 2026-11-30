@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
+import { HOVER_OPEN_DELAY, resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
@@ -18,6 +18,7 @@ import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/s
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, TurnPhase, TurnState } from '../../src/shared/types'
+import { mainFrame, pillFrameApi, stageBox } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -107,10 +108,9 @@ function mockBridge() {
   const turn = channel<TurnState>()
   let threadCount = 0
   const pill = {
-    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
-      if (size.height === size.beadSize) return { width: size.width, height: size.height, beadX: 0, beadY: 0 }
-      return { width: size.width, height: size.height, beadX: 0, beadY: size.height - size.beadSize, menuSide: 'above' }
-    }),
+    // Main's fixed frame, with the bead at a screen's bottom edge: Quick chat and menus open above it.
+    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => mainFrame(size)),
+    ...pillFrameApi(),
     focusForTyping: vi.fn(async (typing: boolean) => typing),
     setCurrentThread: vi.fn(async () => undefined),
     openThread: vi.fn(async () => undefined),
@@ -290,12 +290,16 @@ describe('starting voice chat', () => {
     expect(words()).toBe('Listening')
     expect(button('Mute')).toBeTruthy()
     expect(button('Send now')!.disabled).toBe(true)
-    expect(bridge.pill.resize).toHaveBeenLastCalledWith({ layout: 'composer', width: 372, height: 56, beadSize: 56 })
+    // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
+    expect(stageBox()).toMatchObject({ width: 372, height: 56 })
+    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
   })
 
   it('starts from the Voice chat hover button', async () => {
     await mount()
     await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+    // The buttons open once the pointer rests on the bead.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
     await settle()
     await click(button('Voice chat'))
     await listening()

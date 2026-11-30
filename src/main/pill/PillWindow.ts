@@ -1,10 +1,10 @@
-import { BrowserWindow, screen, type Rectangle, type WebFrameMain } from 'electron'
+import { BrowserWindow, screen, type Point, type Rectangle, type WebFrameMain } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, STOP_MEETING_RECORDING_MESSAGE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
+import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, PILL_FRAME_REACH, STOP_MEETING_RECORDING_MESSAGE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillShapeRect, type PillSizeRequest } from '../../shared/pill'
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
-import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
+import { contentInPage, defaultPillPosition, pillLayoutKey, placeFrame, requestInWindow } from './pillPlacement'
 import { rememberWindowsForeground } from './windowsForeground'
 
 interface PillWindowOptions {
@@ -19,27 +19,43 @@ interface PillWindowOptions {
 
 const sameBounds = (a: Rectangle, b: Rectangle): boolean =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+const sameContent = (a: PillContentBounds, b: PillContentBounds): boolean =>
+  a.width === b.width && a.height === b.height && a.beadX === b.beadX && a.beadY === b.beadY
+
+type PillMessage = ['pill:action', PillAction] | ['pill:hideRefused', string] | ['pill:frame', PillContentBounds]
+
+/**
+ * At a fractional scale (Linux X11 at 150%, Windows at 125%) bounds go to device pixels and back, so the window can
+ * report its origin up to one DIP away from the bounds main set. Such a move is main's own, not a drag.
+ */
+const ROUNDING_DIP = 1
+const sameOrigin = (a: Rectangle, b: Rectangle): boolean =>
+  Math.abs(a.x - b.x) <= ROUNDING_DIP && Math.abs(a.y - b.y) <= ROUNDING_DIP
 
 export class PillWindow {
   readonly window: BrowserWindow
   private readonly rendererUrl: string
-  private size: PillSizeRequest
+  /** The bead's box in DIPs. The window is a fixed frame around it (`placeFrame`); the page lays out everything else. */
+  private beadSize: number
   private layout: string
-  private placement: ReturnType<typeof placePill>
+  private placement: ReturnType<typeof placeFrame>
+  /** The parts the page draws, in its CSS pixels: the window takes clicks only there (`setShape`). */
+  private shape: PillShapeRect[] | undefined
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private movedTo: PillPosition | undefined
+  /** While the face is dragged: where the cursor holds the bead, from the bead's top left, in DIPs. */
+  private grab: { x: number; y: number } | undefined
   private restoreFocus: (() => void) | undefined
   private readyToShow = false
   private showOnReady: boolean
   private rendererLoaded = false
-  private readonly pendingMessages: (['pill:action', PillAction] | ['pill:hideRefused', string])[] = []
+  private readonly pendingMessages: PillMessage[] = []
   private pendingToggle?: Promise<void>
   private recordingRevision = 0
 
   constructor(private readonly options: PillWindowOptions) {
     this.showOnReady = options.showOnReady ?? true
-    const beadSize = PILL_BEAD_SIZE[options.settings().size ?? DEFAULT_PILL_SETTINGS.size]
-    this.size = { layout: 'bead', width: beadSize, height: beadSize, beadSize }
+    this.beadSize = PILL_BEAD_SIZE[options.settings().size ?? DEFAULT_PILL_SETTINGS.size]
     this.layout = pillLayoutKey(screen.getAllDisplays())
     this.placement = this.place(this.savedPosition())
     const win = this.window = new BrowserWindow({
@@ -68,6 +84,10 @@ export class PillWindow {
     })
     options.windows.register(win, 'pill')
     win.setAlwaysOnTop(true, 'screen-saver')
+    // Clicks go through the frame to the apps underneath, except on what the pill draws. Until the page says what that
+    // is, the bead's box (Windows and Linux); on macOS the page turns clicks on as the pointer comes over its parts.
+    if (process.platform === 'darwin') win.setIgnoreMouseEvents(true, { forward: true })
+    else this.applyShape()
     if (process.platform === 'darwin') {
       win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
     } else {
@@ -120,11 +140,85 @@ export class PillWindow {
     return !this.window.isDestroyed() && frame === this.window.webContents.mainFrame && frame.url === this.rendererUrl
   }
 
+  /**
+   * The page's bead size (`size.beadSize`, in its CSS pixels): the window becomes the fixed frame around a bead of that
+   * size at the page's zoom. Nothing else the page shows changes the window. Returns the frame, in CSS pixels.
+   */
   resize(size: PillSizeRequest): PillContentBounds {
+    // A face drag saves once, when it ends; meanwhile the bead stays where the cursor has it.
+    if (!this.grab) this.saveMove()
+    this.beadSize = requestInWindow(size, this.zoom()).beadSize
+    this.reposition((this.grab && this.movedTo) || this.placement.position)
+    return this.frameInPage()
+  }
+
+  /**
+   * The parts the page draws, in its CSS pixels. On Windows and Linux the window's shape becomes those parts, so clicks
+   * anywhere else in the frame reach the apps underneath. macOS has no window shape: there the page turns the window's
+   * clicks on and off itself (`setPointerThrough`).
+   */
+  setShape(rects: PillShapeRect[]): void {
+    this.shape = rects
+    this.applyShape()
+  }
+
+  /** macOS: lets clicks through the whole window while the pointer is off the pill's parts, forwarding its moves. */
+  setPointerThrough(through: boolean): void {
+    if (process.platform !== 'darwin' || this.window.isDestroyed()) return
+    this.window.setIgnoreMouseEvents(through, { forward: true })
+  }
+
+  private applyShape(): void {
+    if (process.platform === 'darwin' || this.window.isDestroyed()) return
+    const zoom = this.zoom()
+    const { width, height, beadX, beadY } = this.placement.content
+    const inWindow = (this.shape ?? []).flatMap(({ x, y, width: w, height: h }) => {
+      const left = Math.max(0, Math.floor(x * zoom))
+      const top = Math.max(0, Math.floor(y * zoom))
+      const right = Math.min(width, Math.ceil((x + w) * zoom))
+      const bottom = Math.min(height, Math.ceil((y + h) * zoom))
+      return right > left && bottom > top ? [{ x: left, y: top, width: right - left, height: bottom - top }] : []
+    })
+    // An empty shape would make the whole window take clicks again: the bead's box at least.
+    this.window.setShape(inWindow.length > 0 ? inWindow : [{ x: beadX, y: beadY, width: this.beadSize, height: this.beadSize }])
+  }
+
+  private zoom(): number {
+    return this.window?.webContents.getZoomFactor() ?? 1
+  }
+
+  private frameInPage(): PillContentBounds {
+    return contentInPage(this.placement.content, this.zoom())
+  }
+
+  /**
+   * The person pressed the bot's face and moved past the click threshold: from here the window follows the pointer
+   * (`dragMove`) until `dragEnd`. The page asks for this rather than using a native drag region, so the face can be both
+   * a button and a handle. `pointer` is the pointer's screen point from the page's event (`screenX`, `screenY`), in DIPs
+   * whatever the page's zoom: under Xwayland, `screen.getCursorScreenPoint()` stays where it was while the button is held.
+   */
+  dragStart(pointer: Point): void {
+    if (this.window.isDestroyed()) return
     this.saveMove()
-    this.size = size
-    this.reposition(this.placement.position)
-    return this.placement.content
+    const { position } = this.placement
+    this.grab = { x: pointer.x - position.x, y: pointer.y - position.y }
+  }
+
+  /**
+   * The frame moves with the bead. At a screen's edge the frame stops and the bead goes on inside it, up to the edge:
+   * the page hears of its new spot (`pill:frame`).
+   */
+  dragMove(pointer: Point): void {
+    if (!this.grab || this.window.isDestroyed()) return
+    this.reposition({ x: Math.round(pointer.x - this.grab.x), y: Math.round(pointer.y - this.grab.y) })
+    this.movedTo = this.placement.position
+  }
+
+  /** Ends a drag: the bead stays on a screen and its place is saved, as after a native drag. Returns the frame. */
+  dragEnd(): PillContentBounds {
+    this.grab = undefined
+    this.saveMove()
+    return this.frameInPage()
   }
 
   destroy(): void {
@@ -147,7 +241,7 @@ export class PillWindow {
     if (!(this.readyToShow ? this.window.isVisible() : this.showOnReady)) this.show()
   }
 
-  private send(...message: ['pill:action', PillAction] | ['pill:hideRefused', string]): void {
+  private send(...message: PillMessage): void {
     if (this.window.isDestroyed()) return
     const contents = this.window.webContents
     if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send(message[0], message[1])
@@ -236,16 +330,26 @@ export class PillWindow {
 
   private savedPosition(): PillPosition {
     return this.options.settings().position?.[this.layout] ??
-      defaultPillPosition(screen.getPrimaryDisplay().workArea, this.size.beadSize)
+      defaultPillPosition(screen.getPrimaryDisplay().workArea, this.beadSize)
   }
 
   private place(position: PillPosition) {
-    return placePill(position, this.size, screen.getAllDisplays().map(({ workArea }) => workArea))
+    const zoom = this.zoom()
+    const reach = { x: Math.ceil(PILL_FRAME_REACH.x * zoom), y: Math.ceil(PILL_FRAME_REACH.y * zoom) }
+    return placeFrame(position, this.beadSize, reach, screen.getAllDisplays().map(({ workArea, scaleFactor }) => ({ ...workArea, scaleFactor })))
   }
 
   private reposition(position: PillPosition): void {
+    const before = this.placement.content
     this.placement = this.place(position)
     if (!sameBounds(this.window.getBounds(), this.placement.bounds)) this.window.setBounds(this.placement.bounds)
+    if (sameContent(before, this.placement.content)) return
+    // The bead has a new spot in the frame: its shape moves with it until the page sends the new one.
+    const dx = (this.placement.content.beadX - before.beadX) / this.zoom()
+    const dy = (this.placement.content.beadY - before.beadY) / this.zoom()
+    this.shape = this.shape?.map((rect) => ({ ...rect, x: rect.x + dx, y: rect.y + dy }))
+    this.applyShape()
+    this.send('pill:frame', this.frameInPage())
   }
 
   private onDisplaysChanged = (): void => {
@@ -257,10 +361,12 @@ export class PillWindow {
   }
 
   private onMove = (): void => {
-    if (this.window.isDestroyed()) return
+    // A face drag saves once, when it ends.
+    if (this.window.isDestroyed() || this.grab) return
     const bounds = this.window.getBounds()
     const { content, bounds: expected } = this.placement
-    if (sameBounds(bounds, expected)) {
+    // A drag moves the window without resizing it; only a moved origin can be one.
+    if (sameOrigin(bounds, expected)) {
       this.movedTo = undefined
       clearTimeout(this.saveTimer)
       return
