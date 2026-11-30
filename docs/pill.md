@@ -6,7 +6,7 @@ The pill is a small desktop window that floats above other apps. Use it to ask a
 
 Open **Settings › Pill** and turn on **Show the pill**. It starts off by default. Drag the bot's face, or the ring around it, to move it. A press on the face that does not move opens Quick chat. Mousse remembers the position for each display layout and keeps the bead on a visible screen. Settings also controls the size, opacity at rest and how long a finished reply toast stays on screen. The default is eight seconds.
 
-The **bead** shows one bot's face. Hover to see the controls, or use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in Mousse bot is the default and takes over if the chosen bot is deleted.
+The **bead** shows one bot's face. Rest the pointer on it to see the controls. They wait a moment before they open and before they close, so passing across the bead or slipping off its edge changes nothing, and they stay open while the keyboard is on them. You can also use the arrow beside the face to pick a bot from this profile on this computer. You can also set **Bot for the pill** in Settings. The built-in Mousse bot is the default and takes over if the chosen bot is deleted.
 
 | Sign | Meaning |
 | --- | --- |
