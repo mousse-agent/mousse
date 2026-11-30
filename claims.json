@@ -64,17 +64,6 @@
       "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
-      "task": "issue-2490-chat-grant",
-      "session": "Animatrix-290e76",
-      "machine": "Animatrix",
-      "branch": "issue-2490-chat-grant",
-      "paths": [
-        "src/mms/bridge/routed/BotRouter.ts"
-      ],
-      "claimedAt": "2026-11-30T21:14:12.181Z",
-      "expiresAt": "2026-11-30T23:14:12.181Z"
-    },
-    {
       "task": "issue-2490-chat-grant-ui",
       "session": "Animatrix-290e76",
       "machine": "Animatrix",
