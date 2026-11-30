@@ -698,3 +698,18 @@ describe('text that was neither typed nor copied', () => {
     expect(toast()).toBeNull()
   })
 })
+
+describe('the Typed toast', () => {
+  it('goes, with its Undo, when another mode takes the pill, and does not come back', async () => {
+    await mount()
+    await dictate()
+    await stopWith('Hello.')
+    expect(button('Undo')).toBeTruthy()
+    await bridge.action('quick-chat')
+    await act(async () => { host.querySelector('.pill-composer-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    await settle()
+    expect(usePillStore.getState().mode).toBe('rest')
+    expect(toast()).toBeNull()
+    expect(button('Undo')).toBeUndefined()
+  })
+})
