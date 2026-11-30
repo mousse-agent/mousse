@@ -67,6 +67,8 @@ import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
+import { LanFront, readFront } from './helper/front'
+import { makeFrontMdns } from './helper/frontMdns'
 import {
   findNetHelper,
   helperProfileId,
@@ -2454,6 +2456,9 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     const told = this.selfName()
     await helper.hello()
+    // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
+    // anything reads its routes, and closes them when it exits.
+    await this.useFront(helper)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
@@ -2492,6 +2497,30 @@ export class NetEngineService implements EngineDirectoryPort {
       this.recoverSsh()
     }
     return helper
+  }
+
+  /**
+   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
+   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
+   * does not list `front` listens by itself, as before.
+   */
+  private async useFront(helper: EngineHelper): Promise<void> {
+    if (!helper.has('front')) return
+    const info = readFront(helper.info.front)
+    if (!info) return
+    const log = (line: string) => console.warn(line)
+    const front = new LanFront({
+      log,
+      makeMdns: () => makeFrontMdns(log),
+      onBound: (answer) => {
+        if (this.helper !== helper) return
+        if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
+        if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
+        this.changed()
+      }
+    })
+    helper.channel.onClose(() => front.close())
+    await front.attach(helper, info)
   }
 
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */

@@ -116,6 +116,10 @@ export interface EngineLimits {
   helperLockWaitMs: number
   /** How long `init` (a new endpoint, its key into the keystore) may take. */
   helperInitDeadlineMs: number
+  /** Most connections the service's LAN sockets pass to the helper at once (the LAN front); one more is closed. */
+  frontConnectionsMax: number
+  /** How long a connection the LAN front took waits to reach the helper's loopback listener. */
+  frontConnectDeadlineMs: number
   /** How long a join waits for the other computer's answer (its owner taps Yes or No there). */
   joinDeadlineMs: number
   /** How long the other direction of a pairing may take to come up once the joiner asked for it (`pairback`). */
@@ -279,6 +283,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   scanIntervalMs: DEFAULT_SCAN_INTERVAL_MS,
   helperLockWaitMs: 5_000,
   helperInitDeadlineMs: 60_000,
+  frontConnectionsMax: 256,
+  frontConnectDeadlineMs: 5_000,
   joinDeadlineMs: 15 * 60_000,
   pairbackDeadlineMs: 60_000,
   joinProbeDeadlineMs: 15_000,
@@ -359,6 +365,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   scanIntervalMs: 'MOUSSE_NET_ENGINE_SCAN_INTERVAL_MS',
   helperLockWaitMs: 'MOUSSE_NET_ENGINE_HELPER_LOCK_WAIT_MS',
   helperInitDeadlineMs: 'MOUSSE_NET_ENGINE_HELPER_INIT_DEADLINE_MS',
+  frontConnectionsMax: 'MOUSSE_NET_ENGINE_FRONT_CONNECTIONS_MAX',
+  frontConnectDeadlineMs: 'MOUSSE_NET_ENGINE_FRONT_CONNECT_DEADLINE_MS',
   joinDeadlineMs: 'MOUSSE_NET_ENGINE_JOIN_DEADLINE_MS',
   pairbackDeadlineMs: 'MOUSSE_NET_ENGINE_PAIRBACK_DEADLINE_MS',
   joinProbeDeadlineMs: 'MOUSSE_NET_ENGINE_JOIN_PROBE_DEADLINE_MS',

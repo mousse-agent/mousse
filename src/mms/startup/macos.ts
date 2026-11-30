@@ -10,7 +10,36 @@ export function getLaunchAgentPath(homeDir: string): string {
   return path.posix.join(homeDir, 'Library', 'LaunchAgents', MACOS_PLIST_FILENAME)
 }
 
-export function buildLaunchAgentPlist(cliPath: string, homeDir: string): string {
+/** The app bundle `cliPath` is inside (`…/Mousse.app` for `…/Mousse.app/Contents/Resources/mousse-cli`), if any. */
+export function appBundleOf(cliPath: string): string | undefined {
+  const match = /^(.*?\.app)\/Contents\//u.exec(cliPath)
+  return match?.[1]
+}
+
+/** `CFBundleIdentifier` of the app bundle at `bundle` (its XML `Info.plist`), if it can be read. */
+export async function bundleIdentifier(bundle: string): Promise<string | undefined> {
+  try {
+    const info = await fs.readFile(path.posix.join(bundle, 'Contents', 'Info.plist'), 'utf8')
+    const id = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/u.exec(info)?.[1]?.trim()
+    return id && /^[A-Za-z0-9.-]+$/u.test(id) ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The login agent's plist. `bundleId` ties it to the app bundle it runs from (`AssociatedBundleIdentifiers`): macOS
+ * then names Mousse for it in Login Items and in the prompts its processes cause (local network, firewall), not the
+ * launcher script or the network helper (Apple TN3179).
+ */
+export function buildLaunchAgentPlist(cliPath: string, homeDir: string, bundleId?: string): string {
+  const associated = bundleId
+    ? `  <key>AssociatedBundleIdentifiers</key>
+  <array>
+    <string>${escapeXml(bundleId)}</string>
+  </array>
+`
+    : ''
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -35,7 +64,7 @@ export function buildLaunchAgentPlist(cliPath: string, homeDir: string): string 
     <key>MOUSSE_HOME</key>
     <string>${escapeXml(homeDir)}</string>
   </dict>
-</dict>
+${associated}</dict>
 </plist>
 `
 }
@@ -84,7 +113,9 @@ export async function installMacosStartup(
   const plistPath = getLaunchAgentPath(userHome)
   const launchAgentsDir = path.posix.dirname(plistPath)
   await fs.mkdir(launchAgentsDir, { recursive: true })
-  await fs.writeFile(plistPath, buildLaunchAgentPlist(cliPath, homeDir), 'utf8')
+  const bundle = appBundleOf(cliPath)
+  const bundleId = bundle ? await bundleIdentifier(bundle) : undefined
+  await fs.writeFile(plistPath, buildLaunchAgentPlist(cliPath, homeDir, bundleId), 'utf8')
 
   const bootstrapArgs = buildLaunchctlBootstrapArgs(plistPath)
   const bootstrapResult = await runCommand('launchctl', bootstrapArgs)

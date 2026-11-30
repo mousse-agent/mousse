@@ -52,6 +52,27 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
 
 The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this check fails as `stale_helper`.
 
+## Who the operating system sees listening
+
+The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
+--front`: the helper listens on loopback only, and the service (`Mousse.exe --cli service run`, or the app bundle's
+executable on macOS) opens every socket the helper's listen plan puts beyond loopback, on the helper's port, and
+passes each connection to the helper's loopback front listener after one line naming the real peer
+(`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing the helper asks for
+(`frontMdns.ts`). So:
+
+- With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
+  socket opens: a first run asks nothing. This is the default until Reach is saved; a saved Reach is kept.
+- Turning LAN on is the opt-in. On Windows, Defender Firewall asks once, for `Mousse.exe` (the path is the same after
+  an update, so its rule stays). If someone denies it, or a policy blocks it, Mousse leaves the rule alone and does
+  not ask again; LAN connections in then fail and the other routes carry the pair. Mousse never changes firewall
+  rules and needs no administrator rights.
+- On macOS the login agent names the app bundle (`AssociatedBundleIdentifiers`), so Login Items and the local network
+  prompt name Mousse. Outgoing connections and Keychain use are unchanged.
+- Outgoing connections (dialing a paired computer, relays, Plus, Test on a route) stay in the helper: they need no
+  listening socket.
+
+The Windows builds are not Authenticode-signed yet, so a prompt that shows a publisher shows none.
 An installed app also checks its helper: when the helper's hello names a build other than `ENGINE_COMMIT` beside it,
 the switch turns off and reads "Networking helper doesn't match this app".
 
