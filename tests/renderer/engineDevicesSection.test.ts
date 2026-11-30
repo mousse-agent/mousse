@@ -902,7 +902,7 @@ describe('Use another computer', () => {
     expect(button('Continue')!.disabled).toBe(true)
     const link = 'mousse://pair?n=Studio%20Mac#AAAAAAAAAAAAAAAAAAAAAAAA'
     await pasteLink(link)
-    expect(document.body.textContent).toContain('Studio Mac · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
+    expect(document.body.textContent).toContain('Studio Mac (from the link) · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
     expect(ALSO_LET('Studio Mac')!.getAttribute('aria-checked')).toBe('false')
     expect(d.called('netEngine.join')).toEqual([])
     // Back returns to the link to paste again.

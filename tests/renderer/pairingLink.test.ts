@@ -338,7 +338,7 @@ describe('Use another computer → Link', () => {
     await paste(uriOf('link1'))
     expect(document.querySelector('[aria-label^="Digit "]')).toBeNull()
     expect(document.querySelector('[aria-label="Code"]')).toBeNull()
-    expect(title()?.textContent).toBe('Office · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
+    expect(title()?.textContent).toBe('Office (from the link) · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
     expect(title()?.title).toMatch(/Let a device in shows its name and id/)
     // Read as a link; nothing is dialled before the person says yes.
     expect(d.called('netEngine.join.check')).toEqual([{ ticket: uriOf('link1'), arrival: 'link' }])

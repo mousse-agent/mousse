@@ -324,9 +324,15 @@ export function CheckStep({
       {confirming && device ? (
         <p
           className="engine-check-title"
-          title="On that computer, Let a device in shows its name and id. If they differ, the link was changed on its way: Cancel."
+          title="On that computer, Let a device in shows its name and id. Compare all 16 characters of the id. If it differs, the link was changed on its way: Cancel."
         >
-          {name} · <span className="engine-device-id">{groupedId(device)}</span> — same as on the other screen?
+          {/* The name is the link's own, which nothing checks; the id is the ticket's host key's. */}
+          {name !== UNNAMED_HOST && (
+            <>
+              {name} <span className="settings-muted">(from the link)</span> ·{' '}
+            </>
+          )}
+          <span className="engine-device-id">{groupedId(device)}</span> — same as on the other screen?
         </p>
       ) : (
         <p className="engine-check-title">Use {name} from here</p>
