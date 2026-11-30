@@ -159,7 +159,7 @@ export class RemoteThreadLaunches {
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
       const self = port.self?.()
       const hidden = await hiddenOnTheWire(port, record.node, record.hidden, remoteThreadId !== null,
-        () => this.deps.records.update(key, { hidden: null }), AbortSignal.timeout(CALL_TIMEOUT_MS))
+        () => this.deps.records.update(key, { hidden: null }))
       const started = await runRemoteThreadStart({
         key,
         name: record.title,

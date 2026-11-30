@@ -355,7 +355,7 @@ export class RemoteSubagents {
         return 'unsent'
       }
       if (port.versions) {
-        const versions = await port.versions(row.node, AbortSignal.timeout(CALL_TIMEOUT_MS))
+        const versions = await port.versions(row.node)
         if ((versions?.['threads.archive'] ?? 0) < ROUTED_AGENT_ARCHIVE_SINCE) {
           this.archives.markLeftOpen(childThreadId, row.generation, `Update Mousse on ${name}: it is too old to ${what} a thread for an agent on this computer, so its thread was not ${what}d there.`)
           return 'refused'
@@ -474,7 +474,7 @@ export class RemoteSubagents {
     else {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
-      marked = await port.takesAgentMark(record.node, AbortSignal.timeout(CALL_TIMEOUT_MS))
+      marked = await port.takesAgentMark(record.node)
     }
     this.records.update(record.delegationId, { marked })
     record.marked = marked
@@ -529,19 +529,19 @@ export class RemoteSubagents {
         ? await hiddenOnTheWire(port, record.node, record.hidden, record.remoteThreadId !== null, () => {
           this.records.update(record.delegationId, { hidden: null })
           record.hidden = null
-        }, AbortSignal.timeout(CALL_TIMEOUT_MS))
+        })
         : record.hidden
       // Its thread there is this one's subagent, with the mark only; decided like `hidden`, by the first attempt.
       const subagent = port && record.marked === true
         ? await subagentOnTheWire(port, record.node, record.subagent, record.remoteThreadId !== null, () => {
           this.records.update(record.delegationId, { subagent: null })
           record.subagent = null
-        }, AbortSignal.timeout(CALL_TIMEOUT_MS))
+        })
         : null
       // A read-only task's thread there is made held read-only, or not at all: an older computer would run it as an
       // ordinary subagent. A follow-up sends to the thread already made.
       if (record.readOnly && !record.remoteThreadId) {
-        const takes = port && subagent ? await readOnlyOnTheWire(port, record.node, AbortSignal.timeout(CALL_TIMEOUT_MS)) : false
+        const takes = port && subagent ? await readOnlyOnTheWire(port, record.node) : false
         if (takes === undefined) throw new DomainRpcError('computer_offline', `${name} can't be reached right now.`)
         if (!takes) throw new DomainRpcError('update_needed', `${name} runs an older version of Mousse that can't hold a subagent read-only. Update Mousse there, or leave out readOnly.`)
       }
@@ -615,7 +615,7 @@ export class RemoteSubagents {
     if (!record.limitMinutes || record.marked !== true) return undefined
     const port = this.deps.port()
     if (!port?.versions) return undefined
-    const versions = await port.versions(record.node, AbortSignal.timeout(CALL_TIMEOUT_MS))
+    const versions = await port.versions(record.node)
     return (versions?.['orchestrator.send'] ?? 0) >= ROUTED_DEADLINE_SINCE ? record.limitMinutes : undefined
   }
 

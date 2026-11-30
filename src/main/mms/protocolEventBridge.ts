@@ -300,6 +300,10 @@ export function bridgeProtocolEvent(
       )
       return true
     }
+    case 'meetings.activeChanged': {
+      broadcast('meetings:activeChanged', undefined)
+      return true
+    }
     case 'settings.changed': {
       broadcast(
         'settings:changed',

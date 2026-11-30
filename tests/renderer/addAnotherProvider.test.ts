@@ -242,7 +242,8 @@ describe('the Codex setup', () => {
   })
 
   it('says to update Mousse on a computer too old to say, and still adds', async () => {
-    const remote = vi.fn(async () => { throw new Error('Update Mousse on Laptop to do this.') })
+    // The router's `computer_outdated`, as the window gets it (`ipcResult`).
+    const remote = vi.fn(async () => { throw { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } } })
     ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install }, remote } }
     const handlers = { add: vi.fn(async () => 'codex:added'), connectApi: vi.fn(), connectLocal: vi.fn(), signIn: vi.fn() } satisfies AddProviderHandlers
     act(() => root.render(createElement(ProvidersComputerContext.Provider, { value: { node: 'node-laptop', name: 'Laptop' } },

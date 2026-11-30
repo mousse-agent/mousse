@@ -3,9 +3,7 @@
 Plan slug: `pill`. Tracking issue: #565. The slice checklist lives in that issue and is the one that gets ticked; the
 table in section 9 is the plan as first written.
 
-Status: plan only, no product code. Checked against `origin/master` at `dbdc8d603` (30 Nov 2026); line numbers are
-from there. Master had moved to `e0a378ea9` when this merged; the merges since in these areas (#2273, #2274, #2278)
-change bot chat and remote sends, not this design.
+Status: Built. See [the pill guide](../pill.md) for the shipped behavior and [#565](https://github.com/mousse-agent/mousse/issues/565) for the slice checklist.
 
 This plan covers five things that share one design:
 

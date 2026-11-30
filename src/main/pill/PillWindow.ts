@@ -1,7 +1,7 @@
 import { BrowserWindow, screen, type Rectangle, type WebFrameMain } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
+import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, STOP_MEETING_RECORDING_MESSAGE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
 import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
@@ -11,6 +11,7 @@ interface PillWindowOptions {
   windows: WindowRoles
   showOnReady?: boolean
   settings(): PillSettings
+  isMeetingRecording(sender: BrowserWindow['webContents']): Promise<boolean>
   savePosition(layout: string, position: PillPosition): Promise<unknown>
   onVisibilityChanged?(): void
   onClosed(): void
@@ -31,7 +32,9 @@ export class PillWindow {
   private readyToShow = false
   private showOnReady: boolean
   private rendererLoaded = false
-  private readonly pendingActions: PillAction[] = []
+  private readonly pendingMessages: (['pill:action', PillAction] | ['pill:hideRefused', string])[] = []
+  private pendingToggle?: Promise<void>
+  private recordingRevision = 0
 
   constructor(private readonly options: PillWindowOptions) {
     this.showOnReady = options.showOnReady ?? true
@@ -94,7 +97,7 @@ export class PillWindow {
     })
     win.webContents.on('did-finish-load', () => {
       this.rendererLoaded = true
-      for (const action of this.pendingActions.splice(0)) win.webContents.send('pill:action', action)
+      for (const [channel, value] of this.pendingMessages.splice(0)) win.webContents.send(channel, value)
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     win.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -130,29 +133,68 @@ export class PillWindow {
   }
 
   dispatchAction(action: PillAction): void {
-    if (action === 'toggle-pill') this.toggleVisibility()
+    if (action === 'toggle-pill') this.toggleVisibility(() => this.send('pill:action', action))
+    else this.send('pill:action', action)
+  }
+
+  notifyHideRefused(message = STOP_MEETING_RECORDING_MESSAGE): void {
+    this.send('pill:hideRefused', message)
+  }
+
+  recordingStarted(): void {
+    // A recording can start while a hide request is crossing the daemon connection.
+    this.recordingRevision++
+    if (!(this.readyToShow ? this.window.isVisible() : this.showOnReady)) this.show()
+  }
+
+  private send(...message: ['pill:action', PillAction] | ['pill:hideRefused', string]): void {
+    if (this.window.isDestroyed()) return
     const contents = this.window.webContents
-    if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send('pill:action', action)
-    else this.pendingActions.push(action)
+    if (this.rendererLoaded && !contents.isLoadingMainFrame()) contents.send(message[0], message[1])
+    else this.pendingMessages.push(message)
   }
 
-  private toggleVisibility(): void {
-    this.setVisible(!(this.readyToShow ? this.window.isVisible() : this.showOnReady))
+  toggleVisibility(onToggled?: () => void): void {
+    const toggle = () => {
+      if (this.window.isDestroyed()) return
+      if (this.readyToShow ? this.window.isVisible() : this.showOnReady)
+        return this.hide().then(hidden => { if (hidden) onToggled?.() })
+      this.show()
+      onToggled?.()
+    }
+    const pending = this.pendingToggle ? this.pendingToggle.then(toggle) : toggle()
+    if (!pending) return
+    this.pendingToggle = pending
+    void pending.finally(() => {
+      if (this.pendingToggle === pending) this.pendingToggle = undefined
+    })
   }
 
-  setVisible(visible: boolean): void {
-    if (!visible) this.hide()
-    else if (this.readyToShow) this.window.showInactive()
+  private show(): void {
+    if (this.readyToShow) this.window.showInactive()
     else this.showOnReady = true
   }
 
-  private hide(): void {
-    // E5 checks for an active meeting here before hiding the recording indicator.
+  private async hide(): Promise<boolean> {
+    const revision = this.recordingRevision
+    try {
+      if (await this.options.isMeetingRecording(this.window.webContents) || revision !== this.recordingRevision) {
+        this.notifyHideRefused()
+        return false
+      }
+    } catch (error) {
+      console.error('Could not check whether a meeting is recording:', error)
+      this.notifyHideRefused('Could not check whether a meeting is recording. You can still quit Mousse.')
+      return false
+    }
+    if (this.window.isDestroyed()) return false
     this.showOnReady = false
-    if (!this.readyToShow) return
-    this.restoreTypingFocus()
-    this.window.hide()
-    this.setTypingFocusable(false)
+    if (this.readyToShow) {
+      this.restoreTypingFocus()
+      this.window.hide()
+      this.setTypingFocusable(false)
+    }
+    return true
   }
 
   focusForTyping(typing: boolean): boolean {

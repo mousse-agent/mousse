@@ -1770,6 +1770,12 @@ const api = {
       invoke('dialog:pickFolder', options ?? {})
   },
   meetings: {
+    active: (): Promise<boolean> => invoke('meetings:active'),
+    onActiveChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('meetings:activeChanged', handler)
+      return () => ipcRenderer.removeListener('meetings:activeChanged', handler)
+    },
     systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
       invoke('meetings:systemAudioAvailability', hasOutput),
     disarmComputerAudio: (id: string): Promise<void> => invoke('meetings:disarmComputerAudio', id),
@@ -1813,6 +1819,11 @@ const api = {
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
     hide: (): Promise<void> => invoke('pill:hide'),
+    onHideRefused: (cb: (message: string) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, message: string) => cb(message)
+      ipcRenderer.on('pill:hideRefused', handler)
+      return () => ipcRenderer.removeListener('pill:hideRefused', handler)
+    },
     openMousse: (): Promise<void> => invoke('pill:openMousse'),
     quit: (): Promise<void> => invoke('pill:quit')
   },

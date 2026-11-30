@@ -166,6 +166,7 @@ import { USAGE_AGENT_LABELS, USAGE_HISTORY_RANGES, type UsageAgentId } from '../
 import { abortKeptNotice, keepCopy, keepExistingCommit, KeepCopyRefusedError, keptCopyNotice, keptCopyWindowMs, projectKeptFilesOwner, registerProjectKeptFilesFolder, type KeptCopy } from '../actions/keptCopies'
 import { takeSnapshotAsync } from '../actions/snapshots'
 import { randomUUID } from 'node:crypto'
+import { STOP_MEETING_RECORDING_MESSAGE } from '../../shared/pill'
 import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
@@ -2435,6 +2436,7 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   // carries no extra authority. Calls from other devices never receive this token in their context.
   if (!ctx.ownerToken || ctx.connection?.bridgeCaller)
     throw new DomainRpcError('forbidden', 'Meetings can only be opened or recorded on this computer.')
+  if (method === 'meetings.active' && params === undefined) params = {}
   if (!isObject(params)) throw new DomainRpcError('invalid_params', 'Expected meeting parameters.')
   const expectedProfileId = asOptionalString(params.expectedProfileId, 256)
   if (expectedProfileId !== undefined && expectedProfileId !== ctx.mms.profileId)
@@ -2442,10 +2444,17 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
   const meetings = ctx.mms.meetings
   if (method === 'meetings.start') {
     rejectUnknownKeys(params, ['expectedProfileId', 'sources', 'recorder'])
-    const recorder = asOptionalBoolean(params.recorder, 'recorder') ? ctx.connection?.lifetime : undefined
-    if (params.recorder === true && !recorder)
+    const recorder = asOptionalBoolean(params.recorder, 'recorder')
+    const lifetime = ctx.connection?.lifetime
+    if (recorder && !lifetime)
       throw new DomainRpcError('connection_closed', 'The recording window is unavailable.')
-    return meetings.start(asMeetingSources(params.sources), recorder)
+    if (recorder && !ctx.mms.settings.get().pill?.enabled)
+      throw new DomainRpcError('invalid_state', 'Show the pill before starting a meeting recording.')
+    return meetings.start(asMeetingSources(params.sources), { lifetime, recorder })
+  }
+  if (method === 'meetings.active') {
+    rejectUnknownKeys(params, ['expectedProfileId'])
+    return { active: meetings.isActive() }
   }
   if (method === 'meetings.list') {
     rejectUnknownKeys(params, ['expectedProfileId'])
@@ -4525,6 +4534,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'settings.set': {
       const p = isObject(params) ? params : {}
       const partial = asSettingsPartial(p.partial) as MousseSettingsUpdate
+      if (partial.pill?.enabled === false && ctx.mms.meetings.isActive())
+        throw new DomainRpcError('meeting_recording', STOP_MEETING_RECORDING_MESSAGE)
       // A default model chosen here carries its name, for the CLI and devices that have no listing of it.
       const chosen = partial.provider
       if (chosen?.model && !chosen.name && ctx.mms.harness)

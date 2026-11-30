@@ -289,11 +289,11 @@ describe('More', () => {
     await mount({ menuSide })
     await openMore()
     const request = daemon.pill.resize.mock.lastCall![0]
-    // The bead's box, the 6 px gap, More's 135 px, and 8 px for its shadow: nothing of the app behind is covered for nothing.
-    expect(request).toMatchObject({ layout: 'menu', height: 56 + 6 + 135 + 8, beadSize: 56 })
+    // The bead's box, the 6 px gap, More's 165 px, and 8 px for its shadow: nothing of the app behind is covered for nothing.
+    expect(request).toMatchObject({ layout: 'menu', height: 56 + 6 + 165 + 8, beadSize: 56 })
     const top = parseFloat((host.querySelector('[role="menu"]') as HTMLElement).style.top)
     const beadTop = menuSide === 'above' ? request.height - 56 : 0
-    if (menuSide === 'above') expect(top + 135).toBeLessThanOrEqual(beadTop)
+    if (menuSide === 'above') expect(top + 165).toBeLessThanOrEqual(beadTop)
     else expect(top).toBeGreaterThanOrEqual(beadTop + 56)
   })
 

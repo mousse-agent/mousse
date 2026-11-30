@@ -54,7 +54,9 @@ afterEach(() => {
 
 function makePill(onPlatform: NodeJS.Platform): PillWindow {
   Object.defineProperty(process, 'platform', { ...platform, value: onPlatform })
-  return new PillWindow({ windows: new WindowRoles(), settings: () => ({}), savePosition: async () => {}, onClosed() {} })
+  return new PillWindow({
+    windows: new WindowRoles(), settings: () => ({}), isMeetingRecording: async () => false, savePosition: async () => {}, onClosed() {}
+  })
 }
 
 it('shows without activating on Linux and only asks for focus when typing opens', () => {

@@ -330,17 +330,27 @@ describe('GuiMmsController lifecycle', () => {
     }
   })
 
-  function advertiseOldMethods(): void {
+  function advertiseOldMethods(missing = 'queue.list'): void {
     const transport = server as unknown as { sendRaw(session: unknown, value: unknown): boolean }
     const send = transport.sendRaw.bind(server)
     vi.spyOn(transport, 'sendRaw').mockImplementation((session, value) => {
       const frame = value as { result?: { methods?: string[] } }
       if (Array.isArray(frame.result?.methods)) {
-        value = { ...frame, result: { ...frame.result, methods: frame.result.methods.filter(method => method !== 'queue.list') } }
+        value = { ...frame, result: { ...frame.result, methods: frame.result.methods.filter(method => method !== missing) } }
       }
       return send(session, value)
     })
   }
+
+  it('rejects a pre-E5 daemon that cannot report a recording or guard turning off the pill', async () => {
+    advertiseOldMethods('meetings.active')
+    const gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken })
+    try {
+      await expect(gui.start()).rejects.toThrow(/service stop.*Missing APIs: meetings\.active/)
+      expect(gui.connected).toBe(false)
+      expect(mms.getOwnerLease()?.owner.token).toBe(ownerToken)
+    } finally { await gui.stop() }
+  })
 
   it('rechecks the exact window connection and closes an incompatible window client', async () => {
     const gui = new GuiMmsController({ homeDir: home, disableAutoStart: true, endpointOverride: endpoint, ownerTokenOverride: ownerToken })

@@ -95,6 +95,10 @@ export function registerMeetingIpc(
     }
   })
 
+  register('meetings:active', async (_event): Promise<boolean> => {
+    const { active } = await gui.request<{ active: boolean }>('meetings.active')
+    return active
+  })
   register('meetings:list', (_event, expectedProfileId: string) => gui.request('meetings.list', { expectedProfileId }))
   register('meetings:append', (_event, expectedProfileId: string, id: string, segment: unknown) =>
     gui.request('meetings.append', { expectedProfileId, id, segment }))

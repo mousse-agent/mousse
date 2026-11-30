@@ -25,12 +25,17 @@ function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
 export class MeetingStore {
   private readonly directory: string
   private readonly finishingNotes = new Map<string, Promise<MeetingRecord>>()
+  private readonly activeIds = new Set<string>()
   readonly backlog: MeetingBacklog
-  private readonly recorders = new Map<string, { lifetime: AbortSignal; disconnect: () => void }>()
+  private readonly connections = new Map<string, { lifetime: AbortSignal; recorder: boolean; disconnect: () => void }>()
 
-  constructor(private readonly profileHome: string) {
+  constructor(private readonly profileHome: string, private readonly onActiveChanged?: (active: boolean) => void) {
     this.directory = join(profileHome, 'meetings')
     this.backlog = new MeetingBacklog(profileHome)
+  }
+
+  isActive(): boolean {
+    return this.activeIds.size > 0
   }
 
   recover(): void {
@@ -41,29 +46,29 @@ export class MeetingStore {
     }
   }
 
-  start(sources: MeetingSource[], recorder?: AbortSignal): MeetingRecord {
-    if (recorder?.aborted) throw new DomainRpcError('connection_closed', 'The recording window closed.')
+  start(sources: MeetingSource[], { lifetime, recorder = false }: { lifetime?: AbortSignal; recorder?: boolean } = {}): MeetingRecord {
+    if (lifetime?.aborted) throw new DomainRpcError('connection_closed', 'The recording connection closed.')
     const record: MeetingRecord = {
       id: randomUUID(), sources, state: 'recording', startedAt: new Date().toISOString()
     }
     if (mkdirSync(this.directory, { recursive: true, mode: 0o700 }) !== undefined)
       fsyncDirectorySync(this.profileHome)
     this.save(record)
-    if (recorder) {
+    if (lifetime) {
       const disconnect = (): void => {
         try { this.interrupt(record.id) }
         catch { logWarn('MeetingStore', 'Could not interrupt meeting ' + record.id) }
-        finally { this.releaseRecorder(record.id) }
+        finally { this.detachConnection(record.id) }
       }
-      this.recorders.set(record.id, { lifetime: recorder, disconnect })
-      recorder.addEventListener('abort', disconnect, { once: true })
+      this.connections.set(record.id, { lifetime, recorder, disconnect })
+      lifetime.addEventListener('abort', disconnect, { once: true })
     }
     return record
   }
 
   checkRecorder(id: string, lifetime: AbortSignal | undefined, required: boolean): void {
-    const owner = this.recorders.get(id)
-    if (owner ? owner.lifetime !== lifetime || owner.lifetime.aborted : required)
+    const connection = this.connections.get(id)
+    if (connection?.recorder ? connection.lifetime !== lifetime || connection.lifetime.aborted : required)
       throw new DomainRpcError('invalid_state', 'This window no longer owns the meeting recorder.')
   }
 
@@ -138,7 +143,7 @@ export class MeetingStore {
     if (record.state === 'done' || record.state === 'interrupted') return record
     this.backlog.discard(id)
     const interrupted = this.save({ ...record, state: 'interrupted' })
-    this.releaseRecorder(id)
+    this.detachConnection(id)
     return interrupted
   }
 
@@ -146,18 +151,18 @@ export class MeetingStore {
   finish(id: string): MeetingRecord {
     const record = this.read(id)
     if (record.state === 'done') return record
-    if (this.recorders.has(id) && record.state !== 'transcribing')
+    if (this.connections.get(id)?.recorder && record.state !== 'transcribing')
       throw new DomainRpcError('invalid_state', 'Stop the meeting recorder before finishing.')
     this.backlog.complete(id)
     const finished = this.save({ ...record, state: 'done', finishedAt: new Date().toISOString() })
-    this.releaseRecorder(id)
+    this.detachConnection(id)
     return finished
   }
 
-  private releaseRecorder(id: string): void {
-    const owner = this.recorders.get(id)
-    owner?.lifetime.removeEventListener('abort', owner.disconnect)
-    this.recorders.delete(id)
+  private detachConnection(id: string): void {
+    const connection = this.connections.get(id)
+    connection?.lifetime.removeEventListener('abort', connection.disconnect)
+    this.connections.delete(id)
   }
 
   async finishWithNotes(id: string, makeNotes: (record: MeetingRecord) => Promise<string>): Promise<MeetingRecord> {
@@ -229,6 +234,11 @@ export class MeetingStore {
 
   private save(record: MeetingRecord): MeetingRecord {
     atomicWriteJsonSync(this.recordPath(record.id), record, { mode: 0o600 })
+    const wasActive = this.isActive()
+    if (record.state === 'done' || record.state === 'interrupted') this.activeIds.delete(record.id)
+    else this.activeIds.add(record.id)
+    const active = this.isActive()
+    if (active !== wasActive) this.onActiveChanged?.(active)
     return record
   }
 

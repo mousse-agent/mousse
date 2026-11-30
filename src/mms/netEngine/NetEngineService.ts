@@ -62,7 +62,8 @@ import { EngineSessions } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
 import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
-import { askUpdate, type UpdateThereParams } from '../updates/askUpdate'
+import type { UpdateThereParams } from '../updates/askUpdate'
+import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
@@ -2125,10 +2126,19 @@ export class NetEngineService implements EngineDirectoryPort {
     net.setEngineEditor({
       owns: (node) => this.started?.editor === editor && !!peers.get(node),
       computers: () => (this.started?.editor === editor ? this.editorComputers() : []),
-      link: (node) => {
-        if (this.started?.editor !== editor || !peers.serving(node) || !sessions.online(node))
+      // The computer's status decides, as for every call to it: connecting waits, offline, outdated or refusing fails
+      // with that kind's words. The link it let through is the one the tunnel goes on.
+      link: async (node, signal) => {
+        if (this.started?.editor !== editor) throw new TunnelError('offline')
+        await reachForEditor(this.gate(), node, signal)
+        if (this.started?.editor !== editor || !peers.serving(node)) throw new TunnelError('offline')
+        let client: ReturnType<typeof sessions.client>
+        try {
+          client = sessions.client(node)
+        } catch {
           throw new TunnelError('offline')
-        return { tunnels: editor.tunnels, link: editor.clientLink(node, sessions.client(node)) }
+        }
+        return { tunnels: editor.tunnels, link: editor.clientLink(node, client) }
       }
     })
     bridge().activateBridge()
@@ -2619,19 +2629,20 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   /**
    * `net.update.there` for a pairing: asks it again what it runs (`refresh`), or one step of updating it (`update.*`).
-   * Only a computer this one uses (its client here) can be asked.
+   * Only a computer this one uses (its client here) can be asked, and only as its status lets a call through
+   * (`updateThereGated`).
    */
   async updateThere(params: UpdateThereParams): Promise<unknown> {
-    const node = params.node as NodeId
-    if (params.step === 'refresh' || params.step === 'version') {
-      const info = await this.askPeerInfo(node)
-      if (params.step === 'refresh') return { ok: true }
-      // What it answered just now, never what was kept from before: no answer is an error.
-      if (!info) throw new NetError('peer_offline')
-      return { version: info.version, ...(info.update ? { update: info.update } : {}) }
-    }
-    const client = this.client(node)
-    return askUpdate((method, body, options) => client.rpc(method, body, options), params)
+    return updateThereGated(this.gate(), params, (node) => this.askPeerInfo(node))
+  }
+  /**
+   * The one status gate of a call to a pairing (`RoutedClient.reach`/`explain`), for what this service sends itself.
+   * `askPeerInfo` stays off it: it is what the status is made from, asked when a link comes up.
+   */
+  private gate(): StatusGate {
+    const client = this.options.bridge()?.router.client
+    if (!client) throw new NetError('disabled')
+    return client
   }
   isEngine(node: NodeId): boolean {
     return !!this.started?.peers.get(node)

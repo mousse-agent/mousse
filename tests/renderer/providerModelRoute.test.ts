@@ -123,7 +123,8 @@ describe("a Codex entry's model provider", () => {
     })
 
     it('says to update Mousse there when that computer is too old to read its own', async () => {
-      remote.mockRejectedValue(new Error("Error invoking remote method 'providers:remote': Error: Update Mousse on Laptop to do this."))
+      // The router's `computer_outdated`, as the window gets it (`ipcResult`).
+      remote.mockRejectedValue({ name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } })
       await mountThere()
       expect(host.textContent).toContain('Update Mousse on Laptop to see it here.')
       expect(button('Use it')).toBeUndefined()

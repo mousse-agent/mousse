@@ -101,6 +101,9 @@ describe('the line above the composer', () => {
     expect(notice).toContain('Update Mousse on Build Linux to do this.')
     const cutOff = { code: 'computer_needs_update', message: 'Build Linux needs a Mousse update.', details: { node: 'nod_b', name: 'Build Linux', needsUpdate: 'there' } }
     expect(html(createElement(ComposerNotice, computerNotice(composerFailure(cutOff.message, cutOff))))).toContain('Update Build Linux…')
+    // This computer is the older one: nothing offers to update Build Linux.
+    const cutOffHere = { code: 'computer_needs_update', message: 'Update Mousse here to use Build Linux.', details: { node: 'nod_b', name: 'Build Linux', needsUpdate: 'here' } }
+    expect(html(createElement(ComposerNotice, computerNotice(composerFailure(cutOffHere.message, cutOffHere))))).not.toContain('Update Build Linux…')
     const offline = { code: 'computer_offline', message: 'Build Linux is offline.', details: { node: 'nod_b', name: 'Build Linux' } }
     expect(html(createElement(ComposerNotice, computerNotice(composerFailure(offline.message, offline))))).not.toContain('Update')
     // The words alone name no computer: only the failure's code and details do.

@@ -225,6 +225,16 @@ export const ROUTED_AGENT_BOT_KEY = 'agentBot'
 export const ROUTED_AGENT_BOT_SINCE = 9
 
 /**
+ * The keys of a routed write that are display only (a bot's name and face): left out of what the owner's ledger matches a
+ * retry on, so a retry under the same request id after they changed (the bot renamed, or the owner updated to a version
+ * that takes them since the first attempt) finds the first result instead of being refused as a key used for other
+ * arguments (#2010).
+ */
+export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'orchestrator.send': [ROUTED_AGENT_BOT_KEY]
+})
+
+/**
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the sender's chain of agent
  * messages there (issue #2045). It says the sender takes a held answer: past the limit that computer keeps the message for
  * a person to Continue or Stop there (`status: 'held'`), as one computer does, instead of refusing it. That computer counts

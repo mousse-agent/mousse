@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnPause, TurnState } from '../../shared/types'
 import { currentPillBot } from './pillBots'
+import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore, type PillState } from './pillStore'
 import { releaseTypingFocus } from './pillVisibility'
 import { mergeMessages, replyOf, turnGoing, upsertMessage } from './quickChatReply'
@@ -165,6 +166,8 @@ function threadNeedsPill(): boolean {
  * toast (with Open in Mousse) stays above it until its first Send lets that thread go.
  */
 export function openQuickChat(): void {
+  // A meeting recording keeps the pill until it stops (rule 8): the pill says so and the composer does not open.
+  if (meetingHoldsPill('Quick chat')) return
   // Voice chat gives way to the composer; what it said stays in its thread.
   endQuickChatVoice()
   if (quick().open) {

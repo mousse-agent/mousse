@@ -127,10 +127,15 @@ export function isComputerUnreached(error: unknown): boolean {
   return isUnreachedCode(codeAndNode(error).code)
 }
 
-/** The computer an "update needed" failure names (its `details.name`), for an action that offers to update it. */
+/**
+ * The computer an "update needed" failure names (its `details.name`), for an action that offers to update it. Undefined
+ * when this computer is the one to update (`details.needsUpdate: 'here'`): the failure still names the other one.
+ */
 export function outdatedComputerName(error: unknown): string | undefined {
   if (computerFailureKind(error) !== 'update') return undefined
-  const named = (error as { details?: { name?: unknown } }).details?.name
+  const details = (error as { details?: { name?: unknown; needsUpdate?: unknown } }).details
+  if (details?.needsUpdate === 'here') return undefined
+  const named = details?.name
   return typeof named === 'string' && named ? named : undefined
 }
 
