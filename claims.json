@@ -45,6 +45,19 @@
       "expiresAt": "2026-11-29T19:52:27.401Z"
     },
     {
+      "task": "codex-bot-start-resolved-path",
+      "session": "Animatrix-8100c4",
+      "machine": "Animatrix",
+      "branch": "codex-bot-start-resolved-path",
+      "paths": [
+        "src/mms/harness/vendors/codex/CodexProviderService.ts",
+        "src/mms/harness/vendors/codex/childPolicy.ts",
+        "tests/harness"
+      ],
+      "claimedAt": "2026-11-30T19:22:16.892Z",
+      "expiresAt": "2026-11-30T21:22:16.892Z"
+    },
+    {
       "task": "codex-plan-usage-via-cliproxy",
       "session": "Animatrix-bf16b5",
       "machine": "Animatrix",
