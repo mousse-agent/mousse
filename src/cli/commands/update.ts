@@ -264,7 +264,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
   const last = settled()
   exitWithError(
     last && last.to === target && last.result !== 'updated'
-      ? `Failed: ${last.reason ?? 'the new version did not start'}; ${last.from} runs again.`
+      ? `Failed: ${(last.reason ?? 'The new version did not start.').replace(/\.?$/, '.')} ${last.from} runs again.`
       : `Mousse ${target} did not report ready; run mousse-cli update status.`,
     mode
   )
