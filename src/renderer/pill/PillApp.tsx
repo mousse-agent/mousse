@@ -70,6 +70,9 @@ export function PillApp() {
   const dictationToastShown = (dictationToast !== null || keptText !== null) && !dictating && menu === null && !meetingNoticeShown
   // Quick chat's composer, the voice bar or the meeting bar: the toast sits beside it.
   const panelOpen = quickChat || voice !== null || meetingBar
+  // A new mode's parts wait for the window main makes for them; until then the bead stays alone where it was, so nothing
+  // draws a frame in the old window and the bead never jumps.
+  const sized = state.sizedMode === state.mode
   // The pointer or focus on the toast, or focus anywhere in the pill (the composer), keeps a reply on screen.
   const [toastHeld, setToastHeld] = useState(false)
   const [focusInside, setFocusInside] = useState(false)
@@ -184,7 +187,7 @@ export function PillApp() {
       {meetingCard && (
         <PillMeetingCard style={{ position: 'absolute', left: cardPlace.left, top: cardPlace.top }} placed={content.menuSide !== undefined} onHeight={onCardHeight} />
       )}
-      {quickChat ? (
+      {sized && quickChat ? (
         <PillComposer
           name={face.name}
           look={face.look}
@@ -197,7 +200,7 @@ export function PillApp() {
           style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
           onHeight={onComposerHeight}
         />
-      ) : voice ? (
+      ) : sized && voice ? (
         <PillVoiceBar
           name={face.name}
           look={face.look}
@@ -208,7 +211,7 @@ export function PillApp() {
           snapshot={voice}
           style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
         />
-      ) : dictating ? (
+      ) : sized && dictating ? (
         <PillDictationBar
           name={face.name}
           look={face.look}
@@ -218,7 +221,7 @@ export function PillApp() {
           mirrored={content.beadX > 0}
           style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
         />
-      ) : meetingBar ? (
+      ) : sized && meetingBar ? (
         <PillMeetingBar
           name={face.name}
           look={face.look}
