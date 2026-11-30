@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import { computerFailureKind, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
+import type { ComputerProjectList } from '../../shared/bridge/computerProjects'
 import {
   DEVICES_CHANGED_THERE,
   DEVICES_NEEDS_CONFIRM,
@@ -14,9 +15,11 @@ import { useComputersStore } from './computers'
 
 /**
  * Settings → Devices of another of the user's computers, as this window holds it. Values come only from that
- * computer's reads and receipts, and live only here, in memory. That computer puts the revision of its Devices page in
- * its lists (`ComputerProjectList.devices`); the page is read again when that revision moves and when the computer's
- * pushed status comes back online, never on a timer.
+ * computer's reads, and live only here, in memory: a write's receipt settles the write, and the page is read again
+ * after it, so nothing older ever replaces what a later read showed. That computer puts the revision of its Devices
+ * page in its lists (`ComputerProjectList.devices`); the page is read again when that revision moves and when the
+ * computer's pushed status comes back online, never on a timer. Its lists saying it refuses this computer drop what
+ * is held at once.
  */
 
 /** Why the page can't be read now: a kind of `computerErrors`, or `error` for anything else. */
@@ -36,7 +39,6 @@ export type RemoteDevicesEvent =
   | { type: 'failed'; failure: DevicesFailure }
   /** Its pushed status: a failure kind, or none when it is online. */
   | { type: 'status'; failure?: DevicesFailure; since?: number }
-  | { type: 'receipt'; device?: string; receipt: RemoteDevicesReceipt }
 
 const viewOf = (state: RemoteDevicesState): RemoteDevicesView | undefined =>
   state.kind === 'ready' || state.kind === 'stale' ? state.view : undefined
@@ -59,29 +61,18 @@ export function nextRemoteDevices(state: RemoteDevicesState, event: RemoteDevice
       if (failure === 'denied' || !view) return { kind: 'unavailable', failure }
       return { kind: 'stale', view, failure, ...(event.type === 'status' && event.since ? { since: event.since } : {}) }
     }
-    case 'receipt': {
-      if (state.kind !== 'ready') return state
-      const { receipt } = event
-      let devices = state.view.devices
-      if (receipt.removed && event.device) devices = devices.filter((row) => row.device !== event.device)
-      if (receipt.device) devices = devices.map((row) => (row.device === receipt.device!.device ? receipt.device! : row))
-      return {
-        kind: 'ready',
-        view: { ...state.view, devices, ...(receipt.workOnThreads ? { workOnThreads: receipt.workOnThreads } : {}) }
-      }
-    }
   }
 }
 
 /**
- * One control's change: on its way (`saving`), refused (back to that computer's value, with why), saved there but not
- * applied yet (`applying`), or its answer lost (`uncertain`, until a retry with the same request id answers).
+ * One control's change: on its way (`saving`, until its receipt and the read after it), refused (that computer's
+ * value shows again, with why), or its answer lost (`uncertain`, "may have happened", until a retry with the same
+ * request id answers; `denied` once such a retry was refused, which says nothing of whether it happened).
  */
 export type DevicesWriteState =
   | { kind: 'saving'; requestId: string }
   | { kind: 'refused'; why: string }
-  | { kind: 'applying' }
-  | { kind: 'uncertain'; requestId: string; method: RemoteDevicesWrite; params: Record<string, unknown> }
+  | { kind: 'uncertain'; requestId: string; method: RemoteDevicesWrite; params: Record<string, unknown>; denied?: true }
 
 /** The calls of another computer's Devices page. */
 export function devicesApi(node: string) {
@@ -92,7 +83,7 @@ export function devicesApi(node: string) {
   }
 }
 
-interface NodeDevices {
+export interface NodeDevices {
   state: RemoteDevicesState
   writes: Readonly<Record<string, DevicesWriteState>>
   /** The Devices revision when the last read began. */
@@ -101,11 +92,9 @@ interface NodeDevices {
 
 interface RemoteDevicesStore {
   byNode: Readonly<Record<string, NodeDevices>>
-  /** Computers whose Mousse has no `devices.read` yet: listed as needing an update, never called. */
-  outdated: Readonly<Record<string, true>>
 }
 
-export const useRemoteDevicesStore = create<RemoteDevicesStore>(() => ({ byNode: {}, outdated: {} }))
+export const useRemoteDevicesStore = create<RemoteDevicesStore>(() => ({ byNode: {} }))
 
 const EMPTY: NodeDevices = { state: { kind: 'loading' }, writes: {} }
 
@@ -126,44 +115,50 @@ function setWrite(node: string, key: string, write: DevicesWriteState | undefine
   })
 }
 
-const failureOf = (error: unknown): DevicesFailure => computerFailureKind(error) ?? codeFailure(error)
-
 /** A refusal of that computer itself (not of the link): `forbidden` is a denial, the rest an error. */
-function codeFailure(error: unknown): DevicesFailure {
+function failureOf(error: unknown): DevicesFailure {
+  const kind = computerFailureKind(error)
+  if (kind) return kind
   const code = (error as { code?: unknown } | null)?.code
-  if (code === 'forbidden' || code === 'computer_forbidden') return 'denied'
-  return 'error'
+  return code === 'forbidden' ? 'denied' : 'error'
 }
 
-const reads = new Map<string, Promise<void>>()
+/** The read under way for each computer, and whether another must follow it (something changed while it ran). */
+const reads = new Map<string, { run: Promise<void>; again: boolean }>()
 
-/** Reads that computer's Devices page; a read on its way is shared. Read again when its revision moved meanwhile. */
-export function readRemoteDevices(node: string): Promise<void> {
+/**
+ * Reads that computer's Devices page. Reads of one computer run one at a time, in order, so a later answer is always
+ * the newer one. `fresh`: the answer must be read after now (a write's receipt came): a read already under way is
+ * followed by another. Read again too when the page's revision moved meanwhile.
+ */
+export function readRemoteDevices(node: string, fresh = false): Promise<void> {
   const running = reads.get(node)
-  if (running) return running
-  const revision = useComputerProjectsStore.getState().lists[node]?.devices
-  dispatch(node, { type: 'read' })
-  const read = (async () => {
+  if (running) {
+    if (fresh) running.again = true
+    return running.run
+  }
+  const entry = { run: Promise.resolve(), again: false }
+  entry.run = (async () => {
     try {
-      const view = await devicesApi(node).read()
-      update(node, (held) => ({ ...held, revision, state: nextRemoteDevices(held.state, { type: 'answered', view }), writes: settledWrites(held.writes) }))
-    } catch (error) {
-      const failure = failureOf(error)
-      if (failure === 'update') useRemoteDevicesStore.setState((store) => ({ outdated: { ...store.outdated, [node]: true } }))
-      dispatch(node, { type: 'failed', failure })
+      do {
+        entry.again = false
+        const revision = useComputerProjectsStore.getState().lists[node]?.devices
+        dispatch(node, { type: 'read' })
+        try {
+          const view = await devicesApi(node).read()
+          update(node, (held) => ({ ...held, revision, state: nextRemoteDevices(held.state, { type: 'answered', view }) }))
+        } catch (error) {
+          dispatch(node, { type: 'failed', failure: failureOf(error) })
+        }
+        const now = useComputerProjectsStore.getState().lists[node]?.devices
+        if (now && now !== revision) entry.again = true
+      } while (entry.again)
     } finally {
       reads.delete(node)
     }
-    const now = useComputerProjectsStore.getState().lists[node]?.devices
-    if (now && now !== revision) void readRemoteDevices(node)
   })()
-  reads.set(node, read)
-  return read
-}
-
-/** A read answered: a change saved but not applied yet is shown as its new value from now on. */
-function settledWrites(writes: Readonly<Record<string, DevicesWriteState>>): Record<string, DevicesWriteState> {
-  return Object.fromEntries(Object.entries(writes).filter(([, write]) => write.kind !== 'applying'))
+  reads.set(node, entry)
+  return entry.run
 }
 
 /** The status kind a computer's pushed status names, none while it is online. */
@@ -180,6 +175,20 @@ export function statusFailure(status: ComputerStatus | undefined, online: boolea
     case 'update':
       return 'update'
   }
+}
+
+/**
+ * Whether that computer offers its Devices page to this one, from what its lists already said: `yes`, its live lists
+ * carry the page's revision; `update`, its live lists carry none (an older Mousse) or it is cut off for its version;
+ * `denied`, it refuses this computer; `unknown` until its lists answer.
+ */
+export type DevicesSupport = 'yes' | 'update' | 'denied' | 'unknown'
+
+export function devicesSupport(list: ComputerProjectList | undefined): DevicesSupport {
+  if (!list) return 'unknown'
+  if (list.kind === 'failed') return list.failure === 'denied' ? 'denied' : list.failure === 'update' ? 'update' : 'unknown'
+  if (list.devices) return 'yes'
+  return list.kind === 'ready' && list.live ? 'update' : 'unknown'
 }
 
 let counter = 0
@@ -201,10 +210,10 @@ function refusalWords(error: unknown, name: string): string {
 }
 
 /**
- * Sends one change for the control `key`, held until that computer's receipt: then the row it answered is shown; a
- * refusal shows its value again with why; a lost answer stays "may have happened" until `retryDevicesWrite`. A change
- * that would end this computer's Full control there needs `confirmed` (asked before; `onNeedsConfirm` when that
- * computer still asks).
+ * Sends one change for the control `key`, held on its spinner until that computer's receipt and a read after it: the
+ * page then shows what that computer holds. A refusal shows its value again with why; a lost answer stays "may have
+ * happened" with its request id until `retryDevicesWrite`. A change that would end this computer's Full control there
+ * needs `confirmed` (asked before; `onNeedsConfirm` when that computer still asks).
  */
 export async function writeRemoteDevices(
   node: string,
@@ -213,25 +222,22 @@ export async function writeRemoteDevices(
   method: RemoteDevicesWrite,
   params: Record<string, unknown>,
   requestId: string = newRequestId(),
-  onNeedsConfirm?: () => void
+  onNeedsConfirm?: () => void,
+  retry = false
 ): Promise<void> {
   setWrite(node, key, { kind: 'saving', requestId })
   try {
-    const receipt = await devicesApi(node).write(method, params, requestId)
-    dispatch(node, { type: 'receipt', ...(typeof params.device === 'string' ? { device: params.device } : {}), receipt })
-    setWrite(node, key, receipt.applied ? undefined : { kind: 'applying' })
+    await devicesApi(node).write(method, params, requestId)
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code
-    const uncertain = computerFailureKind(error) === 'uncertain' || code === 'outcome_uncertain'
-    // A confirmed change that ends this computer's Full control there ends its own call before the answer: what that
-    // computer holds now is read again, and the page says access changed, never that it was saved.
-    if (uncertain && params.confirmed === true) {
-      setWrite(node, key, { kind: 'refused', why: `Access changed on ${name}.` })
-      void readRemoteDevices(node)
+    if (computerFailureKind(error) === 'uncertain' || code === 'outcome_uncertain') {
+      setWrite(node, key, { kind: 'uncertain', requestId, method, params })
       return
     }
-    if (uncertain) {
-      setWrite(node, key, { kind: 'uncertain', requestId, method, params })
+    // A retry of a lost answer that is now refused says nothing of whether the first one happened.
+    if (retry && failureOf(error) === 'denied') {
+      setWrite(node, key, { kind: 'uncertain', requestId, method, params, denied: true })
+      void readRemoteDevices(node, true)
       return
     }
     if (code === DEVICES_NEEDS_CONFIRM && onNeedsConfirm) {
@@ -241,25 +247,30 @@ export async function writeRemoteDevices(
     }
     setWrite(node, key, { kind: 'refused', why: refusalWords(error, name) })
     // Whatever was refused, the page shows what is stored there now.
-    void readRemoteDevices(node)
+    void readRemoteDevices(node, true)
+    return
   }
+  // The receipt settles the change; what shows is read after it, so an older answer never replaces a newer one.
+  await readRemoteDevices(node, true)
+  setWrite(node, key, undefined)
 }
 
 /** Sends a change whose answer was lost again, with the same request id: its receipt, or a refusal, settles it. */
 export function retryDevicesWrite(node: string, name: string, key: string): Promise<void> {
   const write = useRemoteDevicesStore.getState().byNode[node]?.writes[key]
   if (write?.kind !== 'uncertain') return Promise.resolve()
-  return writeRemoteDevices(node, name, key, write.method, write.params, write.requestId)
+  return writeRemoteDevices(node, name, key, write.method, write.params, write.requestId, undefined, true)
 }
 
-/** Forgets a refusal's words once it has been seen (a later change of the same control replaces them anyway). */
+/** Forgets a refusal's words once a new change of the same control starts. */
 export function dismissDevicesWrite(node: string, key: string): void {
   if (useRemoteDevicesStore.getState().byNode[node]?.writes[key]?.kind === 'refused') setWrite(node, key, undefined)
 }
 
 /**
- * That computer's Devices page while a window shows it: read once now, again when its Devices revision moves and when
- * its pushed status comes back online. Nothing is read for `node` undefined (this computer's own page).
+ * That computer's Devices page while a window shows it: read once now, again when its Devices revision moves, when
+ * its pushed status comes back online and when its lists come back after it refused this computer. Its lists saying it
+ * refuses this computer drop the values at once. Nothing is read for `node` undefined (this computer's own page).
  */
 export function useRemoteDevices(node: string | undefined): NodeDevices {
   useEffect(() => {
@@ -279,12 +290,24 @@ export function useRemoteDevices(node: string | undefined): NodeDevices {
       const back = was && !failure
       was = failure
       dispatch(node, { type: 'status', failure, since: now.status?.since })
-      if (back) void readRemoteDevices(node)
+      if (back) void readRemoteDevices(node, true)
     })
     const offLists = useComputerProjectsStore.subscribe((state, previous) => {
-      const revision = state.lists[node]?.devices
-      if (!revision || revision === previous.lists[node]?.devices) return
-      if (revision !== useRemoteDevicesStore.getState().byNode[node]?.revision) void readRemoteDevices(node)
+      const list = state.lists[node]
+      const before = previous.lists[node]
+      const support = devicesSupport(list)
+      if (support === 'denied') {
+        if (devicesSupport(before) !== 'denied') dispatch(node, { type: 'failed', failure: 'denied' })
+        return
+      }
+      // Its lists are back after a refusal: read its page again.
+      if (devicesSupport(before) === 'denied' && support === 'yes') {
+        void readRemoteDevices(node, true)
+        return
+      }
+      const revision = list?.devices
+      if (!revision || revision === before?.devices) return
+      if (revision !== useRemoteDevicesStore.getState().byNode[node]?.revision) void readRemoteDevices(node, true)
     })
     return () => {
       offComputers()

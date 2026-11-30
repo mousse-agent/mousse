@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Settings → Devices of another computer, picked in the page's own "Applying settings for": the picker lists the
- * other computers and asks them nothing until it opens; Full control there makes the page editable, anything else
+ * other computers from what their lists already said (an older Mousse "needs update", one refusing this computer left
+ * out until its lists come back) and asks them nothing; Full control there makes the page editable, anything else
  * view-only with one line saying why; a change holds its control (a spinner in place of its value) until that
  * computer's receipt; offline keeps the last values, disabled; lowering this computer's own access asks first. The page
  * is mounted as a person uses it, with only the daemon stubbed; that computer's side is
@@ -18,6 +19,7 @@ import { accessPreset } from '../../src/shared/net/accessPresets'
 const { DevicesSettings } = await import('../../src/renderer/components/netEngine/DevicesSettings')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 const { useRemoteDevicesStore } = await import('../../src/renderer/lib/devicesComputer')
+const { useComputerProjectsStore } = await import('../../src/renderer/lib/computerProjects')
 
 let root: Root
 let host: HTMLElement
@@ -37,10 +39,10 @@ const computer = (node: string, name: string, extra: Record<string, unknown> = {
   ({ node, name, caps: ['read', 'chat', 'write', 'settings'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open', source: 'engine', computerStatus: ONLINE, ...extra })
 
 const row = (device: string, name: string, policy: RemoteDevice['policy'], extra: Partial<RemoteDevice> = {}): RemoteDevice =>
-  ({ device, name, kind: 'computer', direction: 'both', online: true, route: 'tailnet', version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy).length}-${policy.bots}`, ...extra })
+  ({ device, name, kind: 'computer', direction: 'both', online: true, version: '0.1.5', platform: 'linux', policy, revision: `r-${JSON.stringify(policy).length}-${policy.bots}`, ...extra })
 const full = { blocked: false, ...accessPreset('full').fields }
 let view: RemoteDevicesView
-let pendingWrite: { params: Record<string, unknown>; resolve: (receipt: RemoteDevicesReceipt) => void } | undefined
+let pendingWrite: { params: Record<string, unknown>; resolve: (receipt: RemoteDevicesReceipt) => void; reject: (error: unknown) => void } | undefined
 
 const request = vi.fn(async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
   switch (method) {
@@ -49,10 +51,9 @@ const request = vi.fn(async (method: string, params?: Record<string, unknown>): 
     case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
     case 'net.ssh.list': return { records: [] }
     case 'devices.read':
-      if (params!.node === 'nod_old') throw Object.assign(new Error('Update needed'), { code: 'computer_outdated', details: { node: 'nod_old' } })
-      return view
+      return structuredClone(view)
     case 'devices.policy':
-      return await new Promise((resolve) => { pendingWrite = { params: params!, resolve } })
+      return await new Promise((resolve, reject) => { pendingWrite = { params: params!, resolve, reject } })
     default: return {}
   }
 })
@@ -69,7 +70,9 @@ beforeEach(() => {
     devices: [row('nod_pc', 'PC', full, { caller: true }), row('nod_laptop', 'Laptop', { ...full, bots: 'full' })],
     workOnThreads: { on: true, revision: 'w1' }
   }
-  useRemoteDevicesStore.setState({ byNode: {}, outdated: {} })
+  useRemoteDevicesStore.setState({ byNode: {} })
+  // What each computer's lists said: Mac mini carries a Devices revision; Old PC's live lists carry none (older Mousse).
+  setLists({ nod_mac: { node: 'nod_mac', kind: 'ready', revision: 1, live: true, devices: 'd1' }, nod_old: { node: 'nod_old', kind: 'ready', revision: 1, live: true } })
   useComputersStore.setState({
     ...NO_COMPUTERS,
     loaded: true,
@@ -87,6 +90,9 @@ afterEach(() => {
   host.remove()
 })
 
+function setLists(lists: Record<string, unknown>) {
+  useComputerProjectsStore.setState({ lists: lists as never })
+}
 const calls = (method: string) => request.mock.calls.filter(([name]) => name === method)
 const openPicker = () => click(document.querySelector('[role="combobox"][aria-label="Computer"]'))
 /** Shows the page, then picks `name` in "Applying settings for" and opens Laptop's detail. */
@@ -99,17 +105,35 @@ const pick = async (name: string) => {
 }
 
 describe('Settings → Devices of another computer', () => {
-  it('lists the other computers, asks them nothing until the picker opens, and marks one that needs an update', async () => {
+  it('lists the other computers from their lists, asks them nothing, and marks one that needs an update until it has one', async () => {
     await act(async () => root.render(createElement(DevicesSettings)))
     await flush()
-    expect(calls('devices.read')).toHaveLength(0)
-    await openPicker()
-    expect(calls('devices.read').map(([, params]) => params!.node).sort()).toEqual(['nod_mac', 'nod_old'])
-    // The list reads again as it was answered.
-    await click(document.querySelector('[role="combobox"][aria-label="Computer"]'))
     await openPicker()
     expect(options().map((option) => option.textContent)).toEqual(['This device', 'Mac mini', 'Old PC (needs update)'])
     expect(options()[2]!.getAttribute('aria-disabled')).toBe('true')
+    expect(calls('devices.read')).toHaveLength(0)
+    // Old PC updated: its lists now carry a Devices revision, and it can be picked.
+    await act(async () => setLists({ ...useComputerProjectsStore.getState().lists, nod_old: { node: 'nod_old', kind: 'ready', revision: 2, live: true, devices: 'd1' } }))
+    await flush()
+    expect(options()[2]!.textContent).toBe('Old PC')
+    expect(options()[2]!.getAttribute('aria-disabled')).not.toBe('true')
+    expect(calls('devices.read')).toHaveLength(0)
+  })
+
+  it('drops its values at once when its lists say it refuses this computer, and offers it again when they come back', async () => {
+    await pick('Mac mini')
+    expect(document.body.textContent).toContain('Access on Mac mini')
+    await act(async () => setLists({ nod_mac: { node: 'nod_mac', kind: 'failed', revision: 2, failure: 'denied' } }))
+    await flush()
+    expect(document.body.textContent).not.toContain('Access on Mac mini')
+    expect(document.querySelector('[data-remote-devices]')).toBeNull()
+    await openPicker()
+    expect(options().map((option) => option.textContent)).not.toContain('Mac mini')
+    await click(document.querySelector('[role="combobox"][aria-label="Computer"]'))
+    await act(async () => setLists({ nod_mac: { node: 'nod_mac', kind: 'ready', revision: 3, live: true, devices: 'd2' } }))
+    await flush()
+    await openPicker()
+    expect(options().map((option) => option.textContent)).toContain('Mac mini')
   })
 
   it('is view-only below Full control: every control disabled, one line saying where Full control is set', async () => {
@@ -134,11 +158,50 @@ describe('Settings → Devices of another computer', () => {
     expect(radio('Bots on Mac mini for Laptop', 'Full')!.getAttribute('aria-checked')).toBe('true')
 
     const stored = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-after' }
+    view = { ...view, devices: [view.devices[0]!, stored] }
     await act(async () => pendingWrite!.resolve({ applied: true, device: stored }))
     await flush()
     expect(document.body.textContent).not.toContain('Saving on Mac mini…')
     expect(radio('Bots on Mac mini for Laptop', 'Use')!.getAttribute('aria-checked')).toBe('true')
     expect(radio('Bots on Mac mini for Laptop', 'Off')!.disabled).toBe(false)
+  })
+
+  it('checks a lost answer with the same request, and shows what is stored there now, not the old receipt', async () => {
+    await pick('Mac mini')
+    await click(radio('Bots on Mac mini for Laptop', 'Use'))
+    const first = pendingWrite!
+    await act(async () => first.reject(Object.assign(new Error('lost'), { code: 'outcome_uncertain' })))
+    await flush()
+    expect(document.body.textContent).toContain('May have happened')
+    // Meanwhile Mac mini's own page set Off; the check replays the first receipt, which said Use.
+    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'off' }, revision: 'r-newer' }] }
+    await click(button('Check'))
+    expect(pendingWrite!.params.clientRequestId).toBe(first.params.clientRequestId)
+    const replayed = { ...view.devices[1]!, policy: { ...view.devices[1]!.policy, bots: 'use' as const }, revision: 'r-old' }
+    await act(async () => pendingWrite!.resolve({ applied: true, device: replayed }))
+    await flush()
+    expect(document.body.textContent).not.toContain('May have happened')
+    expect(radio('Bots on Mac mini for Laptop', 'Off')!.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('shows a level saved there but not applied yet until that computer says it is', async () => {
+    view = { ...view, devices: [view.devices[0]!, { ...view.devices[1]!, pending: true }] }
+    await pick('Mac mini')
+    expect(document.body.textContent).toContain('Saved on Mac mini, not applied yet')
+  })
+
+  it('offers no access controls for a device that computer only uses, and Remove again for a removal not finished', async () => {
+    view = {
+      ...view,
+      devices: [view.devices[0]!, { ...view.devices[1]!, direction: 'out' }, row('nod_tab', 'Tablet', full, { removing: true })]
+    }
+    await pick('Mac mini')
+    expect(document.body.textContent).not.toContain('Access on Mac mini')
+    expect(button('Remove…')).toBeTruthy()
+    await click(document.querySelector('[data-device-node="nod_tab"] button[aria-label="Tablet"]'))
+    expect(document.body.textContent).toContain('Removing from Mac mini')
+    expect(button('Remove again')).toBeTruthy()
+    expect(radio('Bots on Mac mini for Tablet', 'Full')).toBeUndefined()
   })
 
   it('keeps the last values, disabled, while that computer is offline', async () => {

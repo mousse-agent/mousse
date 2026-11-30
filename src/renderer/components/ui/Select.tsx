@@ -53,8 +53,6 @@ export interface SelectProps<T extends string = string> {
   filterAfter?: number
   /** Which edge of the trigger the open list lines up with; `end` for a menu at the right of its row. */
   align?: 'start' | 'end'
-  /** Called as the list opens: a page reads what its options need then, never before. */
-  onOpen?: () => void
 }
 
 const TYPEAHEAD_RESET_MS = 600
@@ -87,7 +85,6 @@ export function Select<T extends string = string>({
   title,
   filterAfter,
   align = 'start',
-  onOpen,
   'data-testid': testId
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false)
@@ -133,8 +130,7 @@ export function Select<T extends string = string>({
     setQuery('')
     setActive(selectedIndex >= 0 && !options[selectedIndex].disabled ? selectedIndex : enabledIndex(0, 1, ''))
     setOpen(true)
-    onOpen?.()
-  }, [disabled, enabledIndex, options, selectedIndex, onOpen])
+  }, [disabled, enabledIndex, options, selectedIndex])
 
   const close = useCallback(() => {
     setOpen(false)

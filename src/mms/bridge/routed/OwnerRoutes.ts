@@ -74,12 +74,9 @@ import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
-<<<<<<< HEAD
 import { DevicesHost, devicesHostPorts } from './devicesHost'
-=======
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
->>>>>>> origin/master
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -707,6 +704,23 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
+      // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,
+      // even when that call was stopped while the change ran (`DevicesHost.write` never stops half way).
+      ...(method.startsWith('devices.')
+        ? {
+            authorize: (_params: unknown, context: RpcContext) => this.devices.admit(context.caller.node),
+            authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.devices.admit(caller.node),
+            ...(row.durable
+              ? {
+                  finishesOnCancel: true,
+                  answersOwnCut: (result: unknown) =>
+                    (result as { ok?: unknown; result?: { cut?: unknown } } | null)?.ok === true &&
+                    (result as { result: { cut?: unknown } }).result?.cut === true
+                }
+              : {})
+          }
+        : {}),
       // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
       ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>

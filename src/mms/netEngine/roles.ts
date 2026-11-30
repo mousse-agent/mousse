@@ -101,22 +101,46 @@ export class EngineRoles {
    * A change of `node`'s level to `next`, which `save` writes. A narrowing of the role stops serving the device and
    * moves the role first, then saves the level (whether or not the role moved: a narrower level is always safe);
    * anything else saves the level first, then moves the role. True once the role follows the saved level.
+   *
+   * `check`, for a change another computer asked for (`DevicesHost`), runs when this change's turn comes and again at
+   * the save itself, after every wait for the helper: throwing refuses the change there, before anything of it is
+   * saved, and a role it already narrowed goes back to the level that stays.
+   *
+   * `afterReply`, for a change that ends the asking device's own Full control here (`DevicesHost`): the narrower level
+   * is saved first (every right here follows it at once) and the role moves on the next turn, after the call that asked
+   * has its answer, so that answer is not cut off with it. It reports the role as not applied yet.
    */
-  change(node: NodeId, next: EngineLevel, save: () => void): Promise<boolean> {
+  change(
+    node: NodeId,
+    next: EngineLevel,
+    save: () => void,
+    check?: () => void,
+    afterReply = false
+  ): Promise<boolean> {
     return this.queue(node, async () => {
+      check?.()
+      const guarded = (): void => {
+        check?.()
+        save()
+      }
       // The role this level needs is the one it has: with no helper there is nothing this change must apply.
       if (!this.port.helper() && !this.pending(node) && roleForLevel(this.port.level(node)) === roleForLevel(next)) {
-        save()
+        guarded()
         return true
       }
       const narrowing = await this.narrowing(node, roleForLevel(next))
+      if (narrowing && afterReply) {
+        guarded()
+        setTimeout(() => void this.follow(node), 0)
+        return false
+      }
       if (!narrowing) {
-        save()
+        guarded()
         return this.apply(node)
       }
       const moved = await this.move(node, narrowing.grant, roleForLevel(next))
       try {
-        save()
+        guarded()
       } catch (error) {
         // Not saved: the role goes back to the level that stays.
         void this.follow(node)

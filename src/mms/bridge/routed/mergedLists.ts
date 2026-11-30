@@ -806,6 +806,8 @@ export class MergedLists implements RemoteListsPort {
    */
   private refuse(c: Computer): void {
     c.refused = true
+    // Its Devices page is no longer this computer's to show: a window showing it drops what it held at once.
+    c.devices = undefined
     c.attached = undefined
     if (c.cacheTimer) clearTimeout(c.cacheTimer)
     c.cacheTimer = undefined

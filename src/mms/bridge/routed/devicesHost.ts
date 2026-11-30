@@ -31,15 +31,20 @@ export interface DevicesHostPorts {
   workOnThreads(): boolean
   /** The `bridge.nodes` rows: both networkings' devices. */
   rows(): Promise<PeerRow[]>
-  /** The same rows, without waiting: the engine's pairings only (for the revision the lists carry). */
-  engineRows(): PeerRow[]
-  /** The engine's pairings as its Devices page reads them (which way, the class of route); none while it is off. */
+  /** The engine's pairings as its Devices page reads them (which way, removing, a level not applied yet); none while off. */
   engineDevices(): NetEngineDevice[]
-  /** `bridge.policy` for one device. `applied: false`: saved, but networking has not applied it yet. */
-  setPolicy(device: NodeId, change: NodePolicyChange): Promise<{ applied: boolean }>
-  /** Removes the device (the whole pairing). */
-  remove(device: NodeId): Promise<void>
-  setWorkOnThreads(on: boolean): Promise<void>
+  /** Whether `node` is one of this computer's paired computers in its own records (never a phone, never unknown). */
+  isComputer(node: NodeId): boolean
+  /**
+   * `bridge.policy` for one device. `check` runs in the owner operation itself, after any wait for the helper or for
+   * an earlier change, right before the save: throwing refuses the change there. `applied: false`: saved, but
+   * networking has not applied it yet. `ownCut`: it ends the caller's own Full control, whose answer must still reach it
+   * (`EngineRoles.change`).
+   */
+  setPolicy(device: NodeId, change: NodePolicyChange, check: () => void, ownCut: boolean): Promise<{ applied: boolean }>
+  /** Removes the device (the whole pairing). `finished: false`: the removal started and is not done yet. */
+  remove(device: NodeId): Promise<{ finished: boolean }>
+  setWorkOnThreads(on: boolean): void
   /** Tells this computer's own windows a change from another computer was applied, so its Devices page reads again. */
   changed(): void
 }
@@ -64,12 +69,17 @@ const policyOf = (policy: NodePolicy | BridgeNodePolicy): BridgeNodePolicy => ({
   ...(policy.work === undefined ? {} : { work: policy.work })
 })
 
+/** The refusal of a caller that is not one of this computer's paired computers (a phone, an unknown device). */
+export const notAComputer = (): NetError =>
+  new NetError('forbidden', undefined, { details: { reason: 'not_a_computer' } })
+
 /**
  * Settings → Devices of this computer, for another of the user's computers (`devices.*` rows). It decides in one place
- * (`level`), from this computer's own row for the caller, on every read and every write and again after any wait:
- * Full control changes, any other row views, a blocked caller or "Let my other devices work here" off gets nothing.
- * A write is one owner operation, compared against the row revision the caller saw, applied in turn with the other
- * writes, and answered with what is stored now. A write that ends the caller's own Full control here needs `confirmed`.
+ * (`level`), from this computer's own records for the caller, on every read and every write, again after any wait,
+ * and once more inside the owner operation right before the save: only a paired computer, Full control changes, any
+ * other row views, a blocked caller or "Let my other devices work here" off gets nothing. A write is one owner
+ * operation, compared against the row revision the caller saw, and answered with what is stored now. A write that ends
+ * the caller's own Full control here needs `confirmed`.
  */
 export class DevicesHost {
   private chain: Promise<unknown> = Promise.resolve()
@@ -77,10 +87,17 @@ export class DevicesHost {
   constructor(private readonly ports: DevicesHostPorts) {}
 
   level(caller: NodeId): RemoteDevicesLevel {
+    if (!this.ports.isComputer(caller)) return 'none'
     return devicesAccess(policyOf(this.ports.policy.get(caller)), this.ports.workOnThreads())
   }
 
+  /** Refuses a caller that is not one of this computer's paired computers, before anything is admitted or looked up. */
+  admit(caller: NodeId): void {
+    if (!this.ports.isComputer(caller)) throw notAComputer()
+  }
+
   private require(caller: NodeId, wanted: 'read' | 'full'): void {
+    this.admit(caller)
     const level = this.level(caller)
     if (level === 'none')
       throw refused('forbidden', 'This computer no longer shares its devices with yours.', { reason: 'blocked' })
@@ -90,21 +107,34 @@ export class DevicesHost {
 
   async read(caller: NodeId): Promise<RemoteDevicesView> {
     this.require(caller, 'read')
-    const rows = await this.ports.rows()
+    const devices = await this.devices(caller)
     // Checked again after the wait: a block or a lowered level in between answers nothing.
     this.require(caller, 'read')
-    const engine = new Map(this.ports.engineDevices().map((device) => [device.node, device]))
     const on = this.ports.workOnThreads()
     return {
       v: 1,
       level: this.level(caller) as 'full' | 'read',
-      devices: rows.filter(listed).map((row) => this.project(row, caller, engine.get(row.node))),
+      devices,
       workOnThreads: { on, revision: workOnThreadsRevision(on) }
     }
   }
 
+  /**
+   * The rows of this computer's own Devices page: both networkings' devices, and a pairing whose removal started and
+   * did not finish (its Remove is tried again from there).
+   */
+  private async devices(caller: NodeId | undefined): Promise<RemoteDevice[]> {
+    const rows = (await this.ports.rows()).filter(listed)
+    const engine = new Map(this.ports.engineDevices().map((device) => [device.node, device]))
+    const listedNodes = new Set(rows.map((row) => row.node))
+    const removing = [...engine.values()]
+      .filter((device) => device.state === 'removing' && !listedNodes.has(device.node as NodeId))
+      .map((device) => this.projectEngine(device, caller))
+    return [...rows.map((row) => this.project(row, caller, engine.get(row.node))), ...removing]
+  }
+
   /** One row as the caller sees it, with the policy as it is stored now. */
-  private project(row: PeerRow, caller: NodeId, engine: NetEngineDevice | undefined): RemoteDevice {
+  private project(row: PeerRow, caller: NodeId | undefined, engine: NetEngineDevice | undefined): RemoteDevice {
     const policy = policyOf(this.ports.policy.get(row.node))
     const phone = row.kind === 'phone' || engine?.deviceKind === 'phone'
     const online = engine ? engine.online : row.state === 'open' && row.connection !== 'disconnected'
@@ -119,13 +149,28 @@ export class DevicesHost {
       kind: phone ? 'phone' : 'computer',
       direction,
       online,
-      // Only the class of the route: never its address, nor a relay's.
-      ...(online && engine?.route ? { route: engine.route } : {}),
       ...(row.version ? { version: row.version } : {}),
       ...(row.platform ? { platform: row.platform } : {}),
       policy,
       revision: policyRevision(policy),
-      ...(row.node === caller ? { caller: true as const } : {})
+      ...(row.node === caller ? { caller: true as const } : {}),
+      ...(engine?.accessPending ? { pending: true as const } : {}),
+      ...(engine?.state === 'removing' ? { removing: true as const } : {})
+    }
+  }
+
+  private projectEngine(device: NetEngineDevice, caller: NodeId | undefined): RemoteDevice {
+    const policy = policyOf(this.ports.policy.get(device.node as NodeId))
+    return {
+      device: device.node,
+      name: device.name || 'Another device',
+      kind: device.deviceKind === 'phone' ? 'phone' : 'computer',
+      direction: device.direction ?? 'both',
+      online: device.online,
+      policy,
+      revision: policyRevision(policy),
+      ...(device.node === caller ? { caller: true as const } : {}),
+      removing: true
     }
   }
 
@@ -138,57 +183,59 @@ export class DevicesHost {
 
   private async writeNow(caller: NodeId, method: string, params: Record<string, unknown>): Promise<RemoteDevicesReceipt> {
     const operation = parseOperation(method, params)
-    this.require(caller, 'full')
     const revision = params.revision
     const confirmed = params.confirmed === true
-    if (operation.kind === 'workOnThreads') {
-      const on = this.ports.workOnThreads()
+    // Every rule for this write, read from this computer's records now: run before anything else and again inside the
+    // owner operation, at the save.
+    const check = (): void => {
+      this.require(caller, 'full')
+      const now =
+        operation.kind === 'workOnThreads'
+          ? workOnThreadsRevision(this.ports.workOnThreads())
+          : policyRevision(policyOf(this.ports.policy.get(operation.device as NodeId)))
       // The caller reads the page again: a refusal's details carry no values.
-      if (revision !== workOnThreadsRevision(on)) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
-      this.cuts(operation, caller, confirmed)
-      if (on !== operation.enabled) {
-        await this.ports.setWorkOnThreads(operation.enabled).catch((error) => { throw asRefusal(error) })
+      if (revision !== now) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
+      if (!confirmed && cutsCaller(operation, caller, policyOf(this.ports.policy.get(caller))))
+        throw refused(DEVICES_NEEDS_CONFIRM, 'This ends your Full control there. Confirm it first.')
+    }
+    check()
+    const cut = cutsCaller(operation, caller, policyOf(this.ports.policy.get(caller))) ? { cut: true as const } : {}
+    if (operation.kind === 'workOnThreads') {
+      if (this.ports.workOnThreads() !== operation.enabled) {
+        this.ports.setWorkOnThreads(operation.enabled)
         this.ports.changed()
       }
       const now = this.ports.workOnThreads()
-      return { applied: true, workOnThreads: { on: now, revision: workOnThreadsRevision(now) } }
+      return { applied: true, workOnThreads: { on: now, revision: workOnThreadsRevision(now) }, ...cut }
     }
-    const rows = await this.ports.rows()
-    // After the wait, the rule again: a block or a lowered level in between refuses the change.
-    this.require(caller, 'full')
-    const row = rows.filter(listed).find((entry) => entry.node === operation.device)
+    const rows = await this.devices(caller)
+    // After the wait, the rules again: a block, a lowered level or a local change in between refuses the write.
+    check()
+    const row = rows.find((entry) => entry.device === operation.device)
     if (!row) throw refused('not_found', 'That device is no longer on this computer.')
-    const engine = () => this.ports.engineDevices().find((device) => device.node === row.node)
-    const current = policyOf(this.ports.policy.get(row.node))
-    if (revision !== policyRevision(current)) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
-    this.cuts(operation, caller, confirmed)
-    const device = row.node as NodeId
+    const device = row.device as NodeId
     if (operation.kind === 'remove') {
-      await this.ports.remove(device).catch((error) => { throw asRefusal(error) })
+      const { finished } = await this.ports.remove(device).catch((error) => { throw asRefusal(error) })
       this.ports.changed()
-      return { applied: true, removed: true }
+      if (finished) return { applied: true, removed: true, ...cut }
+      return { applied: false, removing: true, device: { ...row, removing: true }, ...cut }
     }
+    // A pairing being removed takes no other change.
+    if (row.removing) throw refused('removing', 'That device is being removed. Remove it again to finish.')
     const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
-    const { applied } = await this.ports.setPolicy(device, change).catch((error) => { throw asRefusal(error) })
+    const { applied } = await this.ports.setPolicy(device, change, check, Boolean(cut.cut)).catch((error) => { throw asRefusal(error) })
     this.ports.changed()
-    return { applied, device: this.project(row, caller, engine()) }
-  }
-
-  private cuts(operation: RemoteDevicesOperation, caller: NodeId, confirmed: boolean): void {
-    if (!confirmed && cutsCaller(operation, caller, policyOf(this.ports.policy.get(caller))))
-      throw refused(DEVICES_NEEDS_CONFIRM, 'This ends your Full control there. Confirm it first.')
+    const stored = (await this.devices(caller)).find((entry) => entry.device === row.device)
+    return { applied, ...(stored ? { device: stored } : {}), ...cut }
   }
 
   /**
-   * The revision of this computer's Devices page the private lists carry: it moves when a device's access, a pairing's
-   * name, kind or connection, or "Let my other devices work here" changes. Read without waiting.
+   * The revision of this computer's Devices page the private lists carry: a digest of every fact the page projects
+   * (each device's name, kind, direction, connection, version, access, pending level and removal, and "Let my other
+   * devices work here"), read with the page's own reads.
    */
-  digest(): string {
-    return shortRevision([
-      this.ports.policy.list().map((policy) => ['node' in policy ? policy.node : '', policyRevision(policyOf(policy))]),
-      this.ports.workOnThreads(),
-      this.ports.engineRows().map((row) => [row.node, row.name ?? '', row.kind, row.connection, row.version ?? ''])
-    ])
+  async digest(): Promise<string> {
+    return shortRevision([await this.devices(undefined), this.ports.workOnThreads()])
   }
 }
 
@@ -244,25 +291,27 @@ export function devicesHostPorts(
       return false
     }
   }
+  const engineDevices = (): NetEngineDevice[] => (engineOn() ? services.netEngine.status().devices : [])
   return {
     policy,
     workOnThreads: () => services.net.nodePolicyConfig().workOnThreads !== false,
     rows: async () => (await services.peers.nodes()).nodes,
-    engineRows: () => {
+    engineDevices,
+    isComputer: (node) => {
       try {
-        return services.netEngine.rows()
+        if (services.netEngine.isEngine(node)) return services.netEngine.rows().find((row) => row.node === node)?.kind === 'computer'
+        return services.net.runtime().enrollment.nodeKind(node) === 'computer'
       } catch {
-        return []
+        return false
       }
     },
-    engineDevices: () => (engineOn() ? services.netEngine.status().devices : []),
-    setPolicy: async (device, change) => {
+    setPolicy: async (device, change, check, ownCut) => {
       if (!services.netEngine.isEngine(device)) {
-        await services.net.request('bridge.policy', { node: device, ...change })
+        await services.net.policyChecked(device, { ...change }, check)
         return { applied: true }
       }
       try {
-        await services.netEngine.setPolicy(device, change)
+        await services.netEngine.setPolicy(device, change, check, ownCut)
         return { applied: true }
       } catch (error) {
         // Saved, but networking has not applied it yet: a receipt, never a failure (the row says so until it is).
@@ -272,14 +321,21 @@ export function devicesHostPorts(
       }
     },
     remove: async (device) => {
-      if (services.netEngine.isEngine(device)) await services.netEngine.pairing().remove(device)
-      else await services.net.request('bridge.revoke', { node: device })
+      if (!services.netEngine.isEngine(device)) {
+        await services.net.request('bridge.revoke', { node: device })
+        return { finished: true }
+      }
+      try {
+        await services.netEngine.pairing().remove(device)
+        return { finished: true }
+      } catch (error) {
+        // Started, then stopped (the helper is away): the row stays `removing` and Remove again finishes it.
+        if (engineDevices().some((row) => row.node === device && row.state === 'removing')) return { finished: false }
+        throw error
+      }
     },
-    setWorkOnThreads: async (on) => {
-      // The engine's own switch while the old networking is off, the old networking's otherwise: one setting either way.
-      if (services.net.v1On()) await services.net.request('bridge.workOnThreads', { enabled: on })
-      else services.netEngine.setWorkOnThreads(on)
-    },
+    // One setting for both networkings (the engine's switch calls the same).
+    setWorkOnThreads: (on) => services.net.setWorkOnThreads(on),
     changed: () => {
       try {
         services.events.emit({
@@ -303,33 +359,29 @@ export interface DevicesRevisionSources {
 const DEVICE_NOTICES = new Set(['net-engine', 'computer-status'])
 
 /**
- * The revision of this computer's Devices page that its private lists carry (as the model-list revision does): computed
- * again only after a policy, networking or pairing change while someone follows it, and its followers hear only when it
- * really moved, so a status change of no consequence sends no lists record.
+ * The revision of this computer's Devices page that its private lists carry (as the model-list revision does). It is
+ * computed from what the page projects when someone starts following it and after each policy, roster, networking or
+ * pairing change, one computation at a time; its followers hear only when it really moved, so a change of no
+ * consequence sends no lists record.
  */
 export class DevicesRevision {
   private cached: string | undefined
   private readonly listeners = new Set<() => void>()
   private off: (() => void) | undefined
+  private computing: Promise<void> | undefined
+  private again = false
 
   constructor(
     private readonly host: Pick<DevicesHost, 'digest'>,
     private readonly sources: DevicesRevisionSources
   ) {}
 
+  /**
+   * While followed, the revision; `new` until the first computation ends, so the lists say at once that this computer
+   * has a Devices page another one can read.
+   */
   revision(): string | undefined {
-    if (this.off && this.cached !== undefined) return this.cached
-    const revision = this.compute()
-    if (this.off) this.cached = revision
-    return revision
-  }
-
-  private compute(): string | undefined {
-    try {
-      return this.host.digest()
-    } catch {
-      return undefined
-    }
+    return this.off ? (this.cached ?? 'new') : undefined
   }
 
   onChange(listener: () => void): () => void {
@@ -343,20 +395,38 @@ export class DevicesRevision {
     }
   }
 
-  private follow(): void {
-    this.cached = this.compute()
-    const changed = (): void => {
-      const next = this.compute()
-      if (next === this.cached) return
-      this.cached = next
-      for (const listener of [...this.listeners]) {
-        try {
-          listener()
-        } catch {
-          // One follower's failure never keeps the others from hearing.
-        }
-      }
+  /** Computes the revision again (once more after the one under way, when one is), and tells the followers if it moved. */
+  private refresh(): void {
+    if (this.computing) {
+      this.again = true
+      return
     }
+    this.computing = (async () => {
+      do {
+        this.again = false
+        let next: string | undefined
+        try {
+          next = await this.host.digest()
+        } catch {
+          next = undefined
+        }
+        if (!this.off || next === this.cached) continue
+        this.cached = next
+        for (const listener of [...this.listeners]) {
+          try {
+            listener()
+          } catch {
+            // One follower's failure never keeps the others from hearing.
+          }
+        }
+      } while (this.again && this.off)
+    })().finally(() => {
+      this.computing = undefined
+    })
+  }
+
+  private follow(): void {
+    const changed = (): void => this.refresh()
     const notice = (data: unknown): void => {
       const event = data as { type?: unknown; data?: { kind?: unknown } } | null
       if (event?.type === 'ui.notify' && typeof event.data?.kind === 'string' && DEVICE_NOTICES.has(event.data.kind)) changed()
@@ -369,5 +439,6 @@ export class DevicesRevision {
       this.sources.events.off('net:updated', changed)
       this.sources.events.off('protocol:event', notice)
     }
+    this.refresh()
   }
 }

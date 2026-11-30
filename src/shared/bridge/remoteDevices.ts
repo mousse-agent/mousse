@@ -7,7 +7,6 @@
 import { accessPresetOf } from '../net/accessPresets'
 import type { AgentReach, BotLevel, BridgeNodePolicy } from '../net/local'
 import type { PermissionMode } from '../permissionMode'
-import type { RouteClass } from '../netEngine/routes'
 
 /** The routed rows: one read and one durable write per owner operation. */
 export const REMOTE_DEVICES_METHODS = [
@@ -54,10 +53,7 @@ export const REMOTE_POLICY_FIELDS: ReadonlyArray<keyof RemoteDevicePolicyChange>
   'work'
 ]
 
-/**
- * One device of that computer's list, as its page shows it. Never its keys, addresses, routes, SSH records or
- * invitations: how it is connected is only the class of the route (`lan`, `tailnet`, `relay`, …).
- */
+/** One device of that computer's list, as its page shows it. Never its keys, addresses, routes, SSH records or invitations. */
 export interface RemoteDevice {
   device: string
   name: string
@@ -65,7 +61,6 @@ export interface RemoteDevice {
   /** Which way the pairing works there: `in`, it uses that computer; `out`, that computer uses it. */
   direction: 'both' | 'in' | 'out'
   online: boolean
-  route?: RouteClass | 'relay'
   version?: string
   platform?: string
   /** What that computer lets this device do there. */
@@ -74,6 +69,10 @@ export interface RemoteDevice {
   revision: string
   /** This row is the computer that reads it. */
   caller?: true
+  /** Its access there was saved, but networking there has not applied it yet. */
+  pending?: true
+  /** Its removal there started and has not finished (Remove again finishes it). */
+  removing?: true
 }
 
 /** That computer's Devices page for this one. */
@@ -91,7 +90,11 @@ export interface RemoteDevicesReceipt {
   /** The row as it is stored now (none after Remove). */
   device?: RemoteDevice
   removed?: true
+  /** Remove started but did not finish there: the row stays, `removing`, until Remove again finishes it. */
+  removing?: true
   workOnThreads?: { on: boolean; revision: string }
+  /** The change ended the caller's own Full control there (it was confirmed): later reads of the page are refused. */
+  cut?: true
 }
 
 /** Refusal codes a write gets from that computer besides the usual ones. */

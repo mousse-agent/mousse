@@ -37,8 +37,8 @@ describe('Settings → Devices of another computer', () => {
     const row = view.devices.find((entry) => entry.caller)!
     expect(row.device).toBe(t.callerNode)
     expect(row.policy.terminal).toBe(true)
-    // Only these fields travel: no keys, addresses, routes, SSH records or invitations.
-    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'route', 'version', 'platform', 'policy', 'revision', 'caller'])
+    // Only these fields travel: no keys, addresses, routes or route kinds, SSH records or invitations.
+    const allowed = new Set(['device', 'name', 'kind', 'direction', 'online', 'version', 'platform', 'policy', 'revision', 'caller', 'pending', 'removing'])
     for (const entry of view.devices) for (const key of Object.keys(entry)) expect(allowed, key).toContain(key)
     expect(Object.keys(view).sort()).toEqual(['devices', 'level', 'v', 'workOnThreads'])
     // No device of the owner is listed by its own entry: the owner itself is not on its own page.
@@ -76,9 +76,19 @@ describe('Settings → Devices of another computer', () => {
     expect(off.code).toBe('needs_confirm')
     expect(t.owner.net.nodePolicyConfig().workOnThreads).not.toBe(false)
 
-    // Confirmed, it applies; the caller's own call may end before its answer, as it no longer has Full control there.
-    await write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision, confirmed: true }).catch(() => undefined)
+    // Confirmed, it applies, and the call that made it still gets its receipt, though it no longer has Full control there.
+    const receipt = await write('devices.policy', { device: row.device, change: { terminal: false }, revision: row.revision, confirmed: true })
+    expect(receipt).toMatchObject({ applied: true, cut: true, device: { device: row.device, policy: { terminal: false } } })
     expect(stored().terminal).toBe(false)
+    expect((await read()).level).toBe('read')
+  }, 60_000)
+
+  it('answers a confirmed "Let my other devices work here" off with its receipt, then shares nothing', async () => {
+    const revision = (await read()).workOnThreads.revision
+    const receipt = await write('devices.workOnThreads', { enabled: false, revision, confirmed: true })
+    expect(receipt).toMatchObject({ applied: true, cut: true, workOnThreads: { on: false } })
+    expect(t.owner.net.nodePolicyConfig().workOnThreads).toBe(false)
+    expect(JSON.stringify(await t.refused(read()))).toContain('forbidden')
   }, 60_000)
 
   it('refuses a change made against an older revision, with the row as it is now', async () => {

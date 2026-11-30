@@ -1353,32 +1353,8 @@ export class NetService {
           this.emit()
           return { ok: true }
         }
-        case 'bridge.policy': {
-          const rt = this.requireEnrolled(),
-            node = params.node as NodeId
-          if (node === rt.identity.self()!.node) throw new NetError('bad_request')
-          // Only a device on the roster; a revoked or unknown id has nothing to limit.
-          try {
-            this.currentNode(node)
-          } catch {
-            throw new NetError('bad_request', 'Unknown device.')
-          }
-          const policy = rt.policy.set(node, {
-            ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
-            ...(params.maxPermissionMode === undefined
-              ? {}
-              : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
-            ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
-            ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-            ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
-            ...(params.work === undefined ? {} : { work: params.work as boolean }),
-            ...(params.agentReach === undefined
-              ? {}
-              : { agentReach: params.agentReach as AgentReach })
-          })
-          this.emit()
-          return { policy: policyView(policy) }
-        }
+        case 'bridge.policy':
+          return this.savePolicy(params)
         case 'bridge.connect':
         case 'bridge.disconnect': {
           const rt = this.requireEnrolled(),
@@ -1464,6 +1440,45 @@ export class NetService {
       available: this.tunnels?.endpointAvailable() === true
     }
   }
+  /** `bridge.policy`: what a device of the roster may do here. In the serial queue, as every other network change. */
+  private savePolicy(params: Record<string, unknown>): { policy: BridgeNodePolicy } {
+    const rt = this.requireEnrolled(),
+      node = params.node as NodeId
+    if (node === rt.identity.self()!.node) throw new NetError('bad_request')
+    // Only a device on the roster; a revoked or unknown id has nothing to limit.
+    try {
+      this.currentNode(node)
+    } catch {
+      throw new NetError('bad_request', 'Unknown device.')
+    }
+    const policy = rt.policy.set(node, {
+      ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
+      ...(params.maxPermissionMode === undefined
+        ? {}
+        : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
+      ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
+      ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
+      ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
+      ...(params.work === undefined ? {} : { work: params.work as boolean }),
+      ...(params.agentReach === undefined
+        ? {}
+        : { agentReach: params.agentReach as AgentReach })
+    })
+    this.emit()
+    return { policy: policyView(policy) }
+  }
+
+  /**
+   * `bridge.policy` for a change another computer asked for (`DevicesHost`): `check` runs when its turn in the serial
+   * queue comes, right before the save, so a local edit queued before it, or a block, is seen.
+   */
+  policyChecked(node: NodeId, change: Record<string, unknown>, check: () => void): Promise<{ policy: BridgeNodePolicy }> {
+    return this.serial(async () => {
+      check()
+      return this.savePolicy({ ...change, node })
+    })
+  }
+
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutation.then(() => {
       this.assertInstanceOpen()

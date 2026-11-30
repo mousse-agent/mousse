@@ -10,7 +10,6 @@ import {
   type RemoteDevicesWrite
 } from '../../../shared/bridge/remoteDevices'
 import { accessPreset, type AccessPresetId } from '../../../shared/net/accessPresets'
-import type { NetEngineDevice } from '../../../shared/netEngine/local'
 import type { NodeId } from '../../../shared/net'
 import {
   dismissDevicesWrite,
@@ -30,7 +29,6 @@ import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { DevicesPane, type PaneEntry } from './DevicesPane'
-import { engineWhere } from './engineRows'
 import '../../styles/devices.css'
 import './engine.css'
 
@@ -71,11 +69,11 @@ function WriteLine({ write, name, onRetry }: { write: DevicesWriteState | undefi
         Saving on {name}…
       </span>
     )
-  if (write.kind === 'applying')
-    return <span className="settings-status-warn">Saved on {name}, not applied yet</span>
   return (
     <span className="remote-devices-saving">
-      <span className="settings-status-warn">May have happened</span>
+      <span className="settings-status-warn">
+        {write.denied ? `May have happened · access changed on ${name}` : 'May have happened'}
+      </span>
       <button type="button" className="settings-btn" onClick={onRetry}>
         Check
       </button>
@@ -148,7 +146,8 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
     // While one change of this device is on its way, its other controls wait too: each write names the row it saw.
     const waiting = Object.entries(writes).some(([key, write]) => key.startsWith(prefix) && write.kind === 'saving')
     const disabled = !editable || waiting
-    const how = row.online && row.route ? engineWhere({ route: row.route } as NetEngineDevice) : undefined
+    // Access there is for a device that uses that computer (the local page's inbound gate); one it only uses has none.
+    const usesIt = row.direction !== 'out' && !row.removing
     const policyChange = (key: string, fields: RemoteDevicePolicyChange, action = 'Lower access') =>
       change(
         `${prefix}${key}`,
@@ -157,18 +156,52 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
         { kind: 'policy', device: row.device, change: fields },
         action
       )
+    const remove = () =>
+      change(
+        `${prefix}remove`,
+        'devices.remove',
+        { device: row.device, revision: row.revision },
+        { kind: 'remove', device: row.device },
+        'Remove',
+        // A removal already started there: Remove again only finishes it.
+        row.removing ? undefined : { title: `Remove ${row.name} from ${name}?`, line: `${row.name} can no longer use ${name}.` }
+      )
+    // Saved there, not applied by networking there yet: shown until that computer says it is.
+    const pending = row.pending ? <span className="settings-status-warn">Saved on {name}, not applied yet</span> : undefined
     const words = [row.platform && (PLATFORM_WORDS[row.platform] ?? row.platform), row.version].filter(Boolean)
+    const removeRow = (
+      <SettingsRow
+        indent
+        title={row.removing ? `Removing from ${name}` : 'Remove'}
+        description={
+          lineOf(`${prefix}remove`) ??
+          (row.removing ? (
+            <span className="settings-status-warn">Started on {name}, not finished</span>
+          ) : usesIt ? (
+            `${row.name} can no longer use ${name}`
+          ) : (
+            `${name} no longer uses ${row.name}`
+          ))
+        }
+        control={
+          <button type="button" className="settings-btn danger" disabled={disabled} onClick={remove}>
+            {row.removing ? 'Remove again' : 'Remove…'}
+          </button>
+        }
+      />
+    )
     return {
       node: row.device,
       name: row.name,
       icon: computer ? <Laptop size={16} /> : <Smartphone size={16} />,
       direction: row.direction,
-      status: policy.blocked
-        ? { short: 'Blocked', line: `Blocked on ${name}`, tone: 'warn' }
-        : row.online
-          ? { short: 'Connected', line: 'Connected', tone: 'ok' }
-          : { short: 'Offline', line: 'Offline', tone: 'off' },
-      ...(how ? { how } : {}),
+      status: row.removing
+        ? { short: 'Removing', line: `Removing from ${name}`, tone: 'warn' }
+        : policy.blocked
+          ? { short: 'Blocked', line: `Blocked on ${name}`, tone: 'warn' }
+          : row.online
+            ? { short: 'Connected', line: 'Connected', tone: 'ok' }
+            : { short: 'Offline', line: 'Offline', tone: 'off' },
       quiet: state.kind === 'stale',
       menu: [],
       detail: (
@@ -178,18 +211,16 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
               <SettingsRow title="Mousse" description={words.join(' · ')} />
             </SettingsGroup>
           )}
+          {!usesIt && <SettingsGroup className="prov-editor-section">{removeRow}</SettingsGroup>}
+          {usesIt && (
           <SettingsGroup title={`Access on ${name}`} className="prov-editor-section">
-            <SettingsRow
-              indent
-              title="Connected"
-              description={row.online ? (how ? `To ${name}, ${how}` : `To ${name}`) : `Not connected to ${name}`}
-            />
+            <SettingsRow indent title="Connected" description={row.online ? `To ${name}` : `Not connected to ${name}`} />
             {computer && !policy.blocked && (
               <DevicePresetView
                 node={row.device}
                 policy={policy}
                 disabled={disabled}
-                saving={lineOf(`${prefix}preset`)}
+                saving={lineOf(`${prefix}preset`) ?? pending}
                 onPick={(id: AccessPresetId) => policyChange('preset', { ...accessPreset(id).fields })}
               />
             )}
@@ -261,31 +292,9 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
                 </>
               }
             />
-            <SettingsRow
-              indent
-              title="Remove"
-              description={lineOf(`${prefix}remove`) ?? `${row.name} can no longer use ${name}`}
-              control={
-                <button
-                  type="button"
-                  className="settings-btn danger"
-                  disabled={disabled}
-                  onClick={() =>
-                    change(
-                      `${prefix}remove`,
-                      'devices.remove',
-                      { device: row.device, revision: row.revision },
-                      { kind: 'remove', device: row.device },
-                      'Remove',
-                      { title: `Remove ${row.name} from ${name}?`, line: `${row.name} can no longer use ${name}.` }
-                    )
-                  }
-                >
-                  Remove…
-                </button>
-              }
-            />
+            {removeRow}
           </SettingsGroup>
+          )}
           {refusals(prefix)}
         </>
       )
