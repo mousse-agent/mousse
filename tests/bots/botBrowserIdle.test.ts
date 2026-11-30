@@ -52,7 +52,6 @@ function host() {
     },
     sessions: {
       trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } },
-      retireViewerBudget: () => {},
       tabs: async (_context: unknown, _sessionId: string, input: { operation: string; tabId: string }) => {
         if (input.operation === 'close' && tabs.delete(input.tabId)) closedTabs.push(input.tabId)
         return {}

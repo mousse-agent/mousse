@@ -42,7 +42,7 @@ async function main() {
     await execute('qa.bind()')
     await until('qa.ready()')
     await execute('qa.openBrowser()')
-    await until("qa.ready() && qa.calls.some(row=>row.method==='platformRequest.request' && row.params==='browser.access.status') && !!document.querySelector('.automations-page')")
+    await until("qa.ready() && qa.calls.some(row=>row.method==='platformRequest.request' && row.params==='browser.tabRequests') && !!document.querySelector('.automations-page')")
     await delay(100)
     const after = await execute('({calls:qa.calls,ready:qa.ready(),profile:qa.profile(),errors:qa.errors,scheduled:!!document.querySelector(".automations-page"),main:!!document.querySelector(".main-area"),workspaceReady:qa.workspaceReady(),skeleton:!!document.querySelector("[data-workspace-loading=content]"),transcript:!!document.querySelector(".startup-transcript")})')
     await execute('qa.hydrate()')

@@ -66,8 +66,8 @@ describe.skipIf(!chrome.ok)('real group browser sharing', () => {
     expect(initial.observation?.screenshot?.artifactId).toBeTruthy()
     expect(initial.session?.controlLeaseId).toBeUndefined()
     const id = initial.session!.id
-    browser.access.set(true)
-    expect(await runtime.requestAccess!(context.execution)).toBe('already-allowed')
+    // The chat's agents use the shared browser without asking: chats have only the owner's agents.
+    expect(runtime.requestAccess).toBeUndefined()
     const opened = await runtime.dispatch(context, 'browser_open', { url })
     expect(opened.session!.id).toBe(id)
     expect(opened.session!.runId).toBeUndefined()
@@ -103,7 +103,6 @@ describe.skipIf(!chrome.ok)('real group browser sharing', () => {
   it('rejects inactive runs and denied tools without opening another session', async () => {
     const { resources, browser, runtime, context, gui, url, deactivate } = await fixture()
     await resources.browserOpen(gui, url)
-    browser.access.set(true)
     const denied = { ...context, policy: { ...context.policy, allowedTools: ['browser_open'] } }
     await expect(runtime.dispatch(denied, 'browser_open', { url })).rejects.toThrow('denied')
     expect(browser.sessions.listThreadSessions({ profileId: context.execution.profileId, threadId: context.execution.threadId })).toHaveLength(1)

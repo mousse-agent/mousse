@@ -1949,3 +1949,19 @@ html[data-theme='high-contrast'] .notification-channel.on {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Settings › Pill › Bot for the pill: each bot with its still face, as in the Threads filter. */
+.pill-bot-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.pill-bot-face {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}

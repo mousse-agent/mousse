@@ -177,7 +177,9 @@ export function translateNetError(
     case 'rate_limited':
       return new DomainRpcError('rate_limited', `${computer.name} is busy. Try again in a moment.`, {
         node: computer.node,
-        name: computer.name
+        name: computer.name,
+        // This computer's link refused it before sending anything (`queueFullError`): it can go again as it is.
+        ...((error.details as { queueFull?: unknown } | undefined)?.queueFull === true ? { queueFull: true } : {})
       })
     case 'deadline_exceeded':
       return new DomainRpcError('deadline_exceeded', `${computer.name} did not answer in time.`, {

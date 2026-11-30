@@ -31,7 +31,7 @@ import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
 import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { resolveThreadProjectPath } from '../../data/resolveActiveProjectPath'
-import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, Thread, ThreadStartedFrom } from '../../../shared/types'
+import type { ChatMessage, OrchestratorSendRequest, QueuedMessage, SubagentWorkspaceBinding, Thread, ThreadStartedFrom } from '../../../shared/types'
 import { defaultIntegrationActor } from '../../../shared/integrations/actor'
 import { resolveEffectiveSkills } from '../../integrations/catalog/EffectiveIntegrationResolver'
 
@@ -149,6 +149,12 @@ function failure(error: unknown): { ok: false; error: string } {
 }
 
 /** Adapts the actual profile services, never a client-supplied ingress/profile/path. */
+/** The workspace binding of a read-only subagent another computer's agent started here, in the project's own folder. */
+function readOnlyBinding(services: MmsProfileServices, projectId: string | undefined): SubagentWorkspaceBinding {
+  const path = projectId ? services.projects.getProject(projectId)?.path : undefined
+  return { policy: 'shared', access: 'read-only', ...(path ? { sharedPath: path } : {}) }
+}
+
 export class MmsRemoteBackend implements RemoteBackendPort {
   /** The newest page of a thread `warm` read from its database, by thread and byte budget, for the next snapshot. */
   private readonly pages = new Map<string, { page: MessagePageResult; saves: number; readAt: number }>()
@@ -158,7 +164,13 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     /** Where this computer keeps credentials and settings (the user's home, the platform, tool folders). */
     private readonly folderRules: () => FolderRuleEnvironment = currentFolderEnvironment,
     /** The highest permission mode this computer lets a device run a turn in (`net_node_policy`); absent for a build without limits. */
-    private readonly deviceLimit?: (node: NodeId) => PermissionMode
+    private readonly deviceLimit?: (node: NodeId) => PermissionMode,
+    /**
+     * Whether this computer gives the device Full control (`accessPresetOf(policy) === 'full'`): it already has shell
+     * access as the owner here, so the hidden, credential, home and Mousse-data folder rules don't hold it back. The
+     * network and device path refusal stays for every device. Absent: no device has it.
+     */
+    private readonly fullControl?: (node: NodeId) => boolean
   ) {}
   /**
    * The thread a caller on another device may reach: one of this profile's, and never a private one
@@ -207,7 +219,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   async createThreadForAgent(
     params: Record<string, unknown>,
     caller: { node: NodeId },
-    started: { agent: NonNullable<ThreadStartedFrom['agent']>; permissionMode: PermissionMode }
+    started: { agent: NonNullable<ThreadStartedFrom['agent']>; permissionMode: PermissionMode; readOnly?: true }
   ): Promise<unknown> {
     if (typeof params.projectId === 'string' && !this.services.projects.listProjects().some((project) => project.id === params.projectId))
       throw new NetError('bad_request', 'Project is outside this profile inventory.')
@@ -233,11 +245,11 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
-    if (method === 'projects.open') return mmsJson(this.openProject(params.path))
+    if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller))
     if (method === 'projects.setPath') {
       // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
       try {
-        return mmsJson(this.setProjectPath(params.projectId as string, params.path))
+        return mmsJson(this.setProjectPath(params.projectId as string, params.path, caller))
       } catch (error) {
         if (error instanceof DomainRpcError) return failure(error)
         throw error
@@ -289,10 +301,12 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   private async createThread(
     params: Record<string, unknown>,
     caller?: { node: NodeId },
-    started?: { agent: NonNullable<ThreadStartedFrom['agent']>; permissionMode: PermissionMode }
+    started?: { agent: NonNullable<ThreadStartedFrom['agent']>; permissionMode: PermissionMode; readOnly?: true }
   ): Promise<{ thread: { id: string } } & Record<string, unknown>> {
-    // `subagent` is read only from an agent's call, which brings it in `started`; a person's is left out.
-    const { startedFromProjectId, hidden, subagent: _subagent, ...create } = params
+    // `subagent` and `readOnly` are read only from an agent's call, which brings them in `started`; a person's are left out.
+    const { startedFromProjectId, hidden, subagent: _subagent, readOnly: _readOnly, ...create } = params
+    // A read-only subagent works in the project's own folder, never a worktree of its own.
+    if (started?.readOnly) create.worktreeEnabled = false
     const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
@@ -306,7 +320,11 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       result.thread.id,
       {
         startedFrom: { node: caller.node, ...(typeof startedFromProjectId === 'string' ? { projectId: startedFromProjectId } : {}), ...(agent ? { agent } : {}) },
-        ...(started ? { permissionMode: started.permissionMode } : {})
+        ...(started ? { permissionMode: started.permissionMode } : {}),
+        // A read-only subagent of another computer's agent: held to the read-only tools in its project's folder, as a
+        // read-only subagent here is in its parent's (`OrchestratorService.restoreDelegatedWorkspace`). With no project
+        // there is no folder to hold it in, and its turn is refused (`read_only_needs_folder`) rather than run with every tool.
+        ...(started?.readOnly && agent?.subagent ? { workspaceBinding: readOnlyBinding(this.services, typeof create.projectId === 'string' ? create.projectId : undefined) } : {})
       },
       { touch: false }
     )
@@ -375,8 +393,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    * directory is never created. Refusals answer `{ ok: false, error }` so the reason survives a
    * mutating RPC.
    */
-  private openProject(path: unknown): { ok: true; project: unknown } | { ok: false; error: string } {
-    const folder = this.allowedFolder(path)
+  private openProject(path: unknown, caller?: { node: NodeId }): { ok: true; project: unknown } | { ok: false; error: string } {
+    const folder = this.allowedFolder(path, caller)
     if (!folder.ok) return folder
     const s = this.services
     const project = s.projects.openProject(folder.real)
@@ -384,16 +402,20 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     return { ok: true, project }
   }
   /** A project's folder moved to another folder here, picked from another device: the folder `projects.open` would take. */
-  private setProjectPath(projectId: string, path: unknown): { ok: true; project: unknown } | { ok: false; error: string } {
-    const folder = this.allowedFolder(path)
+  private setProjectPath(projectId: string, path: unknown, caller?: { node: NodeId }): { ok: true; project: unknown } | { ok: false; error: string } {
+    const folder = this.allowedFolder(path, caller)
     if (!folder.ok) return folder
     const s = this.services
     const project = s.projects.setProjectPath(projectId, folder.real)
     s.events.broadcast('projects:updated', s.projects.listProjects())
     return { ok: true, project }
   }
-  /** The folder another device may make a project of, as its real path, or why not. */
-  private allowedFolder(path: unknown): { ok: true; real: string } | { ok: false; error: string } {
+  /**
+   * The folder another device may make a project of, as its real path, or why not. A device with Full control here
+   * skips the folder rules (`fullControl`); every device is held to a local, absolute, existing folder that is not a
+   * network or device path.
+   */
+  private allowedFolder(path: unknown, caller?: { node: NodeId }): { ok: true; real: string } | { ok: false; error: string } {
     const refuse = (error: string) => ({ ok: false as const, error })
     if (typeof path !== 'string' || !path.trim() || path.includes('\0'))
       return refuse('Enter the full path of a folder.')
@@ -411,6 +433,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     } catch {
       return refuse('That folder does not exist on this computer.')
     }
+    if (caller && this.fullControl?.(caller.node) === true) return { ok: true, real }
     const s = this.services
     // Inside the data folder, or a folder that holds it: file tools may edit anything below the project folder, so a
     // thread there could change the keys and databases without asking. The same for the user's credentials and
@@ -753,6 +776,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         drainSteer: control.drainSteer,
         onUserInputAccepted: control.onAccepted,
         ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
+        ...(control.verifiedOwner === true ? { verifiedOwner: true as const } : {}),
         ...(extras.mode !== undefined ? { mode: extras.mode } : {}),
         ...(extras.images?.length ? { images: extras.images } : {})
       })

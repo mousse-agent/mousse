@@ -12,7 +12,10 @@ function personHolds(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'policy_denied', message: 'A person is controlling the shared browser; ask them to resume agents' })
 }
 
-/** Active-execution admission permits only this chat's agents to share its browser. */
+/**
+ * Active-execution admission permits only this chat's agents to share its browser. They use it without asking, as thread
+ * agents do: chats have only the owner's agents (`ChatParticipant`).
+ */
 export function createChatBrowserRuntime(
   services: MmsProfileServices,
   assertExecution: (execution: ExecutionContext) => ChatGroupResourceBinding,
@@ -30,8 +33,7 @@ export function createChatBrowserRuntime(
     // The root validated the exact active run first. Only group browser scope is
     // shared; the execution's immutable policy, actor, budget and abort stay intact.
     const { runId: _run, ...execution } = context.execution
-    const grantSignal = services.platform.browser.access.signal
-    return { ...context, execution, signal: context.signal ? AbortSignal.any([context.signal, grantSignal]) : grantSignal, target: { backend: 'managed-chromium' } }
+    return { ...context, execution, target: { backend: 'managed-chromium' } }
   }
   const select = (context: BrowserToolContext, supplied?: unknown) => {
     const records = services.platform.browser.sessions.listThreadSessions({ profileId: services.profileId, threadId: context.execution.threadId })
@@ -65,10 +67,8 @@ export function createChatBrowserRuntime(
   }
   return {
     resolveTarget(execution) { admitted(execution); return { backend: 'managed-chromium' } },
-    requestAccess(execution, signal) { admitted(execution); return services.platform.browser.access.request(execution.threadId, signal) },
     async readScreenshot(original, sessionId, artifactId) {
       const context = normalized(original)
-      if (!services.platform.browser.access.status().allowed) throw new BrowserAutomationError({ code: 'policy_denied', message: 'The user disabled agents browser access' })
       if (!context.vision) throw new BrowserAutomationError({ code: 'policy_denied', message: 'Screenshots require a vision-capable agent' })
       const session = select(context, sessionId)!
       const artifact = await services.platform.browser.artifacts.read({ profileId: services.profileId, threadId: context.execution.threadId, sessionId: session.id }, artifactId,
@@ -79,7 +79,6 @@ export function createChatBrowserRuntime(
     },
     async dispatch(original, name, args) {
       const context = normalized(original)
-      if (!services.platform.browser.access.status().allowed) throw new BrowserAutomationError({ code: 'policy_denied', message: 'The user has not allowed agents browser access' })
       if (!args || typeof args !== 'object' || Array.isArray(args)) throw new BrowserAutomationError({ code: 'invalid_action', message: 'Browser arguments must be an object' })
       const params = { ...(args as Record<string, unknown>) }
       const selected = select(context, params.sessionId)

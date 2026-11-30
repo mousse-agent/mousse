@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
@@ -101,7 +102,7 @@ export interface OwnerRoutesOptions {
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** What this computer lets each device do here. */
   policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
-  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has' | 'countAgentCalls'>
+  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
   /**
@@ -356,7 +357,8 @@ export class OwnerRoutes {
       options.services,
       () => options.services.protocolSequence(),
       undefined,
-      (node) => options.policy.get(node).maxPermissionMode
+      (node) => options.policy.get(node).maxPermissionMode,
+      (node) => accessPresetOf(options.policy.get(node)) === 'full'
     )
     this.clock = options.clock ?? systemClock
     this.pages = options.pages ?? new ReplyPages(this.clock)
@@ -375,9 +377,7 @@ export class OwnerRoutes {
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
       policy: options.policy,
-      audit: options.audit,
-      deviceName: (node) => options.deviceName?.(node) ?? 'another computer',
-      clock: this.clock
+      deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
@@ -1191,6 +1191,7 @@ export class OwnerRoutes {
         node,
         user: context.caller.user,
         maxPermissionMode: policy.get(node).maxPermissionMode,
+        ...(accessPresetOf(policy.get(node)) === 'full' ? { fullControl: true } : {}),
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },

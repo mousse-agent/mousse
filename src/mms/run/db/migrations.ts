@@ -914,5 +914,14 @@ CREATE TABLE remote_held_sends(
 ) STRICT;
 CREATE INDEX remote_held_sends_state ON remote_held_sends(state, created_at);
 `
+  },
+  {
+    // A remote subagent held read-only on its computer (`threads.create` `readOnly`): 1 for such a task, 0 for any other
+    // new task, NULL for a task from before this column (one whose `chat_mode` is `plan` was started read-only through
+    // the retired Plan mode, and is never started or continued again).
+    version: 33,
+    sql: `
+ALTER TABLE remote_subagents ADD COLUMN read_only INTEGER CHECK(read_only IS NULL OR read_only IN (0,1));
+`
   }
 ]

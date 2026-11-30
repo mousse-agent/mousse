@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'source-control', 'connections', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'source-control', 'connections', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -96,8 +96,6 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Access', section: 'agents', anchor: 'agents-access', keywords: ['agent access', 'other threads'] },
   { title: 'Answer approvals on other threads', section: 'agents', anchor: 'agents-access-approvals', keywords: ['permissions', 'agents may answer approvals'] },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
-  { title: 'Let agents work on your other devices', section: 'agents', anchor: 'agents-remote-subagents', keywords: ['computers', 'remote', 'subagents on other devices', 'let agents start subagents on your other devices'] },
-  { title: 'Threads started from other devices', section: 'agents', anchor: 'agents-from-other-devices', keywords: ['third computer', 'chain', 'remote', 'other devices', 'started from another device'], needs: { anchor: 'agents-remote-subagents', reason: 'Threads started from other devices appears once Let agents work on your other devices is on and another computer is paired.' } },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
   { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
   { title: 'Cua Driver', section: 'computer', anchor: 'computer-driver', keywords: ['computer use', 'cua', 'install', 'version', 'desktop', 'screen'] },
@@ -125,6 +123,16 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text'] },
   { title: 'Reduce background noise', section: 'speech', anchor: 'speech-noise', keywords: ['dictation', 'microphone'], needs: { anchor: 'speech-dictation', reason: 'Reduce background noise appears once you choose a dictation model.' } },
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
+
+  { title: 'Bot for the pill', section: 'pill', anchor: 'pill-bot', keywords: ['mousse', 'face', 'quick chat', 'voice chat'] },
+  { title: 'Show the pill', section: 'pill', anchor: 'pill-show', keywords: ['floating window', 'always on top', 'turn on', 'turn off'] },
+  { title: 'Reply toast', section: 'pill', anchor: 'pill-toast', keywords: ['pill', 'quick chat', 'reply', 'seconds', 'how long'] },
+  { title: 'Size', section: 'pill', anchor: 'pill-size', keywords: ['pill', 'small', 'medium', 'large', 'bead'] },
+  { title: 'Opacity at rest', section: 'pill', anchor: 'pill-rest-opacity', keywords: ['pill', 'see-through', 'transparent', 'fade'] },
+  { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
+  { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
+  { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
+  { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
 
   { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },

@@ -22,6 +22,8 @@ export interface Computer {
   online: boolean
   lastSeenAt?: number
   version?: string
+  /** Its one status, for a computer of the new networking (`online` follows from it). */
+  status?: ComputerStatus
 }
 
 export interface ComputersState {
@@ -36,15 +38,28 @@ export interface ComputersState {
    */
   devices: readonly Device[]
   /**
+   * The same devices while networking is on (v1 with this computer's key unlocked, or the new networking), whether
+   * threads are routed or not: Storage and the network task picker reach the other computers without routed threads.
+   */
+  reachable: readonly Device[]
+  /**
    * Each computer's one status (`docs/plans/online-status.md`), the newest this window has, pushed by the service or
    * carried by a row. Whether such a computer is online, and when it was last seen, come only from here.
    */
   statuses: Readonly<Record<string, ComputerStatus>>
-  /** The rows as `bridge.nodes` last answered, before the statuses are applied. */
+  /** The rows as `bridge.nodes` last answered (`reachable`), before the statuses are applied. */
   listed: readonly Device[]
 }
 
-export const NO_COMPUTERS: ComputersState = { loaded: false, routed: false, byNode: {}, devices: [], statuses: {}, listed: [] }
+export const NO_COMPUTERS: ComputersState = {
+  loaded: false,
+  routed: false,
+  byNode: {},
+  devices: [],
+  reachable: [],
+  statuses: {},
+  listed: []
+}
 
 export const useComputersStore = create<ComputersState>(() => NO_COMPUTERS)
 
@@ -63,7 +78,8 @@ export function computersFrom(devices: readonly Device[]): Record<string, Comput
       name: device.name,
       online: device.state === 'open',
       ...(device.lastSeenAt !== undefined ? { lastSeenAt: device.lastSeenAt } : {}),
-      ...(device.version ? { version: device.version } : {})
+      ...(device.version ? { version: device.version } : {}),
+      ...(device.computerStatus ? { status: device.computerStatus } : {})
     }
   }
   return byNode
@@ -86,9 +102,14 @@ export function withStatuses(listed: readonly Device[], statuses: Readonly<Recor
   })
 }
 
-function viewOf(listed: readonly Device[], statuses: Readonly<Record<string, ComputerStatus>>): Pick<ComputersState, 'devices' | 'byNode'> {
-  const devices = withStatuses(listed, statuses)
-  return { devices, byNode: computersFrom(devices) }
+function viewOf(
+  listed: readonly Device[],
+  statuses: Readonly<Record<string, ComputerStatus>>,
+  routed: boolean
+): Pick<ComputersState, 'devices' | 'reachable' | 'byNode'> {
+  const reachable = withStatuses(listed, statuses)
+  const devices = routed ? reachable : []
+  return { devices, reachable, byNode: computersFrom(devices) }
 }
 
 /** The statuses after a read: each listed computer's newest one (the row's, or one pushed since); unlisted ones go. */
@@ -120,7 +141,7 @@ export function takeComputerStatus(change: ComputerStatusChange): void {
     if (held && held.revision >= change.status.revision) return
     statuses = { ...state.statuses, [change.node]: change.status }
   }
-  useComputersStore.setState({ statuses, ...viewOf(state.listed, statuses) })
+  useComputersStore.setState({ statuses, ...viewOf(state.listed, statuses, state.routed) })
 }
 
 let followingStatuses = false
@@ -190,13 +211,14 @@ export function refreshComputers(): Promise<void> {
       ])
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
+      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
       const listed =
-        (routedThreadsOn(status) && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
       const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
       const statuses = statusesAfterRead(nodes, useComputersStore.getState().statuses)
-      useComputersStore.setState({ loaded: true, routed, listed: nodes, statuses, ...viewOf(nodes, statuses) })
+      useComputersStore.setState({ loaded: true, routed, listed: nodes, statuses, ...viewOf(nodes, statuses, routed) })
       // A device found cut off for its version has its one notice, wherever the window is.
       if (engine?.on) tellCutOff(engine.devices ?? [])
     } catch {

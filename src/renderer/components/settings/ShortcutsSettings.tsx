@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getCommand, type CommandId, type CommandScope, type ShortcutOverrides } from '../../../shared/commands'
+import { PILL_SHORTCUT_ACTIONS, type PillShortcutCommand } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
 import { setRecording } from '../../commands/commandRegistry'
 import {
@@ -17,6 +18,7 @@ import {
   type ShortcutRow
 } from '../../commands/shortcutEditing'
 import { Pencil, RotateCcw } from '../../lib/icons'
+import { openSettingsSection } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
 import { SettingsSearch } from './SettingsSearch'
@@ -57,14 +59,25 @@ export function rowNotes(row: ShortcutRow, scopeOfSection: CommandScope | null):
   return notes.filter((note): note is string => Boolean(note))
 }
 
+/** Words that find the pointer to Settings › Pill: the desktop commands' names and what they are called. */
+const DESKTOP_WORDS = [
+  ...(Object.keys(PILL_SHORTCUT_ACTIONS) as PillShortcutCommand[]).map((id) => getCommand(id).title),
+  'pill', 'desktop', 'global', 'other apps'
+].join(' ').toLowerCase()
+
+/** Whether the pointer to the desktop shortcuts shows under this filter: always without one. */
+export function showsDesktopPointer(query: string): boolean {
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => DESKTOP_WORDS.includes(word))
+}
+
 /** A row waiting for the user: a refused binding, or one that needs a choice before it is saved. */
-type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
+export type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
 
 /**
  * Listens for one chord. While it is mounted the keyboard dispatcher and the menu run nothing, so
  * the chord reaches this button instead of the command that owns it.
  */
-function ShortcutRecorder({
+export function ShortcutRecorder({
   platform,
   onDone,
   onBlur
@@ -113,7 +126,7 @@ function ShortcutRecorder({
   )
 }
 
-function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
+export function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
   const { others, winner, losers, reasons } = proposal
   return (
     <div className="shortcut-notice" role="alert">
@@ -305,6 +318,14 @@ export function ShortcutsSettings({
         )
       })}
       {groups.length === 0 && <p className="settings-muted">No matching shortcuts</p>}
+      {showsDesktopPointer(query) && (
+        <SettingsGroup title="Desktop shortcuts" className="shortcuts-group">
+          <SettingsRow
+            description="The pill's shortcuts work in every app. They are set on the Pill page."
+            control={<button type="button" className="settings-btn" onClick={() => openSettingsSection('pill', 'pill-shortcuts')}>Open Pill</button>}
+          />
+        </SettingsGroup>
+      )}
     </section>
   )
 }

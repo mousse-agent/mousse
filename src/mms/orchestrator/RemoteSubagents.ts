@@ -11,7 +11,7 @@ import type { RunTerminalStatus } from '../run/terminal'
 import { TERMINAL_RUN_STATUSES, type RunOutcome, type RunStatus } from '../run/types'
 import { remoteReachRefusal } from './RemoteLaunchedThreads'
 import { isUnreachedCode } from '../../shared/bridge/computerErrors'
-import { hiddenOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId, subagentOnTheWire } from './remoteThreadStart'
+import { hiddenOnTheWire, readOnlyOnTheWire, REMOTE_START_TRANSIENT, runRemoteThreadStart, sendRefusal, sentRunId, subagentOnTheWire } from './remoteThreadStart'
 
 /**
  * Remote subagents (issue #469): a subagent an agent starts on another of the user's computers. That
@@ -136,8 +136,6 @@ export class RemoteSubagents {
   private paused = false
   /** What each open task's far run was doing when last read, by delegation id. */
   private readonly seen = new Map<string, RemoteSubagentOverlay['activity']>()
-  /** Computers a call found offline, until one answers again. */
-  private readonly offline = new Set<string>()
   /** Tasks a call is working on now (a launch, or a pass): one at a time each, so nothing is sent twice. */
   private readonly inFlight = new Set<string>()
   /** Per stand-in, the archive change on its way there: each one waits for the one before it (`inArchiveOrder`). */
@@ -186,7 +184,12 @@ export class RemoteSubagents {
 
   /** The user's other computers, as the device list has them now. */
   computers(): RemoteComputer[] {
-    return this.deps.port()?.computers() ?? []
+    return this.listed() ?? []
+  }
+
+  /** The user's other computers, or undefined while the list can't be read (an unreadable list is not an empty one). */
+  listed(): RemoteComputer[] | undefined {
+    return this.deps.port()?.computers()
   }
 
   computerName(node: string): string {
@@ -207,7 +210,7 @@ export class RemoteSubagents {
     return {
       node: latest.node,
       computerName: computer?.name ?? 'the other computer',
-      online: Boolean(computer?.online) && !this.offline.has(latest.node),
+      online: computer?.status === 'online',
       ...(remoteThreadId ? { ref: qualifyId(latest.node, remoteThreadId) } : {}),
       ...(activity ? { activity } : {}),
       ...(stopping ? { stopRequested: true as const } : {}),
@@ -497,16 +500,13 @@ export class RemoteSubagents {
     if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
     try {
       const result = await port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
-      if (this.offline.delete(record.node)) this.deps.changed(record.childThreadId)
       // Some answers carry their refusal (`{ ok: false, error }`) instead of failing the call.
       if (isRecord(result) && result.ok === false && typeof result.error === 'string')
         throw new DomainRpcError('remote_refused', result.error)
       return result
     } catch (error) {
-      if (isUnreachedCode(codeOf(error)) && !this.offline.has(record.node)) {
-        this.offline.add(record.node)
-        this.deps.changed(record.childThreadId)
-      }
+      // Its card reads the computer's status again: a call that did not reach it may have seen it go.
+      if (isUnreachedCode(codeOf(error))) this.deps.changed(record.childThreadId)
       throw error
     }
   }
@@ -520,8 +520,8 @@ export class RemoteSubagents {
     const name = this.computerName(record.node)
     let remoteThreadId = record.remoteThreadId
     try {
-      if (record.readOnly)
-        throw new DomainRpcError('read_only_not_remote', 'This task was started read-only, and a subagent on another computer can no longer be held read-only.')
+      if (record.legacyReadOnly)
+        throw new DomainRpcError('read_only_legacy', 'This task was started read-only by an older version, which that computer did not hold read-only. Start a new subagent.')
       await this.markedForm(record)
       const deadlineMinutes = await this.runningLimitThere(record)
       const port = this.deps.port()
@@ -538,6 +538,13 @@ export class RemoteSubagents {
           record.subagent = null
         }, AbortSignal.timeout(CALL_TIMEOUT_MS))
         : null
+      // A read-only task's thread there is made held read-only, or not at all: an older computer would run it as an
+      // ordinary subagent. A follow-up sends to the thread already made.
+      if (record.readOnly && !record.remoteThreadId) {
+        const takes = port && subagent ? await readOnlyOnTheWire(port, record.node, AbortSignal.timeout(CALL_TIMEOUT_MS)) : false
+        if (takes === undefined) throw new DomainRpcError('computer_offline', `${name} can't be reached right now.`)
+        if (!takes) throw new DomainRpcError('update_needed', `${name} runs an older version of Mousse that can't hold a subagent read-only. Update Mousse there, or leave out readOnly.`)
+      }
       const started = await runRemoteThreadStart({
         key: `remote-subagent:${record.delegationId}`,
         name: this.deps.titleOf(record.childThreadId) ?? 'Subagent',
@@ -547,6 +554,7 @@ export class RemoteSubagents {
         // the first attempt goes out: every retry sends what that attempt did.
         ...(hidden !== null ? { hidden } : {}),
         ...(subagent ? { subagent: true as const } : {}),
+        ...(record.readOnly ? { readOnly: true as const } : {}),
         instanceId: record.instanceId,
         model: record.model,
         permissionMode: record.permissionMode,

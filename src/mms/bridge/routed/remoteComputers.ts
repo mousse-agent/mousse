@@ -1,3 +1,4 @@
+import { unreachableRefusal, type ComputerStatusKind } from '../../../shared/netEngine/computerStatus'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_AGENT_METHODS } from '../../../shared/bridge/routed'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -18,20 +19,28 @@ export function remoteComputersPort(options: {
   services: MmsProfileServices
   client: RoutedClient
   computers: () => Array<{ node: NodeId; name: string }> | undefined
-  online: (node: NodeId) => boolean
+  /** Its one status kind (`ThreadRouter.statusOf`). */
+  status: (node: NodeId) => ComputerStatusKind
   self?: () => string | undefined
 }): RemoteComputersPort {
   const { services, client } = options
   return {
     computers: (): RemoteComputer[] | undefined =>
-      options.computers()?.map(({ node, name }) => ({ node, name, online: options.online(node) })),
+      options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node) })),
     self: () => options.self?.(),
     versions: async (node, signal) => {
       const asked = client.versionsOrRefusal(node as NodeId)
       if (!signal) return asked
       // The connect deadline: a handshake that stalls fails here, whatever the call's own deadline is.
       return new Promise((resolve, reject) => {
-        const give = (): void => reject(new DomainRpcError('computer_offline', `${client.nameOf(node as NodeId)} did not answer in time, so it is taken as offline.`))
+        // Its status says which: online and silent is "did not answer", anything else is what the status says.
+        const give = (): void => {
+          const name = client.nameOf(node as NodeId)
+          const status = options.status(node as NodeId)
+          if (status === 'online') return reject(new DomainRpcError('deadline_exceeded', `${name} did not answer in time.`))
+          const refusal = unreachableRefusal(status, name)
+          reject(new DomainRpcError(refusal.code, refusal.message))
+        }
         if (signal.aborted) return give()
         signal.addEventListener('abort', give, { once: true })
         asked.then(resolve, reject).finally(() => signal.removeEventListener('abort', give))

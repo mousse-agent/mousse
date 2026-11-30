@@ -84,6 +84,12 @@ export interface RunOutcome {
   sentByAgent?: true
   agentHops?: number
   /**
+   * The person sent it from another device, verified as this profile's own user in the owner's signed roster (a linked
+   * phone's send through the remote bridge, source `remote`): the run holds `person` (`startedByPerson`) and roots a
+   * browser grant, as a send from the window does.
+   */
+  sentByOwner?: true
+  /**
    * The chain of agent messages this run belongs to (`AgentChains`): the chain of the agent message that started it, or
    * of the run it carries on (a wake, a settle notice, a provider's continuation, a resume, a subagent's task). Absent on
    * a run a person or a schedule started: it starts a chain of its own (`chainIdOf`).

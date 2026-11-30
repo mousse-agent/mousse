@@ -71,17 +71,29 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
 
 /**
  * The transcript of the shown thread while it has none to show: waiting for it after a moment (one still line under
- * a turning ring), or "Couldn't reach <computer>" with Retry when it could not be read. Null otherwise.
+ * a turning ring), or "Couldn't reach <computer>" with Retry when it could not be read. A thread of another computer
+ * follows that computer's status too: one that can't be reached says so at once (never an empty new-thread screen),
+ * and one connecting shows it is loading. Null otherwise.
  */
 export function ThreadOpeningView() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const empty = useAppStore((s) => s.messages.length === 0)
   const loading = useAppStore((s) => s.activeThreadId !== null && openingCueOf(s) === s.activeThreadId)
   const failed = useAppStore((s) => (s.transcriptFailed && s.transcriptFailed.threadId === s.activeThreadId ? s.transcriptFailed : null))
+  const { node, status, unreachable } = useThreadComputerStatus(activeThreadId)
   if (!activeThreadId || !empty) return null
   if (failed) return <ThreadOpenFailed threadId={activeThreadId} reason={failed.reason} kind={failed.kind} />
-  if (loading) return <ThreadOpenLoading threadId={activeThreadId} />
+  if (node && unreachable) return <ThreadOpenFailed threadId={activeThreadId} reason={undefined} kind={unreachable} />
+  if (loading || (node && status === 'connecting')) return <ThreadOpenLoading threadId={activeThreadId} />
   return null
+}
+
+/** The status of the computer a thread runs on; `unreachable` is its kind when nothing can be asked of it (the window's problem names). */
+function useThreadComputerStatus(threadId: string | null) {
+  const node = useThreadNode(threadId)
+  const status = useComputer(node)?.status?.kind
+  const unreachable = status === 'offline' || status === 'update' || status === 'denied' ? status : undefined
+  return { node, status, unreachable }
 }
 
 function ThreadOpenLoading({ threadId }: { threadId: string }) {
@@ -132,5 +144,7 @@ export function openFailedLine(computer: string, problem: ComputerFailureKind | 
 
 /** Whether the shown thread's failure view is on screen, so the computer bar does not offer a second Retry. */
 export function useOpenFailedShown(): boolean {
-  return useAppStore((s) => s.transcriptFailed !== null && s.transcriptFailed.threadId === s.activeThreadId && s.messages.length === 0)
+  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  const { node, unreachable } = useThreadComputerStatus(activeThreadId)
+  return useAppStore((s) => s.messages.length === 0 && ((s.transcriptFailed !== null && s.transcriptFailed.threadId === s.activeThreadId) || (!!node && !!unreachable)))
 }

@@ -76,7 +76,6 @@ beforeAll(async () => {
   git(copy, 'clone', '-q', path, '.')
   git(copy, 'remote', 'set-url', 'origin', remote)
   t.owner.projects.openProject(copy)
-  t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, remoteSubagents: true, computers: [t.node] } } as never)
 }, 120_000)
 afterAll(cleanupAll)
 afterEach(() => {
@@ -543,7 +542,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       const { id } = await launch()
       const port = portOf()
       // Listed as online: the refusal comes from the call, not from the list.
-      vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', online: true }])
+      vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'online' }])
       const versions = vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'Linux box is offline.'))
       const out = await tool('thread_read', { threadId: id })
       expect(out).toMatchObject({ isError: true, body: { ok: false, code: 'computer_offline', message: expect.stringContaining('is offline') } })
@@ -551,15 +550,14 @@ describe('the thread tools on a thread launched on another computer (issue #1160
       expect(versions).toHaveBeenCalledTimes(2)
     }, 120_000)
 
-    it('not allowed: the user turned agents on that computer off since the launch', async () => {
-      const { tool, launch } = await launcher()
-      const { id } = await launch()
-      t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, computers: [] } } as never)
-      try {
-        expect((await tool('thread_read', { threadId: id })).body).toMatchObject({ code: 'computer_not_allowed' })
-      } finally {
-        t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, computers: [t.node] } } as never)
-      }
+    it('a list of computers that can\'t be read is named so, never taken as a refusal there, and nothing is asked', async () => {
+      const { tool } = await launcher()
+      const calls = vi.spyOn(portOf(), 'call')
+      const name = nameOf()
+      vi.spyOn(portOf(), 'computers').mockReturnValue(undefined)
+      expect((await tool('thread_read', { threadId: t.qualified('thread-unknown') })).body).toMatchObject({ ok: false, code: 'computers_unreadable' })
+      expect((await tool('thread_list', { computer: name })).body).toMatchObject({ code: 'computers_unreadable' })
+      expect(calls).not.toHaveBeenCalled()
     }, 120_000)
   })
 })
@@ -569,8 +567,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
  * thread of that computer this computer's agents did not launch.
  *
  * Inputs listed before the cases:
- * - who asks: an ordinary thread; a private thread; a thread another device started (reaching that device, a third one,
- *   a third one allowed here); the user's switch off, or the computer not ticked;
+ * - who asks: an ordinary thread; a private thread; a thread another device started (reaching that device, or a third one);
  * - which computer: a name from computer_list; a name that is none; offline; not sharing its threads;
  * - what is there: a thread a person started; a private thread; a thread this thread launched; many long-named threads;
  * - what that computer lets this one's agents change: threads they started (the default), all threads, nothing;
@@ -583,9 +580,6 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     ;(t.owner.orchestrator as unknown as Loose).noteAgentLaunch(thread.id, `Notes of ${name}`)
     return thread
   }
-  const allow = (computers: string[], on = true) =>
-    t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, remoteSubagents: on, computers } } as never)
-
   it('lists and searches that computer: qualified ids and links, its name, and never a private thread', async () => {
     const { tool, launch } = await launcher()
     const word = `Quarterly${++seq}`
@@ -759,35 +753,7 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect(turns).toHaveLength(0)
   }, 120_000)
 
-  it('the user\'s switch off, or the computer not ticked, refuses everything there, and nothing is asked of it', async () => {
-    const { tool } = await launcher()
-    const theirs = personThread(`Person ${++seq}`)
-    const calls = vi.spyOn(portOf(), 'call')
-    const versions = vi.spyOn(portOf(), 'versions')
-    for (const settings of [() => allow([t.node], false), () => allow([])]) {
-      settings()
-      try {
-        for (const [name, args] of [
-          ['thread_list', { computer: nameOf() }],
-          ['thread_search', { computer: nameOf(), query: 'Person' }],
-          ['thread_read', { threadId: t.qualified(theirs.id) }],
-          ['thread_wait', { threadId: t.qualified(theirs.id), timeoutMs: 1_000 }],
-          ['thread_send', { threadId: t.qualified(theirs.id), content: 'hi' }],
-          ['thread_steer', { threadId: t.qualified(theirs.id), runId: 'run-x', text: 'hi' }],
-          ['thread_interrupt', { threadId: t.qualified(theirs.id), runId: 'run-x' }]
-        ] as const) {
-          const out = await tool(name, args)
-          expect(out, name).toMatchObject({ isError: true, body: { code: 'computer_not_allowed', computer: nameOf() } })
-        }
-      } finally {
-        allow([t.node])
-      }
-    }
-    expect(calls).not.toHaveBeenCalled()
-    expect(versions).not.toHaveBeenCalled()
-  }, 120_000)
-
-  it('a private thread does not reach that computer; one another device started reaches it when that device started it, or once allowed here', async () => {
+  it('a private thread does not reach that computer; one another device started reaches it, whichever device that was', async () => {
     const secret = await launcher({ localOnly: true })
     expect((await secret.tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'private_thread' })
     expect((await secret.tool('thread_search', { computer: nameOf(), query: 'x' })).body).toMatchObject({ code: 'private_thread' })
@@ -797,19 +763,13 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     const list = () => relayed.tool('thread_list', { computer: nameOf() })
     const read = () => relayed.tool('thread_read', { threadId: t.qualified(theirs.id) })
     const startedFrom = (node: string) => t.caller.threads.updateThreadMeta(relayed.thread.id, { startedFrom: { node } }, { touch: false })
-    const fromOthers = (on: boolean) => t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, fromOtherDevices: on } } as never)
-    // A third device started it: that computer would chain the work on, refused until the person here allows it.
+    // A third device started it: that computer decides what this one's agents may do there, so the work goes on.
     startedFrom('nod_third')
-    expect((await list()).body).toMatchObject({ code: 'remote_from_remote', computer: nameOf() })
-    expect((await read()).body).toMatchObject({ code: 'remote_from_remote' })
-    fromOthers(true)
-    try {
-      const allowed = await read()
-      expect(allowed.isError, allowed.text).toBeUndefined()
-    } finally {
-      fromOthers(false)
-    }
-    // That computer started it: two computers working on each other is no chain.
+    const third = await list()
+    expect(third.isError, third.text).toBeUndefined()
+    const allowed = await read()
+    expect(allowed.isError, allowed.text).toBeUndefined()
+    // That computer started it.
     startedFrom(t.node)
     const listed = await list()
     expect(listed.isError, listed.text).toBeUndefined()
@@ -822,11 +782,20 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect((await tool('thread_list', { computer: 'No such box' })).body).toMatchObject({ code: 'unknown_computer' })
 
     const port = portOf()
-    const computers = vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: nameOf(), online: false }])
+    const computers = vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: nameOf(), status: 'offline' }])
     expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_offline', computer: nameOf() })
     const offline = await tool('thread_search', { computer: nameOf(), query: 'Person' })
     expect(offline.isError).toBeUndefined()
     expect(offline.body).toMatchObject({ results: [], notSearched: { code: 'computer_offline' } })
+    // Its status says why: one that needs an update or no longer lets this computer in is refused as such.
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'update' }])
+    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_outdated', computer: nameOf() })
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'denied' }])
+    expect((await tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'computer_forbidden', computer: nameOf() })
+    // One connecting is listed: the call waits for it rather than being refused as offline.
+    computers.mockReturnValue([{ node: t.node, name: nameOf(), status: 'connecting' }])
+    const connecting = await tool('thread_list', { computer: nameOf() })
+    expect(connecting.isError, connecting.text).toBeUndefined()
     computers.mockRestore()
 
     // A computer that does not answer: named as not searched once the search's deadline passes.

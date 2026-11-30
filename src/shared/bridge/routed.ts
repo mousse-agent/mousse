@@ -813,14 +813,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 5: `inheritDefault`, read only with `agent`: apply the owner's default at create time, within the agent's limits.
   // Version 6: `baseBranch`, a window's: the branch of the project a new worktree starts from (`threads.create` checks it
   // there). Never droppable: a caller whose owner predates it is refused, so the branch is never silently left out.
+  // Version 7: `readOnly`, read only with `agent` and `subagent`: the subagent is held read-only there, in the project's
+  // own folder with the read-only tools (`MmsRemoteBackend.createThread`). Never droppable: a caller checks the owner's
+  // version first and refuses the task (`update_needed`) rather than start it without being held read-only.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly'],
     {
       via: 'backend',
       required: ['name'],
-      version: 6,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6 }
+      version: 7,
+      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
@@ -992,6 +995,12 @@ export const ROUTED_STAGE_PART_BYTES = 32 * 1024
  * and the owner takes a part this far ahead of what it holds in order.
  */
 export const ROUTED_STAGE_WINDOW_PARTS = 8
+/**
+ * Parts of one value a caller keeps in flight at once. Every part goes on the link's control lane, which holds at most
+ * 256 KiB waiting to be sent (`MUX_WINDOWS` in `mms/net/link/mux.ts`) and refuses more as busy. At about 44 KiB a part,
+ * four leave room for the link's other calls. The owner still takes a part `ROUTED_STAGE_WINDOW_PARTS` ahead.
+ */
+export const ROUTED_STAGE_PARTS_IN_FLIGHT = 4
 /** Values one call may stage. */
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>

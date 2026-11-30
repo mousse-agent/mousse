@@ -15,7 +15,7 @@ import {
   Smartphone
 } from '../lib/icons'
 import { isTurnActivePhase, type BrowserElementAttachment, type BrowserTabState } from '../../shared/types'
-import type { BrowserAccessState } from '../../shared/browser/access'
+import type { BrowserTabRequests } from '../../shared/browser/tabRequests'
 import type { InAppBrowserActivity, InAppBrowserState } from '../../shared/browser/inApp'
 import type { BrowserAgentCursor } from '../../shared/browser/agentCursor'
 import { AgentCursor } from './browser/AgentCursor'
@@ -468,8 +468,8 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
   const [menuOpen, setMenuOpen] = useState(false)
   const [picking, setPicking] = useState(false)
   const [navByTab, setNavByTab] = useState<Record<string, WebviewNavState>>({})
-  // Tabs thread agents wait for: their first tab in this window (`browser.access.status`).
-  const [tabRequests, setTabRequests] = useState<NonNullable<BrowserAccessState['tabRequests']>>([])
+  // Tabs thread agents wait for: their first tab in this window (`browser.tabRequests`).
+  const [tabRequests, setTabRequests] = useState<BrowserTabRequests['tabRequests']>([])
   // Tabs an agent opened (`browser_tabs` new), by local tab id: their registration answers main's request.
   const openRequests = useRef(new Map<string, string>())
   /** Tabs the window opened because an agent asked for one: the only tabs agents may close. */
@@ -492,7 +492,7 @@ function ProfileBrowserPanel({ profileId, active }: { profileId: string; active:
     let timer: ReturnType<typeof setTimeout>
     const refresh = async () => {
       try {
-        const state = await window.mousse.platformRequest.request<BrowserAccessState>('browser.access.status', { profileId })
+        const state = await window.mousse.platformRequest.request<BrowserTabRequests>('browser.tabRequests', { profileId })
         if (!disposed) setTabRequests((previous) => {
           const next = state.tabRequests ?? []
           const same = previous.length === next.length && previous.every((request, index) => request.requestId === next[index]?.requestId)

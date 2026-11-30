@@ -125,6 +125,8 @@ import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02I
 import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon'
 import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
+import NotebookPenIcon from '@hugeicons/core-free-icons/NotebookPenIcon'
+import PictureInPictureOnIcon from '@hugeicons/core-free-icons/PictureInPictureOnIcon'
 import TextFontIcon from '@hugeicons/core-free-icons/TextFontIcon'
 import TextWrapIcon from '@hugeicons/core-free-icons/TextWrapIcon'
 import AppWindowIcon from '@hugeicons/core-free-icons/AppWindowIcon'
@@ -311,6 +313,9 @@ export const MoreVertical = /* @__PURE__ */ createIcon('MoreVertical', MoreVerti
 export const MousePointer2 = /* @__PURE__ */ createIcon('MousePointer2', Cursor01Icon)
 export const Network = /* @__PURE__ */ createIcon('Network', NetworkIcon)
 export const Palette = /* @__PURE__ */ createIcon('Palette', PaletteIcon)
+export const NotebookPen = /* @__PURE__ */ createIcon('NotebookPen', NotebookPenIcon)
+/** The pill, a small window over other apps. */
+export const PictureInPicture = /* @__PURE__ */ createIcon('PictureInPicture', PictureInPictureOnIcon)
 export const TextFont = /* @__PURE__ */ createIcon('TextFont', TextFontIcon)
 export const WrapText = /* @__PURE__ */ createIcon('WrapText', TextWrapIcon)
 export const AppWindow = /* @__PURE__ */ createIcon('AppWindow', AppWindowIcon)
