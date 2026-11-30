@@ -152,6 +152,33 @@ describe('Set up Mousse', () => {
     expect(rowOf('Claude Code')?.textContent).toContain('Not signed in')
   })
 
+  it('goes through the pages in order with Next and back with Back, each with its own picture', async () => {
+    const pages = [
+      { title: 'Welcome to Mousse', art: 'welcome', step: 'Step 1 of 4' },
+      { title: 'Connect an AI', art: 'connect', step: 'Step 2 of 4' },
+      { title: 'Pick a project', art: 'project', step: 'Step 3 of 4' },
+      { title: 'Use Mousse on your phone', art: 'phone', step: 'Step 4 of 4' }
+    ]
+    const where = () => ({
+      title: title(),
+      art: document.body.querySelector('.onb-art img')?.getAttribute('src')?.match(/(welcome|connect|project|phone)\./)?.[1],
+      step: document.body.querySelector('.onb-steps')?.textContent
+    })
+    await mount()
+    expect(button('Back')).toBeNull()
+    for (const [position, expected] of pages.entries()) {
+      if (position === 1) await click('Get started')
+      if (position > 1) await click('Next')
+      expect(where()).toEqual(expected)
+    }
+    expect(button('Next')).toBeNull()
+    for (const expected of pages.slice(0, -1).reverse()) {
+      await click('Back')
+      expect(where()).toEqual(expected)
+    }
+    expect(button('Back')).toBeNull()
+  })
+
   it.each([
     { ai: false, project: false, needs: 'To start chatting, connect an AI and pick a project first.', links: ['connect an AI', 'pick a project'] },
     { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
