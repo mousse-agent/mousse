@@ -4,6 +4,7 @@ import { resolve } from 'path'
 import * as pty from 'node-pty'
 import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
+import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
 import {
   ProcessLifecycleController,
   createDefaultProcessTreeSignaler,
@@ -433,7 +434,8 @@ export class PtyManager extends EventEmitter {
   /** Keeps an ended terminal readable for a while (`MAX_EXITED_*`, `EXITED_KEEP_MS`). */
   private keepExited(session: PtySession, exitCode: number, signal: string | null): void {
     const forget = this.forgetOnExit.delete(session.id)
-    if (forget || session.threadId === '__unbound__') return
+    // Kept for a thread's agents (`terminal_read`): a terminal of no thread, or a bot's, has none to read it.
+    if (forget || session.threadId === '__unbound__' || terminalOwnerBot(session.threadId) !== undefined) return
     const scrollback = this.scrollbacks.get(session.id) ?? ''
     const kept = scrollback.length > EXITED_SCROLLBACK_CHARS ? scrollback.slice(-EXITED_SCROLLBACK_CHARS) : scrollback
     const droppedLines = (this.droppedLines.get(session.id) ?? 0) + countLineBreaks(scrollback.slice(0, scrollback.length - kept.length))
@@ -520,6 +522,10 @@ export class PtyManager extends EventEmitter {
     this.outputRings.clear()
   }
 
+  /**
+   * One owner's terminals (a thread's, or a bot's by `botTerminalOwner`), or with none named every terminal of a thread
+   * or of no thread. A bot's terminals are listed only by their own owner: they are no thread's.
+   */
   list(threadId?: string): Array<{
     ptyId: string
     agentId: string
@@ -527,7 +533,7 @@ export class PtyManager extends EventEmitter {
     sequence: number
   }> {
     return Array.from(this.sessions.values())
-      .filter((s) => (threadId ? s.threadId === threadId : true))
+      .filter((s) => (threadId ? s.threadId === threadId : terminalOwnerBot(s.threadId) === undefined))
       .map((s) => ({
         ptyId: s.id,
         agentId: s.agentId,
@@ -547,8 +553,14 @@ export class PtyManager extends EventEmitter {
     }))
   }
 
+  /** How many terminals are open, a bot's included (for diagnostics). */
+  count(): number {
+    return this.sessions.size
+  }
+
   getScrollbacks(threadId?: string): Record<string, string> {
-    if (!threadId) return Object.fromEntries(this.scrollbacks)
+    // A bot's terminals are no thread's: only a call that names their owner reads them.
+    if (!threadId) return Object.fromEntries([...this.scrollbacks].filter(([ptyId]) => terminalOwnerBot(this.sessions.get(ptyId)?.threadId ?? '') === undefined))
     const out: Record<string, string> = {}
     for (const [ptyId, session] of this.sessions) {
       if (session.threadId === threadId) {

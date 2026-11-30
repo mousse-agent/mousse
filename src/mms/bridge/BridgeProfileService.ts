@@ -472,8 +472,7 @@ export class BridgeProfileService {
             data: {
               kind: 'remote-terminal',
               device: name,
-              threadId,
-              threadName: services.threads.getThread(threadId)?.name ?? ''
+              ...(threadId ? { threadId, threadName: services.threads.getThread(threadId)?.name ?? '' } : {})
             }
           }
         }),

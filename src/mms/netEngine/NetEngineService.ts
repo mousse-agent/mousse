@@ -2234,6 +2234,9 @@ export class NetEngineService implements EngineDirectoryPort {
         void this.stop()
       },
       wrongProfile: () => this.setEndpointAside('wrong-profile'),
+      stopped: (text) => {
+        this.problem = text
+      },
       log: (message) => console.warn(message)
     })
     this.supervisor.onStatus(() => this.changed())

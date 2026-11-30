@@ -7,13 +7,33 @@ const threadEvents = new Set<ProtocolEvent['type']>([
   'thread.message', 'thread.message-updated', 'thread.messages',
   'turn.state', 'questions.pending', 'questions.cleared'
 ])
+/** What of a followed bot's home thread the pill reads: its reply as it is written (`botLiveReplies.ts`). */
+const homeThreadEvents = new Set<ProtocolEvent['type']>(['thread.message', 'thread.message-updated'])
+
+/**
+ * The bot whose chat the pill's voice chat talks in (`pill:followBot`): its chat rows and the reply its home thread
+ * writes reach the pill while it is followed.
+ */
+export interface PillFollowedBot {
+  botId: string
+  homeThreadId?: string
+}
 
 export function forwardPillEvent(
   event: ProtocolEvent,
   presentation: PresentationState,
-  send: (channel: string, data: unknown) => void
+  send: (channel: string, data: unknown) => void,
+  followed?: PillFollowedBot | null
 ): void {
   if (profileEvents.has(event.type)) {
+    bridgeProtocolEvent(event, send, presentation)
+    return
+  }
+  if (followed && event.type === 'bots.message' && (event.data as { botId?: unknown } | null)?.botId === followed.botId) {
+    bridgeProtocolEvent(event, send, presentation)
+    return
+  }
+  if (followed?.homeThreadId && event.threadId === followed.homeThreadId && homeThreadEvents.has(event.type)) {
     bridgeProtocolEvent(event, send, presentation)
     return
   }
