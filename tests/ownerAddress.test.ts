@@ -328,7 +328,14 @@ describe('the name question in a reply', () => {
     ['a marker with no question', `Hi.\n\n${OWNER_NAME_QUESTION_MARKER}`, { text: 'Hi.' }],
     // Inside a line it is only words, as in a quotation.
     ['inside a line', `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?`, { text: `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?` }],
-    ['quoted in a sentence', 'Use the literal `[[ask-name]]` in the example.', { text: 'Use the literal `[[ask-name]]` in the example.' }]
+    ['quoted in a sentence', 'Use the literal `[[ask-name]]` in the example.', { text: 'Use the literal `[[ask-name]]` in the example.' }],
+    ['alone, with Windows line endings', 'Hi.\r\n[[ask-name]]\r\nWhat should I call you?', { text: 'Hi.', question: 'What should I call you?' }],
+    ['its own last line, with Windows line endings', 'Hi.\r\n[[ask-name]] What should I call you?\r\n', { text: 'Hi.', question: 'What should I call you?' }],
+    ['twice at the start of its line', 'Hi, I\'m Ada.\n[[ask-name]] [[ask-name]] What should I call you?', ASKED],
+    ['a marker the reply ends in the middle of', 'Hi.\n[[ask-', { text: 'Hi.' }],
+    // In a code block it is code, as the bot wrote it.
+    ['in a code block', 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.', { text: 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.' }],
+    ['in a code block not closed', 'Here:\n~~~\n[[ask-name]] Placeholder key', { text: 'Here:\n~~~\n[[ask-name]] Placeholder key' }]
   ])('%s', (_label, reply, taken) => {
     expect(takeNameQuestion(reply)).toEqual(taken)
   })
@@ -337,7 +344,9 @@ describe('the name question in a reply', () => {
     ['its own last line', 'Hi, I\'m Ada.\n\n[[ask-name]] What would you like me to call you?'],
     ['in bold', 'Hi, I\'m Ada.\n\n**[[ask-name]] What would you like me to call you?**'],
     ['in a list item', 'Hi, I\'m Ada.\n\n- [[ASK-NAME]] What would you like me to call you?'],
-    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat would you like me to call you?']
+    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat would you like me to call you?'],
+    ['alone, with Windows line endings', 'Hi, I\'m Ada.\r\n[[ask-name]]\r\nWhat would you like me to call you?'],
+    ['its own last line, with Windows line endings', 'Hi, I\'m Ada.\r\n\r\n[[ask-name]] What would you like me to call you?\r\n']
   ])('while it is written (%s), every prefix shows the reply only: never the marker, its first characters or its question', (_label, reply) => {
     for (let at = 1; at <= reply.length; at++) {
       const live = withoutNameQuestion(reply.slice(0, at))
@@ -350,6 +359,11 @@ describe('the name question in a reply', () => {
     const reply = 'See [the docs](https://example.com) and note [1].'
     for (let at = reply.length - 3; at <= reply.length; at++) expect(withoutNameQuestion(reply.slice(0, at))).toBe(reply.slice(0, at))
     expect(withoutNameQuestion(`${reply}\n[`)).toBe(reply)
+  })
+
+  it('a marker in a code block streams as written, at every length', () => {
+    const reply = 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.'
+    for (let at = 1; at <= reply.length; at++) expect(withoutNameQuestion(reply.slice(0, at))).toBe(reply.slice(0, at))
   })
 })
 

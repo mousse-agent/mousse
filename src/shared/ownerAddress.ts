@@ -42,37 +42,68 @@ export const OWNER_NAME_QUESTION_MARKER = '[[ask-name]]'
 const LEAD = '[ \\t]*(?:(?:[-*+]|\\d{1,3}[.)])[ \\t]+)?(?:>[ \\t]*)*[*_`~]*[ \\t]*'
 // The marker in any case, with spaces inside it.
 const MARK = '\\[\\[[ \\t]*ask[ \\t]*-[ \\t]*name[ \\t]*\\]\\]'
-/** A line that starts with the marker (inline, as in a quotation, it is only words); the rest is its question. */
-const MARKED_LINE = new RegExp(`^${LEAD}${MARK}[*_\`~]*[ \\t]*(.*)$`, 'i')
+/**
+ * A line that starts with the marker, once or more (inline, as in a quotation, it is only words); the rest is its
+ * question. A line's `\r` (Windows line endings, or one whose `\n` is still to come) is not part of it.
+ */
+const MARKED_LINE = new RegExp(`^${LEAD}(?:${MARK}[*_\`~]*[ \\t]*)+(.*)\\r?$`, 'i')
 const LEADING = new RegExp(`^${LEAD}`)
 /** The emphasis or code marks left around a question. */
 const unwrap = (text: string) => text.replace(/^[*_`~]+|[*_`~]+$/g, '').trim()
 
 /** Whether a last line being written could still become the marker (`[[ask-`), so it shows only once it can't. */
 function markerPrefix(line: string): boolean {
-  const rest = line.replace(LEADING, '').replace(/[ \t]/g, '').toLowerCase()
+  const rest = line.replace(LEADING, '').replace(/[ \t\r]/g, '').toLowerCase()
   return rest.startsWith('[') && OWNER_NAME_QUESTION_MARKER.startsWith(rest)
+}
+
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+/** Which lines are in a fenced code block, its fences included (one still open runs to the end): a marker there is code. */
+function inCode(lines: readonly string[]): boolean[] {
+  let open: string | undefined
+  return lines.map((line) => {
+    const fence = FENCE.exec(line.replace(/\r$/, ''))
+    if (open) {
+      if (fence && fence[1]![0] === open[0] && fence[1]!.length >= open.length && !fence[2]!.trim()) open = undefined
+      return true
+    }
+    // A run of backticks with a backtick after it on the line is inline code, not a fence.
+    if (fence && !(fence[1]![0] === '`' && fence[2]!.includes('`'))) open = fence[1]
+    return Boolean(open)
+  })
+}
+
+/** A reply's lines, the lines that start with the marker outside code, and whether the last one is a marker being written. */
+function readLines(text: string): { lines: string[]; marked: boolean[]; partial: boolean } {
+  const lines = text.split(/\r?\n/)
+  const code = inCode(lines)
+  return {
+    lines,
+    marked: lines.map((line, at) => !code[at] && line.includes('[[') && MARKED_LINE.test(line)),
+    partial: !code.at(-1) && markerPrefix(lines.at(-1)!)
+  }
 }
 
 /**
  * A reply's words without the bot's marked name question, and that question: the words after the last line that starts
  * with `OWNER_NAME_QUESTION_MARKER` (any case, spaces inside it, Markdown marks around it), or the next line when the
- * marker stands alone. A marker inside a line is only words, left as written.
+ * marker stands alone. A marker inside a line or in a code block is only words, left as written. A marker the reply
+ * ends in the middle of (`[[ask-`) goes too.
  */
 export function takeNameQuestion(text: string): { text: string; question?: string } {
-  if (!/\[\[/.test(text)) return { text }
-  const lines = text.split('\n')
-  if (!lines.some((line) => MARKED_LINE.test(line))) return { text }
+  if (!text.includes('[[')) return { text }
+  const { lines, marked, partial } = readLines(text)
+  if (!partial && !marked.includes(true)) return { text }
   let question: string | undefined
   const kept: string[] = []
-  for (let at = 0; at < lines.length; at++) {
-    const marked = MARKED_LINE.exec(lines[at]!)
-    if (!marked) { kept.push(lines[at]!); continue }
-    let asked = unwrap(marked[1]!)
+  const end = partial ? lines.length - 1 : lines.length
+  for (let at = 0; at < end; at++) {
+    if (!marked[at]) { kept.push(lines[at]!); continue }
+    let asked = unwrap(MARKED_LINE.exec(lines[at]!)![1]!)
     // The marker alone on its line: the question is the next line with words.
     if (!asked) {
-      while (at + 1 < lines.length && !lines[at + 1]!.trim()) at++
-      if (at + 1 < lines.length && !MARKED_LINE.test(lines[at + 1]!)) asked = unwrap(lines[++at]!.trim())
+      while (at + 1 < end && !lines[at + 1]!.trim()) at++
+      if (at + 1 < end && !marked[at + 1]) asked = unwrap(lines[++at]!.trim())
     }
     if (asked) question = asked
   }
@@ -80,16 +111,17 @@ export function takeNameQuestion(text: string): { text: string; question?: strin
 }
 
 /**
- * A reply as it is being written, for every live view (the chat's bubble, voice, another computer or a phone, the home
- * thread): without the marked name question from its marked line on, and without the marker's first characters on the
- * last line while they are written. The posted reply shows the question as a message of its own.
+ * A bot's chat reply as it is being written, for the live views that filter it (the messages sent to windows, phones
+ * and other computers, and the chat's bubble, voice and stopped reply): without the marked name question from its
+ * marked line on, and without the marker's first characters on the last line while they are written. The posted reply
+ * shows the question as a message of its own.
  */
 export function withoutNameQuestion(text: string): string {
   if (!text.includes('[')) return text
-  const lines = text.split('\n')
-  const marked = lines.findIndex((line) => MARKED_LINE.test(line))
-  if (marked >= 0) return lines.slice(0, marked).join('\n')
-  return markerPrefix(lines.at(-1)!) ? lines.slice(0, -1).join('\n') : text
+  const { lines, marked, partial } = readLines(text)
+  const first = marked.indexOf(true)
+  if (first >= 0) return lines.slice(0, first).join('\n')
+  return partial ? lines.slice(0, -1).join('\n') : text
 }
 
 /** A name as the owner gave it, without the spaces around it; why it can't be saved, or the name. */

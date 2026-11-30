@@ -1553,14 +1553,15 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A bot's home-thread message as every reader gets it, live or not: without the name question it marks for the chat
-   * (docs/plans/what-bots-call-you.md, `withoutNameQuestion`), which the chat posts as a message of its own. A copy:
-   * while the turn runs the thread keeps what the bot wrote, which its reply is read from; the turn's end drops it.
+   * A message of a bot's chat (its home thread) as the message events send it to windows, phones and other computers:
+   * without the name question the bot marks for the chat (docs/plans/what-bots-call-you.md, `withoutNameQuestion`),
+   * which the chat posts as a message of its own. A copy: while the turn runs the thread keeps what the bot wrote, which
+   * its reply is read from; the turn's end drops it from the stored row. Reads of the stored thread are not filtered.
    */
   private shownMessage(threadId: string, message: ChatMessage): ChatMessage {
     if (message.role !== 'assistant' || typeof message.content !== 'string' || !message.content.includes('[')) return message
     const content = withoutNameQuestion(message.content)
-    if (content === message.content || !this.threadStore?.getThread(threadId)?.botOwned) return message
+    if (content === message.content || this.botDispatcher?.homeOf?.(threadId) !== threadId) return message
     return { ...message, content }
   }
   /**
@@ -17928,10 +17929,10 @@ export class OrchestratorService extends EventEmitter {
       }
     }
 
-    // A bot's home thread keeps its reply without the name question it marked for the chat, which posts that question as a
-    // message of its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose
-    // applets were published keeps its text, where they stand.
-    if (opts?.bot && finalMessageId) {
+    // A bot's home thread keeps its chat reply without the name question it marked, which the chat posts as a message of
+    // its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose applets were
+    // published keeps its text, where they stand; work never marks one.
+    if (opts?.bot?.lane === 'chat' && finalMessageId) {
       const row = session.messages.find((message) => message.id === finalMessageId)
       const shown = row && !row.presentationParts ? takeNameQuestion(row.content).text : undefined
       if (row && shown !== undefined && shown !== row.content) this.updateStreamingAssistantMessage(finalMessageId, shown, false, responseMetadata)

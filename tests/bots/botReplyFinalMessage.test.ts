@@ -46,9 +46,10 @@ type Chat = ClaudeSubscriptionProviderService['chat']
  * Runs one bot dispatch whose runtime does `script`, through the profile's effect worker as any bot dispatch runs.
  * Returns what the dispatch settled with (the bot's reply) and the thread's reply rows.
  */
-async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>, options: { home?: true; events?: string[] } = {}): Promise<{ settled: { text?: string; messageId?: string }; rows: string[]; ids: string[] }> {
-  // `home`: a bot's home thread, as the engine makes it; `events`: every message event of it, as windows and phones get them.
-  const thread = options.home ? main.threads.ensureExecutionThread(`bot-home:${Math.random()}`, 'Bot home', undefined, undefined, { botOwned: true }) : main.threads.createThread('Bot run')
+async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>, options: { lane?: 'chat' | 'run'; events?: string[] } = {}): Promise<{ settled: { text?: string; messageId?: string }; rows: string[]; ids: string[] }> {
+  // `lane`: a bot's chat turn on its home thread, or its work on a thread of its own, as the engine makes them; `events`:
+  // every message event of the thread, as windows and phones get them.
+  const thread = options.lane ? main.threads.ensureExecutionThread(`bot-${options.lane}:${Math.random()}`, 'Bot thread', undefined, undefined, { botOwned: true }) : main.threads.createThread('Bot run')
   const heard = (payload: { threadId?: string }) => { if (payload?.threadId === thread.id) options.events?.push(JSON.stringify(payload)) }
   for (const name of ['thread-message', 'thread-message-updated', 'thread-messages'] as const) main.orchestrator.on(name, heard)
   const scratch = mkdtempSync(join(home, 'scratch-'))
@@ -64,10 +65,12 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
       authority: { time: { signal: time.signal }, appTools: new Set<string>(), check: () => ({ ok: true }) } as never,
       scratch,
       skills: [],
-      history: 'none'
+      history: 'none',
+      ...(options.lane ? { lane: options.lane } : {})
     }),
     settle: (_payload, outcome) => { settled.push(outcome) },
-    ownerOf: () => undefined
+    ownerOf: () => undefined,
+    homeOf: (threadId) => options.lane === 'chat' && threadId === thread.id ? thread.id : options.lane === 'run' ? 'its-home' : undefined
   }
   main.orchestrator.setBotDispatcher(dispatcher)
   const chat = vi.spyOn(main.claudeSubscription, 'chat').mockImplementation((input) => script(input, time))
@@ -127,15 +130,31 @@ it('a name question the bot marks for its chat never leaves its home thread, as 
     for (let at = 3; at < whole.length; at += 3) input.onText(whole.slice(0, at))
     input.onText(whole)
     return whole
-  }, { home: true, events })
+  }, { lane: 'chat', events })
   // The chat reads the question from the reply, and posts it as a message of its own.
   expect(settled.text).toBe(whole)
   expect(rows).toEqual(['Hi, I\'m Ada.'])
-  expect(events.length).toBeGreaterThan(0)
   // Every text of the reply's row as it was sent: not the marker, nor the start of one, nor the question.
-  const texts = events.flatMap((event) => [...event.matchAll(/"role":"assistant","content":("(?:[^"\\]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string))
+  const texts = sent(events)
   expect(texts.length).toBeGreaterThan(3)
   for (const text of texts) expect(text).not.toMatch(/\[|call you/i)
+}, 60_000)
+
+/** Every text of a thread's reply rows, as its message events sent them. */
+const sent = (events: string[]) => events.flatMap((event) => [...event.matchAll(/"role":"assistant","content":("(?:[^"\\]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string))
+
+it.each([
+  ['a marker in a code block of a chat reply', 'chat', 'Here is your Markdown.\n\n```md\n[[ask-name]] Placeholder key\n```\n\nDone.'],
+  ['a work report, which never asks', 'run', 'Checked.\n[[ask-name]] Placeholder key']
+] as const)('%s is kept as written, in its thread and in what it sends', async (_label, lane, whole) => {
+  const events: string[] = []
+  const { settled, rows } = await botTurn(async (input) => {
+    input.onText(whole)
+    return whole
+  }, { lane, events })
+  expect(settled.text).toBe(whole)
+  expect(rows).toEqual([whole])
+  expect(sent(events).at(-1)).toBe(whole)
 }, 60_000)
 
 it('work cut because it ran out of room hands back the reply it was writing, not its earlier notes', async () => {

@@ -102,11 +102,24 @@ describe('the one ask', () => {
     const quill = await createBot(f, { name: 'Quill', reply: `Hello.\n${OWNER_NAME_QUESTION_MARKER} And what should I call you?` })
     expect(botText(quill.botId)).toEqual(['Hello.'])
     expect(nameQuestions(ada.botId, quill.botId)).toEqual(['What would you like me to call you?'])
-    // A reply that is only a marked line, on a turn without the ask, is its words without the marker, never nothing.
+    // A reply that is only a marked line, on a turn without the ask (spent by another bot), posts nothing.
+    const said = botText(quill.botId).length
     const turn = await ownerSays(quill.botId, 'Anything else?')
-    await finish(f, turn.payload, 'completed', { text: '**[[ask-name]] Shall I check your calendar too?**' })
-    expect(botText(quill.botId).at(-1)).toBe('Shall I check your calendar too?')
+    await finish(f, turn.payload, 'completed', { text: '**[[ask-name]] What should I call you?**' })
+    expect(botText(quill.botId)).toHaveLength(said)
     expect(nameQuestions(ada.botId, quill.botId)).toEqual(['What would you like me to call you?'])
+  })
+
+  it('a name question marked after a name was set goes, and the reply is what is left', async () => {
+    const ada = await greeting('Ada')
+    // The greeting held the ask; the owner sets a name in Settings while it writes.
+    owner.setName('Sam')
+    await finish(f, ada.payload, 'completed', { text: '[[ask-name]] What should I call you?' })
+    expect(botText(ada.botId)).toEqual([])
+    const turn = await ownerSays(ada.botId, 'Anything new?')
+    await finish(f, turn.payload, 'completed', { text: 'Nothing new.\n[[ask-name]] What should I call you?' })
+    expect(botText(ada.botId)).toEqual(['Nothing new.'])
+    expect(nameQuestions(ada.botId)).toEqual([])
   })
 
   it('clearing the chat, resetting or deleting the bot that asked never opens it again; clearing the name does, once', async () => {
