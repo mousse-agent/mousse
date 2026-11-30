@@ -1,5 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+/** Include native SVG tooltips and titles temporarily moved to data-app-tooltip by AppTooltip. */
+export function hasTooltipTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest('[title]:not([title=""]), [data-app-tooltip], svg:has(> title), svg :has(> title)')
+}
+
 /**
  * The box a tooltip is placed against. `left` side tooltips sit to the left
  * of the box, vertically centred on it; the default sits centred above.

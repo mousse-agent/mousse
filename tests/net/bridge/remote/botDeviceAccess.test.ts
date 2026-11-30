@@ -48,6 +48,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.attachment': { botId, messageId: 'm1', index: 0 },
     'bots.chat.file': { botId, path: 'a.png' },
     'bots.stage': { botId, clientRequestId: `stage-${botId}`, offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+    'bots.send.open': { botId, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
     'bots.applets.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
     'bots.applets.state.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
     'bots.applets.state.save': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },

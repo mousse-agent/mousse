@@ -63,7 +63,7 @@ function BotRow({ bot, marks, active, happyUntil, onOpen, onMenu }: { bot: BotSu
   const time = bot.last ? formatMessageTime(bot.last.at) : undefined
   const unread = active ? 0 : bot.unread
   const markedUnread = !active && !unread && Boolean(marks.unread)
-  return <button type="button" className="bot-row" data-away={away || undefined} data-hidden={marks.hidden || undefined} aria-current={active || undefined} title={bot.stateText && bot.state !== 'idle' && !away ? `${bot.name}: ${bot.stateText}` : bot.name} aria-label={`Message ${bot.name}`} onClick={onOpen} onContextMenu={onMenu}>
+  return <button type="button" className="bot-row" data-away={away || undefined} data-hidden={marks.hidden || undefined} aria-current={active || undefined} aria-label={`Message ${bot.name}`} onClick={onOpen} onContextMenu={onMenu}>
     <BotFace look={bot.look} state={botFaceState(bot, happyUntil)} sleep={line.resting} away={away} size={36} view="head" />
     <span className="bot-row-text">
       <span className="bot-row-head">

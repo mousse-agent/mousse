@@ -12,12 +12,16 @@
  *   when it does;
  * - a row above the viewer's bot level: the owner's refusal, and nothing changes there;
  * - a write while the owner is away: refused at once, nothing kept to send later; a read of the chat answers the copy;
- * - a write whose reply is lost: asked for again by its request id, and run once.
+ * - a write whose reply is lost: asked for again by its request id, and run once;
+ * - a message with files: sent with them as one send (its bytes on the bulk lane, with "Work on threads" off), or to a
+ *   computer from before that, each file ahead of it (`bots.stage`); the bytes of a send of a bot the device no longer
+ *   reaches are refused.
  */
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import type { NodeId } from '../../../src/shared/net'
+import { newId, type NodeId } from '../../../src/shared/net'
 import { qualifyId } from '../../../src/shared/threadRef'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { BotRouter } from '../../../src/mms/bridge/routed/BotRouter'
@@ -53,6 +57,14 @@ describe('a window’s calls about a bot of another computer', () => {
       .slice(from)
       .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
       .map((row) => String(row.header.method))
+  /** How many chunks of bytes the viewer's app sent the owner on the bulk lane since `from`. */
+  const bulkChunks = (from: number): number =>
+    fabric.crossed.slice(from).filter((row) => row.from === viewer.endpoint && row.label === 'mousse.put' && row.header.t === 'bytes').length
+  const png = (size: number, fill: number): Buffer => {
+    const data = Buffer.alloc(size, fill)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data)
+    return data
+  }
   /** A call from this computer's command line. */
   const fromCli = (method: string, params: unknown) =>
     dispatchMethod(
@@ -344,20 +356,17 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(from)).toEqual([])
   }, 60_000)
 
-  it('sends a picture to the bot, a part at a time, and shows the bot’s pictures here from a copy read from its files', async () => {
-    const png = (size: number, fill: number): Buffer => {
-      const data = Buffer.alloc(size, fill)
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data)
-      return data
-    }
+  it('sends a picture to the bot with its message, its bytes on the bulk lane, and shows the bot’s pictures here from a copy read from its files', async () => {
     const mine = join(viewer.home, 'outbox')
     mkdirSync(mine, { recursive: true })
     const picture = png(70 * 1024, 1)
     writeFileSync(join(mine, 'pic.png'), picture)
     const from = fabric.crossed.length
     const { message } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Look', clientRequestId: 'router-pic-1', attachments: [{ name: 'pic.png', path: join(mine, 'pic.png') }] })
-    // The file went first, in 32 KiB parts, then the message naming it; the bot's computer has it in the bot's files.
-    expect(sent(from)).toEqual(['bots.stage', 'bots.stage', 'bots.stage', 'bots.chat.send'])
+    // One send, with "Work on threads" off on the owner: the send opened, the file's bytes on the bulk lane (no file
+    // ahead of the message), then the message naming it; the bot's computer has it in the bot's files.
+    expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
+    expect(bulkChunks(from)).toBeGreaterThan(0)
     expect(message.attachments).toEqual([{ name: 'pic.png', mime: 'image/png', image: true, path: expect.stringMatching(/^attachments\/.+\/pic\.png$/) }])
     const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Look')!
@@ -397,7 +406,7 @@ describe('a window’s calls about a bot of another computer', () => {
     const sneakySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>'
     writeFileSync(join(mine, 'sneaky.png'), sneakySvg)
     const { message: sneaky } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] })
-    expect(sent(from)).toEqual(['bots.stage', 'bots.chat.send'])
+    expect(sent(from)).toEqual(['bots.send.open', 'bots.chat.send'])
     const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Sneaky')!
     expect(readFileSync(there.attachments![0]!.path, 'utf8')).toBe(sneakySvg)
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: sneaky.attachments[0].path }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
@@ -410,6 +419,49 @@ describe('a window’s calls about a bot of another computer', () => {
     symlinkSync(join(owner.home, 'outside.png'), join(folder, 'link.png'))
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'drawing.svg' }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: 'link.png' }))).toMatchObject({ code: 'stream_unknown' })
+  }, 60_000)
+
+  it('sends each file ahead of the message, a part at a time, to a computer from before sends', async () => {
+    // The owner as the viewer sees one from before `bots.send.open`.
+    const client = viewer.mms.bridge.router.client
+    // The class's own, not whatever an earlier test left spied on the instance.
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+      const versions = await offered.apply(client, args)
+      if (!versions) return versions
+      const { 'bots.send.open': _open, ...rest } = versions
+      return { ...rest, 'bots.chat.send': 1 }
+    })
+    try {
+      const mine = join(viewer.home, 'outbox')
+      mkdirSync(mine, { recursive: true })
+      const picture = png(40 * 1024, 3)
+      writeFileSync(join(mine, 'old.png'), picture)
+      const from = fabric.crossed.length
+      await viewer.dispatch('bots.chat.send', { botId: q, text: 'Older', clientRequestId: 'router-old-1', attachments: [{ name: 'old.png', path: join(mine, 'old.png') }] })
+      expect(sent(from)).toEqual(['bots.stage', 'bots.stage', 'bots.chat.send'])
+      expect(bulkChunks(from)).toBe(0)
+      const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Older')!
+      expect(readFileSync(there.attachments![0]!.path).equals(picture)).toBe(true)
+    } finally {
+      older.mockRestore()
+    }
+  }, 60_000)
+
+  it('refuses the bytes of a send for a bot the device no longer reaches, and holds none of them', async () => {
+    const other = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Disk keeper', description: 'disks', clientRequestId: 'router-bot-2' })).bot.id
+    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [viewerOnOwner] })
+    const session = await viewer.mms.bridge.router.client.reach(ownerOnViewer)
+    const bytes = png(300 * 1024, 4)
+    const manifest = { botId: other, send: `snd_${'6'.repeat(32)}`, items: [{ size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` }] }
+    const open = async () => (await session.rpc('bots.send.open', manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })) as { items: Array<{ stage: string; received: number }> }
+    const { stage } = (await open()).items[0]!
+    // The device is left out of the bot's Devices: its bytes go nowhere.
+    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [] })
+    expect(await refused(session.putStaged!(stage, 0, bytes))).toMatchObject({ code: 'stream_unknown' })
+    // Back in reach, the send holds nothing of them.
+    owner.mms.botDeviceAccess.set(other, { mode: 'chosen', nodes: [viewerOnOwner] })
+    expect((await open()).items[0]!.received).toBe(0)
   }, 60_000)
 
   it('refuses a key the bot’s computer does not take from another device, and sends nothing', async () => {

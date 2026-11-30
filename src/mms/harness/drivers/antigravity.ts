@@ -97,8 +97,6 @@ export function antigravityDriver(options: {
     // Thread titles, branch names, pull request drafts, commit messages: `acpOneShot` with this preset's launch
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
-    // Only the native agy launch can switch off the user's customizations on a bot turn.
-    botAuthority: () => options.builtIn().supportsBotTurns(),
     botApprovals: () => true,
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
@@ -115,6 +113,8 @@ export function antigravityDriver(options: {
       service.useAgyFinder(() => context.findBinary())
       return {
         adapter: antigravityAdapter(() => service),
+        // Only this entry's native agy launch can switch off its customizations on a bot turn.
+        botAuthority: () => service.supportsBotTurns(),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),
@@ -149,6 +149,12 @@ export function antigravityDriver(options: {
         // Removing an added entry deletes its own home and the sign-in in it; the first entry's removal deletes nothing.
         ...(own ? { deleteCredentials: () => service.deleteHome() } : {}),
         install: async (onProgress) => void (await service.install((message, fraction, bytes) =>
+          onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
+        keptInstall: () => {
+          const version = service.keptVersion()
+          return version ? { version } : undefined
+        },
+        restoreInstall: async (onProgress) => void (await service.restore((message, fraction, bytes) =>
           onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
         cancelInstall: () => service.cancelInstall(),
         installState: () => service.installState(),

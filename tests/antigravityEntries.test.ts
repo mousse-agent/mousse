@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { REPRESENTATIVE_BOT_POLICY } from '../src/mms/bots/model/BotModelResolver'
 import { AntigravityProviderService, SHARED_SIGN_IN_MESSAGE, type AntigravityEntry } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import type { HarnessGatewayEvent } from '../src/mms/harness/gateway'
@@ -100,13 +101,16 @@ describe('Antigravity entries in the gateway', () => {
     const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
     const first: Agent = { signedIn: false, requests: [] }
     const agents = new Map<string, Agent>()
+    const entryRuntimes = new Map<string, AntigravityProviderService>()
     const builtIn = entryService(home, undefined, first)
     const driver = antigravityDriver({
       builtIn: () => builtIn,
       entry: (_context, entry) => {
         const agent: Agent = { signedIn: false, requests: [] }
         agents.set(entry.instanceId, agent)
-        return entryService(home, entry, agent)
+        const service = entryService(home, entry, agent)
+        entryRuntimes.set(entry.instanceId, service)
+        return service
       }
     })
     fakeAgy(home)
@@ -122,8 +126,21 @@ describe('Antigravity entries in the gateway', () => {
       const started = await harness.instances.signIn(instanceId)
       await vi.waitFor(() => expect(events.some((event) => event.type === 'operation' && event.data.operationId === started.operationId && event.data.phase === 'completed')).toBe(true))
     }
-    return { home, harness, builtIn, first, agents, signIn, stored: () => stored as Record<string, { config?: Record<string, unknown> }> }
+    return { home, harness, builtIn, first, agents, entryRuntimes, signIn, stored: () => stored as Record<string, { config?: Record<string, unknown> }> }
   }
+
+  it('admits bots according to the executable selected for each entry', async () => {
+    const { harness, builtIn, entryRuntimes } = profile()
+    const second = await harness.instances.add({ driver: 'antigravity' })
+    const primary = vi.spyOn(builtIn, 'supportsBotTurns').mockReturnValue(false)
+    expect(harness.canHoldBot('antigravity', REPRESENTATIVE_BOT_POLICY)).toMatchObject({ ok: false })
+    expect(harness.canHoldBot(second.instanceId, REPRESENTATIVE_BOT_POLICY)).toEqual({ ok: true })
+
+    primary.mockReturnValue(true)
+    vi.spyOn(entryRuntimes.get(second.instanceId)!, 'supportsBotTurns').mockReturnValue(false)
+    expect(harness.canHoldBot('antigravity', REPRESENTATIVE_BOT_POLICY)).toEqual({ ok: true })
+    expect(harness.canHoldBot(second.instanceId, REPRESENTATIVE_BOT_POLICY)).toMatchObject({ ok: false })
+  })
 
   it('names each further entry "<Label> N" with the first free number, in a home of its own', async () => {
     const { harness, stored } = profile()
@@ -196,6 +213,40 @@ describe('the sign-in of an entry with a home of its own', () => {
     const stateDir = join(home, 'harness', 'antigravity_antigravity-2')
     return { instanceId: 'antigravity:antigravity-2', stateDir, home: join(stateDir, 'home') }
   }
+
+  it.each(['auth error', 'sign-in link'])('keeps the saved sign-in and models when only a bot launch asks for sign-in (%s)', async (reason) => {
+    const home = newHome()
+    const entry = entryIn(home)
+    const settings = join(entry.stateDir, 'settings.json')
+    const agent: Agent = { signedIn: true, requests: [] }
+    const botAgent: Agent = { signedIn: false, requests: [] }
+    const service = new AntigravityProviderService(home, home, new UserQuestionService(), undefined, {
+      entry,
+      findUserAgy: () => fakeAgy(home),
+      connect: (request) => {
+        if (request.bot && reason === 'sign-in link') queueMicrotask(() => request.onAuthUrl?.('https://example.invalid/sign-in'))
+        return connectTo(request.bot ? botAgent : agent)()
+      },
+      connectIn: () => connectTo({ signedIn: false, requests: [] })
+    })
+    services.push(service)
+    expect(await service.checkSignedIn(home)).toBe(true)
+    const saved = readFileSync(settings, 'utf8')
+
+    await expect(service.chat({
+      threadId: 'bot', cwd: home, model: 'm', prompt: 'hello', bot: true,
+      botAuthority: { check: vi.fn() }, onText: () => {}
+    })).rejects.toMatchObject({ code: 'signed_out' })
+    expect(readFileSync(settings, 'utf8')).toBe(saved)
+    expect(service.signedIn()).toBe(true)
+    expect(service.models().map((model) => model.id)).toEqual(['m'])
+
+    // An authentication refusal in the entry's regular process still records a real sign-out.
+    agent.signedIn = false
+    await expect(service.refreshModels(home)).rejects.toMatchObject({ code: 'signed_out' })
+    expect(service.signedIn()).toBe(false)
+    expect(service.models()).toEqual([])
+  })
 
   it('refuses an agy that opens a session in a home never signed in: that sign-in is another entry\'s', async () => {
     const home = newHome()

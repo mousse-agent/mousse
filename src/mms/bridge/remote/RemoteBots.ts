@@ -1,6 +1,8 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
-import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
+import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
@@ -57,7 +59,8 @@ import {
  * The personal-bot methods of the user's other devices (phones and other computers): a bot's chat and its files both
  * ways, its asks, its pause, what it remembers and the rest of About, and a new bot. Deny-default like
  * `BRIDGE_REMOTE_METHODS`; each one calls the same `BotChatService` method the desktop's `bots.*` handler calls, with
- * the same params (files sent ahead with `bots.stage` in place of `attachments`, which name files on this computer)
+ * the same params (files sent with the message, `bots.send.open` and `sent`, or ahead of it with `bots.stage`, in place of
+ * `attachments`, which name files on this computer)
  * and results. No result carries a path on this computer, and only Runs on's rows (at Full) name its entries and
  * models, as About shows them. Which methods these are, their keys and their levels are the `remote` rows of
  * `BOT_METHODS` (`shared/bots/personal/methodTable.ts`).
@@ -105,6 +108,19 @@ export function remoteBotVersions(): Record<RemoteBotMethod, number> {
 
 /** The profile's bots, as the remote methods use them. */
 export type RemoteBotsPort = BotChatService
+
+const BOT_SEND_METHOD = 'bots.chat.send:'
+/**
+ * The method a send of a message's files to a bot is opened for (`bots.send.open`), as the routed staging keeps it: the
+ * chat of that one bot. Only a `bots.chat.send` naming that bot, from the device that opened the send, takes its files;
+ * no thread call can, since `routed.send.open` opens sends for routed rows alone.
+ */
+export const botSendMethod = (botId: string): string => `${BOT_SEND_METHOD}${botId}`
+/** The bot whose chat a send was opened for (`botSendMethod`); undefined for a send of a thread call. */
+export function botOfSendMethod(method: string): string | undefined {
+  const botId = method.startsWith(BOT_SEND_METHOD) ? method.slice(BOT_SEND_METHOD.length) : undefined
+  return botId !== undefined && isBotId(botId) ? botId : undefined
+}
 
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/
 const ASK_ID = /^esc_[0-9a-f-]{36}$/
@@ -251,12 +267,41 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
       break
     }
+    // A send of a message's files: its id, and each file's size and digest, in order.
+    case 'bots.send.open': {
+      ok(isSendId(p.send))
+      const items = p.items
+      ok(
+        Array.isArray(items) &&
+          items.length > 0 &&
+          items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
+          items.every((item: unknown) => {
+            const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_FILE_BYTES) && isBlobId(file.blob)
+          })
+      )
+      break
+    }
     case 'bots.chat.send': {
       const staged = p.staged
       if (staged !== undefined)
         ok(Array.isArray(staged) && staged.length > 0 && staged.length <= MAX_BOT_CHAT_ATTACHMENTS && staged.every(isBotStageId) && new Set(staged).size === staged.length)
+      // The files of a send, each named once with the name it gets here; never beside files sent ahead.
+      const sent = p.sent
+      if (sent !== undefined)
+        ok(
+          staged === undefined &&
+            Array.isArray(sent) &&
+            sent.length > 0 &&
+            sent.length <= MAX_BOT_CHAT_ATTACHMENTS &&
+            sent.every((item: unknown) => {
+              const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
+              return Object.keys(file).sort().join() === 'name,stage' && isStageId(file.stage) && text(file.name, 255)
+            }) &&
+            new Set(sent.map((file: { stage: string }) => file.stage)).size === sent.length
+        )
       // Files alone are a message too.
-      ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
+      ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || sent !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
       break
     }
@@ -651,6 +696,38 @@ function refusal(error: unknown): never {
   throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
 }
 
+/** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
+const SEND_REFUSALS: Record<string, string> = {
+  stage_too_large: 'That file is larger than another device may send.',
+  stage_full: 'Too many files are on their way. Send again when these are sent.',
+  stage_unavailable: 'The computer could not keep that file. Try again shortly.',
+  stage_not_found: 'That file is no longer held. Send it again.',
+  send_incomplete: 'Not every file of that message has arrived. Send it again.',
+  stage_in_use: 'Another message is using that file. Send it again.'
+}
+
+/** The routed staging's refusal of a message's files, as a bot call refuses: the code as the reason. */
+function sendRefused(reply: RoutedReply | { ok: false; error: { code: string; message?: string } }): never {
+  const { code, message } = (reply as { error: { code: string; message?: string } }).error
+  const netCode = code === 'stage_too_large' ? 'too_large' : code === 'stage_not_found' ? 'stream_unknown' : 'conflict'
+  throw new NetError(netCode, SEND_REFUSALS[code] ?? message, { details: { reason: code } })
+}
+
+/** Runs a check or claim of a send's files; what the routed staging refuses is a bot call's refusal (`sendRefused`). */
+function sentFiles<T>(work: () => T): T {
+  const refuse = (error: unknown): never => {
+    const code = (error as { code?: unknown } | undefined)?.code
+    if (error instanceof NetError || typeof code !== 'string') throw error
+    return sendRefused({ ok: false, error: { code, message: error instanceof Error ? error.message : '' } })
+  }
+  try {
+    const done = work()
+    return (done instanceof Promise ? done.catch(refuse) : done) as T
+  } catch (error) {
+    return refuse(error)
+  }
+}
+
 function refusing<T>(check: () => T): T {
   try {
     return check()
@@ -698,6 +775,12 @@ export function remoteBotMethods(options: {
    * Absent: `bots.stage` refuses, and a message names no staged file.
    */
   staging?: Pick<BotStaging, 'checkBegin' | 'checkAppend' | 'begin' | 'append' | 'take' | 'check' | 'drop'>
+  /**
+   * Where a message's files sent with it are held (`bots.send.open`, their bytes on the bulk lane, then `bots.chat.send`'s
+   * `sent`): the routed staging, each send bound to the device that opened it and to one bot's chat (`botSendMethod`).
+   * Absent: `bots.send.open` refuses, and a message names no file of a send.
+   */
+  sends?: Pick<RoutedStaging, 'openRefusal' | 'openSend' | 'checkFiles' | 'claimFiles' | 'consume' | 'release'>
   /**
    * Which devices reach each bot, as About's Devices row reads and sets it here (`bots.devices.get`, `bots.devices.set`).
    * Absent: both refuse, as on a computer that keeps no such choice. `known`: the account's devices now, connected or
@@ -893,6 +976,22 @@ export function remoteBotMethods(options: {
     return options.staging
   }
   const takeStaged = (node: string, bot: string, ids: readonly string[]): Array<{ name: string; path: string }> => stagingOf().take(node, bot, ids)
+  /** Where a message's files sent with it are held, on a computer that takes them. */
+  const sendsOf = (): NonNullable<typeof options.sends> => {
+    if (!options.sends) throw new NetError('conflict', 'This computer takes no files from other devices.')
+    return options.sends
+  }
+  /** A message names the files of a send only where they are taken; one that is not there is a file no longer held. */
+  const sentOf = (): NonNullable<typeof options.sends> => {
+    if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
+    return options.sends
+  }
+  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } => ({
+    send: p.send as string,
+    method: botSendMethod(botId(p)),
+    items: p.items as Array<{ size: number; blob: BlobId }>
+  })
+  const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
   /**
    * The real path of the folder a memory export from another device names, once it is one that device could make a
    * project here (`remoteSaveFolder`). A folder refused is a bad request with its reason, which the device says in
@@ -1091,14 +1190,37 @@ export function remoteBotMethods(options: {
       if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, Buffer.from(p.dataB64 as string, 'base64').length)
       staging.checkBegin(context.caller.node, p.name as string, p.size as number)
     })),
+    // The files of a message to this bot, sent with it: room is held for all of them before any byte, and the answer is
+    // where each stands, so a send cut short goes on from there. The send is bound to this device and this bot's chat
+    // (`botSendMethod`); its bytes go on the bulk lane, each chunk through this gate again (`BridgeProfileService.stagedWrite`).
+    // Every refusal is given before the call is taken (`first`). Its answer is what this computer holds, true whenever
+    // it was taken, so the device leaving changes none of it (`finishesOnCancel`).
+    {
+      ...method('bots.send.open', async (p, _port, context) => {
+        const reply = sendsOf().openSend(sendOpening(p), context.caller.node)
+        if (!reply.ok) sendRefused(reply)
+        return reply.result
+      }, first((p, _port, context) => {
+        const refused = sendsOf().openRefusal(sendOpening(p), context.caller.node)
+        if (refused) sendRefused(refused)
+      })),
+      finishesOnCancel: true
+    },
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
     method('bots.chat.send', async (p, port, context) => {
       const staged = (p.staged as string[] | undefined) ?? []
-      // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
-      const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : []
+      const sent = (p.sent as Array<{ stage: string; name: string }> | undefined) ?? []
+      const ids = sent.map((file) => file.stage)
+      // Checked again and claimed as it runs: every file of a send this device opened for this bot, all of them in. They
+      // are handed on where they are, never read here: each byte was checked as it arrived.
+      const paths = ids.length ? await sentFiles(() => sentOf().claimFiles(context.caller.node, ids, botSendMethod(botId(p)))) : undefined
       let message: BotChatMessage
+      let kept = false
       try {
-        // A retry with the same `clientRequestId` returns the first message and adds no second one.
+        // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
+        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)! }))
+        // A retry with the same `clientRequestId` returns the first message and adds no second one. Each file is copied
+        // into the bot's files folder before this answers.
         ;({ message } = await port.chatAccept({
           botId: botId(p),
           text: p.text as string,
@@ -1108,14 +1230,23 @@ export function remoteBotMethods(options: {
           // The device it came from: a message still queued when the device loses the bot is not delivered.
           from: { limit: limitOf(context), node: context.caller.node }
         }))
+        kept = true
       } finally {
         // Used or refused, a staged file is done with: its copy is in the bot's files folder, or the device sends again.
         options.staging?.drop(staged)
+        // A send's files are used up once the message is kept, and the send is then answered as accepted; refused, they
+        // are given back, held for the device to send the message again.
+        if (ids.length) {
+          if (kept) options.sends?.consume(ids)
+          else options.sends?.release(ids)
+        }
       }
       return { message: fitted(remoteBotMessage(message, botId(p))) }
     }, first((p, _port, context) => {
       const staged = p.staged as string[] | undefined
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
+      const ids = sentIds(p)
+      if (ids.length) sentFiles(() => sentOf().checkFiles(context.caller.node, ids, botSendMethod(botId(p))))
     })),
     method('bots.botMessage.send', async (p, port, context) => {
       const from = p.from as { botId: string; name: string; chain: number }

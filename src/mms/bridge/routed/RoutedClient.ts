@@ -36,7 +36,7 @@ import {
 } from './computerErrors'
 import { reassemblePagedReply } from './pages'
 import { uploadInParts, type RoutedStager } from './stager'
-import { sendIdOf, sendWithValues } from './sendUpload'
+import { sendIdOf, sendWithValues, valueOfBytes, type SendDeps, type SendValue } from './sendUpload'
 
 /** A value larger than this goes ahead of the call as a staged value instead of inside it. */
 export const ROUTED_INLINE_MAX_BYTES = 48 * 1024
@@ -402,28 +402,86 @@ export class RoutedClient {
     const send = sendIdOf(method, options.idem)
     const openWire: Wire = { net: routedNetMethod('send.open'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
     return sendWithValues(
-      big.map((key) => ({ key, value: params[key] })),
+      big.map((key) => valueOfBytes(Buffer.from(JSON.stringify(params[key])))),
       { send, method },
       {
+        ...this.sendLane(node, computer, method),
         // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
         open: (manifest, signal) =>
           this.invoke(node, computer, 'send.open', openWire, manifest, { idem: `${send}:open:${newId('rpc')}`, signal }),
-        put: (stage, offset, bytes, onHeld, signal) => {
-          const session = this.deps.session(node)
-          if (typeof session.putStaged !== 'function') throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
-          return session.putStaged(stage, offset, bytes, { signal, onHeld })
-        },
-        reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),
-        call: (staged, signal) => this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: staged }, options, signal),
-        stallMs: DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS,
-        stalled: () => timedOut(computer),
-        explain: (error) =>
-          error instanceof NetError && error.code === 'deadline_exceeded'
-            ? timedOut(computer)
-            : (translateNetError(error, computer, 'send') ?? error)
+        call: (stages, signal) =>
+          this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
       },
       asked
     )
+  }
+
+  /** What every send to `node` does the same way, whatever its call: the bulk lane, the wait for a lost link, the stall. */
+  private sendLane(node: NodeId, computer: ComputerRef, method: string): Pick<SendDeps, 'put' | 'reconnected' | 'stallMs' | 'stalled' | 'explain'> {
+    return {
+      put: (stage, offset, bytes, onHeld, signal) => {
+        const session = this.deps.session(node)
+        if (typeof session.putStaged !== 'function') throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
+        return session.putStaged(stage, offset, bytes, { signal, onHeld })
+      },
+      reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),
+      stallMs: DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS,
+      stalled: () => timedOut(computer),
+      explain: (error) =>
+        error instanceof NetError && error.code === 'deadline_exceeded' ? timedOut(computer) : (translateNetError(error, computer, 'send') ?? error)
+    }
+  }
+
+  /**
+   * Whether the bot computer `node` takes a message's files with it (`bots.send.open`, the bulk lane, then
+   * `bots.chat.send` naming them, version 2): the session has the bulk lane and the computer offers both. Otherwise its
+   * files go ahead of the message (`bots.stage`).
+   */
+  async takesBotSends(node: NodeId): Promise<boolean> {
+    const session = await this.sessionFor(node, this.deps.computer(node))
+    if (typeof session.putStaged !== 'function') return false
+    const versions = await this.botVersions(node, session)
+    return versions?.['bots.send.open'] !== undefined && (versions['bots.chat.send'] ?? 1) >= 2
+  }
+
+  /**
+   * A message to a bot of `node` and its files as one send (`sendWithValues`): `bots.send.open`, each file's bytes on the
+   * bulk lane, then `bots.chat.send` naming them (`sent`), which answers the message. One send id for every attempt of
+   * the same message (its `clientRequestId`), so a retry goes on from the bytes the bot's computer holds, or is told the
+   * message was accepted and answered with it from that computer's request ledger. Answers the call's result.
+   */
+  async sendToBot(
+    node: NodeId,
+    message: { botId: string; params: Record<string, unknown> & { clientRequestId: string }; files: ReadonlyArray<{ name: string; value: SendValue }> },
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const computer = this.deps.computer(node)
+    const asked = AbortSignal.any([this.deps.signal, ...(signal ? [signal] : [])])
+    const request = message.params.clientRequestId
+    const send = sendIdOf('bots.chat.send', request)
+    const reply = await sendWithValues(
+      message.files.map((file) => file.value),
+      { send, method: 'bots.chat.send' },
+      {
+        ...this.sendLane(node, computer, 'bots.chat.send'),
+        // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
+        open: async (manifest, signal) => ({
+          ok: true,
+          result: await this.callBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
+        }),
+        call: async (stages, signal) => ({
+          ok: true,
+          result: await this.callBot(
+            node,
+            'bots.chat.send',
+            { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
+            { write: true, idem: request, signal }
+          )
+        })
+      },
+      asked
+    )
+    return reply.ok ? reply.result : undefined
   }
 
   /**

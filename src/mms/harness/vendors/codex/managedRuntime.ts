@@ -431,6 +431,15 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
         installAbort = undefined
       }
     },
+    keptInstall: () => installation.kept(),
+    restoreInstall: async (onProgress) => {
+      installAbort = new AbortController()
+      try {
+        await installation.restore(onProgress, installAbort.signal)
+      } finally {
+        installAbort = undefined
+      }
+    },
     cancelInstall: () => installation.cancel(),
     installState: () => ({ installing: installation.installing() }),
     managed: () => {

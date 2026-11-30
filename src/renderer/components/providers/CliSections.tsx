@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { accountEmail, INSTALL_OWNER_LABELS, rollbackRunnable, updateAvailableDetail, type InstanceSnapshot, type RollbackOffer, type StatusDescription, type UpdateAffordance } from '../../../shared/harness/status'
+import { accountEmail, INSTALL_OWNER_LABELS, rollbackRunnable, updateAvailableDetail, type InstallOwner, type InstanceSnapshot, type RollbackOffer, type StatusDescription, type UpdateAffordance } from '../../../shared/harness/status'
 import type { InstanceConfigPatch, ProviderOperationEvent, RemoveInstallResult, TelemetrySetting } from '../../../shared/harness/types'
 import { Select } from '../ui/Select'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
@@ -33,7 +33,10 @@ export interface InstanceActions {
   install: () => Promise<void>
   cancelInstall: (operationId: string) => Promise<void>
   update: () => Promise<void>
-  /** Installs `version`, the earlier one the snapshot offers to go back to (`rollback`). */
+  /**
+   * Roll back to `version`, the earlier one Mousse's own install kept (the snapshot's `rollback`). Resolves once it
+   * ended; rejects with the reason when it failed.
+   */
   rollback?: (version: string) => Promise<void>
   /** Starts the sign-in; its prompts open the sign-in dialog. */
   signIn: () => Promise<void>
@@ -265,40 +268,66 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
   )
 }
 
-/** The card's line above the command for going back: what Mousse can do about it. */
-export function rollbackNote(offer: RollbackOffer): string {
-  const worked = 'The last version that finished a turn here.'
-  if (!offer.command) return `${worked} Mousse can't install it for how this copy was installed; install it there.`
-  return `${worked} ${offer.manual ? 'Needs administrator rights. Run it yourself in a terminal:' : 'Mousse runs this, or run it yourself in a terminal:'}`
+/**
+ * How to roll back a copy the user installed by hand, said plainly: with a command, the line above it (Mousse ran it
+ * and it failed, or it needs administrator rights); without one, the whole sentence.
+ */
+export function rollbackHowTo(offer: RollbackOffer, owner: InstallOwner | undefined): string {
+  const version = formatVersion(offer.version) ?? offer.version
+  if (offer.command) return offer.manual ? 'To roll back, run this in a terminal with administrator rights:' : 'Or run this in a terminal:'
+  if (owner === 'nix') return `To roll back, set ${version} in your Nix configuration.`
+  if (owner === 'mise') return `To roll back, set ${version} in your mise config.`
+  const label = owner && owner !== 'unknown' && owner !== 'managed' ? INSTALL_OWNER_LABELS[owner] : undefined
+  return label ? `To roll back, install ${version} with ${label}.` : `To roll back, install ${version} the way you installed it.`
 }
 
 /**
- * "Go back to <version>", beside the update chip, while the installed version differs from the last one a turn
- * finished on with this executable. One click runs the owner's command that installs it; the card says what it is,
- * with the command to copy. A copy Mousse has no command for, or one needing administrator rights, only opens the card.
+ * Roll back, in Setup while there is an earlier version to go back to. Its states are spelled out: the version now
+ * and the one kept, rolling back (with the step it is on), and failed with the reason and Retry. One click rolls back
+ * Mousse's own install in place, or runs the command for a copy the user installed; that command shows to copy only
+ * once it failed. One Mousse cannot run (administrator rights, no command) gets the steps instead of a button.
  */
-export function RollbackChip({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+export function RollbackRow({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+  const { busy, error, run } = useAsyncAction()
   const offer = snapshot.rollback
-  if (!offer || !actions.rollback) return null
-  const rollback = actions.rollback
-  const version = formatVersion(offer.version) ?? offer.version
-  const going = operation?.kind === 'rollback' && (operation.phase === 'progress' || operation.phase === 'prompt')
-  const label = going ? 'Going back…' : `Go back to ${version}`
+  // Started here, from a chat's error, or from another window: the operation says so.
+  const live = operation?.kind === 'rollback' && (operation.phase === 'progress' || operation.phase === 'prompt') ? operation : undefined
+  const rolling = busy === 'rollback' || live !== undefined
+  if (!offer && !rolling) return null
+  const target = offer ? (formatVersion(offer.version) ?? offer.version) : undefined
+  const now = formatVersion(snapshot.binary?.version)
+  const canRun = Boolean(offer && rollbackRunnable(offer) && actions.rollback)
+  const start = () => {
+    if (offer && actions.rollback) void run('rollback', () => actions.rollback!(offer.version))
+  }
+
+  let description: ReactNode
+  if (rolling) description = live?.phase === 'progress' && live.message ? live.message : `Rolling back${target ? ` to ${target}` : ''}…`
+  else if (error) description = <span className="prov-error">Couldn't roll back: {error}</span>
+  else description = [now && `${now} now`, target && `${target} ${offer?.kept ? 'kept' : 'before'}`].filter(Boolean).join(' \u00b7 ')
+
+  const control = rolling ? (
+    <button type="button" className="settings-btn prov-fill-btn" disabled>
+      Rolling back…
+    </button>
+  ) : canRun ? (
+    <button type="button" className="settings-btn prov-fill-btn" onClick={start}>
+      {error ? 'Retry' : 'Roll back'}
+    </button>
+  ) : null
+
+  // A copy the user installed: the steps, in plain words, when Mousse cannot run them or running them failed.
+  const howTo = offer && !offer.kept && !rolling && (!canRun || error) && (
+    <>
+      <span className="prov-command-hint">{rollbackHowTo(offer, snapshot.binary?.owner)}</span>
+      {offer.command && <CommandBox command={offer.command} label="Copy roll back command" plain />}
+    </>
+  )
+
   return (
-    <OfferChip
-      icon={<RotateCcw size={12} />}
-      label={label}
-      ariaLabel={label}
-      title={`Go back to ${version}`}
-      note={going && operation?.phase === 'progress' ? operation.message : rollbackNote(offer)}
-      command={offer.command}
-      copyLabel="Copy command"
-      canRun={rollbackRunnable(offer)}
-      // Neutral: the update beside it keeps the one accent.
-      accent={false}
-      running={going}
-      onRun={() => rollback(offer.version)}
-    />
+    <SettingsRow title="Roll back" anchor="providers-rollback" description={<span data-testid="prov-rollback-state">{description}</span>} control={control}>
+      {howTo}
+    </SettingsRow>
   )
 }
 
@@ -316,7 +345,6 @@ function OfferChip({
   command,
   copyLabel,
   canRun,
-  accent = true,
   running,
   onRun
 }: {
@@ -330,8 +358,6 @@ function OfferChip({
   command?: string
   copyLabel: string
   canRun: boolean
-  /** A runnable chip takes the accent (default); false keeps it neutral. */
-  accent?: boolean
   running: boolean
   onRun: () => Promise<void>
 }) {
@@ -367,7 +393,7 @@ function OfferChip({
     >
       <button
         type="button"
-        className={`prov-update-chip${canRun && accent ? ' is-runnable' : ''}`}
+        className={`prov-update-chip${canRun ? ' is-runnable' : ''}`}
         aria-label={ariaLabel}
         aria-describedby={open ? cardId : undefined}
         disabled={canRun && (busy !== null || running)}
