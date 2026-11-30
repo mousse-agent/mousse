@@ -3,6 +3,9 @@ import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { ProviderAddOption } from '../../../shared/harness/types'
 import type { Project } from '../../../shared/types'
+import connectArt from '../../assets/onboarding/connect.webp'
+import phoneArt from '../../assets/onboarding/phone.webp'
+import projectArt from '../../assets/onboarding/project.webp'
 import welcomeArt from '../../assets/onboarding/welcome.jpg'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
@@ -79,9 +82,13 @@ function finish(project: Project | undefined): void {
 type Step = 'welcome' | 'connect' | 'project' | 'phone'
 
 /** The picture at the top of a page, in the README hero's clay style. */
-const ART: Partial<Record<Step, { src: string; alt: string }>> = {
+const ART: Record<Step, { src: string; alt: string }> = {
   // The README's own hero image; it carries its words, so its alt text says them.
-  welcome: { src: welcomeArt, alt: 'Mousse: every agent, one window.' }
+  welcome: { src: welcomeArt, alt: 'Mousse: every agent, one window.' },
+  // The others only decorate the page's title.
+  connect: { src: connectArt, alt: '' },
+  project: { src: projectArt, alt: '' },
+  phone: { src: phoneArt, alt: '' }
 }
 
 /**
@@ -115,11 +122,9 @@ function Onboarding() {
       </header>
       <div className="onb-body">
         <div className="onb-column">
-          {art && (
-            <div className="onb-art">
-              <img src={art.src} alt={art.alt} draggable={false} />
-            </div>
-          )}
+          <div className="onb-art">
+            <img src={art.src} alt={art.alt} draggable={false} />
+          </div>
           <div className="onb-content">
             {step === 'welcome' && <WelcomeSection />}
             {step === 'connect' && <ConnectSection snapshots={snapshots} />}
