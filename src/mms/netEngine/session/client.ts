@@ -83,8 +83,11 @@ export class EngineClient implements BridgeClient {
   private readonly closedListeners = new Set<(error?: Error) => void>()
   private readonly ephemeralListeners = new Set<(message: EphemeralMessage) => void>()
   private readonly subscriptions = new Set<LiveSubscription>()
-  /** Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail). */
-  private readonly running = new Map<EngineConnection, Set<() => void>>()
+  /**
+   * Exchanges still waiting for their answer, by the connection they were sent on (each one's way to fail, given the
+   * helper's word for why the connection closed).
+   */
+  private readonly running = new Map<EngineConnection, Set<(reason: string) => void>>()
   private readonly settledListeners = new Set<() => void>()
   /** Old connections of path switches, kept until their calls are done. */
   private readonly previous = new Set<EngineConnection>()
@@ -104,9 +107,9 @@ export class EngineClient implements BridgeClient {
   }
 
   private watch(connection: EngineConnection): void {
-    connection.onClose(() => {
+    connection.onClose((reason) => {
       this.previous.delete(connection)
-      for (const fail of [...(this.running.get(connection) ?? [])]) fail()
+      for (const fail of [...(this.running.get(connection) ?? [])]) fail(reason)
       this.wake()
       // An old path of a switch closing ends nothing here: only the current one does.
       if (this.closed || connection !== this.current) return
@@ -431,7 +434,7 @@ export class EngineClient implements BridgeClient {
 
   /**
    * Opens a stream, sends one request and waits for its answer (`result`, or the message named in `until`).
-   * A lost connection is `peer_offline`, the deadline `deadline_exceeded`, the signal `cancelled`.
+   * A lost connection is `peer_offline` (`linkLost`), the deadline `deadline_exceeded`, the signal `cancelled`.
    */
   private exchange(
     label: EngineLabel,
@@ -459,8 +462,8 @@ export class EngineClient implements BridgeClient {
       let refusals = 0
       let waitingToReopen = false
       let reopen: ReturnType<typeof setTimeout> | undefined
-      const lost = (): void => finish(new NetError('peer_offline'))
-      const running = this.running.get(on) ?? new Set<() => void>()
+      const lost = (reason: string): void => finish(linkLost(reason))
+      const running = this.running.get(on) ?? new Set<(reason: string) => void>()
       running.add(lost)
       this.running.set(on, running)
       let settled = false
@@ -510,7 +513,8 @@ export class EngineClient implements BridgeClient {
             }, Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++))
             return
           }
-          finish(new NetError('peer_offline'))
+          // Ended with its connection, which may say the other computer stopped answering (`linkLost`).
+          finish(linkLost(reason ?? ''))
         })
         opened.onMessage((message) => {
           answered = true
@@ -545,6 +549,16 @@ export class EngineClient implements BridgeClient {
       }
     })
   }
+}
+
+/**
+ * The error of an exchange whose connection closed under it: `peer_offline`, with `details.reason: 'unresponsive'` when
+ * the helper closed it because the other computer stopped answering (`isUnresponsive`). It is a link loss either way.
+ */
+function linkLost(reason: string): NetError {
+  return reason === 'unresponsive'
+    ? new NetError('peer_offline', 'The other computer stopped answering.', { details: { reason } })
+    : new NetError('peer_offline')
 }
 
 /**
