@@ -13,6 +13,10 @@
  * unpacked, checked again (its files, its manifest and `codex --version`) and only then renamed
  * into place under the lock. A version folder already on disk is checked like a new one, never
  * trusted. The previous version keeps running until the new one is published.
+ *
+ * An update keeps the version it replaced: `active.json` names it as `previous`, and Roll back makes
+ * it the active one again after the same full check, keeping the newer one in its place. A version
+ * other than the pin runs only when Roll back chose it (`rolledBack`).
  */
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -53,6 +57,18 @@ interface ActiveRecord {
   version: string
   target: string
   sha256: string
+}
+
+/** `active.json`: the version new processes start, the one the last update replaced, and whether Roll back chose it. */
+interface ActiveFile extends ActiveRecord {
+  previous?: ActiveRecord
+  /** Roll back made an earlier version than the pin active: it runs until Update or Reinstall. */
+  rolledBack?: true
+}
+
+function readActiveRecord(value: unknown): ActiveRecord | undefined {
+  if (!isRecord(value) || typeof value.version !== 'string' || typeof value.target !== 'string' || typeof value.sha256 !== 'string') return undefined
+  return { version: value.version, target: value.target, sha256: value.sha256 }
 }
 
 interface CompleteRecord extends ActiveRecord {
@@ -206,8 +222,8 @@ export class CodexInstallation {
     return failed ? { ...inspected.installed, broken: failed } : inspected.installed
   }
 
-  /** `installed()` without the result of the last full check. */
-  private inspect(): { root: string; installed: CodexInstalled } | undefined {
+  /** `installed()` without the result of the last full check; `pin` is what its files are checked against. */
+  private inspect(): { root: string; installed: CodexInstalled; pin: CodexRelease } | undefined {
     const release = this.release()
     const active = readJson(join(this.dir, ACTIVE_FILE))
     if (!release || !active || typeof active.version !== 'string') return undefined
@@ -220,15 +236,69 @@ export class CodexInstallation {
     const path = this.binaryOf(root, release)
     const complete = readComplete(root)
     const base = { path, version: active.version, ...(complete ? { bytes: complete.bytes } : {}) }
-    const broken = (reason: string) => ({ root, installed: { ...base, broken: reason } })
+    // An earlier version Roll back chose runs as what it was installed as; any other is the pin.
+    const record = readActiveRecord(active)
+    const rolledBack = active.rolledBack === true && record !== undefined && record.version !== release.version && record.target === release.target
+    const pin: CodexRelease = rolledBack ? { ...release, version: record.version, sha256: record.sha256 } : release
+    const broken = (reason: string) => ({ root, installed: { ...base, broken: reason }, pin })
     // An `active.json` naming another version (another Mousse build, or edited by hand) is never
     // run: Reinstall puts the pin back.
-    if (active.version !== release.version) return broken(`Mousse runs Codex ${release.version}, not ${active.version}. Reinstall it.`)
-    if (!complete || complete.version !== release.version || complete.target !== release.target || complete.sha256 !== release.sha256 || active.sha256 !== release.sha256)
+    if (active.version !== pin.version) return broken(`Mousse runs Codex ${release.version}, not ${active.version}. Reinstall it.`)
+    if (!complete || complete.version !== pin.version || complete.target !== pin.target || complete.sha256 !== pin.sha256 || active.sha256 !== pin.sha256)
       return broken('The Codex install is incomplete. Reinstall it.')
     for (const file of codexFileset(release))
       if (!existsSync(join(root, ...segments(file.path)))) return broken(`The Codex install has no ${file.path}. Reinstall it.`)
-    return { root, installed: base }
+    return { root, installed: base, pin }
+  }
+
+  /** The version the last update replaced, while its folder is complete: what Roll back restores. No hashing. */
+  kept(): { version: string } | undefined {
+    const release = this.release()
+    const previous = readActiveRecord(readJson(join(this.dir, ACTIVE_FILE))?.previous)
+    if (!release || !previous || previous.target !== release.target) return undefined
+    let root: string
+    try {
+      root = this.root(previous.version)
+    } catch {
+      return undefined
+    }
+    const complete = readComplete(root)
+    return complete && complete.version === previous.version && complete.sha256 === previous.sha256 ? { version: previous.version } : undefined
+  }
+
+  /**
+   * Roll back: the kept version becomes the active one after a full check (its files and `--version`), and the
+   * version it replaces is kept in its place. Running app-servers keep their files; new ones start the kept version.
+   */
+  async restore(onProgress: (progress: InstallProgress) => void, signal?: AbortSignal): Promise<{ path: string; version: string }> {
+    const release = this.release()
+    if (!release) throw new Error(unsupportedPlatformMessage(this.platform, this.arch))
+    if (this.controller) throw new Error('Codex is already being installed.')
+    const controller = new AbortController()
+    this.controller = controller
+    const abort = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
+    try {
+      const active = readJson(join(this.dir, ACTIVE_FILE))
+      const current = readActiveRecord(active)
+      const previous = readActiveRecord(active?.previous)
+      if (!current || !previous || !this.kept()) throw new Error('Mousse no longer has the earlier Codex on disk. Reinstall to get the version it ships.')
+      const root = this.root(previous.version)
+      const pin: CodexRelease = { ...release, version: previous.version, sha256: previous.sha256 }
+      onProgress({ message: `Checking Codex ${previous.version}` })
+      const problem = await this.check(root, pin, abort)
+      if (problem) throw new Error(`The earlier Codex can't run: ${problem}`)
+      await withLock(join(this.dir, LOCK_FILE), () => {
+        abort.throwIfAborted()
+        const now = readActiveRecord(readJson(join(this.dir, ACTIVE_FILE)))
+        if (!now || now.version !== current.version || now.sha256 !== current.sha256) throw new Error('Codex changed meanwhile. Check again, then roll back.')
+        const record: ActiveFile = { ...previous, previous: current, ...(previous.version !== release.version ? { rolledBack: true as const } : {}) }
+        atomicWriteJsonSync(join(this.dir, ACTIVE_FILE), record)
+      }, { signal: abort, timeoutMs: LOCK_WAIT_MS })
+      clearFailedCheck(root)
+      return { path: this.binaryOf(root, release), version: previous.version }
+    } finally {
+      this.controller = undefined
+    }
   }
 
   /**
@@ -242,7 +312,7 @@ export class CodexInstallation {
     const inspected = this.inspect()
     if (!inspected) return 'Codex is not installed.'
     if (inspected.installed.broken) return inspected.installed.broken
-    const problem = await this.check(inspected.root, release, signal)
+    const problem = await this.check(inspected.root, inspected.pin, signal)
     if (problem) writeFailedCheck(inspected.root, problem)
     else clearFailedCheck(inspected.root)
     return problem
@@ -416,8 +486,17 @@ export class CodexInstallation {
     return runtime
   }
 
+  /** Call with the lock held. Another version than the active one (an update) keeps that one as `previous`. */
   private activate(release: CodexRelease): void {
-    const record: ActiveRecord = { version: release.version, target: release.target, sha256: release.sha256 }
+    const active = readJson(join(this.dir, ACTIVE_FILE))
+    const current = readActiveRecord(active)
+    const kept = current && current.version !== release.version ? current : readActiveRecord(active?.previous)
+    const record: ActiveFile = {
+      version: release.version,
+      target: release.target,
+      sha256: release.sha256,
+      ...(kept && kept.version !== release.version && kept.target === release.target ? { previous: kept } : {})
+    }
     atomicWriteJsonSync(join(this.dir, ACTIVE_FILE), record)
   }
 

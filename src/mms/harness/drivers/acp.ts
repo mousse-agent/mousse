@@ -647,6 +647,20 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       // The entry is bound to this install record: a different one later reads as changed files.
       return { config: { source: { ...registrySource, receiptHash: installed.hash } } }
     },
+    keptInstall: () => {
+      const version = agents.kept(registrySource.agentId, context.instanceId, registrySource.distribution)?.receipt.version
+      return version ? { version } : undefined
+    },
+    // The entry is bound to the version it runs: it moves to the kept one, with that install's record.
+    restoreInstall: async (onProgress) => {
+      onProgress({ message: `Rolling back ${label}…` })
+      const installed = await agents.restore({ instanceId: context.instanceId, agentId: registrySource.agentId, label, distribution: registrySource.distribution })
+      if (state.filesChanged) {
+        delete state.filesChanged
+        save()
+      }
+      return { config: { source: { ...registrySource, version: installed.receipt.version, receiptHash: installed.hash } } }
+    },
     cancelInstall: () => agents.cancel(context.instanceId),
     installState: () => ({ installing: agents.installing(context.instanceId) }),
     managed,

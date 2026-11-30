@@ -468,15 +468,24 @@ describe('a managed OpenCode', () => {
     expect(probe.binary).toMatchObject({ path: process.execPath, source: 'override' })
   })
 
-  it('a newer registry release replaces the old version on Reinstall', async () => {
+  it('a newer registry release replaces the old version on Reinstall, which is kept for Roll back', async () => {
     const shared = installation(entry('2.4.1'))
     const { runtime } = userSetup({ agents: shared.agents, registry: shared.registry })
     await runtime.install!(() => {})
+    expect(runtime.keptInstall!()).toBeUndefined()
     const old = runtime.managed!()!.path
     shared.registry.current = entry('2.4.2')
     await runtime.install!(() => {})
     expect(runtime.managed!()).toMatchObject({ version: '2.4.2' })
-    expect(existsSync(old)).toBe(false)
+    expect(existsSync(old)).toBe(true)
+    expect(runtime.keptInstall!()).toEqual({ version: '2.4.1' })
+    const downloads = shared.downloads.length
+    const progress: string[] = []
+    await runtime.restoreInstall!((entry) => progress.push(entry.message))
+    expect(progress).toEqual(['Rolling back OpenCode…'])
+    expect(runtime.managed!()).toMatchObject({ version: '2.4.1', path: old })
+    expect(runtime.keptInstall!()).toEqual({ version: '2.4.2' })
+    expect(shared.downloads.length).toBe(downloads)
   })
 
   it('reports a newer registry release only when the version changed, and waits as long after a failed lookup', async () => {

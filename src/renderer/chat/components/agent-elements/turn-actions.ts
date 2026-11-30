@@ -34,15 +34,15 @@ export type TurnActions = {
    */
   editPrompt?: (promptId: string, turnId: string, text: string) => Promise<void>;
   /**
-   * "Go back to <version>" beside a failed turn's error: present while the thread's provider CLI differs from the
-   * version a turn last finished on with it, and Mousse can install that one itself.
+   * "Roll back to <version>" beside a failed turn's error: present while Mousse's own install of the thread's
+   * provider kept the version its last update replaced.
    */
   rollback?: RollbackAction;
 };
 
-/** Installs the CLI version that last worked; resolves when that ended, having said how it went. */
+/** Rolls back to the version Mousse kept; resolves when that ended, having said how it went. */
 export type RollbackAction = {
-  /** The button's text, the version in it ("Go back to v2.1.3"). */
+  /** The button's text, the version in it ("Roll back to v2.1.3"). */
   label: string;
   /** Tooltip and accessible name. */
   title: string;

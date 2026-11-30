@@ -65,20 +65,22 @@ export type UpdateAffordance =
   | { kind: 'notice'; latestVersion: string; owner?: InstallOwner }
 
 /**
- * "Go back to <version>": the version the entry's executable last finished a turn on, offered while the installed
- * one differs from it. `command` installs that version the way this copy was installed; absent when Mousse has none
- * for its owner (Homebrew, WinGet, its own install). `manual`: the command needs rights Mousse does not have, so it
- * is only shown.
+ * Roll back to an earlier version than the installed one. Mousse's own install: the version its last update
+ * replaced, `kept` on disk and restored in place. The user's own copy, which Mousse never changes: the version it
+ * last finished a turn on, else the one before its last update, with `command`, the way to install it for how this
+ * copy was installed (absent when Mousse has none: Homebrew, WinGet). `manual`: that command needs administrator rights.
  */
 export interface RollbackOffer {
   version: string
+  /** Mousse's own install kept this version's files: Roll back restores them, with no command and no download. */
+  kept?: boolean
   command?: string
   manual?: boolean
 }
 
-/** Mousse can run the offer's command itself. */
+/** Mousse rolls back itself only its own install, whose files it kept; the user's own copy gets the steps. */
 export function rollbackRunnable(offer: RollbackOffer | undefined): boolean {
-  return Boolean(offer?.command && !offer.manual)
+  return Boolean(offer?.kept)
 }
 
 /** The status detail for a known newer version; the provider editor shows its own update chip instead. */

@@ -366,7 +366,8 @@ function ProvidersPage({
         await instances.update(id)
       },
       rollback: async (version) => {
-        await instances.update(id, version)
+        const end = await operationOutcome(await instances.update(id, version))
+        if (end.phase === 'failed') throw new Error(end.error.message)
       },
       signIn: () => startAgentSignIn(id, snapshot.displayName),
       // The sign-in command was copied to run in a terminal: Mousse learns of it only by checking.

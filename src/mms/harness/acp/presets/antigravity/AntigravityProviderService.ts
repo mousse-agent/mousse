@@ -23,7 +23,7 @@ import { settingsMirror, type MirrorField, type VendorMirror } from '../../../ve
 import { requireExecutable, sharedCliVersions, storedCliArgs, storedCliEnv, withUserEnv, type CliVersionCache, type StoredCliConfig } from '../../../cliConfig'
 import { directLaunch } from '../../../resolveWindowsShim'
 import { ANTIGRAVITY_RELEASE, antigravityInstallState, cancelAntigravityInstall, installedAntigravityBinary, manualAntigravityRuntime, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
-import { activeNativeRuntime, installNativeAntigravity, readVendorFeed, type NativeRuntime, type NativeVerifier } from './nativeInstall'
+import { activeNativeRuntime, declinedNativeVersion, installNativeAntigravity, keptNativeRuntime, readVendorFeed, restoreNativeAntigravity, type NativeRuntime, type NativeVerifier } from './nativeInstall'
 import { NATIVE_FEED_BASE, NATIVE_MIN_VERSION, WITHDRAWN_NATIVE_VERSIONS, nativeReleaseRefusal, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget } from './nativeRelease'
 import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from './oneShotGuards'
 import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
@@ -988,6 +988,31 @@ export class AntigravityProviderService {
     }
   }
 
+  /** The release before the one Mousse's own install runs, kept on disk for Roll back, while that install is what runs. */
+  keptVersion(): string | undefined {
+    if (!this.managedRuntime()) return undefined
+    return keptNativeRuntime(this.installationHome, this.nativeTarget(), this.withdrawn())?.version
+  }
+
+  /** Roll back Mousse's own install to the release it kept (`restoreNativeAntigravity`); the agent starts again on it. */
+  async restore(onProgress?: AntigravityInstallProgress): Promise<void> {
+    if (this.stopped) throw new Error('Antigravity provider is stopped')
+    if (this.installing) throw new Error('Antigravity is already being installed')
+    const target = this.nativeTarget()
+    if (!target || !this.managedRuntime()) throw new Error('Mousse no longer has the earlier Antigravity on disk.')
+    const abort = new AbortController()
+    this.installing = abort
+    try {
+      const verify = this.options.native?.verify
+      await runSharedAntigravityInstall(this.installationHome, abort.signal, onProgress, (signal, progress) =>
+        restoreNativeAntigravity(this.installationHome, { target, withdrawn: this.withdrawn(), signal, progress: (message) => progress(message), ...(verify ? { verify } : {}) }))
+      this.relaunchAfterSettingsChange()
+    } finally {
+      if (this.installing === abort) this.installing = undefined
+      this.notifyChanged()
+    }
+  }
+
   /** Stops the install running in this installation, whichever profile started it; false when none is running. */
   cancelInstall(): boolean {
     return cancelAntigravityInstall(this.installationHome)
@@ -1050,6 +1075,8 @@ export class AntigravityProviderService {
   /** Installs the feed's release on its own when Mousse's install runs, is older, and nothing is running. */
   private updateWhenIdle(): void {
     if (this.stopped || this.heldAgy || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    // The version Roll back left waits for Update.
+    if (this.feed?.value?.version === declinedNativeVersion(this.installationHome)) return
     void this.install().catch(() => undefined)
   }
 
