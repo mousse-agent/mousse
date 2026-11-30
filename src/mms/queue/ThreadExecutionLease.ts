@@ -25,6 +25,7 @@ import {
 import { join } from 'path'
 import { randomBytes } from 'crypto'
 import { sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
+import { finishBackgroundSaveAt } from '../data/backgroundSaves'
 import {
   getFileAgeMs,
   isOwnerLive,
@@ -584,9 +585,11 @@ function withThreadDataMutationLockUnlocked<T>(threadDir: string, fn: () => T): 
  * fast after one stale reclaim. Taken around every save of a thread, so its release costs no read of the file.
  */
 function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<string, number>, fn: () => T): T {
-  mkdirSync(threadDir, { recursive: true })
+  // A background save holding this thread's lock is finished first: its hold is not ours to re-enter.
+  finishBackgroundSaveAt(threadDir)
   const depth = lockDepth.get(lockPath) ?? 0
   if (depth > 0) {
+    mkdirSync(threadDir, { recursive: true })
     lockDepth.set(lockPath, depth + 1)
     try {
       return fn()
@@ -594,7 +597,17 @@ function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<st
       lockDepth.set(lockPath, depth)
     }
   }
+  const release = takeShortLock(threadDir, lockPath, lockDepth)
+  try {
+    return fn()
+  } finally {
+    release()
+  }
+}
 
+/** Takes the lock (not re-entrant: it must be free in this process) and returns what gives it back. */
+function takeShortLock(threadDir: string, lockPath: string, lockDepth: Map<string, number>): () => void {
+  mkdirSync(threadDir, { recursive: true })
   const token = createLeaseToken()
   const payload = JSON.stringify({
     pid: process.pid,
@@ -637,11 +650,13 @@ function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<st
   if (fd === null) {
     throw new QueueMutationLockBusyError(threadDir)
   }
+  const held = fd
 
   lockDepth.set(lockPath, 1)
-  try {
-    return fn()
-  } finally {
+  let released = false
+  return () => {
+    if (released) return
+    released = true
     lockDepth.delete(lockPath)
     try {
       // The lock is still ours while it is the file this process created. Its descriptor stays open until it is
@@ -654,12 +669,24 @@ function withShortLock<T>(threadDir: string, lockPath: string, lockDepth: Map<st
       /* ignore */
     } finally {
       try {
-        closeSync(fd)
+        closeSync(held)
       } catch {
         /* ignore */
       }
     }
   }
+}
+
+/**
+ * Takes the thread-data lock for a background save, which keeps it while the database worker writes and gives it back
+ * with the returned function. The caller holds the thread's lifecycle admission while taking it, and registers the
+ * save (`registerBackgroundSave`) before the event loop runs on, so no other writer of this process re-enters it.
+ */
+export function holdThreadDataMutationLock(threadDir: string): () => void {
+  finishBackgroundSaveAt(threadDir)
+  const lockPath = getThreadDataMutationLockPath(threadDir)
+  if ((threadDataLockDepth.get(lockPath) ?? 0) > 0) throw new Error('A background save cannot take a thread-data lock already held in this process')
+  return takeShortLock(threadDir, lockPath, threadDataLockDepth)
 }
 
 /** Coordinator-only quiescence proof. The durable external gate must already be fenced.

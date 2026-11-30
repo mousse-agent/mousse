@@ -1443,6 +1443,8 @@ export class OrchestratorService extends EventEmitter {
     for (const session of new Set([this.boundSession, ...this.sessions.values()])) {
       if (session.threadId !== '__unbound__') this.persistFn?.(session.threadId)
     }
+    // A timed save still on its way is finished before the database closes (each save above already finished its own).
+    this.threadStore?.finishBackgroundSaves()
   }
 
   private workflowChat?: WorkflowChatExecutor
@@ -2639,6 +2641,8 @@ export class OrchestratorService extends EventEmitter {
   }
   private readonly sessionAls = new AsyncLocalStorage<ThreadSession>()
   private persistFn?: (threadId?: string | null) => void
+  /** The timed save's (`persist` without `immediate`): sent to the database without blocking the event loop. */
+  private persistInBackgroundFn?: (threadId: string) => Promise<void>
   /** Per-thread delayed persist timers (concurrent turns must not suppress each other). */
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Optional thread store for durable queue persistence. */
@@ -3257,6 +3261,15 @@ export class OrchestratorService extends EventEmitter {
     for (const session of new Set([this.boundSession, ...this.sessions.values()]))
       if (session.agents.get(agentId)) return session
     return undefined
+  }
+
+  /**
+   * The save the 500 ms timer runs, which nothing waits on: the database worker commits it while the event loop runs
+   * on. Every save that is waited on (`persist(true)`, a release, shutdown) still uses the synchronous one, which first
+   * finishes a background save of the same thread.
+   */
+  setPersistInBackgroundCallback(fn: (threadId: string) => Promise<void>): void {
+    this.persistInBackgroundFn = fn
   }
 
   setPersistCallback(fn: (threadId?: string | null) => void): void {
@@ -11106,7 +11119,13 @@ export class OrchestratorService extends EventEmitter {
     if (this.persistTimers.has(timerKey)) return
     const timer = setTimeout(() => {
       this.persistTimers.delete(timerKey)
-      this.persistFn?.(threadId)
+      const background = threadId ? this.persistInBackgroundFn : undefined
+      if (!background || !threadId) {
+        this.persistFn?.(threadId)
+        return
+      }
+      // A failed save is thrown from a timer callback, as the synchronous timed save's failure always was.
+      background(threadId).catch((error: unknown) => setImmediate(() => { throw error }))
     }, 500)
     this.persistTimers.set(timerKey, timer)
   }

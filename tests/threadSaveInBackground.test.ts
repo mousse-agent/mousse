@@ -1,0 +1,146 @@
+/**
+ * A streaming thread's timed save (every 500 ms) is written by the database worker while the event loop runs on. It
+ * keeps the thread's data lock until the write is done, and everything else in this process that writes the thread
+ * finishes it first, so writes keep their order. Each kind of work that relies on "saved before" is a row below.
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MousseMainService } from '../src/mms/MousseMainService'
+import type { ChatMessage, ThreadData } from '../src/shared/types'
+import { getThreadDataMutationLockPath, settleThreadMutationOwnership, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
+import { backgroundSaveCount } from '../src/mms/data/backgroundSaves'
+import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
+
+const message = (id: string, content = id): ChatMessage => ({ id, role: 'user', content, createdAt: '2026-11-30T00:00:00.000Z' }) as ChatMessage
+const ids = (data: ThreadData) => data.messages.map((item) => item.id)
+
+describe('the timed save, written in the background', () => {
+  let home: string
+  let mms: MousseMainService
+  let threadId: string
+  let dir: string
+
+  async function open(): Promise<void> {
+    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    await mms.start()
+  }
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-bg-save-'))
+    process.env.MOUSSE_HOME = home
+    await open()
+    threadId = mms.threads.createThread('Streaming').id
+    dir = mms.threads.getThreadDir(threadId)
+    mms.threads.mutateThreadData(threadId, () => ({ messages: [message('m0')] }))
+    expect(mms.threads.usesThreadDb(threadId)).toBe(true)
+  })
+
+  afterEach(async () => {
+    await mms.stop()
+    rmSync(home, { recursive: true, force: true })
+    delete process.env.MOUSSE_HOME
+  })
+
+  it('returns before the write, keeps the lock while it is written, and gives it back after', async () => {
+    const saving = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
+    expect(backgroundSaveCount()).toBe(1)
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(true)
+    await saving
+    expect(backgroundSaveCount()).toBe(0)
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
+    expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'm1'])
+  })
+
+  it('runs two timed saves of one thread in the order they were made', async () => {
+    const first = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('a')] }))
+    const second = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('b')] }))
+    await Promise.all([first, second])
+    expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'b'])
+  })
+
+  // Work that must find the timed save on disk when it runs, each made while the save is still on its way.
+  const waiters: Array<{ case: string; run: (store: MousseMainService) => void }> = [
+    // The end of a turn, and every save that is waited on (`persist(true)`).
+    { case: 'a save that waits', run: (s) => s.threads.mutateThreadData(threadId, (current) => ({ messages: [...current.messages, message('m2')] })) },
+    // A queue change, a journal record, a meta write: anything under the thread's lifecycle gate.
+    { case: 'a write in the thread folder', run: (s) => s.threads.saveMessageQueue(threadId, []) },
+    // Archive, trash and delete move or remove the folder only after this quiescence proof.
+    { case: 'trash, archive and delete', run: () => settleThreadMutationOwnership(dir) },
+    // Releasing an idle thread asks whether anything is left unsaved.
+    { case: 'an idle release', run: (s) => expect(s.threads.threadDataUnsaved(threadId, { messages: [message('m0'), message('m1')] })).toBe(false) },
+    // Shutdown and closing a profile.
+    { case: 'shutdown', run: (s) => s.threads.finishBackgroundSaves() }
+  ]
+  for (const row of waiters) {
+    it(`finishes it first for ${row.case}, which then runs after it`, async () => {
+      const saving = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
+      row.run(mms)
+      expect(backgroundSaveCount(), row.case).toBe(0)
+      expect(ids(mms.threads.loadThreadData(threadId)).slice(0, 2), row.case).toEqual(['m0', 'm1'])
+      await saving
+      // The later work is not undone by the save it waited for.
+      if (row.case === 'a save that waits') expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'm1', 'm2'])
+      expect(existsSync(getThreadDataMutationLockPath(dir)), row.case).toBe(false)
+    })
+  }
+
+  it('is on disk after the service stops', async () => {
+    void mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
+    await mms.stop()
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
+    await open()
+    expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'm1'])
+  })
+
+  it('fails as the waited-for save fails, and gives the lock back', async () => {
+    const cycle: Record<string, unknown> = {}
+    cycle.self = cycle
+    const broken = () => ({ messages: [{ ...message('m1'), extra: cycle } as unknown as ChatMessage] })
+    let waited: unknown
+    try { mms.threads.mutateThreadData(threadId, broken) } catch (error) { waited = error }
+    await expect(mms.threads.mutateThreadDataInBackground(threadId, broken)).rejects.toThrow((waited as Error).message)
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
+
+    // A write the database refuses: the same failure, the lock given back, and the next save works.
+    const send = ThreadDbClient.prototype.writeInBackground
+    const refuse = vi.spyOn(ThreadDbClient.prototype, 'writeInBackground').mockImplementation(function (this: ThreadDbClient, op, ...args) {
+      return send.call(this, op, ...([join(dir, 'missing'), ...args.slice(1)] as typeof args))
+    })
+    await expect(mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('x')] }))).rejects.toThrow()
+    refuse.mockRestore()
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
+    await mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('y')] }))
+    expect(ids(mms.threads.loadThreadData(threadId))).toEqual(['m0', 'y'])
+  })
+
+  it('is taken by a lock of this process only after the save finished', async () => {
+    void mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
+    // Not re-entered: the save is finished, its lock given back, and this one taken fresh.
+    withThreadDataMutationLock(dir, () => {
+      expect(backgroundSaveCount()).toBe(0)
+      expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(true)
+    })
+    expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
+  })
+
+  it('is what the orchestrator timer runs', async () => {
+    const background = vi.spyOn(mms.threads, 'mutateThreadDataInBackground')
+    const orchestrator = mms.orchestrator as unknown as {
+      getOrCreateSession(id: string): unknown
+      sessionAls: { run(session: unknown, fn: () => void): void }
+      persist(immediate?: boolean): void
+    }
+    const session = orchestrator.getOrCreateSession(threadId)
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      orchestrator.sessionAls.run(session, () => orchestrator.persist())
+      vi.advanceTimersByTime(500)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(background).toHaveBeenCalledWith(threadId, expect.any(Function))
+    await background.mock.results[0]!.value
+  })
+})

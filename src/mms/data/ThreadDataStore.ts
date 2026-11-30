@@ -44,7 +44,8 @@ import { visibleThreads } from '../../shared/threadLineage'
 import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
 import { loadQueueImages, storeQueueImages, sweepQueueImages } from '../queue/queueImageFiles'
 import type { QueueJournal } from '../queue/queueJournal'
-import { withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { holdThreadDataMutationLock, withThreadDataMutationLock } from '../queue/ThreadExecutionLease'
+import { finishAllBackgroundSaves, finishBackgroundSaveAt, registerBackgroundSave, unregisterBackgroundSave } from './backgroundSaves'
 import type { ProjectManager } from './ProjectManager'
 import { getMousseHomeDir } from './paths'
 import { atomicWriteJsonSync, fsyncDirectorySync } from './AtomicFs'
@@ -74,7 +75,7 @@ import {
 } from './legacyThreadData'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
 import type { MessageEstimate } from '../orchestrator/contextEstimate'
-import { ThreadDbStore, type ThreadDataChange } from './threadDb/threadDbStore'
+import { ThreadDbStore, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
 import { stampOf as threadDbStampOf } from './threadDb/threadIndex'
 import { publishStagedBlobs } from './threadDb/threadBlobs'
@@ -482,6 +483,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   threadDataUnsaved(id: string, change: ThreadDataChange): boolean {
     const threadDir = this.getThreadDir(id)
+    // A timed save on its way is finished first: what it wrote is saved, and its lock is given back.
+    finishBackgroundSaveAt(threadDir)
     if (!ThreadDbStore.usesDb(threadDir)) return true
     return this.threadDb().unsaved(threadDir, change)
   }
@@ -496,6 +499,7 @@ export class ThreadDataStore extends EventEmitter {
   /** Drops what this process holds in memory of a thread kept in thread.db; the next use reads it again. */
   forgetThreadData(id: string): void {
     const threadDir = this.getThreadDir(id)
+    finishBackgroundSaveAt(threadDir)
     this.loadedDirs.delete(threadDir)
     if (ThreadDbStore.usesDb(threadDir)) this.threadDb().forget(threadDir)
   }
@@ -2358,6 +2362,92 @@ export class ThreadDataStore extends EventEmitter {
       this.saveThreadDataUnlocked(id, next)
       return next
     })
+  }
+
+  /** Background saves under way, by thread folder (`mutateThreadDataInBackground`): later ones wait for them. */
+  private readonly backgroundSaves = new Map<string, Promise<void>>()
+
+  /**
+   * `mutateThreadData` for a save nothing waits on (a streaming thread's timed save): the thread's data lock is taken,
+   * the change worked out and sent to the database worker, and the event loop runs on while the worker commits it with
+   * the same durability (SQLite `synchronous=FULL`). The lock file stays held until the worker answered and memory took
+   * the result. Saves of one thread run one after another; anything else in this process that takes a gate or a lock in
+   * the thread's folder (a save that waits, a queue change, a journal record, trash and delete) first finishes the
+   * save on its way, synchronously, so it runs after it as it did before (`backgroundSaves.ts`). The returned promise
+   * settles when the save is done, and rejects with the same error the synchronous save would have thrown.
+   * A thread still on JSON files is saved synchronously, as before.
+   */
+  async mutateThreadDataInBackground(id: string, mutator: (current: ThreadData) => ThreadDataPatch): Promise<void> {
+    const before = this.backgroundSaves.get(this.getThreadDir(id))
+    if (before) await before
+    // Found again after the wait: the thread may have moved meanwhile.
+    const threadDir = this.getThreadDir(id)
+    if (!ThreadDbStore.usesDb(threadDir)) {
+      this.mutateThreadData(id, mutator)
+      return
+    }
+    let finish!: () => void
+    let saved!: Promise<void>
+    withThreadLifecyclePath(threadDir, 'write', () => {
+      const release = holdThreadDataMutationLock(threadDir)
+      let done: Promise<SaveStats>
+      let messagesSaved = false
+      let hasMessages = false
+      try {
+        this.checkForDowngradeWrites(threadDir, id)
+        const stored = this.threadDb().loadLazy(threadDir)
+        const queue = this.readMessageQueueFile(threadDir, id)
+        const current = Object.defineProperty(stored, 'messageQueue', { value: queue, enumerable: true }) as ThreadData
+        const patch = mutator(current)
+        const change: ThreadDataChange = {}
+        if (patch.messages !== undefined) change.messages = patch.messages
+        if (patch.agents !== undefined) change.agents = patch.agents
+        if (patch.tasks !== undefined) change.tasks = patch.tasks
+        if (patch.llmContext !== undefined) change.llmContext = patch.llmContext
+        if (patch.mousseAgentSessions !== undefined) change.mousseAgentSessions = patch.mousseAgentSessions
+        messagesSaved = change.messages !== undefined
+        hasMessages = patch.messages ? patch.messages.length > 0 : false
+        done = this.threadDb().saveInBackground(threadDir, change)
+      } catch (error) {
+        release()
+        throw error
+      }
+      let finished = false
+      // Takes the worker's answer (waiting for it when it has not come), gives the lock back, then does what the
+      // synchronous save does after writing. Runs once: when the answer comes, or when another writer needs the thread.
+      finish = () => {
+        if (finished) return
+        finished = true
+        unregisterBackgroundSave(threadDir)
+        let result: SaveStats | Error | undefined
+        try {
+          result = this.threadDb().settleBackgroundSave(threadDir)
+        } finally {
+          release()
+        }
+        // What the synchronous save does once it wrote, before anything that waited on this save runs.
+        if (result instanceof Error) return
+        if (messagesSaved) this.noteIndexChange(id, threadDir)
+        this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
+      }
+      registerBackgroundSave(threadDir, finish)
+      saved = done.then(() => finish(), (error: unknown) => {
+        finish()
+        throw error
+      })
+    })
+    let entry: Promise<void> | undefined
+    const tracked = saved.finally(() => {
+      if (this.backgroundSaves.get(threadDir) === entry) this.backgroundSaves.delete(threadDir)
+    })
+    entry = tracked.catch(() => undefined)
+    this.backgroundSaves.set(threadDir, entry)
+    await tracked
+  }
+
+  /** Finishes every background save under way, synchronously: before shutdown, or before the database client closes. */
+  finishBackgroundSaves(): void {
+    finishAllBackgroundSaves()
   }
 
   private queueJournal: QueueJournal | undefined
