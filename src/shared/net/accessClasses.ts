@@ -124,7 +124,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     stage: 'work',
     // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
     'stage.open': 'work',
-    'stage.part': 'work'
+    'stage.part': 'work',
+    // Opens a message's large values as one send (or reads where it stands); their bytes go on the bulk lane under it.
+    'send.open': 'work'
   }),
 
   // ---------------------------------------------------------------- routed: reads

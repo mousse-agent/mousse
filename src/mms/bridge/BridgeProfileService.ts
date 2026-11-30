@@ -57,7 +57,8 @@ import { PrivateSources, raiseStreamListenerLimits } from './routed/privateSourc
 import { RoutedStaging } from './routed/staging'
 import { routedStreamsPort } from './routed/streamsPort'
 import { isPrivateKey, privateRecordSubject, type PrivateSpec } from './remote/privateStreams'
-import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS } from '../../shared/bridge/routed'
+import { BOT_STREAM_KINDS, isBotStreamKind, ROUTED_STREAM_KINDS, routedNetMethod } from '../../shared/bridge/routed'
+import type { StagedWrite } from '../netEngine/session/host'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
@@ -1161,6 +1162,20 @@ export class BridgeProfileService {
     this.remoteBots.nodeOffline(node)
     this.peers.changed()
   }
+  /**
+   * The bytes of a value another computer sends with a message (`stage.put` on the bulk lane), checked like its
+   * `routed.send.open`: refused before the first byte and before each one after, once that computer may not make it.
+   */
+  stagedWrite(
+    caller: RpcCaller,
+    request: { stage: string; offset: number; bytes: number },
+    events: { held(received: number): void; failed(error: unknown): void }
+  ): StagedWrite {
+    if (this.stopped) throw new NetError('cancelled')
+    const allowed = (): void => void this.options.runtime.rpc.authorizedMethod(routedNetMethod('send.open'), caller)
+    return this.staging.beginWrite(caller.node, request.stage, request.offset, request.bytes, allowed, events)
+  }
+
   /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */
   releaseNode(node: NodeId): void {
     if (this.stopped) return

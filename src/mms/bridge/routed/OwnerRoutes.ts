@@ -29,6 +29,7 @@ import {
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
+  isSendId,
   isStageId,
   routedNetMethod,
   type RoutedPage,
@@ -210,6 +211,34 @@ function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
   if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
     throw new NetError('bad_request')
   return { size: size as number, blob }
+}
+
+/**
+ * `routed.send.open`: a send's id, the routed method whose call will name its values (one whose row stages values), and
+ * each value's size and digest, in order: at least one, never more than a call may stage.
+ */
+export function validateSendOpen(params: unknown): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } {
+  const { send, method, items } = exactKeys('send.open', ROUTED_TRANSPORT_METHODS['send.open'].keys, params)
+  if (
+    !isSendId(send) ||
+    typeof method !== 'string' ||
+    !Object.hasOwn(ROUTED_METHODS, method) ||
+    !ROUTED_METHODS[method]!.stageable?.length ||
+    !Array.isArray(items) ||
+    items.length < 1 ||
+    items.length > ROUTED_STAGED_MAX_PER_CALL
+  )
+    throw new NetError('bad_request')
+  return {
+    send,
+    method,
+    items: items.map((item: unknown) => {
+      const { size, blob } = isPlainObject(item) && Object.keys(item).sort().join() === 'blob,size' ? item : ({} as Record<string, unknown>)
+      if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+        throw new NetError('bad_request')
+      return { size: size as number, blob }
+    })
+  }
 }
 
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
@@ -550,6 +579,20 @@ export class OwnerRoutes {
     if (this.options.staging)
       rpc.register({
         ...common,
+        method: routedNetMethod('send.open'),
+        capability: ROUTED_TRANSPORT_METHODS['send.open'].capability,
+        mutating: true,
+        validate: validateSendOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openSend(params as ReturnType<typeof validateSendOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
         method: routedNetMethod('stage.part'),
         capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
         mutating: true,
@@ -697,7 +740,7 @@ export class OwnerRoutes {
         savingLarge = true
       }
       if (params[ROUTED_STAGED_KEY] !== undefined) {
-        const unstaged = this.unstage(params, node)
+        const unstaged = await this.unstage(params, node, method)
         params = unstaged.params
         stagedIds = unstaged.ids
       }
@@ -944,16 +987,17 @@ export class OwnerRoutes {
    * inline call would have carried, and the handler checks it the same way. The row's checks do not look
    * at a value's content, so a check of that kind added to a row later has to look at staged values too.
    */
-  private unstage(
+  private async unstage(
     params: Record<string, unknown>,
-    node: NodeId
-  ): { params: Record<string, unknown>; ids: string[] } {
+    node: NodeId,
+    method: string
+  ): Promise<{ params: Record<string, unknown>; ids: string[] }> {
     const { staging } = this.options
     if (!staging)
       throw new DomainRpcError('stage_unavailable', 'This computer does not take staged values.')
     const named = params[ROUTED_STAGED_KEY] as Record<string, string>
     const ids = Object.values(named)
-    const bytes = staging.resolve(node, ids)
+    const bytes = await staging.resolve(node, ids, method)
     const { [ROUTED_STAGED_KEY]: _staged, ...rest } = params
     const filled: Record<string, unknown> = { ...rest }
     for (const [key, id] of Object.entries(named)) {
