@@ -168,6 +168,7 @@ import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } fro
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
+import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
@@ -9886,9 +9887,11 @@ export class OrchestratorService extends EventEmitter {
     const wanted = ref.trim().toLowerCase()
     const byNode = computers.find((computer) => computer.node === ref.trim())
     const byName = computers.filter((computer) => computer.name.trim().toLowerCase() === wanted)
-    if (byNode) return { ok: true, computer: byNode }
-    if (byName.length === 1) return { ok: true, computer: byName[0] }
-    const names = computers.map((computer) => computer.name)
+    const one = byNode ?? (byName.length === 1 ? byName[0] : undefined)
+    // Paired one way (it uses this computer, which never calls it): said, so the agent doesn't wait for it to come online.
+    if (one?.status === 'not_used') return { ok: false, code: 'computer_not_used', message: notUsedMessage(one.name), extra: { computer: one.name } }
+    if (one) return { ok: true, computer: one }
+    const names = computers.filter((computer) => computer.status !== 'not_used').map((computer) => computer.name)
     if (byName.length > 1)
       return { ok: false, code: 'ambiguous_computer', message: `Several of the user's computers are called "${ref}"; name one by its id from computer_list.`, extra: { computers: byName.map(({ node, name }) => ({ id: node, name })) } }
     return { ok: false, code: 'unknown_computer', message: names.length ? `No computer is called "${ref}". The user's other computers: ${names.join(', ')}.` : 'This computer is not connected to any other computer of the user.', extra: {} }
@@ -9908,7 +9911,8 @@ export class OrchestratorService extends EventEmitter {
     const projectId = this.threadStore?.getThread(parentThreadId)?.projectId
     const projectPath = projectId ? this.projectManager?.getProject(projectId)?.path : undefined
     const port = this.remoteComputers
-    const computers = await Promise.all(listed.map(async (computer) => {
+    // A computer paired one way is not one an agent here can use: it is left out (Settings → Devices still shows it).
+    const computers = await Promise.all(listed.filter((computer) => computer.status !== 'not_used').map(async (computer) => {
       let repository: 'same' | 'none' | 'unknown' | 'no_project' = projectPath ? 'unknown' : 'no_project'
       // Asked of every computer: the routed client refuses one it cannot reach at once (its status is only shown here).
       if (projectPath) {
