@@ -231,12 +231,12 @@ it.each(['valid', 'malformed'] as const)('caches %s binding file reads across re
   const spy = vi.mocked(readFileSync).mockClear()
   try {
     for (let n = 0; n < 4; n++) expect(() => adapter.resolveEnv('${secret:KEY}')).toThrow(/bound/)
-    expect(spy.mock.calls.filter(([path]) => String(path).endsWith('/bindings.json'))).toHaveLength(1)
+    expect(spy.mock.calls.filter(([path]) => /[\\/]bindings\.json$/.test(String(path)))).toHaveLength(1)
     const path = join(home, 'secrets/bindings.json')
     const replacement = path + '.new'
     writeFileSync(replacement, '{"KEY":{"service":"openai"}}'); renameSync(replacement, path)
     expect(() => adapter.resolveEnv('${secret:KEY}')).toThrow(/OpenAI/)
-    expect(spy.mock.calls.filter(([path]) => String(path).endsWith('/bindings.json'))).toHaveLength(2)
+    expect(spy.mock.calls.filter(([path]) => /[\\/]bindings\.json$/.test(String(path)))).toHaveLength(2)
   } finally { spy.mockClear(); requests.dispose() }
 })
 it.each(['old delete', 'failed write'] as const)('does not inherit a binding after %s when an unbound value is stored', cause => {

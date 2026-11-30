@@ -31,9 +31,9 @@ export function SubscriptionUsageModal({
   if (!open) return null
 
   return (
-    <div className="subscription-usage-overlay" role="presentation" onMouseDown={onClose}>
+    <div className="ui-modal-overlay subscription-usage-overlay" role="presentation" onMouseDown={onClose}>
       <section
-        className="subscription-usage-modal"
+        className="ui-modal-surface subscription-usage-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="subscription-usage-title"

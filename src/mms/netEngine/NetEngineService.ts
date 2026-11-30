@@ -67,6 +67,8 @@ import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
+import { LanFront, readFront } from './helper/front'
+import { makeFrontMdns } from './helper/frontMdns'
 import {
   findNetHelper,
   helperProfileId,
@@ -2456,7 +2458,12 @@ export class NetEngineService implements EngineDirectoryPort {
       void this.cloudflare.useOrigin(undefined)
     })
     const told = this.selfName()
+    // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
+    // anything reads its routes, and closes them when it exits. It follows the helper's events from before the hello,
+    // so a plan that changes while the hello is on its way is applied after it, not lost.
+    const front = this.frontFor(helper)
     await helper.hello()
+    await this.useFront(helper, front)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
@@ -2495,6 +2502,40 @@ export class NetEngineService implements EngineDirectoryPort {
       this.recoverSsh()
     }
     return helper
+  }
+
+  /**
+   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
+   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
+   * does not list `front` listens by itself, as before.
+   */
+  private frontFor(helper: EngineHelper): LanFront {
+    const log = (line: string) => console.warn(line)
+    const front: LanFront = new LanFront({
+      log,
+      makeMdns: () => makeFrontMdns(log),
+      onBound: (answer) => {
+        if (this.helper !== helper) return
+        if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
+        if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
+        // A kept port another program held moved to a free one: the helper keeps it, and Reach shows it.
+        const port = typeof answer.port === 'number' ? answer.port : front.listenPort()
+        if (port !== undefined) helper.info.port = port
+        this.changed()
+      }
+    })
+    front.watch(helper)
+    helper.channel.onClose(() => front.close())
+    return front
+  }
+
+  private async useFront(helper: EngineHelper, front: LanFront): Promise<void> {
+    const info = helper.has('front') ? readFront(helper.info.front) : undefined
+    if (!info) {
+      front.close()
+      return
+    }
+    await front.attach(helper, info)
   }
 
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */

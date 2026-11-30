@@ -25,8 +25,8 @@ export function BotDialogFrame({ title, onClose, busy = false, keepOnBackdrop = 
     first?.focus()
     return () => prior?.focus()
   }, [])
-  return <div className="chat-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !keepOnBackdrop) onClose() }}>
-    <div ref={dialog} className="chat-dialog bot-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} style={width ? { width: `min(${width}px, calc(100vw - 40px))` } : undefined} onKeyDown={(event) => {
+  return <div className="ui-modal-overlay chat-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !keepOnBackdrop) onClose() }}>
+    <div ref={dialog} className="ui-modal-surface chat-dialog bot-dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} style={width ? { width: `min(${width}px, calc(100vw - 40px))` } : undefined} onKeyDown={(event) => {
       // Escape for an open menu (its button, or the menu itself in a portal) closes the menu, not the dialog.
       const target = event.target as HTMLElement
       const menu = !dialog.current?.contains(target) || Boolean(target.closest?.('[aria-expanded="true"]'))

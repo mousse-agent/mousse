@@ -6,7 +6,7 @@ import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
@@ -330,6 +330,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(text(p.holdId, 100) && (p.answer === 'continue' || p.answer === 'stop'))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', 'Only a person at a Mousse window answers this.', { details: { reason: 'person_only' } })
+      break
+    // About → System instructions: a person at a Mousse window only, as for a held chain's answer.
+    case 'bots.systemInstructions.set':
+      ok(p.text === null || (typeof p.text === 'string' && p.text.length <= MAX_BOT_SYSTEM_TEXT_BYTES))
+    // falls through: both need the person
+    case 'bots.systemInstructions.get':
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window reads or edits this.', { details: { reason: 'person_only' } })
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -1351,6 +1359,9 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
     ),
+    // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
+    method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
+    method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),
     method('bots.chat.react', async (p, port) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p))) })),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

@@ -7,21 +7,27 @@ import {
   PHONE_SPEECH_MAX_TEXT_BYTES,
   PHONE_SPEECH_METHODS,
   PHONE_SPEECH_UPLOAD_CHUNK_CHARS,
+  SPEECH_SPEEDS,
   type PhoneSpeechKind
 } from '../../../shared/speechRelay'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
 import type { SpeechRelay } from '../../speech/SpeechRelay'
 
 /**
- * Speech for paired phones. Listing the choices only reads; choosing a model, downloading one and
- * running a model are part of using the chat with voice, so they need `chat`, like sending a
- * message with images. Nothing here reaches provider credentials, files or settings beyond the
- * dictation and read aloud model choice.
+ * Speech for paired phones and other computers. Listing the choices only reads; choosing a model,
+ * downloading/deleting one, updating speech settings and running a model need `chat`, like sending
+ * a message with images. Deleting a model and changing speech settings are also `work` in
+ * `METHOD_ACCESS`, so "Work on threads" off refuses them. Whether this computer serves speech at
+ * all, and its vocabulary, change only on this computer. Nothing here reaches provider
+ * credentials, files or settings beyond speech.
  */
 export const PHONE_SPEECH_CAPABILITIES = {
   [PHONE_SPEECH_METHODS.options]: { capability: 'read', mutating: false },
   [PHONE_SPEECH_METHODS.choose]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.download]: { capability: 'chat', mutating: true },
+  [PHONE_SPEECH_METHODS.cancelDownload]: { capability: 'chat', mutating: true },
+  [PHONE_SPEECH_METHODS.deleteModel]: { capability: 'chat', mutating: true },
+  [PHONE_SPEECH_METHODS.configure]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.upload]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.transcribe]: { capability: 'chat', mutating: true },
   [PHONE_SPEECH_METHODS.speak]: { capability: 'chat', mutating: true }
@@ -73,6 +79,20 @@ function integer(value: unknown, min: number, max: number): number {
   return value as number
 }
 
+function selectionChoice(value: unknown): void {
+  const selection = record(value)
+  if (selection.source === 'provider') {
+    exactKeys(selection, ['source', 'providerId', 'modelId'])
+    if (typeof selection.providerId !== 'string' || !/^[\w.-]{1,128}$/.test(selection.providerId)) bad()
+    modelId(selection.modelId)
+  } else if (selection.source === 'local') {
+    exactKeys(selection, ['source', 'modelId'])
+    modelId(selection.modelId, LOCAL_MODEL_ID)
+  } else bad()
+}
+
+const VOICE_ID = /^[\w.-]{1,128}$/
+
 /** Exact DTO checks, before admission. Returns the params unchanged. */
 export function validatePhoneSpeechParams(method: string, value: unknown): Record<string, unknown> {
   const p = record(value)
@@ -84,26 +104,31 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
     case PHONE_SPEECH_METHODS.choose: {
       exactKeys(p, ['kind', 'selection'])
       kind(p.kind)
-      const selection = record(p.selection)
-      if (selection.source === 'provider') {
-        exactKeys(selection, ['source', 'providerId', 'modelId'])
-        if (
-          typeof selection.providerId !== 'string' ||
-          !/^[\w.-]{1,128}$/.test(selection.providerId)
-        )
-          bad()
-        modelId(selection.modelId)
-      } else if (selection.source === 'local') {
-        exactKeys(selection, ['source', 'modelId'])
-        modelId(selection.modelId, LOCAL_MODEL_ID)
-      } else bad()
+      selectionChoice(p.selection)
       return p
     }
     case PHONE_SPEECH_METHODS.download:
+    case PHONE_SPEECH_METHODS.cancelDownload:
+    case PHONE_SPEECH_METHODS.deleteModel:
       exactKeys(p, ['kind', 'modelId'])
       kind(p.kind)
       modelId(p.modelId, LOCAL_MODEL_ID)
       return p
+    case PHONE_SPEECH_METHODS.configure: {
+      exactKeys(p, [], ['speed', 'voice', 'reduceNoise'])
+      if (Object.keys(p).length === 0) bad()
+      if (Object.hasOwn(p, 'speed')) {
+        if (typeof p.speed !== 'number' || !(SPEECH_SPEEDS as readonly number[]).includes(p.speed)) bad()
+      }
+      if (Object.hasOwn(p, 'voice')) {
+        const voice = record(p.voice)
+        exactKeys(voice, ['selection', 'voice'])
+        selectionChoice(voice.selection)
+        if (typeof voice.voice !== 'string' || !VOICE_ID.test(voice.voice)) bad()
+      }
+      if (Object.hasOwn(p, 'reduceNoise') && typeof p.reduceNoise !== 'boolean') bad()
+      return p
+    }
     case PHONE_SPEECH_METHODS.upload:
       exactKeys(p, ['upload', 'index', 'data'])
       if (typeof p.upload !== 'string' || !UPLOAD_ID.test(p.upload)) bad()
@@ -168,6 +193,12 @@ async function handlePhoneSpeech(
       return submit('choose', params.kind as PhoneSpeechKind, { selection: params.selection })
     case PHONE_SPEECH_METHODS.download:
       return submit('download', params.kind as PhoneSpeechKind, { modelId: params.modelId })
+    case PHONE_SPEECH_METHODS.cancelDownload:
+      return submit('cancelDownload', params.kind as PhoneSpeechKind, { modelId: params.modelId })
+    case PHONE_SPEECH_METHODS.deleteModel:
+      return submit('delete', params.kind as PhoneSpeechKind, { modelId: params.modelId })
+    case PHONE_SPEECH_METHODS.configure:
+      return submit('configure', 'readAloud', params)
     case PHONE_SPEECH_METHODS.upload:
       return relay.appendUpload(
         context.caller.node,

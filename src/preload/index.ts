@@ -1530,7 +1530,18 @@ const api = {
       invoke('speech:releaseMicrophone', token),
     /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
     voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
-      invoke('speech:voiceConversation', token, conversation)
+      invoke('speech:voiceConversation', token, conversation),
+    /** Live progress of a remote speech RPC (`speech.remote.call`) sent by this window. */
+    onRemoteProgress: (
+      cb: (event: import('../shared/speechRelay').SpeechRemoteProgressEvent) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        event: import('../shared/speechRelay').SpeechRemoteProgressEvent
+      ) => cb(event)
+      ipcRenderer.on('speech:remoteProgress', handler)
+      return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    }
   },
 
   dictation: {

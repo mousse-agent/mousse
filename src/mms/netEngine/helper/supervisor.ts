@@ -1,6 +1,6 @@
 import { engineLimits } from '../limits'
 import { helperCode } from './appChannel'
-import { HELPER_EXIT, HelperExited, helperBuildMatches } from './process'
+import { glibcNeeded, HELPER_EXIT, HelperExited, HelperNeedsGlibc, helperBuildMatches } from './process'
 import type { EngineHelper } from './connections'
 import type { LaunchedHelper } from './process'
 
@@ -13,6 +13,8 @@ export type HelperStatus =
   | { state: 'running'; generation: number; paused?: string; text?: string }
   | { state: 'restarting'; inMs: number; text?: string; reason?: string }
   | { state: 'mismatch'; text: string }
+  /** The loader refused the helper: this computer's glibc is older than `glibc`. No restart follows. */
+  | { state: 'needs_glibc'; glibc: string; text: string }
 
 export const HELPER_TEXT = {
   notInBuild: 'Not in this build',
@@ -24,7 +26,8 @@ export const HELPER_TEXT = {
   otherBuild: "This build can't read this computer's network key",
   storeFailed: "Couldn't save the network key in the Keychain",
   newKeyLost: "Couldn't read this computer's new network key",
-  keyLost: "This computer's network key is gone"
+  keyLost: "This computer's network key is gone",
+  needsGlibc: (version: string) => `Networking needs glibc ${version} or newer`
 } as const
 
 /** A launch that found no helper binary. */
@@ -149,6 +152,7 @@ export class HelperSupervisor {
         this.set({ state: 'not_in_build', text: HELPER_TEXT.notInBuild })
         return
       }
+      if (error instanceof HelperNeedsGlibc) return this.needsGlibc(error.version)
       this.exited(
         generation,
         this.now(),
@@ -165,9 +169,11 @@ export class HelperSupervisor {
     const current = { generation, launched } as NonNullable<typeof this.current>
     this.current = current
     this.set({ state: 'starting', step: 'hello' })
-    void launched.exited.then(({ code, signal, stderr }) =>
+    void launched.exited.then(({ code, signal, stderr }) => {
+      const glibc = glibcNeeded(stderr)
+      if (glibc && generation === this.generation && this.running) return this.needsGlibc(glibc)
       this.exited(generation, startedAt, lastWords(stderr) || `exited ${code ?? signal}`, code)
-    )
+    })
     let helper: EngineHelper
     try {
       helper = await this.deps.use(launched.pipe)
@@ -209,6 +215,15 @@ export class HelperSupervisor {
     launched.kill()
     this.set({ state: 'mismatch', text: HELPER_TEXT.mismatch })
     this.deps.mismatch()
+  }
+
+  /** The loader refused the helper for an old glibc: no restart can fix that, so none follows until a start. */
+  private needsGlibc(version: string): void {
+    this.running = false
+    this.generation += 1
+    this.current = undefined
+    this.deps.log?.(`network helper cannot start: this computer's glibc is older than ${version}`)
+    this.set({ state: 'needs_glibc', glibc: version, text: HELPER_TEXT.needsGlibc(version) })
   }
 
   /** No restart can fix what stopped it: the restarts stop and the switch says why until it is started again. */

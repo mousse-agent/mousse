@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
-import { baseInstructionsWithout, botAllowedText, botAllowedOf } from '../../src/mms/bots/instructions'
+import { BOT_BASE_INSTRUCTIONS, botAllowedText, botAllowedOf, botPowerNotes } from '../../src/mms/bots/instructions'
 import { AppToolTurns, createAppToolRegistry, type AppToolHost, type AppToolTurn, type BotAppToolDeps, type McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import type { ComputerUseToolHost } from '../../src/mms/run/mcp/appTools/computer'
 import { BOT_COMPUTER_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
@@ -127,10 +127,10 @@ describe('a bot run calling the setup request', () => {
 
 describe('what the bot is told of the computer', () => {
   it('a computer switched off drops its ask line, keeps the line about secrets, and says asking won\'t help', () => {
-    const text = baseInstructionsWithout({ computer: true })
+    const text = `${BOT_BASE_INSTRUCTIONS}\n${botPowerNotes({ computer: true })}`
     expect(text).not.toMatch(/use the computer/)
     expect(text).toContain('- Never ask for a secret in a message, and never repeat one.')
-    expect(baseInstructionsWithout()).toContain('- You can ask to "use the computer"')
+    expect(botPowerNotes()).toContain('- You can ask to "use the computer"')
     const allowed = { ...botAllowedOf(botStarterManifest()), off: { computer: true as const } }
     expect(botAllowedText(allowed, 'run').split('\n').find((line) => line.startsWith('- Use apps on this computer'))).toMatch(/switched off/)
   })

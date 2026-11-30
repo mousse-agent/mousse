@@ -5,7 +5,7 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { transcribeRecording } from '../dictation/transcribe'
 import { synthesizeWithLocalModel } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from './startPhoneSpeechHost'
@@ -37,6 +37,13 @@ const windowDeps: PhoneSpeechDeps = {
     kind === 'dictation'
       ? window.mousse.dictation.cancelLocalModelDownload(modelId as LocalSttModelId)
       : window.mousse.readAloud.cancelLocalModelDownload(modelId as LocalTtsModelId),
+  deleteModel: (kind, modelId) =>
+    kind === 'dictation'
+      ? useDictationStore.getState().deleteLocalModel(modelId as LocalSttModelId)
+      : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
+  setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
+  setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
+  setReduceNoise: (reduceNoise) => useSpeechPreferences.getState().setReduceNoise(reduceNoise),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
   transcribe: (...args) => {

@@ -163,9 +163,18 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.chat.webPicture'] as const
+  'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
+
+/** About → System instructions, as `bots.systemInstructions.get` and `.set` return it. */
+export interface BotSystemInstructions {
+  text: string
+  edited: boolean
+  behind: boolean
+  /** The most an edit holds, in bytes (`botSystemTextSize`). */
+  maxBytes: number
+}
 
 /**
  * A piece of a picture from the web a bot's message shows (`bots.chat.webPicture`), as the bot's computer fetched and
@@ -215,6 +224,14 @@ export interface BotsPersonalV2Api {
    * its next turn. `description: null` resets the prompt to what it was before the first edit. An older service refuses it.
    */
   'bots.update': { params: { botId: string; name?: string; look?: BotLook; description?: string | null }; result: { bot: BotSummary } }
+  /**
+   * About → System instructions: Mousse's own text of the bot's chat turns (its base and chat text, as one block) as its
+   * next chat turn gets it. `edited`: the owner's edit stands in for Mousse's text; `behind`: that edit was made from an
+   * older Mousse text; `maxBytes`: the most an edit holds. `set` saves an edit, or with `text: null` goes back to
+   * Mousse's text. Only from a Mousse window; an older service lacks both.
+   */
+  'bots.systemInstructions.get': { params: { botId: string }; result: BotSystemInstructions }
+  'bots.systemInstructions.set': { params: { botId: string; text: string | null }; result: BotSystemInstructions }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

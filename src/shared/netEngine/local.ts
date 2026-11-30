@@ -405,7 +405,9 @@ export const ENGINE_FEATURES = [
   'grant-add-connected',
   'managed-tunnel',
   'version-refusals',
-  'pair-with-ip'
+  'pair-with-ip',
+  // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
+  'front'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -573,7 +575,7 @@ export interface NetEngineStatus {
   enabled: boolean
   /** The engine runs and serves this profile's pairings now. */
   on: boolean
-  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch` or `failed`. */
+  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch`, `needs_glibc` or `failed`. */
   /** `step`, while `starting`: `launch` (the process starts) or `hello` (it says who it is). */
   helper: { state: string; text?: string; step?: 'launch' | 'hello' }
   /** Why networking is paused (a removal not saved yet), while it is. */
