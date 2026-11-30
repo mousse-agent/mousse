@@ -26,6 +26,8 @@ export type PillDictationToast =
   | { kind: 'copied'; text: string; reason: KeyFailure['reason']; openSettings: boolean }
   /** Neither typed nor on the clipboard: the text is in `kept` (rule 9). */
   | { kind: 'failed' }
+  /** The pill was hidden or taken by another mode after Done: the text is in `kept`, not typed (rule 9). */
+  | { kind: 'interrupted' }
   | { kind: 'nothing' }
   /** Dictation could not start or could not turn the recording into text. */
   | { kind: 'error'; text: string; openMousse?: boolean }
@@ -57,8 +59,20 @@ type Runtime = typeof import('./pillDictationRuntime')
 
 let runtime: Runtime | null = null
 let capture: DictationCapture | null = null
-/** Bumped by every start and cancel: work that finishes after either does nothing. */
+/** Bumped by every start and cancel: a start that finishes after either does nothing. */
 let generation = 0
+
+/**
+ * A recording past Done. Only an explicit Cancel drops its text (`cancelled`). Anything else that ends dictation while
+ * it is transcribing lets it finish (`interrupted`): its text is kept for Copy instead of typed, because the app the
+ * person meant may no longer be in front (rule 9).
+ */
+interface Finishing {
+  cancelled: boolean
+  interrupted: boolean
+}
+
+let finishing: Finishing | null = null
 
 const set = (patch: Partial<PillDictationState>) => usePillDictationStore.setState(patch)
 const phase = () => usePillDictationStore.getState().phase
@@ -130,17 +144,27 @@ export function finishPillDictation(): void {
   if (!running || phase() !== 'recording' || !runtime) return
   const loaded = runtime
   capture = null
-  const mine = generation
+  const job: Finishing = { cancelled: false, interrupted: false }
+  finishing = job
   set({ phase: 'transcribing', levels: null })
   void (async () => {
     let text: string
     try {
       text = (await running.finish()).trim()
     } catch (error) {
-      if (mine === generation) endWith({ kind: 'error', text: loaded.transcriptionErrorText(error) })
+      if (finishing === job) finishing = null
+      if (!job.cancelled && !job.interrupted) endWith({ kind: 'error', text: loaded.transcriptionErrorText(error) })
       return
     }
-    if (mine !== generation) return
+    if (finishing === job) finishing = null
+    if (job.cancelled) return
+    if (job.interrupted) {
+      if (text) {
+        keep(text)
+        set({ toast: { kind: 'interrupted' } })
+      }
+      return
+    }
     if (!text) {
       endWith({ kind: 'nothing' })
       return
@@ -177,6 +201,22 @@ export function cancelPillDictation(): void {
   const current = phase()
   if (current === null || current === 'typing') return
   generation += 1
+  if (finishing) finishing.cancelled = true
+  finishing = null
+  endWith(null)
+}
+
+/**
+ * Dictation ends without being asked to (the pill hidden, another mode, the page going away). A recording not yet done
+ * is dropped as by Cancel; one past Done goes on transcribing and its text is kept for Copy, not typed.
+ */
+function interruptPillDictation(): void {
+  if (phase() !== 'transcribing' || !finishing) {
+    cancelPillDictation()
+    return
+  }
+  finishing.interrupted = true
+  finishing = null
   endWith(null)
 }
 
@@ -216,6 +256,8 @@ export function clearPillDictationToast(): void {
 /** Resets dictation, for tests. */
 export function resetPillDictation(): void {
   generation += 1
+  if (finishing) finishing.cancelled = true
+  finishing = null
   capture?.cancel()
   capture = null
   usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, toast: null, kept: null })
@@ -224,27 +266,28 @@ export function resetPillDictation(): void {
 /**
  * Connects dictation: the `dictate` action (the global shortcut and `mousse --pill=dictate`) starts or finishes it.
  * Hiding the pill (its shortcut, or the window hidden), another mode taking the pill's place, the page going away and
- * the pill stopping each cancel it, which lets the microphone go. Returns a stop function.
+ * the pill stopping each end it, which lets the microphone go; past Done, the text is kept for Copy. Returns a stop
+ * function.
  */
 export function connectPillDictation(): () => void {
   const running = () => phase() !== null
   // Not for the blink of Quick chat giving focus back as dictation starts from its composer.
   const stopHidden = onPillHidden(() => {
-    if (running()) cancelPillDictation()
+    if (running()) interruptPillDictation()
   })
-  const onPageHide = () => cancelPillDictation()
+  const onPageHide = () => interruptPillDictation()
   window.addEventListener('pagehide', onPageHide)
   const stops = [
     window.mousse.pill.onAction((action) => {
       if (action === 'dictate') togglePillDictation()
-      else if (action === 'toggle-pill' && running()) cancelPillDictation()
+      else if (action === 'toggle-pill' && running()) interruptPillDictation()
     }),
     usePillStore.subscribe((state, previous) => {
-      if (previous.mode === 'dictation' && state.mode !== 'dictation' && running()) cancelPillDictation()
+      if (previous.mode === 'dictation' && state.mode !== 'dictation' && running()) interruptPillDictation()
     }),
     stopHidden,
     () => window.removeEventListener('pagehide', onPageHide),
-    () => cancelPillDictation()
+    () => interruptPillDictation()
   ]
   return () => {
     for (const stop of stops) stop()

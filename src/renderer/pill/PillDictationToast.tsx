@@ -41,6 +41,7 @@ function CopyButton({ text }: { text: string }) {
  * - Copied: the text is on the clipboard, with the key to paste it, why it was not typed, and the system setting where
  *   one exists (rules 9 and 14).
  * - Could not type or copy.
+ * - Not typed: the pill was hidden or taken by another mode after Done, so the text was kept instead.
  * - Nothing heard.
  * - Why dictation could not start or could not transcribe; a missing model offers Open Mousse.
  * Under any of them, or alone, the text that was neither typed nor copied, with Copy (rule 9).
@@ -66,7 +67,7 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, onHeig
     return () => clearTimeout(timer)
   }, [timed, held, placed, seconds, toast])
 
-  const tone = toast?.kind === 'error' || toast?.kind === 'failed' ? 'error' : toast?.kind === 'copied' ? 'attention' : 'neutral'
+  const tone = toast?.kind === 'error' || toast?.kind === 'failed' ? 'error' : toast?.kind === 'copied' || toast?.kind === 'interrupted' ? 'attention' : 'neutral'
   const paste = window.mousse.platform === 'darwin' ? 'Cmd+V' : 'Ctrl+V'
   const openMousse = () => {
     dismissPillDictationToast()
@@ -138,7 +139,12 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, onHeig
           )}
           {kept && (
             <>
-              {toast?.kind !== 'failed' && <div className="pill-toast-question">Not typed</div>}
+              {toast?.kind === 'interrupted' && (
+                <div className="pill-toast-error">
+                  <span className="ui-toast-title">Not typed</span>
+                </div>
+              )}
+              {toast?.kind !== 'failed' && toast?.kind !== 'interrupted' && <div className="pill-toast-question">Not typed</div>}
               <div className="pill-toast-reply pill-dictation-kept">{kept}</div>
               <div className="ui-toast-tools pill-toast-tools">
                 <CopyButton text={kept} />
