@@ -4,7 +4,8 @@ import { X } from '../../lib/icons'
 /**
  * The shared dialog: a lit surface with a close button, then content. `title` always names the
  * dialog for assistive tech; set `hideTitle` when the content already says what the dialog is
- * for (a choice of actions, a list), so the content leads.
+ * for (a choice of actions, a list), so the content leads. `surface` puts it on the modal surface (modal-surface.css),
+ * the search palette's look; add `is-closing` to `className` to play its close before `open` turns false.
  */
 export function Modal({
   open,
@@ -15,7 +16,8 @@ export function Modal({
   footer,
   className,
   closeDisabled = false,
-  headerStart
+  headerStart,
+  surface = false
 }: {
   open: boolean
   title: string
@@ -29,6 +31,8 @@ export function Modal({
   closeDisabled?: boolean
   /** Before the title, e.g. a back button for a dialog with a second view. */
   headerStart?: ReactNode
+  /** On the modal surface, the one look every modal is moving to. */
+  surface?: boolean
 }) {
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
@@ -36,14 +40,14 @@ export function Modal({
   if (!open) return null
   return (
     <div
-      className={className ? `modal-overlay ${className}` : 'modal-overlay'}
+      className={`modal-overlay${surface ? ' ui-modal-overlay' : ''}${className ? ` ${className}` : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={hideTitle ? undefined : titleId}
       aria-label={hideTitle ? title : undefined}
       onClick={onClose}
     >
-      <div ref={panelRef} tabIndex={-1} className={`modal${hideTitle ? ' untitled' : ''}`} onClick={(e) => e.stopPropagation()}>
+      <div ref={panelRef} tabIndex={-1} className={`modal${surface ? ' ui-modal-surface' : ''}${hideTitle ? ' untitled' : ''}`} onClick={(e) => e.stopPropagation()}>
         <header className="modal-header">
           {headerStart}
           {!hideTitle && <h3 id={titleId}>{title}</h3>}

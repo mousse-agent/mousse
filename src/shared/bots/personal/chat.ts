@@ -203,6 +203,11 @@ export interface BotSummary {
   description: string
   /** The owner edited the description (its prompt) in About: Reset to default can put the earlier one back. */
   promptEdited?: true
+  /**
+   * The owner edited Mousse's own text for it (About → System instructions); `behind`: Mousse's text changed in a later
+   * build than the one the edit was made from.
+   */
+  systemEdited?: true | 'behind'
   look: BotLook
   state: BotState
   /** A shown open ask or question needs an answer; absent while paused, independent of errors. */

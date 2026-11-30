@@ -1,19 +1,32 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { newId, type NodeId, type StreamId } from '../../src/shared/net'
+import { NetError, newId, type NodeId, type StreamId } from '../../src/shared/net'
 import { encodeMessage, type EngineMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost, type EngineHostPort } from '../../src/mms/netEngine/session/host'
 import { Channel, type EngineLabel, type EngineStream } from '../../src/mms/netEngine/session/transport'
+import { ROUTED_METHODS } from '../../src/shared/bridge/routed'
+import { validateRoutedParams } from '../../src/mms/bridge/routed/OwnerRoutes'
+import { remoteBotMethods, type RemoteBotsPort } from '../../src/mms/bridge/remote/RemoteBots'
+import type { RpcContext } from '../../src/mms/net/contracts'
 import { fakeLink } from './fakeLink'
 
 type Header = EngineMessage['header']
 type Delta = { stream: StreamId; data: unknown; key?: string }
-type Vector = { name: string; label: EngineLabel } & (
+type Vector = { name: string; label: EngineLabel; fixture?: {
+  info?: 'stream' | 'poll'
+  rpcError?: { code: 'forbidden' }
+  denyRead?: boolean
+  answered?: boolean
+  approvalTooHigh?: boolean
+  botFace?: 'saved' | 'missing'
+} } & (
   | { steps: ({ send: Header } | { receive: Header; partsHex?: string[] } | { publishDelta: Delta })[] }
   | { rawHeader: Header; reset: string }
 )
 
-// Vendored from mousse-agent/mousse-net at 8c3d1cd7c91217e7a244ac6462732a0f97a64823
+// Vendored from mousse-agent/mousse-net at c028c915e6336ba3d4c156bf5387594e7b9dd6b5
 // (spec/vectors/app-session/session.json). Replay runs offline.
 const vectors = JSON.parse(readFileSync(new URL('./fixtures/app-session.json', import.meta.url), 'utf8')) as {
   version: number
@@ -25,6 +38,8 @@ const results: Record<string, unknown> = {
   'routed.threads.list': { threads: [] },
   'routed.projects.list': { projects: [] },
   'routed.stream.open': { descriptor: { id: 'str_00000000000000000000000001' }, kind: 'lists', subject: 'mousse:lists', head },
+  'routed.orchestrator.sendAccepted': { accepted: true },
+  'bots.chat.send': { message: { id: 'bot-message-1', text: 'Hello' } },
   'routed.thread.messages': { messages: [] },
   'routed.orchestrator.send': { runId: 'run-1' },
   'routed.orchestrator.answerQuestions': { ok: true }
@@ -40,7 +55,36 @@ async function replay(vector: Vector): Promise<void> {
     listen(stream)
   })
   const calledBy = vi.fn()
-  const dispatch = vi.fn(async (method: string) => {
+  const files = vector.fixture?.botFace ? mkdtempSync(join(tmpdir(), 'mousse-bot-face-')) : undefined
+  if (files && vector.fixture?.botFace === 'saved') {
+    writeFileSync(join(files, 'face.png'), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMuoAAAAASUVORK5CYII=',
+      'base64'
+    ))
+  }
+  const dispatch = vi.fn(async (method: string, params: unknown, _idem: unknown, context: RpcContext) => {
+    const fixture = vector.fixture
+    if (fixture?.rpcError) throw new NetError(fixture.rpcError.code)
+    if (method === 'net.info') {
+      const routed = { 'threads.list': 1, 'projects.list': 1, ...(fixture?.info === 'stream' ? { 'stream.open': 1 } : {}) }
+      return { v: 1, version: '1.2.3', platform: 'win32', arch: 'x64', protoMinor: 3, routed }
+    }
+    if (method === 'routed.orchestrator.send')
+      validateRoutedParams('orchestrator.send', ROUTED_METHODS['orchestrator.send']!, params)
+    if (method === 'bots.chat.file' && files) {
+      const route = remoteBotMethods({
+        bots: () => ({ filesFolderOf: () => files, get: () => ({}) }) as unknown as RemoteBotsPort,
+        reach: { level: () => 'use', canReach: () => true }
+      }).find((entry) => entry.method === method)!
+      const validated = route.validate(params)
+      route.authorize?.(validated, context)
+      return route.handle(validated, context)
+    }
+    if (method === 'bots.chat.send') return results[method]
+    if (method === 'routed.orchestrator.answerQuestions' && fixture?.answered)
+      return { ok: true, result: { ok: false, reason: 'already_answered', answeredBy: { kind: 'user', via: 'gui' }, decision: 'allow' } }
+    if (method === 'routed.orchestrator.answerQuestions' && fixture?.approvalTooHigh)
+      return { ok: true, result: { ok: false } }
     if (!Object.hasOwn(results, method)) throw new Error(`Unknown fixture method ${method}`)
     return { ok: true, result: results[method] }
   })
@@ -50,7 +94,10 @@ async function replay(vector: Vector): Promise<void> {
     now: () => 100,
     name: () => 'Desktop',
     calledBy,
-    assertReadable: () => undefined,
+    isPhone: () => vector.fixture?.botFace !== undefined,
+    assertReadable: () => {
+      if (vector.fixture?.denyRead) throw new NetError('forbidden')
+    },
     store: {
       head: () => head,
       snapshotReason: (_stream: string, cursor: typeof head) => cursor.epoch === 0 ? 'epochChanged' : undefined,
@@ -108,7 +155,11 @@ async function replay(vector: Vector): Promise<void> {
       await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith(undefined))
       expect(received).toHaveLength(count)
       const refused = vector.steps.some((step) => 'receive' in step && step.receive.t === 'error')
-      if (refused) expect(dispatch).not.toHaveBeenCalled()
+      const dispatchRefusal = vector.fixture?.rpcError || vector.fixture?.botFace || (
+        call.send.method === 'routed.orchestrator.send' && call.send.params &&
+        Object.hasOwn(call.send.params, 'attachments')
+      )
+      if (refused && !dispatchRefusal) expect(dispatch).not.toHaveBeenCalled()
       else expect(dispatch).toHaveBeenCalledExactlyOnceWith(
         call.send.method,
         call.send.params,
@@ -121,6 +172,7 @@ async function replay(vector: Vector): Promise<void> {
     }
   } finally {
     link.cut()
+    if (files) rmSync(files, { recursive: true, force: true })
   }
 }
 

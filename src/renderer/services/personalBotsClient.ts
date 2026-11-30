@@ -108,6 +108,10 @@ export interface PersonalBotsClient {
   devices(botId: string): Promise<BotDevicesView>
   /** Saves which devices reach the bot; only this computer's window and command line may. */
   setDevices(botId: string, access: BotDeviceAccess): Promise<BotDevicesView>
+  /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
+  systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
+  /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
+  setSystemInstructions(botId: string, text: string | null): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -126,6 +130,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     create: async ({ look, name, description, clientRequestId, model, slots, image, access, node }) =>
       (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
+    systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
+    setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

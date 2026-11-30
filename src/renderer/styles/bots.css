@@ -676,6 +676,21 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-prompt-reset:disabled { opacity: .45; }
 .bot-prompt-actions :is(.bot-ghost-button, .chat-primary-button) { display: inline-flex; align-items: center; gap: 5px; padding: 6px 12px; font-size: 12px; }
 .bot-prompt-error { margin-top: 8px; }
+/* Under the owner's words: Mousse's own instructions as one dimmed line, opening their dialog. The dialog is portaled
+   to the body, outside About's spacing tokens, so its rules use plain values. */
+.bot-sysinstr-entry { display: inline-flex; align-items: center; gap: 6px; margin: var(--space-8) 0 0 calc(-1 * var(--space-8)); padding: 4px var(--space-8); border-radius: 7px; font-size: 12px; color: var(--text-secondary); opacity: .72; transition: opacity .15s, color .15s, background-color .15s; }
+.bot-sysinstr-entry:hover, .bot-sysinstr-entry:focus-visible { opacity: 1; color: var(--text-primary); background: var(--ui-hover); }
+.bot-sysinstr-entry svg { flex-shrink: 0; }
+.bot-sysinstr-entry:disabled { opacity: .45; background: none; color: var(--text-secondary); }
+/* On the modal surface (modal-surface.css); only its width is its own. */
+.bot-sysinstr-dialog .modal { width: 680px; }
+
+.modal-body > p.bot-sysinstr-warning { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); }
+.bot-sysinstr-warning svg { flex-shrink: 0; color: var(--warning); }
+.bot-sysinstr-field { display: block; width: 100%; height: 420px; max-height: calc(80vh - 170px); padding: 12px 14px; border: 0; border-radius: var(--ui-card-radius, 12px); outline: none; resize: none; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-primary); font: inherit; font-size: 12.5px; line-height: 1.6; overflow-y: auto; transition: background-color .15s; }
+html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field { background: color-mix(in srgb, var(--text-primary) 6%, transparent); }
+html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { background: color-mix(in srgb, var(--text-primary) 8%, transparent); }
+.bot-sysinstr-dialog .modal-footer > :is(.bot-ghost-button, .chat-primary-button) { display: inline-flex; align-items: center; gap: 5px; padding: 0 12px; font-size: 12px; }
 /* About's one Memory row: the count and its split; it opens the Memory dialog. */
 /* No heading of its own (the row names it): it keeps a section's space above it. */
 
