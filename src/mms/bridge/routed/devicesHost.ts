@@ -40,6 +40,8 @@ export interface DevicesHostPorts {
   /** Removes the device (the whole pairing). */
   remove(device: NodeId): Promise<void>
   setWorkOnThreads(on: boolean): Promise<void>
+  /** Tells this computer's own windows a change from another computer was applied, so its Devices page reads again. */
+  changed(): void
 }
 
 const refused = (code: string, message: string, details?: unknown): DomainRpcError =>
@@ -144,7 +146,10 @@ export class DevicesHost {
       // The caller reads the page again: a refusal's details carry no values.
       if (revision !== workOnThreadsRevision(on)) throw refused(DEVICES_CHANGED_THERE, 'This was changed there in the meantime.')
       this.cuts(operation, caller, confirmed)
-      if (on !== operation.enabled) await this.ports.setWorkOnThreads(operation.enabled).catch((error) => { throw asRefusal(error) })
+      if (on !== operation.enabled) {
+        await this.ports.setWorkOnThreads(operation.enabled).catch((error) => { throw asRefusal(error) })
+        this.ports.changed()
+      }
       const now = this.ports.workOnThreads()
       return { applied: true, workOnThreads: { on: now, revision: workOnThreadsRevision(now) } }
     }
@@ -160,10 +165,12 @@ export class DevicesHost {
     const device = row.node as NodeId
     if (operation.kind === 'remove') {
       await this.ports.remove(device).catch((error) => { throw asRefusal(error) })
+      this.ports.changed()
       return { applied: true, removed: true }
     }
     const change: NodePolicyChange = operation.kind === 'block' ? { blocked: operation.blocked } : operation.change
     const { applied } = await this.ports.setPolicy(device, change).catch((error) => { throw asRefusal(error) })
+    this.ports.changed()
     return { applied, device: this.project(row, caller, engine()) }
   }
 
@@ -272,6 +279,16 @@ export function devicesHostPorts(
       // The engine's own switch while the old networking is off, the old networking's otherwise: one setting either way.
       if (services.net.v1On()) await services.net.request('bridge.workOnThreads', { enabled: on })
       else services.netEngine.setWorkOnThreads(on)
+    },
+    changed: () => {
+      try {
+        services.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: services.profileId } }
+        })
+      } catch {
+        // A window that missed it reads again on focus.
+      }
     }
   }
 }

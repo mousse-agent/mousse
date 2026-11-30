@@ -83,10 +83,15 @@ function WriteLine({ write, name, onRetry }: { write: DevicesWriteState | undefi
   )
 }
 
-/** A change that would end this computer's own Full control there, waiting for the person to confirm it. */
+/**
+ * A change waiting for the person to confirm it: one that ends this computer's own Full control there, or removing a
+ * device there. Without `title` and `line` it is the Full control one.
+ */
 interface Cut {
   action: string
   run: () => void
+  title?: string
+  line?: string
 }
 
 /**
@@ -107,13 +112,21 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
   const line = remoteDevicesLine(state, name, self)
 
   /** Sends one change, asking first when it ends this computer's own Full control there. */
-  const change = (key: string, method: RemoteDevicesWrite, params: Record<string, unknown>, operation: RemoteDevicesOperation, action: string) => {
+  const change = (
+    key: string,
+    method: RemoteDevicesWrite,
+    params: Record<string, unknown>,
+    operation: RemoteDevicesOperation,
+    action: string,
+    ask?: Pick<Cut, 'title' | 'line'>
+  ) => {
     const send = (confirmed: boolean) =>
       void writeRemoteDevices(node, name, key, method, confirmed ? { ...params, confirmed: true } : params, undefined, () =>
         setCut({ action, run: () => send(true) })
       )
     dismissDevicesWrite(node, key)
     if (callerRow && cutsCaller(operation, callerRow.device, callerRow.policy)) setCut({ action, run: () => send(true) })
+    else if (ask) setCut({ action, run: () => send(false), ...ask })
     else send(false)
   }
   const writeOf = (key: string) => writes[key]
@@ -263,7 +276,8 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
                       'devices.remove',
                       { device: row.device, revision: row.revision },
                       { kind: 'remove', device: row.device },
-                      'Remove'
+                      'Remove',
+                      { title: `Remove ${row.name} from ${name}?`, line: `${row.name} can no longer use ${name}.` }
                     )
                   }
                 >
@@ -337,8 +351,8 @@ export function RemoteDevicesSection({ node, name, picker }: { node: string; nam
       )}
 
       {cut && (
-        <Modal open title={`${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
-          <p className="settings-muted">Only {name} itself can give it back.</p>
+        <Modal open title={cut.title ?? `${self} will lose Full control on ${name}`} onClose={() => setCut(undefined)}>
+          <p className="settings-muted">{cut.line ?? `Only ${name} itself can give it back.`}</p>
           <div className="devices-dialog-actions">
             <button type="button" className="settings-btn" onClick={() => setCut(undefined)}>
               Cancel
