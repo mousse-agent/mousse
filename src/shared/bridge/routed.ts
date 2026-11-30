@@ -826,14 +826,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 7: `readOnly`, read only with `agent` and `subagent`: the subagent is held read-only there, in the project's
   // own folder with the read-only tools (`MmsRemoteBackend.createThread`). Never droppable: a caller checks the owner's
   // version first and refuses the task (`update_needed`) rather than start it without being held read-only.
+  // Version 8: `prepare`, a window's: the chat is made while its person types the first message, and its worktree is
+  // made at once (`MmsRemoteBackend.createThread`). Never droppable: an owner from before it makes nothing early, and the
+  // chat is made at Send as before.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
     {
       via: 'backend',
       required: ['name'],
-      version: 7,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7 }
+      version: 8,
+      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),

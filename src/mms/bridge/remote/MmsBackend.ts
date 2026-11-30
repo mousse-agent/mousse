@@ -7,7 +7,7 @@ import { matchProjectWithEvidence, possibleProjects, type ProjectIdentity } from
 import { repositoryIdentitiesFor } from './repositoryIdentity'
 import { withoutStandingRules } from '../../orchestrator/UserQuestionService'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import { dispatchMethod } from '../../protocol/handlers'
+import { dispatchMethod, prepareNewThreadCheckout } from '../../protocol/handlers'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
@@ -304,7 +304,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     started?: { agent: NonNullable<ThreadStartedFrom['agent']>; permissionMode: PermissionMode; readOnly?: true }
   ): Promise<{ thread: { id: string } } & Record<string, unknown>> {
     // `subagent` and `readOnly` are read only from an agent's call, which brings them in `started`; a person's are left out.
-    const { startedFromProjectId, hidden, subagent: _subagent, readOnly: _readOnly, ...create } = params
+    const { startedFromProjectId, hidden, subagent: _subagent, readOnly: _readOnly, prepare, ...create } = params
     // A read-only subagent works in the project's own folder, never a worktree of its own.
     if (started?.readOnly) create.worktreeEnabled = false
     const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
@@ -330,7 +330,25 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     )
     const thread = agent?.subagent && agent.hidden ? this.services.threads.setThreadHidden(updated.id, true) : updated
     this.services.events.broadcast('threads:updated', { threads: this.services.threads.listAllThreads() })
+    if (prepare === true && !started) this.prepareFor(caller.node, thread.id)
     return { ...result, thread }
+  }
+
+  /** The thread whose worktree each computer's person had made while typing a first message, until it is sent. */
+  private readonly preparedFor = new Map<NodeId, string>()
+
+  /**
+   * Makes the worktree of a chat another computer's person is typing the first message of, as a window here does for
+   * the empty chat it shows (`prepareNewThreadCheckout`). Each computer has one such worktree at a time: a newer one
+   * removes the older one's while that chat is still unsent. One nobody sends to goes after a day, as a window's does.
+   */
+  private prepareFor(node: NodeId, threadId: string): void {
+    const previous = this.preparedFor.get(node)
+    if (!prepareNewThreadCheckout(this.services, threadId)) return
+    this.preparedFor.set(node, threadId)
+    if (previous && previous !== threadId)
+      void this.services.orchestrator.releaseUnstartedPreparation(previous).catch((error) =>
+        console.warn('[worktree-prep] an earlier unsent chat\'s worktree was kept', { threadId: previous, error: error instanceof Error ? error.message : String(error) }))
   }
   /**
    * Which of this machine's projects is the same Git repository as the one described: an id, or

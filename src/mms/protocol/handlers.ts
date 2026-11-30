@@ -272,18 +272,29 @@ function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply:
 
 /** Prepares the selected checkout while a window shows an empty local project thread. */
 function prepareShownNewThread(ctx: HandlerContext, threadId: string): void {
-  const thread = ctx.mms.threads.getThread(threadId)
-  if (!thread?.projectId || isThreadStarted(thread) || thread.archivedAt || thread.lineage || thread.runsOn || thread.native || thread.hidden || thread.scheduledJobId) return
-  const project = ctx.mms.projects.getProject(thread.projectId)
-  const worktree = thread.worktreeEnabled ?? project?.newThread?.worktreeEnabled ?? ctx.mms.settings.get().runs.newThreadWorktree
-  if (!project?.path || !worktree || ctx.mms.orchestrator.isActiveTurnRunning(threadId)) return
+  prepareNewThreadCheckout(ctx.mms, threadId)
+}
+
+/**
+ * Starts making the worktree of an empty project thread whose new worktree is chosen, before its first message
+ * (`prepareThreadWorkspace`): for a window of this computer showing it, or for another computer's person typing its
+ * first message (`MmsRemoteBackend.createThread`, `prepare`). Whether it started.
+ */
+export function prepareNewThreadCheckout(mms: HandlerContext['mms'], threadId: string): boolean {
+  const thread = mms.threads.getThread(threadId)
+  if (!thread?.projectId || isThreadStarted(thread) || thread.archivedAt || thread.lineage || thread.runsOn || thread.native || thread.hidden || thread.scheduledJobId) return false
+  const project = mms.projects.getProject(thread.projectId)
+  const worktree = thread.worktreeEnabled ?? project?.newThread?.worktreeEnabled ?? mms.settings.get().runs.newThreadWorktree
+  if (!project?.path || !worktree || mms.orchestrator.isActiveTurnRunning(threadId)) return false
   try {
-    ctx.mms.orchestrator.prepareNewThreadWorkspace({
-      threadId, threadDirectory: ctx.mms.threads.getThreadDir(threadId), projectPath: project.path,
+    mms.orchestrator.prepareNewThreadWorkspace({
+      threadId, threadDirectory: mms.threads.getThreadDir(threadId), projectPath: project.path,
       startNote: () => uncommittedLeftBehindNote(project.path)
     })
+    return true
   } catch (error) {
     console.warn('[worktree-prep] not started', { threadId, error: error instanceof Error ? error.message : String(error) })
+    return false
   }
 }
 
