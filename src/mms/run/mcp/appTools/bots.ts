@@ -22,7 +22,6 @@ import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
-import { botCommandRisk } from '../../../bots/authority/botAuthority'
 
 /**
  * The personal-bot app tools (PR 6 §5, Bot Phase 1 §5.5, §5.6, §5.10). They exist only on bot
@@ -1214,9 +1213,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (bot.tools.has('shell')) {
           const decided = bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'watch_start', args: { command: args.command } })
           if (!decided.ok) return error(checkMessage(decided))
-        } else if (botCommandRisk(bot, args.command).risk === 'destructive') {
-          return error("This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
         }
+        // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now.
         try {
           const started = watchers.start(call.botId, call.activationId, {
             command: args.command,

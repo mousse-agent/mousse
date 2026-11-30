@@ -31,6 +31,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
+import { homedir } from 'node:os'
+import { classifyCommand } from '../../../shared/bots/personal/commandRisk'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { askNoticeText, askText } from '../../../shared/bots/personal/askText'
@@ -645,12 +647,12 @@ interface LiveDispatch {
    * What the turn started with that a runtime opens once for the whole turn: commands (`shell`). When the owner
    * switches it off for the bot, the turn stops (`setPermission`, `cutForSwitch`).
    */
-  powers: { shell: boolean }
+  powers: { shell: boolean; fullCommands: boolean }
   /**
    * The same for each consult (by its dispatch number) and subagent (by its child run) of this dispatch that has not
    * settled: it is stopped with it.
    */
-  consultPowers: Map<number | string, { shell: boolean }>
+  consultPowers: Map<number | string, { shell: boolean; fullCommands: boolean }>
   /**
    * What the turn holds (the manifest it was compiled from): a subagent it starts holds no more, so an Allow given while
    * the turn runs reaches its subagents with its next turn, as it reaches the turn.
@@ -677,8 +679,8 @@ function subagentBotTools(row: BotActivationRow) {
 }
 
 /** What a compiled turn started with that a runtime opens once for the whole turn (`LiveDispatch.powers`). */
-function powersOf(permissions: BotPermissions): { shell: boolean } {
-  return { shell: permissions.tools.includes('shell') }
+function powersOf(permissions: BotPermissions): { shell: boolean; fullCommands: boolean } {
+  return { shell: permissions.tools.includes('shell'), fullCommands: permissions.tools.includes(FULL_COMMANDS_TOOL) }
 }
 
 /**
@@ -1010,6 +1012,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`BOT_COMMAND_ONCE_MS`), and which call used it. In memory only: after a restart the bot asks again.
    */
   private readonly approvedCommands = new Map<string, Map<string, CommandApproval>>()
+  /** Background commands that are destructive and run on the bot's Full commands: they stop when those go. */
+  private readonly fullWatchers = new Set<string>()
   /** Activations whose main dispatch settled and whose `advance` has not run yet (capture is copying it). */
   private readonly settling = new Set<string>()
   /**
@@ -6134,9 +6138,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!enabled) {
       const which = namedPowerOf(permission)
       // A consult runs under its main dispatch's abort: one that holds commands stops the dispatch, consults and all.
-      if (which === 'shell') for (const [activationId, live] of this.live) {
+      // Full commands off: what started with it may be running a destructive command now, so it stops as for commands.
+      const full = 'tool' in permission && permission.tool === FULL_COMMANDS_TOOL
+      const power = full ? 'fullCommands' as const : 'shell' as const
+      if (which === 'shell' || full) for (const [activationId, live] of this.live) {
         if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
-        if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) {
+        if (live.powers[power] || [...live.consultPowers.values()].some((powers) => powers[power])) {
           this.cutForSwitch(activationId, live)
           stopped = true
         }
@@ -11047,6 +11054,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
     if (!this.turnHoldsCommands(setting)) throw new BotEngineError('permission_required', "This turn doesn't run commands, so it can't start a background command. Say in your reply what you would run.")
+    // A destructive command (`commandRisk`) runs in the background only under the bot's Full commands as its grant gives
+    // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
+    // so from there it goes to work.
+    const destructive = this.watcherDestructive(botId, command)
+    const full = this.holdsFullCommands(botId)
+    if (destructive && !full && setting.lane === 'chat')
+      throw new BotEngineError('permission_required', "This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
     const chain = this.wakeAllowance(botId, from, false, true)
     const title = (input.title?.trim() || summarise(command)).slice(0, MAX_WORK_TITLE_CHARS)
@@ -11063,6 +11077,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
       const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
       this.watchers.start({ id: watcherId, botId, title, command, ...(match ? { match } : {}), limitMs, cwd: this.filesFolder(botId), env })
+      // It runs on Full commands: it stops if they go.
+      if (destructive && full) this.fullWatchers.add(watcherId)
     } catch (error) {
       this.store.settleReminder(watcherId, 'cancelled')
       rmSync(scratch, { recursive: true, force: true })
@@ -11132,10 +11148,38 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return narrowManifest(this.effectiveManifest(row, definition.permissions, grant.manifest), definition.main.narrow).tools.includes('shell')
   }
 
-  /** Background commands of bots that no longer hold "run commands" stop (a Remove, a switch). */
+  /** Whether the bot holds "Full commands" now: its revision inside the grant, less what is switched off. */
+  private holdsFullCommands(botId: string): boolean {
+    const grant = this.store.activeGrant(botId)
+    if (!grant) return false
+    try {
+      return this.revisionGives(botId, this.published(botId).permissions, grant.manifest).tools.includes(FULL_COMMANDS_TOOL)
+    } catch {
+      return false
+    }
+  }
+
+  /** Whether a background command is destructive (`commandRisk`), as it runs: from the bot's files folder. */
+  private watcherDestructive(botId: string, command: string): boolean {
+    const files = this.filesFolder(botId)
+    return classifyCommand(command, { cwd: files, botFolders: [files], home: homedir(), platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux' }).risk === 'destructive'
+  }
+
+  /**
+   * Background commands of bots that no longer hold "run commands" stop (a Remove, a switch); so do the destructive ones
+   * started on Full commands, once the bot no longer holds those.
+   */
   private stopUnheldWatchers(): void {
     for (const botId of new Set(this.watchers.list().map((view) => view.botId))) {
-      if (this.holdsCommands(botId)) continue
+      if (this.holdsCommands(botId)) {
+        const onFull = this.watchers.list(botId).filter((view) => this.fullWatchers.has(view.id))
+        if (!onFull.length || this.holdsFullCommands(botId)) continue
+        for (const view of onFull) {
+          this.fullWatchers.delete(view.id)
+          this.stopWatcher(botId, view.id)
+        }
+        continue
+      }
       this.stopWatchersOf(botId)
       this.changed({ botId })
     }
@@ -11146,6 +11190,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private watcherEnded(spec: WatcherSpec, end: WatcherEnd, tail: string): void {
     rmSync(join(this.store.directory, 'scratch', `watch-${spec.id}`), { recursive: true, force: true })
+    this.fullWatchers.delete(spec.id)
     if (end.kind === 'stopped') return
     const fired: BotWakeFired = {
       kind: 'watcher',

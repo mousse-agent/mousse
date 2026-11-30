@@ -261,6 +261,41 @@ describe('who may start one', () => {
     expect(f.store.waitingReminders(botId)).toEqual([])
   })
 
+  /** The owner allows Full commands (on top of Run commands), as on the bot's ask. */
+  async function allowFullCommands() {
+    const activation = await f.bots.activate({ botId, input: 'Run', clientRequestId: 'grant-full' })
+    const turn = await start(f, activation.id)
+    turn.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'To clean up.' })
+    await finish(f, turn.payload, 'completed', { text: 'Asked.' })
+    for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+    await flush()
+    expect(f.store.activeGrant(botId)!.manifest.tools).toContain('shell_full')
+  }
+  // A destructive command that is harmless here: it overwrites a file outside the bot's folders, in the test's own folder.
+  const destructive = (pidFile: string) => `${command('sleep', pidFile)} > "${join(dir, 'out.txt')}"`
+
+  it('a destructive command from the chat runs only under the bot\'s Full commands, read from its grant', async () => {
+    await allowCommands()
+    const turn = await chat('Watch the build', 'm1')
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })).toThrow("owner's OK")
+    // Allowed while the chat turn runs: the same turn may start it now, as the grant gives it now.
+    await allowFullCommands()
+    const pidFile = join(dir, `full-${Math.random().toString(16).slice(2)}.pid`)
+    expect(f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(pidFile), brief: 'x' })).toMatchObject({ watcherId: expect.any(String) })
+    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
+    const pid = await pidOf(pidFile)
+    // Full commands switched off: the destructive command it started on them stops; an ordinary one runs on.
+    const ordinary = await watch('sleep')
+    const ordinaryPid = await pidOf(ordinary.pidFile)
+    const row = f.bots.service.get(botId).permissions.find((item) => item.title === 'run full commands')!
+    f.bots.service.setPermission(botId, row.id, false)
+    await until(() => !alive(pid))
+    expect(alive(ordinaryPid)).toBe(true)
+    expect(f.bots.tools.watchers!.list(botId).map((view) => view.id)).toEqual([ordinary.watcherId])
+    f.bots.tools.watchers!.stop(botId, ordinary.watcherId)
+    await until(() => !alive(ordinaryPid))
+  })
+
   it('work starts one detached (#1360): the run ends with its report, the chat runs while the command does, and the chat wakes when it ends', async () => {
     await allowCommands()
     const turn = await chat('Research and watch', 'm1')
