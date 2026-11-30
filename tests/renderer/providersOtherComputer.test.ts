@@ -183,6 +183,22 @@ describe('Settings → Providers of another computer', () => {
     expect(text().includes('Mac mini runs an older Mousse')).toBe(!current)
   })
 
+  it('never opens here a link that returns to that computer with nothing to paste back; it says to finish there and keeps Copy link', async () => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' ? { operationId: 'op-mac-back', instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Sign in'))
+    // An older Mac's Codex sign-in: its page returns to Codex's server on the Mac.
+    macEmits({ operationId: 'op-mac-back', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'auth_url', url: 'https://auth.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback', usesCallbackServer: true } })
+    await vi.waitFor(() => expect(text()).toContain("returns to Mac mini, so it can’t finish here"), { timeout: 4_000 })
+    expect(openLoginUrl).not.toHaveBeenCalled()
+    expect(button('Open sign-in page again')).toBeUndefined()
+    expect(button('Copy link')).toBeTruthy()
+    expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
+  })
+
   it('rolls back on that computer, and shows why it failed there with Retry', async () => {
     macEntries = [snapshot({ ...macEntries[0], binary: { path: '/m/claude', version: '2.1.4', source: 'managed', owner: 'managed' }, rollback: { version: '2.1.0', kept: true } })]
     await mount()

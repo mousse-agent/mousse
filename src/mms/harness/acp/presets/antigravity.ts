@@ -365,7 +365,10 @@ export function antigravityLoginLauncher(options: AntigravityLaunchOptions): Ant
     const { binary, kind, args, env, tempDir } = prepareAntigravityLaunch(options, { purpose: 'sign_in' })
     if (kind !== 'native') throw new Error('Only the agy CLI signs in from a terminal.')
     // `agy` opens the link itself as well, with `xdg-open` on Linux (seen on agy 1.5.20, display or not) and,
-    // presumably, `open` on macOS, both looked up on the PATH: there these print it for Mousse instead.
+    // presumably, `open` on macOS, both looked up on the PATH: there these print it for Mousse instead. On Windows it
+    // has no documented way to leave the browser alone (no flag, and `BROWSER` was ignored on Linux), and the opener it
+    // links (`rundll32 url.dll,FileProtocolHandler` or the shell API) has no safe stand-in: a `.cmd` on the PATH would
+    // hand the link's `&` to cmd.exe. A Google page may then open on this computer too; the dialog says it can be closed.
     if (process.platform !== 'win32') withoutBrowserOpeners(env, join(options.profileDir, 'no-browser'))
     const child = spawn(binary, [...args, '--login'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' })
     const tree = treeKilledChild(child)

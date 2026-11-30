@@ -188,6 +188,29 @@ describe("Settings → Providers of another computer", () => {
     ownerEmits({ type: 'operation', data: { operationId, instanceId: 'codex', kind: 'sign_in', phase: 'completed' } })
     const ended = await events(first.cursor)
     expect(mine(ended).map((entry) => entry.event.phase)).toEqual(['completed'])
+    // The end stays until a read names a cursor past it.
+    expect(mine(await events(ended.cursor))).toEqual([])
+    expect(mine(await events())).toEqual([])
+  }, 60_000)
+
+  it("loses no sign-in outcome to a reply that never arrived or another window's first read, and keeps none of its links once the outcome went out", async () => {
+    const operationId = `op-lost-${randomUUID()}`
+    const state = randomUUID()
+    vi.spyOn(owner().instances, 'signIn').mockResolvedValue({ operationId, instanceId: 'codex', kind: 'sign_in' })
+    const { cursor } = await events()
+    await t.dispatch('providers.instances.signIn', { node: t.node, instanceId: 'codex' })
+    ownerEmits({ type: 'operation', data: { operationId, instanceId: 'codex', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'auth_url', url: `https://auth.example/start?state=${state}`, usesCallbackServer: false } } })
+    ownerEmits({ type: 'operation', data: { operationId, instanceId: 'codex', kind: 'sign_in', phase: 'failed', error: { code: 'signed_out', message: 'Sign-in timed out.' } } })
+    const mine = (reply: { events: Array<Record<string, any>> }) => reply.events.filter((entry) => entry.event?.operationId === operationId).map((entry) => entry.event.phase)
+    // Another window of this computer opens the page: its first read sees the operation, which it did not start.
+    expect(mine(await events())).toEqual(['prompt', 'failed'])
+    // The window that started it reads; that reply is lost, so it asks again from the same cursor.
+    expect(mine(await events(cursor))).toEqual(['failed'])
+    const again = await events(cursor)
+    expect(mine(again)).toEqual(['failed'])
+    // The link went once an answer carried the end; the end goes once a read names a cursor past it.
+    expect(JSON.stringify(again)).not.toContain(state)
+    expect(mine(await events(again.cursor))).toEqual([])
     expect(mine(await events())).toEqual([])
   }, 60_000)
 

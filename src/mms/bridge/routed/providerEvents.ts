@@ -102,8 +102,8 @@ interface EventLog { seq: number; handed: number; entries: LoggedEntry[] }
  * the snapshots again with a routed read).
  *
  * Everything here is in memory, and nothing of it is sent or kept anywhere else: a sign-in's link, device code or
- * error text is never written to disk on either computer. An entry goes once a read moved past it, once the operation
- * it belongs to finished and was read, or after a while; a page that opens later reads from then on, never the past,
+ * error text is never written to disk on either computer. An entry goes once a read moved past it (an operation's
+ * steps already once an answer carried its end), or after a while; a page that opens later reads from then on, never the past,
  * but for the events still kept of operations that computer started (only the window that started one applies them).
  * Nothing a caller sends is kept here either: a key or a pasted answer is in the call, never in an event.
  */
@@ -172,8 +172,12 @@ export class ProviderEventRelay {
   /**
    * `providers.events` of `node`: without `after`, where its entries stand now, with the events still kept of the
    * operations it started (a sign-in's first link can come before a page's first read that worked, and the window that
-   * started it is the only one that applies them), but no notices of the past; with it, the entries after it. Entries
-   * up to `after` were read, and so were the operations whose end this answer carries.
+   * started it is the only one that applies them), but no notices of the past; with it, the entries after it.
+   *
+   * Entries up to `after` were read: they go. An operation's events stay until a read names a cursor past them (or
+   * they expire), so a reply that never arrived, or a first read of another window, loses no outcome: the same read
+   * again gets them again. Once an answer carries an operation's end, its earlier steps (a link, a code) go at once,
+   * and only the end waits for that cursor. A notice goes once an answer carries it.
    */
   read(node: NodeId, after: unknown): ProviderEventsReply {
     const log = this.logOf(node)
@@ -187,8 +191,8 @@ export class ProviderEventRelay {
     const ended = new Set(
       events.flatMap((entry) => (entry.kind === 'operation' && FINISHED.has(entry.event.phase) ? [entry.event.operationId] : []))
     )
-    // An operation that ended is never answered again, to this page or a later one.
-    if (ended.size) log.entries = log.entries.filter((entry) => entry.kind !== 'operation' || !ended.has(entry.event.operationId))
+    // The steps of an operation whose end this answer carries are not needed again: only the end stays until read.
+    if (ended.size) log.entries = log.entries.filter((entry) => entry.kind !== 'operation' || !ended.has(entry.event.operationId) || FINISHED.has(entry.event.phase))
     if (events.some((entry) => entry.kind === 'changed')) log.entries = log.entries.filter((entry) => entry.kind !== 'changed')
     return { cursor: log.seq, events }
   }

@@ -559,22 +559,49 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await verify(session.abort.signal)
         return succeed('', session)
       }
-      let method = offered.find((entry) => entry.id === methodId)
-      if (!method && offered.length === 1) method = offered[0]
+      // ACP's one sign-in that finishes without a browser on this computer is a terminal method (`auth.terminal`, which
+      // Mousse offers where a sign-in terminal runs): from another computer those come first.
+      const terminals = offered.filter((entry) => entry.type === 'terminal')
+      const choices = session.remote ? [...terminals, ...offered.filter((entry) => entry.type !== 'terminal')] : offered
+      let method = choices.find((entry) => entry.id === methodId)
+      if (!method && choices.length === 1) method = choices[0]
       if (!method) {
         const picked = await session.createAuthCallbacks().prompt({
           type: 'select',
           message: `How do you sign in to ${label}?`,
-          options: offered.map((entry) => ({ id: entry.id, label: entry.name, ...(entry.description ? { description: entry.description } : {}) }))
+          options: choices.map((entry) => ({ id: entry.id, label: entry.name, ...(entry.description ? { description: entry.description } : {}) }))
         })
-        method = offered.find((entry) => entry.id === picked)
+        method = choices.find((entry) => entry.id === picked)
         if (!method) throw new Error('Choose a sign-in method.')
+      }
+      /**
+       * From another computer, a link that returns to this computer's loopback cannot finish there, and opening it there
+       * would hand the provider's code to whatever listens on that port on that computer: it is not shown, and the
+       * sign-in ends saying what to do instead.
+       */
+      const chosen = method
+      let refused: Error | undefined
+      const refuses = (url: string): boolean => {
+        if (!session.remote || !returnsToThisComputer(url)) return false
+        const others = terminals.filter((entry) => entry.id !== chosen.id).map((entry) => `“${entry.name}”`)
+        refused ??= new Error(`${label} signs in through a page that returns to the computer it runs on, so it cannot finish from here. ${others.length ? `Choose ${others.join(' or ')} instead, or sign in` : 'Sign in'} on that computer.`)
+        return true
       }
       if (method.type === 'terminal') {
         await checkInstall(session.abort.signal)
         const { resolved, launch } = launchOf('sign_in')
         const shown = new Set<string>()
-        const run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
+        const withdrawn = new AbortController()
+        let run: ReturnType<typeof runInPty> | undefined
+        // A terminal sign-in may ask for a code its page shows: what is pasted here is typed in, with Enter.
+        const offerPaste = (): void => {
+          void session.createAuthCallbacks().prompt({ type: 'manual_code', message: 'If the sign-in page shows a code, paste it here', signal: withdrawn.signal })
+            .then((code) => {
+              run?.write(`${code}\r`)
+              offerPaste()
+            }, () => undefined)
+        }
+        run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
           env: launchEnv('sign_in', launch.env, method.env),
           ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
           onOutput: (transcript) => {
@@ -584,13 +611,22 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
               session.emitEvent({ sessionId: session.sessionId, type: 'device_code', userCode: found.userCode, verificationUri: found.url })
             } else if (found.url && !found.userCode && !shown.has(found.url)) {
               shown.add(found.url)
+              if (refuses(found.url)) return void run?.cancel()
+              // The paste field goes first, so the link's prompt carries it.
+              if (shown.size === 1) offerPaste()
               session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: returnsToThisComputer(found.url) })
             }
           }
         })
-        session.abort.signal.addEventListener('abort', () => run.cancel(), { once: true })
-        const { exitCode } = await run.done
+        session.abort.signal.addEventListener('abort', () => run?.cancel(), { once: true })
+        let exitCode: number
+        try {
+          ;({ exitCode } = await run.done)
+        } finally {
+          withdrawn.abort()
+        }
         session.abort.signal.throwIfAborted()
+        if (refused) throw refused
         if (exitCode !== 0) throw new Error(`The sign-in command exited with code ${exitCode}.`)
         await verify(session.abort.signal)
         return succeed(method.id, session)
@@ -598,6 +634,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       // `agent`: the agent signs in after `authenticate`, sending its link as an elicitation or printing it.
       await checkInstall(session.abort.signal)
       const active = sessions.launch('sign_in', (url) => {
+        if (refuses(url)) return sessions.close(active)
         // A link that returns to this computer is said to: the page of another computer then says to finish it here.
         session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url, usesCallbackServer: returnsToThisComputer(url) })
       })
@@ -607,10 +644,13 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await sessions.initialize(active)
         session.abort.signal.throwIfAborted()
         await active.connection.agent.request(methods.agent.authenticate, { methodId: method.id })
+      } catch (error) {
+        throw refused ?? error
       } finally {
         session.abort.signal.removeEventListener('abort', close)
         sessions.close(active)
       }
+      if (refused) throw refused
       session.abort.signal.throwIfAborted()
       await verify(session.abort.signal)
       return succeed(method.id, session)

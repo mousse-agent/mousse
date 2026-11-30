@@ -32,6 +32,14 @@ export function pastesBackFromHere(prompt: SignInPrompt, remote: boolean): boole
   return remote && prompt.type === 'auth_url' && prompt.usesCallbackServer && prompt.acceptsRedirectPaste === true
 }
 
+/**
+ * A browser sign-in of another computer whose page returns to a server on that computer, with no address or code to
+ * paste back: it finishes only there.
+ */
+export function returnsToOtherComputer(prompt: SignInPrompt, remote: boolean): boolean {
+  return remote && prompt.type === 'auth_url' && prompt.usesCallbackServer && !offersRedirectPaste(prompt)
+}
+
 /** A browser sign-in that nothing listens for: it finishes only with the code or address pasted here, so the field shows at once. */
 export function pastesOnly(prompt: SignInPrompt): boolean {
   return offersRedirectPaste(prompt) && prompt.type === 'auth_url' && !prompt.usesCallbackServer
@@ -105,8 +113,11 @@ export function SignInDialog({
     if (event?.phase === 'completed' || event?.phase === 'cancelled') onClose()
   }, [event, onClose])
 
+  // A link of another computer that returns there with nothing to paste back: this browser cannot finish it, and
+  // opening it here would hand the provider's code to whatever listens on that port here. It is never opened here.
+  const returnsThere = prompt ? returnsToOtherComputer(prompt, Boolean(node)) : false
   // Open the browser once per sign-in target so the user never has to hunt for a link.
-  const target = prompt?.type === 'auth_url' ? prompt.url : prompt?.type === 'device_code' ? prompt.verificationUri : undefined
+  const target = returnsThere ? undefined : prompt?.type === 'auth_url' ? prompt.url : prompt?.type === 'device_code' ? prompt.verificationUri : undefined
   useEffect(() => {
     if (!target || openedRef.current === target) return
     openedRef.current = target
@@ -169,17 +180,23 @@ export function SignInDialog({
 
         {prompt?.type === 'auth_url' && (
           <>
-            <p className="provider-login-message">
-              {prompt.instructions ?? 'We opened your browser to finish signing in. Come back here when you’re done and this window will close on its own.'}
-            </p>
-            {node && prompt.usesCallbackServer && !offersRedirectPaste(prompt) && (
-              <p className="provider-login-hint">This sign-in returns to {computerName ?? 'the other computer'}. Finish it there.</p>
+            {(prompt.instructions || !returnsThere) && (
+              <p className="provider-login-message">
+                {prompt.instructions ?? 'We opened your browser to finish signing in. Come back here when you’re done and this window will close on its own.'}
+              </p>
+            )}
+            {returnsThere && (
+              <p className="provider-login-hint">
+                This sign-in returns to {computerName ?? 'the other computer'}, so it can’t finish here. Open the link on that computer, or sign in there.
+              </p>
             )}
             <div className="provider-login-actions">
-              <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.url)}>
-                <ExternalLink size={14} />
-                Open sign-in page again
-              </button>
+              {!returnsThere && (
+                <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.url)}>
+                  <ExternalLink size={14} />
+                  Open sign-in page again
+                </button>
+              )}
               <button type="button" className="settings-btn" onClick={() => copy(prompt.url, 'link')}>
                 {copied === 'link' ? <Check size={14} /> : <Copy size={14} />}
                 {copied === 'link' ? 'Copied' : 'Copy link'}
