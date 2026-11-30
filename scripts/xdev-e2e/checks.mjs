@@ -28,6 +28,9 @@ export const world = {}
 const qualified = (from, to, id) => `${ids[from][to]}:${id}`
 const local = (id) => id.slice(id.indexOf(':') + 1)
 /** One answer in a few words: `ok 12 ms`, or its kind, code and time. */
+/** A call waiting on a link that went silent says "no answer" within this: the engine's liveness bound (1 s + 4 s), plus slack. */
+const LIVENESS_BOUND_MS = 7_000
+
 const said = (answer) => (answer.ok ? `ok ${answer.ms} ms` : `${answer.kind ?? 'no kind'} (${answer.code}) ${answer.ms} ms`)
 
 class CheckFailed extends Error {}
@@ -431,15 +434,19 @@ export const CHECKS = [
     async run() {
       for (const net of NETWORKS.laptop) netem('laptop', net, 'loss 100%')
       await sleep(2000)
-      // A read made during the blip waits it out: it answers once the link is back, well inside its 60 s.
+      // A read made during the blip is cut off with the link: nothing comes back, so the engine's liveness check
+      // closes the link within its bound (a probe after 1 s, then 4 s for any answer) and the read says no answer.
       const during = sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 150_000 })
       await sleep(8000)
       for (const net of NETWORKS.laptop) clearNetem('laptop', net)
-      const cleared = Date.now()
       const back = await untilWorks('laptop', 'threads.rename', { threadId: world.thread, name: 'xdev thread' }, 90_000, 100)
       const read = await during
-      expectOk('the read made during the blip', read)
-      return { result: 'PASS', detail: `a write works ${back.ms} ms after the 10 s blip${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}; the read made during it answered ${read.ms} ms after it was made (${Date.now() - cleared} ms after the blip, at most)` }
+      const again = await sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 60_000 })
+      const detail = `the read made during the blip: ${said(read)}; a write works ${back.ms} ms after the 10 s blip${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}; a read after it: ${said(again)}`
+      expectKind(`the read made during the blip (${detail})`, read, ['no_answer'])
+      if (read.ms > LIVENESS_BOUND_MS) fail(`the read made during the blip took ${read.ms} ms, over ${LIVENESS_BOUND_MS} ms (${detail})`)
+      expectOk(`a read after the blip (${detail})`, again)
+      return { result: 'PASS', detail }
     }
   },
   {
@@ -492,7 +499,7 @@ export const CHECKS = [
       const detail = `first read: ${said(read)}; reads work ${back.ms} ms after unpause${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}`
       // A paused computer keeps its links open and silent: only the engine's liveness check notices it.
       expectKind(`the first read of a paused pc (${detail})`, read, ['no_answer'])
-      if (read.ms > 10_000) fail(`the first read of a paused pc took ${read.ms} ms (${detail})`)
+      if (read.ms > LIVENESS_BOUND_MS) fail(`the first read of a paused pc took ${read.ms} ms, over ${LIVENESS_BOUND_MS} ms (${detail})`)
       return { result: 'PASS', detail }
     }
   },
