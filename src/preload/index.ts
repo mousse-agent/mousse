@@ -111,6 +111,7 @@ import type {
   ThreadApprovalRequest,
   UserQuestionAnswers, UserQuestionAttachments
 } from '../shared/types'
+import type { BotTerminalCreated, BotTerminalRef } from '../shared/bots/personal/terminal'
 import type {
   CreatePullRequestResult,
   PullRequestActionResult,
@@ -578,6 +579,19 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
       ipcRenderer.on('pty:activated', handler)
       return () => ipcRenderer.removeListener('pty:activated', handler)
+    },
+    /**
+     * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
+     * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
+     * terminal's (`onData`, `onExit`).
+     */
+    bot: {
+      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows),
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
+      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
     }
   },
   fs: {
