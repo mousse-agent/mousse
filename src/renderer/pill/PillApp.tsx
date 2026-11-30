@@ -16,6 +16,7 @@ import {
 } from './pillLayout'
 import { cancelPillDictation, startPillDictation, usePillDictationStore } from './pillDictation'
 import { closeMeetingCard, openMeetingCard, usePillMeetingStore } from './pillMeeting'
+import { useFaceDrag } from './pillDrag'
 import { pillMenuHeight, usePillStore } from './pillStore'
 import { endPillVoice, startPillVoice, usePillVoiceStore } from './pillVoice'
 import { closeQuickChat, openQuickChat, timeOutQuickChatToast, useQuickChatStore, type QuickChatToast } from './quickChatStore'
@@ -105,6 +106,8 @@ export function PillApp() {
     return { position: 'absolute', left, top }
   }
   const closeMenu = () => state.toggleMenu(null)
+  // Pressing the face and moving it drags the pill, as the ring around it does; a press alone is the face's click.
+  const faceDrag = useFaceDrag(menu === null && !meetingCard, menu ? closeMenu : meetingCard ? closeMeetingCard : openQuickChat)
   const openMore = (event: MouseEvent) => {
     event.preventDefault()
     state.toggleMenu('more')
@@ -156,7 +159,7 @@ export function PillApp() {
       onFocus={() => setFocusInside(true)}
       onBlur={onBlur}
     >
-      {/* The bead's outer ring moves the pill. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
+      {/* The bead's outer ring moves the pill natively, as the face does through main. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
       {menu === null && !panelOpen && !dictating && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} />}
       {toast && toastShown && (
         <PillToast toast={toast} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} onHold={setToastHeld} />
@@ -233,7 +236,7 @@ export function PillApp() {
         onPointerEnter={() => state.setHovered(true)}
         onContextMenu={openMore}
       >
-        <span className="pill-face-hit" onClick={menu ? closeMenu : meetingCard ? closeMeetingCard : openQuickChat}>
+        <span className="pill-face-hit" {...faceDrag}>
           <PillBead name={face.name} look={face.look} signs={signs} diameter={diameter} />
         </span>
         {expanded && (
