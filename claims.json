@@ -21,20 +21,6 @@
       "expiresAt": "2026-11-30T00:37:14.853Z"
     },
     {
-      "task": "applet-preview-tool",
-      "session": "Animatrix-a38199",
-      "machine": "Animatrix",
-      "branch": "applet-preview-tool",
-      "paths": [
-        "src/main/applets",
-        "src/mms/applets/preview",
-        "src/mms/run/mcp/appTools/applets.ts",
-        "src/shared/appletPreview.ts"
-      ],
-      "claimedAt": "2026-11-30T08:55:34.203Z",
-      "expiresAt": "2026-11-30T10:55:34.203Z"
-    },
-    {
       "task": "bot-chat-terminal",
       "session": "Animatrix-3ccfe7",
       "machine": "Animatrix",
