@@ -4447,6 +4447,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {
       policy,
       computer,
+      runner: async (runnerLaunch) => {
+        const runnerPolicy = await this.sandboxForRunner(row.botId, runnerLaunch)
+        if (runnerPolicy.kind === 'unavailable') this.sandboxCard(row.botId, runnerPolicy)
+        return runnerPolicy
+      },
       startFailed: (unavailable) => {
         try {
           this.sandboxes.startFailed(row.botId, target, unavailable)
