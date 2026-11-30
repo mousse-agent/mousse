@@ -6837,6 +6837,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
       // Their follow-ups are timed now that they are shown.
       if (questions.length) this.armDue()
+      // What the reply says the bot will still do is listed once it is posted, never before: the owner sees it at once.
+      const context = this.host.context
+      if (reply && body && row.lane === 'chat' && context?.afterReply) queueMicrotask(() => {
+        try { context.afterReply!({ botId: row.botId, activationId: row.id }) } catch { /* the next chat turn reads it */ }
+      })
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       if (isJournalFailure(error)) this.journalFailed(row)

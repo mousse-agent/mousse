@@ -228,6 +228,12 @@ function remapThroughSeq(oldSeq: number, seqMap: Map<number, number>, sortedOld:
 }
 
 function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number, number>, sortedOld: number[]): string {
+  // How far the bot's replies were read for promises (`trackReplyPromises`): a row number of the old journal, so a mark
+  // kept as it was would skip the new computer's replies, or read old ones again.
+  if (key === 'promises_read') {
+    const parsed = Number(rawValue)
+    return JSON.stringify(!sortedOld.length || !(parsed > 0) ? 0 : remapThroughSeq(parsed, seqMap, sortedOld))
+  }
   if (!sortedOld.length) return rawValue
   try {
     const parsed = JSON.parse(rawValue) as unknown

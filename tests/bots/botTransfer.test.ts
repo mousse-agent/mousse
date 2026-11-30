@@ -238,6 +238,8 @@ describe('personal bot transfer engine', () => {
     const mem2Id = (mem2 as { id: string }).id
     src.memory.setState(botId, 'item:review-paper-42', { seq: j1Seq, summary: 'Follow up on paper #42 benchmark results' })
     src.memory.setState(botId, 'chat_summary', { text: 'Discussed paper list', upToSeq: j1Seq, at: '2026-11-07T09:10:00.000Z' })
+    // How far replies were read for promises: a row number, renumbered with the journal.
+    src.memory.setState(botId, 'promises_read', j1Seq + 1000)
 
     // 6. Schedules (one active, one paused) + waiting reminder
     const sched1 = src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check arXiv' }, 'owner')
@@ -315,6 +317,9 @@ describe('personal bot transfer engine', () => {
       'chat_summary'
     ) as { value?: string } | undefined
     expect(summaryRow?.value).toContain('Discussed paper list')
+    const read = dst.fixture.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, 'promises_read') as { value?: string } | undefined
+    const newest = dst.fixture.store.get('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?', botId) as { seq: number }
+    expect(Number(read?.value)).toBe(newest.seq)
 
     // Schedules (with paused state) & reminders preserved
     const dstSchedules = dst.fixture.book.list(botId)
