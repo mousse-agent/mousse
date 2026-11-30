@@ -491,18 +491,20 @@ export class EngineClient implements BridgeClient {
         finish(error instanceof NetError ? error : new NetError('internal'))
       const open = (): void => {
         waitingToReopen = false
+        const openedAt = Date.now()
         const opened = new Channel(on.open(label, method))
         channel = opened
         let answered = false
         opened.onEnd((reason) => {
           if (settled || opened !== channel) return
-          // Refused before it was read (no room for another stream there yet): the connection is fine and nothing
-          // ran, so the same request opens again after a short wait, for at most `refusedStreamWaitMs` and within the
-          // deadline. Still refused then: the other computer is busy.
+          // Refused before it was read (no room for another stream there yet, or here: it waited for a place on this
+          // side as long as it may): the connection is fine and nothing ran, so the same request opens again after a
+          // short wait, for at most `refusedStreamWaitMs` from the first try, within the deadline. Still refused then:
+          // the other computer is busy.
           if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
             const limits = engineLimits()
             const now = Date.now()
-            firstRefusal ??= now
+            firstRefusal ??= openedAt
             const left = firstRefusal + limits.refusedStreamWaitMs - now
             if (left <= 0) return finish(new NetError('rate_limited'))
             waitingToReopen = true
@@ -556,7 +558,8 @@ export class EngineClient implements BridgeClient {
 
 /**
  * The reset words of a stream the other computer refused before reading anything (`HelperConnection.incoming` with no
- * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire.
+ * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire. An open that
+ * found no place on this side for `refusedStreamWaitMs` (`HelperConnection.open`) ends `refused` too.
  */
 const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream'])
 
@@ -746,7 +749,8 @@ class LiveSubscription {
 
   private ended(channel: Channel, reason: string | undefined): void {
     if (this.channel !== channel) return
-    this.fail(reason === undefined ? 'cancelled' : 'peer_offline')
+    // Refused before it opened (no place for it, here or there): the connection is fine and the other computer busy.
+    this.fail(reason === undefined ? 'cancelled' : REFUSED_STREAM.has(reason) ? 'rate_limited' : 'peer_offline')
   }
 
   private fail(code: ErrorCode): void {
