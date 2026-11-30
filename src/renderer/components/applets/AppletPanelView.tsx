@@ -7,6 +7,7 @@ import './applets.css'
 import { useAppletRuntime } from './useAppletRuntime'
 import { addAppletInputToDraft, appletBot, exportApplet, requestAppletRepair, type AppletConversation } from './appletActions'
 import { AppletAwayNote, AppletConversationInput, AppletError, AppletFrame } from './AppletCard'
+import { errorMessage } from '../../lib/errorText'
 
 type AppletTab = DocumentTab & { applet: NonNullable<DocumentTab['applet']> }
 
@@ -67,12 +68,12 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
       const result = await window.mousse.applets.get({ threadId, appletId: reference.appletId, revisionId: reference.revisionId, ...appletBot(conversation) })
       if (useAppStore.getState().profileId === profileId) setBundle(result)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Source unavailable.')
+      setError(errorMessage(cause) ?? 'Source unavailable.')
     }
   }
   const runExport = (format: 'html' | 'source' | 'png') => {
     void exportApplet(threadId, reference, format, applet.runtime.current, conversation).catch((cause) =>
-      setError(cause instanceof Error ? cause.message : 'Export failed.'))
+      setError(errorMessage(cause) ?? 'Export failed.'))
   }
 
   return (

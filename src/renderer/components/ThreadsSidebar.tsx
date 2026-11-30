@@ -1,5 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
@@ -38,7 +38,7 @@ import { ThreadFilterBar, type BotOption, type ComputerOption, type ProjectOptio
 import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { useBotsStore } from '../stores/botsStore'
 import { filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
-import { clearAllRequest, deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
+import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
 import { scaleMotionMs, useMotionScale, VIEW_SWAP_IN_MS } from '../lib/motion'
@@ -64,6 +64,10 @@ import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectIconMenuActions } from '../lib/projectIconActions'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
+import { RemoteProjectDialog } from './RemoteProjectDialog'
+import { sourceControlClient } from '../lib/sourceControl'
+import { remoteReason } from '../lib/remoteComputers'
+import { ipcErrorLine } from '../lib/errorText'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { threadPullRequestsOf, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { ThreadReplyPreview } from './ThreadRowExtras'
@@ -601,7 +605,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
         } else if (isMenuKey(event)) {
           event.preventDefault()
           actions.current.openMenuBelow(event.currentTarget, menuTarget, inNeedsMe)
-        } else if (event.key === 'Delete' && isArchived && !thread.node) {
+        } else if (event.key === 'Delete' && isArchived) {
           // Delete on an archived row asks first, like its Delete…; a thread in use is archived first.
           event.preventDefault()
           actions.current.askDelete({ kind: 'one', thread: { id: thread.id, name: thread.name } })
@@ -723,9 +727,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
             type="button"
             className="threads-sidebar-thread-action danger"
             data-action="delete"
-            aria-label={thread.node ? `Delete ${thread.name} on ${computerName ?? UNKNOWN_COMPUTER_NAME}` : `Delete ${thread.name}…`}
-            title={thread.node ? `Delete on ${computerName ?? UNKNOWN_COMPUTER_NAME}` : 'Delete…'}
-            disabled={Boolean(thread.node)}
+            aria-label={`Delete ${thread.name}…`}
+            title="Delete…"
             tabIndex={actionTabIndex}
             onClick={(event) => {
               event.stopPropagation()
@@ -924,6 +927,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   } | null>(null)
 
 
+  const [changingRemoteFolder, setChangingRemoteFolder] = useState<{ id: string; node: string } | null>(null)
+
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
   const [hoverCardId, setHoverCardId] = useState<string | null>(null)
@@ -1110,7 +1115,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     ]
   }, [listedThreads, agentThreadIds, projects, computers, filterComputerIds, threads])
   const nameOfComputer = (node: string): string => computers[node]?.name ?? UNKNOWN_COMPUTER_NAME
-  const localArchivedCount = archivedThreads.filter((thread) => !thread.node).length
   // With projects of several computers, a project's tooltip names this one too.
   const selfName = hasRemoteProjects ? devices.find((device) => device.self)?.name : undefined
   // This computer's home folder: its projects' paths read `~/…` in their tooltip.
@@ -1661,29 +1665,30 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     startRename({ type: target.type, id: target.id, name: target.name, inNeedsMe, returnFocus })
   }
 
-  // A project of this computer: the folder picker, then the same project in the folder chosen. A refusal (no folder
-  // there, or another project's folder) is the failure toast.
+  // The folder picker, then the same project in the folder chosen. A refusal (no folder there, or another project's
+  // folder) is the failure toast; a project of another computer browses that computer's folders and says it in the dialog.
   const handleChangeFolder = () => {
     if (!contextMenu) return
     const { target } = contextMenu
     closeContextMenu()
-    void runWithToast('change the folder', () => window.mousse.projects.changeFolder(target.id, target.path))
+    if (target.node) setChangingRemoteFolder({ id: target.id, node: target.node })
+    else void runWithToast('change the folder', () => window.mousse.projects.changeFolder(target.id, target.path))
   }
 
-  // Only an archived thread of this computer is deleted, after its confirmation; a project is removed at once.
+  // Only an archived thread is deleted, after its confirmation, on the computer that runs it; a project is removed at once.
   const handleRemove = () => {
     if (!contextMenu) return
     const { target } = contextMenu
     closeContextMenu()
     if (target.type === 'thread') {
-      if (target.archived && !target.node) askDelete({ kind: 'one', thread: { id: target.id, name: target.name } })
+      if (target.archived) askDelete({ kind: 'one', thread: { id: target.id, name: target.name } })
     } else removeProject(target.id)
   }
 
-  // From an archived row's menu: every archived thread of this computer, after the same confirmation.
+  // From an archived row's menu: every archived thread listed, after the same confirmation.
   const handleDeleteAllArchived = () => {
     closeContextMenu()
-    askDelete(clearAllRequest(archivedThreads.map((thread) => ({ id: thread.id, name: thread.name, ...(thread.node ? { node: thread.node } : {}) }))))
+    askDelete({ kind: 'all', threads: archivedThreads.map((thread) => ({ id: thread.id, name: thread.name })) })
   }
 
   // Its folder and threads stay; only the sidebar entry goes.
@@ -2449,7 +2454,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onRename={handleRename}
 
           onRemove={handleRemove}
-          onChangeFolder={contextMenu.target.type === 'project' && !contextMenu.target.node ? handleChangeFolder : undefined}
+          onChangeFolder={contextMenu.target.type === 'project' ? handleChangeFolder : undefined}
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
@@ -2458,7 +2463,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onCopyReference={contextMenu.target.type === 'thread' ? handleCopyReference : undefined}
 
           onSetExpiry={(ms) => void handleSetExpiry(ms)}
-          onDeleteAllArchived={localArchivedCount > 0 ? handleDeleteAllArchived : undefined}
+          onDeleteAllArchived={archivedThreads.length > 0 ? handleDeleteAllArchived : undefined}
           {...projectIconActions(contextMenu.target)}
           onHideBotThreads={contextMenu.target.type === 'project' && botThreadsOfProject(contextMenu.target.id).length > 0 ? handleHideProjectBotThreads : undefined}
           onHideThread={contextMenu.target.type === 'thread' && shownBotThreads.some((thread) => thread.id === contextMenu.target.id) ? handleHideThread : undefined}
@@ -2469,6 +2474,27 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
+
+      {changingRemoteFolder && createPortal(<RemoteProjectDialog
+        deviceName={nameOfComputer(changingRemoteFolder.node)}
+        title="Choose the project folder"
+        submitLabel="Choose"
+        recents={[]}
+        browse={(path) => sourceControlClient.browse(changingRemoteFolder.node, path).catch((error: unknown) => {
+          // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
+          throw new Error(remoteReason(error, nameOfComputer(changingRemoteFolder.node)))
+        })}
+        onSubmit={async (path) => {
+          try {
+            await window.mousse.projects.setFolder(changingRemoteFolder.id, path)
+            return undefined
+          } catch (error) {
+            // That computer's words: another project's folder, or one it does not open from another computer.
+            return ipcErrorLine(error) || remoteReason(error, nameOfComputer(changingRemoteFolder.node))
+          }
+        }}
+        onClose={() => setChangingRemoteFolder(null)}
+      />, document.body)}
 
       {pullRequestProject && (
         <StartFromPullRequestDialog

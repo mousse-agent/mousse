@@ -1,5 +1,6 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
+import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
 import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
@@ -77,7 +78,8 @@ import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
-import { domainObject } from '../../mms/protocol/domainRegistry'
+import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
+import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { profileBrowserPartition } from '../browser/browserPolicy'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
@@ -247,6 +249,7 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
@@ -378,6 +381,17 @@ async function withPendingChangesFailure<T>(run: () => Promise<T>): Promise<T | 
   }
 }
 
+/**
+ * A known error as the window receives it (`shared/ipcFailure.ts`): a refusal of the background service, a domain
+ * error or an `AppError` keeps its code, message and details. Any other error is thrown on as it is: Electron passes
+ * only its message, and its code (a Node one, such as `ENOENT`) says nothing a window may act on.
+ */
+function windowFailure(error: unknown): IpcFailure | undefined {
+  if (error instanceof MmsProtocolError || error instanceof AppError) return ipcFailure(serializeAppError(error))
+  if (error instanceof DomainRpcError) return ipcFailure(serializeAppError({ code: error.code, message: error.message, details: error.details }))
+  return undefined
+}
+
 function registerHandler(
   channel: string,
   handler: Parameters<typeof ipcMain.handle>[1]
@@ -389,6 +403,8 @@ function registerHandler(
       return await activeGuiMms.runWithSender(event.sender, () => handler(event, ...args))
     } catch (error) {
       noteUncertainOutcome(error)
+      const failure = windowFailure(error)
+      if (failure) return failure
       throw error
     }
   })
@@ -1965,6 +1981,9 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) win.webContents.send('app:windowReconnected')
     if (isPillSender(senderId)) {
       void catchUpPill(senderId)
       return
@@ -2501,6 +2520,12 @@ export function registerGuiIpc(
     broadcast('projects:updated', res.projects)
     return res.project
   })
+  // A project of another computer: the folder there was picked by browsing that computer's folders, not in a picker here.
+  registerHandler('projects:setFolder', async (_e, projectId: string, path: string) => {
+    const res = await guiMms.request<{ project: unknown; projects: unknown[] }>('projects.setPath', { projectId, path })
+    broadcast('projects:updated', res.projects)
+    return res.project
+  })
   registerHandler('projects:pin', async (_e, projectId: string, pinned: boolean) => {
     const res = await guiMms.request<{ project: unknown; projects: unknown[] }>(
       'projects.pin',
@@ -2865,7 +2890,7 @@ export function registerGuiIpc(
 
   // Deletes an archived thread for good; its worktrees, branches and Git refs stay. The window asked first, so scratch
   // files only the thread had go with it. A window showing the thread leaves it when the list without it arrives
-  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is never deleted from here.
+  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is deleted on that computer, the same way.
   registerStorageHandler('threads:delete', async (_e, threadId: string) => {
     const res = await guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'lineage'>[] }>(
       'threads.delete',
@@ -4224,7 +4249,12 @@ export function registerGuiIpc(
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
   const ownsMicrophone = registerMicrophoneIpc(registerHandler)
-  registerMeetingIpc(registerHandler, guiMms, (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token))
+  registerMeetingIpc(
+    registerHandler,
+    guiMms,
+    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    services.systemAudio
+  )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,

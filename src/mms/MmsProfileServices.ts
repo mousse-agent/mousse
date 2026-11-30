@@ -1636,6 +1636,15 @@ export class MmsProfileServices {
         this.events.emit({
           channel: 'protocol:event',
           data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
+        }),
+      // Each computer's one status, pushed as it changes (`docs/plans/online-status.md`).
+      onStatus: (node, status) =>
+        this.events.emit({
+          channel: 'protocol:event',
+          data: {
+            type: 'ui.notify',
+            data: { kind: 'computer-status', profileId: this.profileId, node, ...(status ? { status } : {}) }
+          }
         })
     })
     this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine })

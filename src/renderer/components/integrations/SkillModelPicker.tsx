@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { listingServes } from '../../../shared/providerInstances'
 import { getGroupedModelButtonParts, ModelFamilyMenu } from '../ModelFamilyMenu'
+import { errorText } from '../../lib/errorText'
 
 /** `instanceId` tells apart two accounts of one provider; absent on older records. */
 export interface SkillModelChoice { instanceId?: string; llmProvider: string; model: string; effort?: string }
@@ -50,7 +51,7 @@ export function SkillModelPicker({ skillId, binding, disabled }: { skillId: stri
 
   const save = (next: SkillModelChoice | null) => {
     setError(null)
-    void binding.set(skillId, next).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
+    void binding.set(skillId, next).catch((cause: unknown) => setError(errorText(cause)))
   }
 
   if (!providers.length) return <p className="integration-help">Connect a provider to choose a model for this skill.</p>

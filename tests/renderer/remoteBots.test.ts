@@ -236,6 +236,21 @@ describe('the chat of a bot of another computer', () => {
     expect(transcript().querySelector('.bot-reaction-bar, .bot-reaction')).toBeNull()
   })
 
+  const openAsk = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
+
+  it('answers its ask from here, by its qualified id', async () => {
+    await open(remote(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Not now', transcript())).toBeDefined()
+    await click(button('Allow', transcript()))
+    expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
+  })
+
+  it('offers no answers to its ask while its computer is offline', async () => {
+    await open(away(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Allow', transcript())).toBeUndefined()
+    expect(button('Not now', transcript())).toBeUndefined()
+  })
+
   it('with Full bot access there, About, Resume and every setup item work from here, by its qualified id', async () => {
     await open(remote({ lives: { ...LAPTOP, level: 'full' }, state: 'paused', stateText: 'Paused' }))
     await click(button('Resume', host.querySelector('.bot-paused-line')!))

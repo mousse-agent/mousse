@@ -4,6 +4,7 @@ import type { LlmProviderOption } from '../../shared/settings'
 import { Check, Download, Loader2, Trash2, X } from '../lib/icons'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import '../styles/read-aloud.css'
+import { errorText } from '../lib/errorText'
 
 /**
  * Model choices shared by read aloud (text-to-speech) and dictation (speech-to-text): provider
@@ -243,7 +244,7 @@ function ProviderModelList<S extends SpeechSelection>({
 }
 
 function errorStatus(modelId: string, error: unknown): LocalModelStatus {
-  return { modelId, state: { status: 'error', message: error instanceof Error ? error.message : String(error) } }
+  return { modelId, state: { status: 'error', message: errorText(error) } }
 }
 
 /** Download, cancel and delete for one local model. Results and errors arrive through `onStatus`. */

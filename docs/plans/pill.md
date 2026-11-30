@@ -66,8 +66,9 @@ starts a new thread with the new bot.
 2. Click it. The footer becomes the voice bar: wave, Mute, End. The words appear in the box as they are heard.
 3. Stop talking for 0.8 s. The words are sent as a normal message. The reply streams in the conversation as it always
    does, and is spoken sentence by sentence as it arrives.
-4. Talk while it is speaking → the voice stops and the new words are heard. End, Esc or opening another thread ends
-   voice chat. The conversation looks like any typed one.
+4. Tap the wave while it is speaking → the voice stops and the run goes on. Talking over it does the same when
+   interrupting by voice is turned on (off by default, section 4.4). End, Esc or opening another thread ends voice
+   chat. The conversation looks like any typed one.
 5. Failure paths: no speech model chosen → the existing model picker opens first. Microphone refused → the composer's
    microphone error. Nothing heard → nothing is sent.
 
@@ -490,7 +491,8 @@ as too much memory (then option B of 4.3).
   - a bot chat: `submitBotChat`, and the bot's live reply;
   - the pill's Quick chat thread.
   Because the target sends through the same call as the Send button, rule 6 holds by construction: queueing,
-  steering and attachments behave as typed.
+  open questions and attachments behave as typed. A spoken turn during a run is queued, never steered. A thread's
+  Send answers when its turn ends, so its voice target resolves once the message is saved or queued instead.
 - **Interrupting**: speech that starts while the voice plays, and lasts 250 ms, stops the voice. It does not stop the
   run. What is said next is sent like any message typed while a turn runs.
 - **Ending**: End, Esc, the shortcut, or opening another thread in the main window. A voice chat never listens for a
@@ -504,7 +506,9 @@ as too much memory (then option B of 4.3).
   existing turn uses that turn's preamble, and sends to another computer use the existing send protocol.
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
-  way the recorder bar replaces it today. The dictation microphone button stays as it is.
+  way the recorder bar replaces it today. The dictation microphone button stays as it is. The words heard show in
+  the box without becoming the draft, and the box is read-only until voice chat ends. A new chat offers no voice
+  chat: it has no thread to follow until its first message.
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
   (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
   these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
@@ -536,12 +540,14 @@ as too much memory (then option B of 4.3).
   `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
   methods as local, and clients on the recording computer use the daemon's owner token to call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
-  30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
+  20 s, or less if the speech model requires it, and transcribed in order; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
   transcribed (rule 13). The microphone is "You", computer audio is "Others".
-- **Computer audio** (main): `session.setDisplayMediaRequestHandler` with loopback audio where Electron gives it;
-  spike S7 settles each system. Where it cannot be captured, the start card says so and the meeting is microphone
-  only.
+- **Computer audio** (main): Windows uses audio-only loopback through `session.setDisplayMediaRequestHandler` when
+  an output device is available, with macOS and Linux capture in follow-up slices. Where it cannot be captured,
+  the start card offers microphone-only recording. If a confirmed source becomes unavailable before Start, the
+  card asks again before recording. If computer audio cannot restart on Resume, an already confirmed microphone
+  can continue and the pill says computer audio stopped.
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.

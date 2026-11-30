@@ -331,7 +331,7 @@ const reactions = new Map<string, { confirmed: string | undefined; latest: numbe
 let reactionPicks = 0
 /** The service does not know the method (an older one), by its code or, over IPC, its message. */
 const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_found', 'unknown_method', 'platform_method_not_allowed'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(cause instanceof Error ? cause.message : String(cause))
+  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(errorText(cause))
 /**
  * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
  * undefined when they could not be read now, so the ones listed before stay.

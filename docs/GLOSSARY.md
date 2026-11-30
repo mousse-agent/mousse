@@ -10,6 +10,7 @@ Use these terms in issues, PRs, comments, and docs. If you need a term that is n
 - **Pill:** the small window that floats above other apps with one bot's face, for Quick chat, voice chat, dictation and meeting notes.
 - **Quick chat:** a No project thread started from the pill and answered as the pill's bot. It has its own conversation.
 - **Answered as a bot:** an ordinary thread whose agent takes a bot's name, role, read-only memory and Talk model.
+- **Voice chat:** talking with a thread's agent or a bot: what is said is sent as messages, and replies are spoken.
 - **Waiting for you:** the pill's sign that its thread has an open question or approval. Needs you is the Inbox's queue, not this.
 - **Archived:** a thread put away from the sidebar's main list (Archive). It keeps its history, worktree and branch, an archived thread is unpinned and runs nothing, and Unarchive brings it back. Expiry archives a thread too. In code, storage and the API it is `archivedAt`, `archiveThread` and `threads.archive`; never call it settled. (Older Mousse versions called it settled: `settledAt` and `threads.settle` are still read from them.)
 - **Turn:** one user message and the agent work it starts.

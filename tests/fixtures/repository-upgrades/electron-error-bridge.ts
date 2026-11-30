@@ -52,8 +52,13 @@ async function run() {
       const thread = await window.mousse.threads.create('Disposable not archived fixture');
       try { await window.mousse.threads.delete(thread.id) }
       catch (error) { storageErrors.push({ code: error.code, message: error.message, details: error.details, errorInfo: error.errorInfo }) }
+      // An ordinary window call (not one that answers its failure as a value) keeps the code and details of the
+      // service's refusal, not only its message.
+      let ordinary;
+      try { await window.mousse.queue.list('missing_fixture_thread') }
+      catch (error) { ordinary = { name: error.name, code: error.code, message: error.message, details: error.details } }
       const listed = await window.mousse.threads.listAll();
-      return { bridgeExposed: typeof window.mousse.orchestrator.sendToThread === 'function', chat, platform, localValidation, storageErrors, gitErrors,
+      return { bridgeExposed: typeof window.mousse.orchestrator.sendToThread === 'function', chat, platform, localValidation, storageErrors, gitErrors, ordinary,
         listedAfterRefusedDelete: listed.some(item => item.id === thread.id) }
     })()`)
     // Controlled GUI transport injection after the actual daemon requests above:
