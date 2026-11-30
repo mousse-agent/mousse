@@ -233,6 +233,6 @@ describe('registerSpeechRemoteMethods', () => {
         method: 'speech.options',
         params: { kind: 'dictation' }
       })
-    ).rejects.toMatchObject({ code: 'computer_offline', message: 'LabBox needs a Mousse update.' })
+    ).rejects.toMatchObject({ code: 'computer_needs_update', message: 'LabBox needs a Mousse update.' })
   })
 })
