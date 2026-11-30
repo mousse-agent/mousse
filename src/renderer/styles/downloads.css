@@ -349,5 +349,25 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
 /* The update list's computers: a reason it can't update is quieter than a way it does. */
 .downloads-row-skip { color: var(--ui-faint); }
 .downloads-everywhere { flex: 1; }
-/* With computers listed, a row fits its version change and way on one line beside its action. */
-.downloads-popover.computers { width: 344px; }
+/* With computers listed: wider, on the shared modal surface (modal-surface.css sets its fill, light, radius and
+   shadow), the version they update to once on top with what it brings, then each computer's version and status on
+   lines of their own. */
+.downloads-popover.computers {
+  width: 420px;
+  max-height: min(560px, calc(100vh - 16px));
+  padding: 12px 8px 8px;
+}
+.downloads-release { padding: 0 4px 10px 8px; }
+.downloads-release-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.downloads-release .update-notes { padding: 6px 4px 0 0; }
+/* The glyph sits by the name, not halfway down its lines. */
+.downloads-popover.computers .downloads-row-glyph { align-self: flex-start; margin-top: -5px; }
+.downloads-everywhere-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px 4px; }
+.downloads-everywhere-row + .downloads-list { margin-top: 8px; }

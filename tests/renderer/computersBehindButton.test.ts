@@ -104,7 +104,7 @@ describe('the update button and the computers behind this one', () => {
     window.removeEventListener('mousse:settings-section', listen)
     expect(opened).toEqual([])
     const rows = [...document.querySelectorAll('.downloads-popover .downloads-row-text')].map((row) => row.textContent)
-    expect(rows).toEqual(['This computerv0.9.2 · Up to date', 'Laptopv0.9.0 → v0.9.2 · Too old to update from here'])
+    expect(rows).toEqual(['This computerv0.9.2Up to date', 'Laptopv0.9.0Too old to update from here'])
     // Nothing can be updated from here: no Update everywhere.
     expect(button('Update everywhere…')).toBeUndefined()
   })
