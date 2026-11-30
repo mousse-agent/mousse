@@ -107,8 +107,12 @@ useQuickChatStore.subscribe((state, previous) => {
   if (state.toast !== previous.toast) syncSigns()
 })
 
+/** Counts Quick chats the pill let go of, so a thread made for one that has ended is not taken by the next. */
+let session = 0
+
 /** Forgets the thread: the pill stops following it. The thread itself stays as it is (rule 3). */
 function forgetThread(): void {
+  session += 1
   const { threadId } = quick()
   useQuickChatStore.setState({ ...initial(), open: quick().open, draft: quick().draft })
   usePillStore.getState().setPanel({ toastHeight: 0 })
@@ -173,12 +177,15 @@ export async function sendQuickChat(): Promise<void> {
       return
     }
     useQuickChatStore.setState({ creating: true })
+    const mine = session
     try {
       // Made without selecting it (plan §6.1): `threads:select` would switch the main window. Not `started`: that marks a
       // thread whose first message must be bound to the model and mode a composer shows (`first_send_unbound`), and the
       // pill shows neither. The thread is listed once its first message is saved.
       const thread = await window.mousse.threads.create(undefined, undefined, { answeredAs: { botId: bot.id, kind: 'quick_chat' } })
       threadId = thread.id
+      // The Quick chat it was made for has ended meanwhile: its thread is not the next one's, and the message is not sent.
+      if (session !== mine) return
       // Main forwards the thread's messages, turn and asks to the pill once it is the pill's current thread.
       await window.mousse.pill.setCurrentThread(threadId)
     } catch (error) {
