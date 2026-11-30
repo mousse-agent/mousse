@@ -83,6 +83,8 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.clear': { botId },
     'bots.memory.wipe': { botId },
     'bots.reset': { botId },
+    'bots.systemInstructions.get': { botId, window: 'person' },
+    'bots.systemInstructions.set': { botId, text: 'My own rules.', window: 'person' },
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.browser.get': { botId },

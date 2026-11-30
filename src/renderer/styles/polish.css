@@ -904,8 +904,7 @@ html .settings-nav-item.active {
    upper edge that fades out before the corners. padding-box keeps that line
    inside the border, which would otherwise paint over it. */
 .app .chat-input-area .composer,
-.app .agent-chat-composer,
-.thread-search-dialog {
+.app .agent-chat-composer {
   background-color: var(--ui-raised);
   background-image:
     linear-gradient(90deg, transparent, var(--ui-glint), transparent),

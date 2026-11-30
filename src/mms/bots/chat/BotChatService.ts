@@ -14,7 +14,7 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
@@ -306,6 +306,16 @@ export class BotChatService {
       if (error instanceof BotEngineError) throw error
       throw new BotEngineError('invalid_params', error instanceof Error ? error.message : String(error))
     }
+  }
+
+  /** `bots.systemInstructions.get`: Mousse's own text of the bot's chat turns, as its next one gets it (`BotEngine.systemInstructions`). */
+  systemInstructionsGet(botId: string): BotSystemInstructions {
+    return this.engine.systemInstructions(botId)
+  }
+
+  /** `bots.systemInstructions.set`: the owner's edit of it, or `null` to go back to Mousse's text (`BotEngine.setSystemInstructions`). */
+  systemInstructionsSet(botId: string, text: string | null): BotSystemInstructions {
+    return this.engine.setSystemInstructions(botId, text)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */
