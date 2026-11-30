@@ -1008,13 +1008,14 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             ask: typeof args.ask === 'string' ? args.ask : undefined,
             retryFrom: typeof args.retryFrom === 'string' ? args.retryFrom : undefined
           })
-          if (launch?.workId) return json({
+          const replay = launch?.workId ? host.work.replay?.(call.botId, launch.workId) : undefined
+          if (launch?.workId && !replay) return json({
             workId: launch.workId, runId: launch.workId, ask: launch.ask, attempt: launch.key, replayed: true
           })
-          const started = await host.work.start(call.botId, call.activationId, {
+          const started = replay ?? await host.work.start(call.botId, call.activationId, {
             ...(launch?.payload ?? request), key: launch?.key ?? `${call.activationId}:${requestKey}`
           })
-          if (launch) host.ownerAsks?.settle(call.botId, call.activationId, launch, { workId: started.workId })
+          if (launch && !replay) host.ownerAsks?.settle(call.botId, call.activationId, launch, { workId: started.workId })
           const where = model ? ` It runs on ${model.name.name} on ${model.name.entry}${model.name.effort ? `, ${model.name.effort} reasoning` : ''}, for this work only.` : ''
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'

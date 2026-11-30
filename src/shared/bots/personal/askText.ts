@@ -69,6 +69,7 @@ const TOOL_TEXT: Record<string, AskText> = {
   memory_list: { title: 'list its memory', note: '' },
   memory_save: { title: 'save to its memory', note: '' },
   memory_forget: { title: 'forget things in its memory', note: '' },
+  asks_save: { title: 'save what you asked for', note: '' },
   item_save: { title: 'keep its list of what you asked for', note: '' },
   item_list: { title: 'read its list of what you asked for', note: '' }
 }
