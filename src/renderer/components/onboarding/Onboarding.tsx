@@ -135,8 +135,10 @@ function Onboarding() {
     const name = nameDraft.trim()
     if (!askName || !name || name === sentName.current) return
     sentName.current = name
+    // What it replaces is read now: a Retry of this save never replaces a name this field saved after it.
+    const replaces = savedName.current || undefined
     void runWithToast('save what bots call you', async () => {
-      if (await saveSetupOwnerName(name, savedName.current || undefined)) savedName.current = name
+      if (await saveSetupOwnerName(name, replaces)) savedName.current = name
       else showToast({ message: 'Not saved: bots already use another name. Change it in Settings.', tone: 'error' })
     }, { retry: true })
   }

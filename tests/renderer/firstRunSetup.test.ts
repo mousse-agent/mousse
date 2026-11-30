@@ -20,11 +20,18 @@ import { snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-/** Every toast's line, as it is shown. */
-const toasts = vi.hoisted(() => [] as string[])
+/** Every toast's line, as it is shown, and the Retry of each that has one. */
+const { toasts, retries } = vi.hoisted(() => ({ toasts: [] as string[], retries: [] as Array<() => void> }))
 vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../src/renderer/components/ui/Toast')>()
-  return { ...real, showToast: (input: { message?: string }) => { toasts.push(input.message ?? ''); return real.showToast(input) } }
+  return {
+    ...real,
+    showToast: (input: { message?: string; action?: { run: () => void } }) => {
+      toasts.push(input.message ?? '')
+      if (input.action) retries.push(input.action.run)
+      return real.showToast(input)
+    }
+  }
 })
 
 const PROFILE = 'profile-1'
@@ -140,11 +147,15 @@ afterEach(() => {
 describe('What should bots call you?', () => {
   let record: Record<string, unknown>
   let saved: Array<[string, unknown]>
+  /** The next name save fails to be written. */
+  let failNext: boolean
   /** The profile's record as the service keeps it, and what the page sends it (a new window: no claims yet). */
   function owner(initial: Record<string, unknown>, claimedElsewhere = false) {
     record = initial
     saved = []
     toasts.length = 0
+    retries.length = 0
+    failNext = false
     forgetOwnerNameClaims()
     const mousse = window.mousse as unknown as { settings?: unknown; platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
     const base = mousse.platformRequest.request
@@ -154,6 +165,7 @@ describe('What should bots call you?', () => {
       saved.push([method, params])
       if (method === 'ownerAddress.set') {
         const { name, setup, replaces } = params as { name: string; setup?: boolean; replaces?: string }
+        if (failNext) { failNext = false; throw { code: 'owner_name_not_saved', message: 'EIO: i/o error, rename' } }
         // A setup save keeps a name saved since, unless it is the one this field saved.
         if (setup && record.name !== null && record.name !== replaces) return { saved: false, settings: { profile: { ownerAddress: record } } }
         record = { ...record, name }
@@ -210,6 +222,27 @@ describe('What should bots call you?', () => {
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
     expect(record.name).toBe('Samuel')
     expect(toasts).toEqual([])
+  })
+
+  it('Retry of a save that failed never replaces a name corrected since', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    await click('Get started')
+    await click('Back')
+    await type('Samuel')
+    failNext = true
+    await click('Get started')
+    expect(retries).toHaveLength(1)
+    await click('Back')
+    await type('Samantha')
+    await click('Get started')
+    expect(record.name).toBe('Samantha')
+    // The older toast's Retry, clicked last: it still replaces only Sam, so Samantha stays.
+    await act(async () => retries[0]!())
+    await settle()
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
+    expect(record.name).toBe('Samantha')
   })
 
   it('a name saved elsewhere first stays, and Welcome says its own was not saved', async () => {
