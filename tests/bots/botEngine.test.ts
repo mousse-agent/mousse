@@ -4,6 +4,7 @@
  * waits for the owner again. Manual activations run one dispatch each, written to `bots.db`
  * first and then atomically to the run database with an inert payload.
  */
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { crc32 } from 'node:zlib'
 import { tmpdir } from 'node:os'
@@ -115,7 +116,8 @@ beforeEach(() => {
         checked.push(policy)
         return check(instanceId, policy)
       },
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     // The hidden model (WP3): every activation resolves to this Pi model.

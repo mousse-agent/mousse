@@ -1,3 +1,4 @@
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
 /**
  * A bot engine over a real `bots.db` and run database, with fakes for the Bot Phase 1 seams
@@ -127,7 +128,8 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
     launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     stopThread: (threadId) => { fixture.stopped.push(threadId) },

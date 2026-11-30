@@ -84,7 +84,6 @@ import {
   type PermissionMode
 } from '../../shared/permissionMode'
 import type { BotAuthority } from '../../shared/bots/personal/authority'
-import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
@@ -214,11 +213,6 @@ export interface HarnessGateway {
    * empty for an unknown instance.
    */
   botWithheldTools(instanceId: string): readonly NeutralTool[]
-  /**
-   * How the instance's runtime holds a bot's turn here now (`HarnessDriver.botHold`), for the hold rule of a bot's
-   * subagents; undefined for an unknown instance or a driver that says nothing (held as tightly as nothing).
-   */
-  botHold(instanceId: string): BotRuntimeHold | undefined
   /**
    * How the instance's runtime runs a bot's commands in a sandbox here (`HarnessDriver.botSandbox`), for the bot sandbox
    * resolver; undefined for an unknown instance or a runtime with no command sandbox.
@@ -1397,17 +1391,6 @@ export class Harness implements HarnessGateway {
     const record = this.recordOrUndefined(instanceId)
     if (!record?.driver.botWithheldTools) return []
     return record.driver.botWithheldTools(record.config, this.probes.get(record.instanceId)?.lastGood?.binary?.version, record.instanceId)
-  }
-
-  botHold(instanceId: string): BotRuntimeHold | undefined {
-    const record = this.recordOrUndefined(instanceId)
-    if (!record?.driver.botHold) return undefined
-    try {
-      return record.driver.botHold(record.config, record.env)
-    } catch (error) {
-      console.warn('[harness] could not read how the instance holds a bot', { instanceId, error: errorText(error) })
-      return undefined
-    }
   }
 
   botSandbox(instanceId: string): BotSandboxSupport | undefined {

@@ -402,7 +402,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     botApprovals: () => true,
     // Its sandbox holds a bot's commands (`codexBotSandbox`), and a bot's turn without the web has its hosted web search
     // switched off (`codexBotSandboxConfig`, checked on the real binaries in `codexBotTools.test.ts`).
-    botHold: () => ({ runtime: 'codex', hostedSearch: 'off_without_web' }),
     nativeToolNames: (neutral) => CODEX_NATIVE_TOOLS[neutral] ?? [],
     updateCommand: codexUpdateCommand,
     installVersionCommand: codexInstallVersionCommand,

@@ -18,6 +18,11 @@ export interface BotSandboxSupport {
   reach(network: BotSandboxNetwork): BotCommandHold
   /** Held commands can still read other files (Codex on Windows). */
   readsAll?: boolean
+  /**
+   * Codex: whether its hosted web search can be switched off for a bot's turn without the web, or is offered whatever the
+   * bot holds (the subagent hold rule's web measure). Absent: the runtime has no hosted search.
+   */
+  hostedSearch?: 'off_without_web' | 'always'
   /** A key of what the probe depends on beyond the network (the program and PATH): a change probes again. */
   key: string
 }

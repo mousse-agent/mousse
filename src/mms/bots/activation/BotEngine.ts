@@ -43,7 +43,7 @@ import { facePictureShowsLook, lookFields, normalizeBotLook, type BotLook, type 
 import { BotFacePictures } from '../facePicture'
 import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../profile'
 import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bots/personal/deviceAccess'
-import { BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
+import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem } from '../../../shared/bots/personal/chat'
 import { jobAskerOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../jobs'
@@ -331,11 +331,6 @@ export interface BotEngineHost {
     nativeToolNames(instanceId: string, tools: readonly NeutralTool[]): { ok: true; names: string[] } | { ok: false; error: HarnessError & { code: 'policy_unenforceable' } }
     /** The granted tools a bot turn on the instance would not be offered now (`HarnessGateway.botWithheldTools`). */
     botWithheldTools?(instanceId: string): readonly NeutralTool[]
-    /**
-     * How the instance's runtime holds a bot's turn here now (`HarnessGateway.botHold`): what the hold rule of a subagent
-     * on another entry compares. Absent or undefined: held as tightly as nothing.
-     */
-    botHold?(instanceId: string): BotRuntimeHold | undefined
     /** How the instance's runtime sandboxes a bot's commands here (`HarnessGateway.botSandbox`); undefined: it has none. */
     botSandbox?(instanceId: string): BotSandboxSupport | undefined
     /**
@@ -4491,6 +4486,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.changed({ botId })
   }
 
+  /**
+   * How the entry holds the bot's turn here now (`BotRuntimeHold`): its runtime, its commands' reach under the bot's
+   * sandbox policy for that entry, and Codex's hosted search. Undefined for an entry with no command sandbox adapter.
+   */
+  private runtimeHold(botId: string, instanceId: string): BotRuntimeHold | undefined {
+    try {
+      const support = this.host.harness.botSandbox?.(instanceId)
+      if (!support) return undefined
+      const policy = this.sandboxes.resolveNow(botId, { instanceId }, 'subagent')
+      const commands = policy.kind === 'open' ? BOT_COMMANDS_OPEN : policy.kind === 'held' ? support.reach(policy.network) : 'none' as const
+      const hostedSearch = support.hostedSearch ?? (support.runtime === 'codex' ? 'off_without_web' as const : undefined)
+      return { runtime: support.runtime === 'mousse' ? 'pi' : support.runtime, commands, ...(hostedSearch ? { hostedSearch } : {}) }
+    } catch {
+      return undefined
+    }
+  }
+
   /** The sandbox's system line as the bot's next chat turn would get it, without starting anything. */
   private sandboxLineNow(botId: string): string {
     const instanceId = this.sandboxWorkInstance(botId)
@@ -8249,23 +8261,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The hold rule (`subagentHold`) for a subagent on `instanceId`: its parent's entry (`parentEntry`, a subagent's own
-   * subagent; the work's otherwise) and that one, as their drivers say they hold a bot here now, for what `manifest`
-   * holds. Each level is held against the one above it, so no level holds less tightly than any above.
+   * subagent; the work's otherwise) and that one, each with how far its commands reach under the bot's command sandbox
+   * as the resolver reads it for that entry now, for what `manifest` holds. Each level is held against the one above it,
+   * so no level holds less tightly than any above. With the sandbox off every entry's commands are open, so none is
+   * looser than the work.
    */
   private holdOf(row: BotActivationRow, instanceId: string, manifest: BotManifest, parentEntry?: string): BotSubagentHold {
-    const read = (id: string): BotRuntimeHold | undefined => {
-      try {
-        return this.host.harness.botHold?.(id)
-      } catch {
-        return undefined
-      }
-    }
     const work = parentEntry ?? row.selection?.instanceId
     return subagentHold({
-      work: work ? read(work) : undefined,
-      sub: read(instanceId),
+      work: work ? this.runtimeHold(row.botId, work) : undefined,
+      sub: this.runtimeHold(row.botId, instanceId),
       sameEntry: work === instanceId,
-      platform: this.host.platform ?? process.platform,
       holds: {
         shell: manifest.tools.includes('shell'),
         web: manifest.appTools.some((tool) => BOT_WEB_TOOLS.has(tool)),

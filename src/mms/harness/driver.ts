@@ -14,7 +14,6 @@ import type { ProviderAdapter } from './adapter'
 import type { McpTurnBinding } from '../run/mcp/appTools/registry'
 import type { ProviderRef } from '../run/types'
 import type { InstanceEnv } from './env'
-import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
 import type { BotSandboxSupport } from '../bots/sandbox/BotSandboxResolver'
 import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
@@ -742,13 +741,6 @@ export interface HarnessDriver {
    * where its sandbox can't run), read with the installed version. Absent or empty: every granted tool is offered.
    */
   botWithheldTools?(config: InstanceConfig, installedVersion?: string, instanceId?: string): readonly NeutralTool[]
-  /**
-   * How the runtime holds a bot's turn on this computer now (its sandbox for commands, its hosted web search), for the
-   * hold rule of a bot's subagents (`subagentHold`): a subagent is never held less tightly than its work. `env`: the
-   * entry's environment, whose PATH decides whether Claude Code's sandbox can run. Absent: the runtime is taken to hold
-   * nothing (a subagent there runs without commands, and without the web is refused).
-   */
-  botHold?(config: InstanceConfig, env: InstanceEnv): BotRuntimeHold
   /**
    * How the runtime runs a bot's commands in a sandbox on this computer (docs/plans/bot-sandbox-setting.md): the adapter
    * the bot sandbox resolver probes and reads (`BotSandboxResolver`). `env`: the entry's environment, whose PATH is the

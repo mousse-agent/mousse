@@ -19,7 +19,8 @@ import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import type { BotRuntimeHold } from '../../src/shared/bots/personal/subagentHold'
+import type { BotCommandHold } from '../../src/shared/bots/personal/subagentHold'
+import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture } from '../run/delegationFixture'
 import { botFixture, chatOf, createBot, finish, flush, PI, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
@@ -41,15 +42,21 @@ describe('a subagent on another entry is never held less tightly than its work',
   const cheap = { pick: { ...PIONLY }, name: { name: 'Cheap Model', entry: 'Cheap Router' } }
   const second = { pick: { ...SECOND }, name: { name: 'Second Model', entry: 'Second Claude' } }
   const own = { pick: { ...PI }, name: { name: 'Some Model', entry: 'OpenRouter' } }
-  let holds: Record<string, BotRuntimeHold>
+  /** How each entry sandboxes the bot's commands here: its runtime and how far a held command reaches. */
+  const support = (runtime: BotSandboxSupport['runtime'], reach: Omit<BotCommandHold, 'network'>, hostedSearch?: BotSandboxSupport['hostedSearch']): BotSandboxSupport =>
+    ({ runtime, key: runtime, probe: async () => undefined, reach: (network) => ({ ...reach, network: network.kind === 'open' }), ...(hostedSearch ? { hostedSearch } : {}) })
+  /** Claude Code's sandbox on Linux: the system's folders and the bot's; and an entry whose commands read everything. */
+  const TIGHT = support('claude', { reads: 0, writes: 0, sharedTemp: true })
+  const LOOSE = support('pi', { reads: 3, writes: 0 })
+  let holds: Record<string, BotSandboxSupport>
 
   beforeEach(async () => {
     f = botFixture()
-    holds = { [PI.instanceId]: { runtime: 'claude', sandbox: 'available' }, [SECOND.instanceId]: { runtime: 'claude', sandbox: 'available' }, [PIONLY.instanceId]: { runtime: 'pi' } }
+    holds = { [PI.instanceId]: TIGHT, [SECOND.instanceId]: TIGHT, [PIONLY.instanceId]: LOOSE }
     f.host.platform = 'linux'
     f.host.instructions = (bot) => botInstructions(bot)
     f.host.modelOptions = async () => choices
-    f.host.harness.botHold = (instanceId) => holds[instanceId]
+    f.host.harness.botSandbox = (instanceId) => holds[instanceId]
     // Each entry names its built-ins its own way, so a turn shows which runtime it was compiled for.
     const prefix: Record<string, string> = { [PIONLY.instanceId]: 'cheap_', [SECOND.instanceId]: 'second_' }
     f.host.harness.nativeToolNames = (instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])].map((name) => `${prefix[instanceId] ?? ''}${name}`)) })
@@ -88,7 +95,7 @@ describe('a subagent on another entry is never held less tightly than its work',
 
   it('a subagent\'s own subagent is held against its parent\'s entry, not the work\'s: never less tightly than its parent', async () => {
     // The work runs on an entry that holds commands loosely; Second Claude holds them in its sandbox.
-    holds[PI.instanceId] = { runtime: 'pi' }
+    holds[PI.instanceId] = LOOSE
     const job = await work('w1', { shell: true })
     await job.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'Find reviews.', model: second })
     const reviews = await startSubagent(f, subagentNs(job.id)[0])
@@ -154,14 +161,14 @@ describe('a subagent on another entry is never held less tightly than its work',
   it('a power its entry can\'t run without refuses the start, names the entries that would do, and nothing starts', async () => {
     // The work has no web; a runtime that searches the web whatever the bot holds can't hold a subagent of it.
     f.bots.narrowGrant(botId, (manifest) => ({ ...manifest, appTools: manifest.appTools.filter((tool) => tool !== 'web_search' && tool !== 'web_fetch') }))
-    holds[PIONLY.instanceId] = { runtime: 'codex', hostedSearch: 'always' }
+    holds[PIONLY.instanceId] = support('codex', { reads: 0, writes: 0 }, 'always')
     const job = await work('w1')
     const subagents = job.prepared.authority.subagents!
     expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toEqual({ refused: expect.stringMatching(/^A subagent can't run on Cheap Router: you have no web, and a subagent there would still search the web on its own\. These would do: OpenRouter, Second Claude\. Nothing was started\.$/) })
     expect(subagentNs(job.id)).toEqual([])
     expect(subagents.holdOn!([PIONLY.instanceId])).toEqual({ [PIONLY.instanceId]: { refused: expect.stringMatching(/no web/) } })
     // The control: a Codex that switches its search off for a bot without the web (every checked one) starts.
-    holds[PIONLY.instanceId] = { runtime: 'codex', hostedSearch: 'off_without_web' }
+    holds[PIONLY.instanceId] = support('codex', { reads: 0, writes: 0 }, 'off_without_web')
     expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toHaveProperty('started')
   })
 
