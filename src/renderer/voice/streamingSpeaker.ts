@@ -52,6 +52,34 @@ function confirmedTextEnd(markdown: string): number {
   return tail.includes('|') ? lineBreak + 1 : markdown.length
 }
 
+/** The opening words of a reply are voiced before their sentence ends once they make a clause of at least this many words... */
+const EARLY_CLAUSE_WORDS = 3
+/** ...or this many words, so the first audio does not wait for a long first sentence. */
+const EARLY_WORDS = 7
+
+/**
+ * The opening of an unfinished sentence worth voicing now: up to a comma, semicolon, colon or dash
+ * after at least `EARLY_CLAUSE_WORDS` words, else the first `EARLY_WORDS` words. Only words followed
+ * by a space count, since the last one may still grow.
+ */
+export function earlyOpening(tail: string): string | null {
+  let count = 0
+  for (const match of tail.matchAll(/\S+(?=\s)/g)) {
+    count++
+    const end = match.index + match[0].length
+    if (count >= EARLY_CLAUSE_WORDS && /^[-–—]$|[,;:—]$/.test(match[0])) return tail.slice(0, end).replace(/\s+[-–—]$/, '')
+    if (count >= EARLY_WORDS) return tail.slice(0, end)
+  }
+  return null
+}
+
+/** What follows the complete sentences of `prepared`. */
+function unfinishedTail(prepared: string, sentences: readonly string[]): string {
+  let at = 0
+  for (const sentence of sentences) at = prepared.indexOf(sentence, at) + sentence.length
+  return prepared.slice(at).trimStart()
+}
+
 async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
   const reader = stream.getReader()
   const cancel = (): void => { void reader.cancel() }
@@ -86,9 +114,21 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   let markdown = ''
   let previousEnd = 0
   let finished = false
+  /** Whether this stretch of the reply, since its start or its last tool row, has voiced anything. */
+  let spokenAny = false
+  /** The opening of a block's next sentence, already voiced before the sentence ended. */
+  let early: { block: number; words: number } | null = null
+  const emit = (block: number, sentence: string): void => {
+    spokenAny = true
+    if (early?.block !== block) return output.enqueue({ text: sentence })
+    const rest = sentence.split(/\s+/).slice(early.words).join(' ')
+    early = null
+    if (rest) output.enqueue({ text: rest })
+  }
   session.signal.addEventListener('abort', () => {
     markdown = ''
     spokenByBlock.clear()
+    early = null
     if (!stream.locked) void stream.cancel()
   }, { once: true })
 
@@ -110,8 +150,17 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
       const sentences = splitSentences(prepared, pending)
       const alreadySpoken = spokenByBlock.get(start) ?? 0
-      for (const sentence of sentences.slice(alreadySpoken)) output.enqueue({ text: sentence })
+      for (const sentence of sentences.slice(alreadySpoken)) emit(start, sentence)
       if (sentences.length > alreadySpoken) spokenByBlock.set(start, sentences.length)
+      // Start speaking a long first sentence at its first clause instead of waiting for its end.
+      if (pending && !spokenAny && !early) {
+        const opening = earlyOpening(unfinishedTail(prepared, sentences))
+        if (opening) {
+          output.enqueue({ text: opening, continues: true })
+          spokenAny = true
+          early = { block: start, words: opening.split(/\s+/).length }
+        }
+      }
     }
   }
 
@@ -123,6 +172,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
         markdown = ''
         spokenByBlock.clear()
         previousEnd = 0
+        spokenAny = false
         return
       }
       markdown += delta
