@@ -13,7 +13,7 @@ After the laptop wakes it connects to the PC at once (the helper sees the wake),
 1. Each paired computer has exactly one status in the background service, kept by `ComputerStatusBook` (`src/mms/netEngine/computerStatus.ts`).
 2. A status changes only through `nextComputerStatus(status, event, now)`; nothing else writes one.
 3. `online` means this computer can call it now: its own connection to it said hello and is open.
-4. A connection that works is never hidden by an older fact: `online` wins over `denied`; only `needs_update` (a version refusal) wins over `online`, because nothing of a cut-off computer is used.
+4. A connection that works is never hidden by an older fact: `online` wins over `denied`; only `update` (a version refusal) wins over `online`, because nothing of a cut-off computer is used.
 5. `connecting` means a connection is coming: this computer's own is saying hello, or the other computer's connection here is up while this one's is not.
 6. A computer this computer never calls (let in only, or the computer that added this one over SSH) is never `online` or `connecting` here; its links still show the incoming one.
 7. When the other computer's connection here comes up while this computer cannot call it, this computer calls it back at once (over that same connection when it carries calls both ways), instead of waiting out the helper's backoff. Only for a finished pairing: one still being made is moved by its own steps.
@@ -24,7 +24,7 @@ After the laptop wakes it connects to the PC at once (the helper sees the wake),
 
 ```
 ComputerStatus = { kind, since, lastSeenAt?, links: { out: 'down' | 'opening' | 'ready', in: boolean }, facts }
-kind: 'offline' | 'connecting' | 'online' | 'needs_update' (side: 'there' | 'here') | 'denied'
+kind: 'offline' | 'connecting' | 'online' | 'update' (side: 'there' | 'here') | 'denied'
 ```
 
 `links` are the two directions; `facts` are what else decides the kind (whether this computer calls it, whether it still accepts this one, a version refusal). The kind follows from the links and facts by rules 3–6, inside the transition function, so the combinations are all defined in one place and tested as a table.
@@ -52,7 +52,7 @@ kind: 'offline' | 'connecting' | 'online' | 'needs_update' (side: 'there' | 'her
 | `RoutedClient` connect wait (#2279) | 150 ms poll on `connecting` | waits for the status to turn `online` (2c) |
 | Agent tools `computer.online`, `RemoteLaunchedThreads`, `routed/remoteComputers.ts`, `MergedLists` retries, bots' availability | their own checks and backoffs | the status and its changes (2c) |
 
-Stage 1's error kinds map from it: `needs_update` is "Update needed", `denied` is "Access denied", `connecting` is "Connecting", `offline` is "Offline".
+The kinds use the names of stage 1's error kinds, so a window has one vocabulary: `connecting`, `offline`, `denied` and `update` (an error says the last as code `computer_needs_update`). `online` is the status alone.
 
 ## Options considered
 

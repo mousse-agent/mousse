@@ -28,7 +28,7 @@ const STATES: Record<string, ComputerStatus> = {
   'connecting (own hello)': state({ type: 'out', link: 'opening' }),
   'connecting (its link in)': state({ type: 'in', up: true }),
   online: state({ type: 'out', link: 'ready' }, { type: 'in', up: true }),
-  'needs update': state({ type: 'out', link: 'ready' }, { type: 'version', cutOff: 'there' }),
+  'update (cut off)': state({ type: 'out', link: 'ready' }, { type: 'version', cutOff: 'there' }),
   denied: state({ type: 'accepted', accepted: false }),
   'let in only, its link in': state({ type: 'calls', calls: false }, { type: 'in', up: true })
 }
@@ -51,13 +51,13 @@ const EVENTS: Record<string, ComputerStatusEvent> = {
 // Each row: the kind after each event, in the order of EVENTS. `=` is "no change" (the same status back).
 const TABLE: Record<string, string[]> = {
   //                            ready     opening       down          in up         in down       there           here            agreed        not acc.  accepted      in only       called
-  offline: ['online', 'connecting', '=', 'connecting', '=', 'needs_update', 'needs_update', '=', 'denied', '=', 'offline', '='],
-  'connecting (own hello)': ['online', '=', 'offline', 'connecting', '=', 'needs_update', 'needs_update', '=', 'denied', '=', 'offline', '='],
-  'connecting (its link in)': ['online', 'connecting', '=', '=', 'offline', 'needs_update', 'needs_update', '=', 'denied', '=', 'offline', '='],
-  online: ['=', 'connecting', 'connecting', '=', 'online', 'needs_update', 'needs_update', '=', 'online', '=', 'offline', '='],
-  'needs update': ['=', 'needs_update', 'needs_update', 'needs_update', '=', '=', 'needs_update', 'online', 'needs_update', '=', 'needs_update', '='],
-  denied: ['online', 'denied', '=', 'denied', '=', 'needs_update', 'needs_update', '=', '=', 'offline', 'denied', '='],
-  'let in only, its link in': ['offline', 'offline', '=', '=', 'offline', 'needs_update', 'needs_update', '=', 'denied', '=', '=', 'connecting']
+  offline: ['online', 'connecting', '=', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'offline', '='],
+  'connecting (own hello)': ['online', '=', 'offline', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'offline', '='],
+  'connecting (its link in)': ['online', 'connecting', '=', '=', 'offline', 'update', 'update', '=', 'denied', '=', 'offline', '='],
+  online: ['=', 'connecting', 'connecting', '=', 'online', 'update', 'update', '=', 'online', '=', 'offline', '='],
+  'update (cut off)': ['=', 'update', 'update', 'update', '=', '=', 'update', 'online', 'update', '=', 'update', '='],
+  denied: ['online', 'denied', '=', 'denied', '=', 'update', 'update', '=', '=', 'offline', 'denied', '='],
+  'let in only, its link in': ['offline', 'offline', '=', '=', 'offline', 'update', 'update', '=', 'denied', '=', '=', 'connecting']
 }
 
 describe('a computer status moves only by its transition', () => {
@@ -81,15 +81,15 @@ describe('a computer status moves only by its transition', () => {
     expect(after).not.toBe(before)
     expect(after.kind).toBe(kind)
     // The time of the kind moves only when the kind (and the side needing an update) does.
-    const shown = (status: ComputerStatus) => (status.kind === 'needs_update' ? `${status.kind} ${status.side}` : status.kind)
+    const shown = (status: ComputerStatus) => (status.kind === 'update' ? `${status.kind} ${status.side}` : status.kind)
     expect(after.since).toBe(shown(after) === shown(before) ? before.since : T1)
   })
 
   it('names the side that needs the update, and a change of side is a change', () => {
     const there = nextComputerStatus(STATES.online!, EVENTS['cut off there']!, T1)
-    expect(there).toMatchObject({ kind: 'needs_update', side: 'there' })
+    expect(there).toMatchObject({ kind: 'update', side: 'there' })
     const here = nextComputerStatus(there, EVENTS['cut off here']!, T1 + 1)
-    expect(here).toMatchObject({ kind: 'needs_update', side: 'here', since: T1 + 1 })
+    expect(here).toMatchObject({ kind: 'update', side: 'here', since: T1 + 1 })
   })
 
   it('is last seen when a link goes or comes, and keeps the time from disk until then', () => {

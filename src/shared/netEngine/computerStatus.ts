@@ -22,7 +22,11 @@ export interface ComputerStatusFacts {
   cutOff?: 'there' | 'here'
 }
 
-export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'needs_update' | 'denied'
+/**
+ * Named as the window's error kinds are (#2287 stage 1), so status and errors read as one vocabulary: `update` is the
+ * kind an error with code `computer_needs_update` has. `online` is the status's alone.
+ */
+export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'update' | 'denied'
 
 interface StatusBase {
   /** When the kind last changed (ms). */
@@ -55,7 +59,7 @@ export type ComputerStatus =
   | (StatusBase & { kind: 'connecting' })
   | (StatusBase & { kind: 'offline' })
   /** Nothing of it is used until one side updates. */
-  | (StatusBase & { kind: 'needs_update'; side: 'there' | 'here' })
+  | (StatusBase & { kind: 'update'; side: 'there' | 'here' })
   /** It no longer accepts this computer. */
   | (StatusBase & { kind: 'denied' })
 

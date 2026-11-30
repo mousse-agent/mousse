@@ -41,7 +41,7 @@ export function unknownComputerStatus(now: number, lastSeenAt?: number): Compute
  * connecting here.
  */
 function kindOf(links: ComputerLinks, facts: ComputerStatusFacts): ComputerStatusKind {
-  if (facts.cutOff) return 'needs_update'
+  if (facts.cutOff) return 'update'
   if (facts.calls && links.out === 'ready') return 'online'
   if (!facts.accepted) return 'denied'
   if (facts.calls && (links.out === 'opening' || links.in)) return 'connecting'
@@ -91,10 +91,10 @@ export function nextComputerStatus(status: ComputerStatus, event: ComputerStatus
     // The book numbers what it tells; the transition itself keeps the number it was given.
     revision: status.revision
   }
-  if (kind === 'needs_update') {
+  if (kind === 'update') {
     const side = facts.cutOff ?? 'there'
     // Same kind, other side: a change all the same.
-    return { ...base, kind, side, since: status.kind === 'needs_update' && status.side === side ? status.since : now }
+    return { ...base, kind, side, since: status.kind === 'update' && status.side === side ? status.since : now }
   }
   return { ...base, kind }
 }
