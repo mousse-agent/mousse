@@ -725,7 +725,7 @@ export function registerGuiIpc(
     return pill.resize(size)
   })
   let pillDeliveriesInFlight = 0
-  const deliverWithoutFocusing = async <T>(pill: PillWindow, deliver: () => Promise<T>): Promise<T> => {
+  const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
     pillDeliveriesInFlight += 1
     try {
       if (pill.window.isFocused()) pill.focusForTyping(false)
