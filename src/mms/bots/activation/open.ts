@@ -25,6 +25,8 @@ export function openPersonalBots(
     engine.withdrawFileAsks()
     // Work time has no limit: an older build's open asks for more of it are answered.
     engine.releaseWorkTimeAsks()
+    // "Run commands" is auto mode now: bots made before keep what they had (Full commands) or get it, once.
+    engine.upgradeCommands()
     return { store: opened, engine }
   } catch (error) {
     try { store?.close() } catch { /* already unusable */ }

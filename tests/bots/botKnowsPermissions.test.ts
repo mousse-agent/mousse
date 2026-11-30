@@ -68,7 +68,8 @@ describe('every phase states what the owner allows now', () => {
     const text = first.prepared.instructions!
     expect(text).toContain(ALLOWED)
     expect(line(text, 'Search the web')).toMatch(/: yes$/)
-    expect(line(text, 'Run commands')).toMatch(/: no$/)
+    // Every new bot runs ordinary commands; destructive ones wait for its owner.
+    expect(line(text, 'Run commands')).toBe("- Run commands: yes; destructive ones wait for your owner's OK")
     expect(line(text, 'Use the browser')).toMatch(/: no$/)
     // The chat is told what its work has, and makes a quick web call itself with Mousse's web tools, never the runtime's.
     expect(text).toContain('hand jobs that need them to work')
@@ -86,11 +87,12 @@ describe('every phase states what the owner allows now', () => {
 
   it('an Allow shows at the next turn, in the chat and in the work, with the matching tools', async () => {
     await allow({ tool: 'browser' }, 'a1')
-    await allow({ tool: 'shell' }, 'a2')
-    expect(f.bots.service.get(botId).permissions.filter((permission) => !permission.builtIn).map((permission) => permission.title).sort()).toEqual(['run commands', 'use the browser'])
+    await allow({ tool: 'shell_full' }, 'a2')
+    expect(f.bots.service.get(botId).permissions.filter((permission) => !permission.builtIn).map((permission) => permission.title).sort()).toEqual(['run commands', 'run full commands', 'use the browser'])
 
     const turn = await chat('Open example.com and tell me its title', 'm2')
-    for (const what of ['Run commands', 'Use the browser']) expect(line(turn.prepared.instructions, what)).toMatch(/: yes$/)
+    expect(line(turn.prepared.instructions, 'Use the browser')).toMatch(/: yes$/)
+    expect(line(turn.prepared.instructions, 'Run commands')).toBe('- Run commands: yes, any command without asking')
     // The chat hands those jobs off: it is not offered them, and an ask for one is answered "your work has it".
     expect(turn.prepared.policy.tools!.allow).not.toContain('browser_open')
 
@@ -117,11 +119,10 @@ describe('every phase states what the owner allows now', () => {
   })
 
   it('a scheduled run states what it holds', async () => {
-    await allow({ tool: 'shell' }, 'a1')
     const run = await f.bots.activate({ botId, input: 'Tidy my downloads', clientRequestId: 'r1' })
     const { prepared } = await start(f, run.id)
     expect(prepared.lane).toBe('run')
-    expect(line(prepared.instructions, 'Run commands')).toMatch(/: yes$/)
+    expect(line(prepared.instructions, 'Run commands')).toMatch(/: yes; destructive ones wait/)
     expect(prepared.policy.tools!.allow).toContain('bash')
   })
 })
@@ -160,7 +161,7 @@ describe('the stated permissions match the tools a run is given', () => {
     expect(text.split('\n')).toEqual([
       'What your owner allows now (current; it replaces anything said earlier in this chat)',
       '- Search the web and read pages: yes',
-      '- Run commands: yes',
+      "- Run commands: yes; destructive ones wait for your owner's OK",
       "- Use the browser (your own): yes, but it can't open on this run",
       "- Use your owner's threads: no",
       '- Use apps on this computer: no',
@@ -169,6 +170,7 @@ describe('the stated permissions match the tools a run is given', () => {
       "- Your owner's MCP servers: none set up",
       'Use what is allowed without asking. Ask with permission_ask only for something marked no.'
     ])
+    expect(botAllowedText({ shell: true, fullCommands: true, browser: false, threads: false, web: true, automation: [] }, 'run')).toContain('- Run commands: yes, any command without asking')
     // What the owner switched off of what every bot has is said so.
     const off = botAllowedText({ shell: false, browser: false, threads: false, web: true, automation: [], off: { mcp: true, skills: true, automation: true } }, 'run')
     for (const what of ['Skills', 'Automation tools', "Your owner's MCP servers"]) expect(off).toContain(`- ${what}: switched off by your owner for now, so asking won't help`)
@@ -181,7 +183,7 @@ describe('the stated permissions match the tools a run is given', () => {
   it('a locked Claude Code turn with no sandbox is told commands are allowed but not available, and is offered no Bash', async () => {
     const shell = withPermission(botStarterManifest(), { tool: 'shell' })
     const system = botInstructions({ name: 'Pip', description: 'Look things up for me.', lane: 'run', allowed: botAllowedOf(shell) })
-    expect(line(system, 'Run commands')).toBe('- Run commands: yes')
+    expect(line(system, 'Run commands')).toBe("- Run commands: yes; destructive ones wait for your owner's OK")
     const authority = createBotAuthority({
       activationId: 'act-1', role: 'activation', permissions: { tools: ['shell'], appTools: [], mcp: [], skills: [], workspace: null },
       waiting: () => false, counters: new RunCounters(), time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
@@ -199,12 +201,12 @@ describe('the stated permissions match the tools a run is given', () => {
     const withheld = await lockedTurn(false)
     expect(withheld.tools).not.toContain('Bash')
     expect(line(withheld.prompt, 'Run commands')).toBe(BOT_SHELL_WITHHELD_LINE)
-    expect(withheld.prompt.replace(BOT_SHELL_WITHHELD_LINE, '- Run commands: yes')).toBe(system)
+    expect(withheld.prompt.replace(BOT_SHELL_WITHHELD_LINE, "- Run commands: yes; destructive ones wait for your owner's OK")).toBe(system)
     const sandboxed = await lockedTurn(true)
     expect(sandboxed.tools).toContain('Bash')
     expect(sandboxed.prompt).toBe(system)
     // A bot not allowed commands keeps its "no".
-    const none = botInstructions({ name: 'Pip', description: 'x', lane: 'run', allowed: botAllowedOf(botStarterManifest()) })
+    const none = botInstructions({ name: 'Pip', description: 'x', lane: 'run', allowed: botAllowedOf({ ...botStarterManifest(), tools: botStarterManifest().tools.filter((tool) => tool !== 'shell') }) })
     expect(botShellWithheld(none)).toBe(none)
   })
 })

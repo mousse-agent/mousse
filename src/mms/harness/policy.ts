@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { BotThreadRole } from '../../shared/bots/personal/authority'
 import type { CredentialKind, InstanceSnapshot } from '../../shared/harness/status'
-import type { NeutralTool } from '../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../shared/harness/tools'
 import type { Enforceability, HarnessCaps, HarnessError, RunPolicy, TurnOrigin } from '../../shared/harness/types'
 import { stableStringify } from '../run/json'
 import { supportedPermissionModes, type PermissionMode } from '../../shared/permissionMode'
@@ -278,6 +278,8 @@ export function mapNeutralTools(
   const names: string[] = []
   const unmapped: NeutralTool[] = []
   for (const tool of tools) {
+    // A bot's "Full commands" is no runtime tool: it widens `shell`, which brings the command tool.
+    if (tool === FULL_COMMANDS_TOOL) continue
     const native = nativeToolNames?.(tool) ?? []
     if (!native.length) unmapped.push(tool)
     for (const name of native) if (!names.includes(name)) names.push(name)

@@ -31,7 +31,7 @@ beforeEach(async () => {
   }
   f.host.browser = browser
   await f.bots.reconcileOnStartup()
-  botId = (await createBot(f, { name: 'Learno', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Learno', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => f.close())

@@ -7,7 +7,7 @@ import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_A
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
-import type { NeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
 import { stableStringify } from '../../run/json'
 import { canonicalGrantName } from '../../../shared/toolAliases'
@@ -243,7 +243,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
     if (inside(files, scratch) || inside(scratch, files)) return unenforceable("The bot's files folder overlaps its private scratch folder.")
   }
   // Only the bot's own folders: a stored grant's `workspace` ("use files on this computer", removed) opens no folder.
-  const native = input.nativeNames(manifest.tools)
+  // "Full commands" is no tool of its own: the runtime's command tool comes with `shell`, and the authority reads it.
+  const native = input.nativeNames(manifest.tools.filter((tool) => tool !== FULL_COMMANDS_TOOL))
   if (!native.ok) return native
   const { deadlineMs, ...counts } = input.remaining
   const budget: NonNullable<BindPolicy['budget']> = { maxWallMs: deadlineMs }

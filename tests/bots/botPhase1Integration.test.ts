@@ -251,8 +251,8 @@ describe('Bot Phase 1, composed', () => {
     // Supervision: the process was recorded on the dispatch (`<activation>:d1`), and is confirmed gone.
     const d1 = w.store.dispatch(w.store.listActivations(botId)[0]!.id, 1)!
     expect(w.store.get('SELECT child_pid, exit_at FROM bot_dispatches WHERE client_request_id = ?', d1.clientRequestId)).toMatchObject({ child_pid: expect.any(Number), exit_at: expect.any(Number) })
-    // About never lists the bot's own tools.
-    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn)).toEqual([])
+    // About never lists the bot's own tools; Run commands, which every new bot has, is listed with its switch.
+    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title)).toEqual(['run commands'])
 
     // The owner's chat: the message row belongs to the activation it starts, so its pack leaves it out.
     w.clock.now += 60_000
@@ -302,10 +302,10 @@ describe('Bot Phase 1, composed', () => {
     w.clock.now += HOUR
     await w.tick(new Date(w.clock.now))
     const run2 = w.store.listActivations(botId).filter((row) => row.lane === 'run').find((row) => row.id !== run1.id)!
-    // A run asks without waiting: the call is refused, one card is posted, and the run goes on to its report.
+    // A run asks without waiting: its destructive command is refused, one card is posted, and the run goes on to its report.
     const r2 = await dispatch(run2.id, ({ prepared }) => {
       for (let attempt = 0; attempt < 2; attempt += 1)
-        expect(prepared.authority.check({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: 'ls' } })).toMatchObject({ ok: false, refused: { askId: expect.stringMatching(/^esc_/) } })
+        expect(prepared.authority.check({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: 'rm -rf /owner/notes' } })).toMatchObject({ ok: false, refused: { askId: expect.stringMatching(/^esc_/) } })
     }, 'Tonight: risotto. I could not run the command.')
     expect(r2.preamble).toContain("The owner's messages since this schedule last ran")
     expect(r2.preamble).toContain('Skip Fridays from now on.')
@@ -313,11 +313,11 @@ describe('Bot Phase 1, composed', () => {
     expect(w.store.activation(run2.id)).toMatchObject({ status: 'done' })
     const cards = chat(botId).filter((message) => message.ask)
     expect(cards).toHaveLength(1)
-    expect(cards[0]).toMatchObject({ kind: 'notice', ask: { status: 'open', title: 'run commands' } })
+    expect(cards[0]).toMatchObject({ kind: 'notice', ask: { status: 'open', title: 'run `rm -rf /owner/notes`', once: true } })
     expect(lastBot(botId)).toMatchObject({ kind: 'run_report', text: 'Tonight: risotto. I could not run the command.' })
-    // Allow: the next run may run commands, and About lists it.
+    // Allow: the next run may run any command (Full commands), and About lists it.
     await w.engine.service.answer(botId, cards[0]!.ask!.askId, 'allow')
-    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title)).toEqual(['run commands'])
+    expect(w.engine.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title)).toEqual(['run commands', 'run full commands'])
   })
 
   it('forgetting in the chat leaves no forgotten text in the chip that is stored', async () => {
