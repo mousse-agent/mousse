@@ -10,6 +10,9 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
+import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { model, snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -658,6 +661,22 @@ describe('Lives on: a new bot made on another computer', () => {
     expect(dialog()!.querySelector('.bot-new-runs-on-computer')).toBeNull()
     await click(livesOn()!)
     expect(optionsShown()).toEqual([['This computer', null], ['Laptop', null], ['Server · offline', 'true']])
+  })
+
+  it('offers the computer picked its models as it lists them, even one this computer hides on an entry of the same id', async () => {
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
+    choicesByComputer()
+    useProviderSnapshotsStore.setState({
+      profileId: useAppStore.getState().profileId,
+      scopes: { device: { loading: false, snapshots: [snapshot({ models: { entries: [model('opus', { hidden: true }), model('sonnet')], source: 'live' } })] } }
+    })
+    try {
+      await open([])
+      await toRunsOn('Sort my inbox.')
+      await onLaptop()
+    } finally {
+      useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
+    }
   })
 
   it('is not there without such a computer: the bot is made here, as before', async () => {

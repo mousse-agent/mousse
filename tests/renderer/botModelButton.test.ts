@@ -12,6 +12,11 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import type { ProviderUsage } from '../../src/shared/providerAuth'
 import type { BotTalkUsage, BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
+import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
+import { useComputerProjectsStore } from '../../src/renderer/lib/computerProjects'
+import { useComputersStore } from '../../src/renderer/lib/computers'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { model, snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -38,6 +43,10 @@ const botsInitial = useBotsStore.getInitialState()
 const SONNET = 'claude-sonnet-5-5'
 const providers = [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: SONNET, label: 'Sonnet 5.5' }, { id: 'claude-opus-5-5', label: 'Opus 5.5' }] }]
 const rows = { talk: { instanceId: 'claude', model: SONNET }, light: null, medium: { instanceId: 'claude', model: SONNET }, hard: { instanceId: 'claude', model: 'claude-opus-5-5' } }
+/** What the bot's computer offers (`bots.model.get`); a test changes it as that computer's models change. */
+/** The bot's rows as that computer answers them. */
+let shownRows: typeof rows | (Omit<typeof rows, 'talk'> & { talk: { instanceId: string; model: string; effort?: string } }) = rows
+let offer: Array<{ id: string; instanceId: string; label: string; models: Array<{ id: string; label: string; efforts?: string[] }> }> = providers
 const pooled = (left: number): ProviderUsage => ({
   id: 'claude-subscription', label: 'Claude subscription', status: 'available', windows: [], readAt: new Date().toISOString(),
   accounts: [{ id: 'a', label: 'a', windows: [{ id: 'five_hour', label: '5-hour', remainingPercent: left }] }]
@@ -49,7 +58,7 @@ const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(a
 
 async function open(cached: ProviderUsage | undefined, bot = summary('pip', { name: 'Pip' })) {
   fake = fakeBots()
-  fake.client.model = vi.fn(async () => ({ model: SONNET, models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], providers, slots: rows })) as never
+  fake.client.model = vi.fn(async () => ({ model: SONNET, models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], providers: offer, slots: shownRows })) as never
   pushed = []
   watchUsage = vi.fn(async () => ({ watched: true }))
   installPreload(fake, { providers: {
@@ -66,6 +75,8 @@ async function open(cached: ProviderUsage | undefined, bot = summary('pip', { na
 }
 
 beforeEach(() => {
+  offer = providers
+  shownRows = rows
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   setAnimationSpeed('off')
   host = document.createElement('div')
@@ -82,6 +93,9 @@ afterEach(() => {
   clearPrivateBotDrafts()
   useChatsStore.setState(chatsInitial)
   useBotsStore.setState(botsInitial)
+  useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
+  useComputerProjectsStore.setState({ lists: {} })
+  useComputersStore.setState({ statuses: {} })
   setAnimationSpeed('normal')
 })
 
@@ -186,4 +200,84 @@ it('a bot of another computer that is offline shows the greyed button saying so,
   expect(button()?.getAttribute('aria-disabled')).toBe('true')
   expect(button()?.title).toBe('Laptop is offline')
   expect(ring()).toBeNull()
+})
+
+// ---------------------------------------------------------------------------------------------------------------
+// The rows' model pickers: a bot of another computer offers that computer's models, as it lists them.
+
+const OPUS = 'claude-opus-5-5'
+/** A model only the laptop has, with levels only it lists. */
+const MYTHOS = 'claude-mythos-1'
+const laptopOffer = [{ id: 'claude', instanceId: 'claude', label: 'Claude', models: [{ id: SONNET, label: 'Sonnet 5.5' }, { id: OPUS, label: 'Opus 5.5' }, { id: MYTHOS, label: 'Mythos 1', efforts: ['high', 'max'] }] }]
+
+/**
+ * This computer's own entry of the same id ("claude"): it hides Opus 5.5, stars Sonnet 5.5, and has no Mythos. Set as
+ * the window's own snapshots are.
+ */
+function localClaudeEntry() {
+  useProviderSnapshotsStore.setState({
+    profileId: useAppStore.getState().profileId,
+    scopes: { device: { loading: false, snapshots: [snapshot({ models: { entries: [model(SONNET, { favorite: true }), model(OPUS, { hidden: true })], source: 'live' } })] } }
+  })
+}
+
+/** Opens the header's model menu and the Talk row's picker: the names it lists. */
+async function talkOptions(): Promise<string[]> {
+  if (!host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')) await act(async () => button()!.click())
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label^="Pip\'s Talk model"]')!.click())
+  return [...document.querySelectorAll<HTMLElement>('.composer-model-picker-shell [role="option"]')].map((option) => option.textContent ?? '')
+}
+
+it('a bot of another computer offers that computer\'s models whatever this computer hides or lacks, with no stars of this one, and saves a pick and its level there', async () => {
+  offer = laptopOffer
+  shownRows = { ...rows, talk: { instanceId: 'claude', model: MYTHOS } }
+  localClaudeEntry()
+  await open(pooled(72), remotePip('full'))
+  const names = await talkOptions()
+  expect(names.some((name) => name.includes('Opus 5.5'))).toBe(true)
+  expect(names.some((name) => name.includes('Mythos 1'))).toBe(true)
+  // This computer's favorites are not that computer's: no stars, no favorites filter.
+  const shell = document.querySelector('.composer-model-picker-shell')!
+  expect(shell.querySelector('.model-picker-star')).toBeNull()
+  expect(shell.querySelector('[aria-label="Show favorites only"]')).toBeNull()
+  // The home-only model the bot talks on there, at a level only it lists: saved on the laptop, by the bot's qualified id.
+  expect(shell.querySelector('[role="menu"]')?.getAttribute('aria-label')).toBe('Reasoning for Mythos 1')
+  const max = [...document.querySelectorAll<HTMLElement>('.composer-model-picker-shell [role="menuitemradio"]')].find((item) => /max/i.test(item.textContent ?? ''))!
+  await act(async () => max.click())
+  await settle()
+  expect(fake.calls).toContainEqual(['setSlots', 'n_laptop:b_pip', { slots: { talk: { instanceId: 'claude', model: MYTHOS, effort: 'max' } } }])
+})
+
+it('a bot of this computer still leaves out what this computer hides, and stars its favorites', async () => {
+  offer = laptopOffer
+  localClaudeEntry()
+  await open(pooled(72))
+  const names = await talkOptions()
+  expect(names.some((name) => name.includes('Opus 5.5'))).toBe(false)
+  expect(names.some((name) => name.includes('Sonnet 5.5'))).toBe(true)
+  expect(document.querySelector('.composer-model-picker-shell .model-picker-star')).not.toBeNull()
+})
+
+it('reads a bot of another computer\'s models again when that computer\'s model list changes or it comes online again, and only then', async () => {
+  useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 1, live: true, models: 'rev-1' } } })
+  await open(pooled(72), remotePip('full'))
+  const reads = () => (fake.client.model as ReturnType<typeof vi.fn>).mock.calls.filter(([botId]) => botId === 'n_laptop:b_pip').length
+  const before = reads()
+  // The same revision again (another computer's list moved): nothing is read.
+  await act(async () => useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 2, live: true, models: 'rev-1' }, n_other: { node: 'n_other', kind: 'ready', revision: 1, live: true, models: 'x' } } }))
+  await settle()
+  expect(reads()).toBe(before)
+  // The laptop adds a model with levels: its revision moves, and the picker lists it.
+  offer = laptopOffer
+  await act(async () => useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 3, live: true, models: 'rev-2' } } }))
+  await settle()
+  expect(reads()).toBe(before + 1)
+  // Opening the menu reads them too, as before.
+  expect((await talkOptions()).some((name) => name.includes('Mythos 1'))).toBe(true)
+  await settle()
+  const opened = reads()
+  // The laptop comes online again (a reconnect): read again.
+  await act(async () => useComputersStore.setState({ statuses: { n_laptop: { kind: 'online' } as never } }))
+  await settle()
+  expect(reads()).toBe(opened + 1)
 })

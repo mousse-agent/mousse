@@ -69,12 +69,15 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   if (home) lastHome.current = home
   // undefined while asked; null from an older service, which has no `bots.model.choices`: no Runs on step, by usage as before.
   const [choices, setChoices] = useState<BotsPersonalV2Result<'bots.model.choices'> | null | undefined>(undefined)
+  // The computer whose offer `choices` is (null: this one's), for the pickers: another's is shown as it lists it.
+  const [choicesOf, setChoicesOf] = useState<string | null>(null)
   const loadChoices = useCallback(() => {
     let live = true
     // Another computer's choices are its own: its models, and its devices.
     botsClient().modelChoices(node ?? undefined).then((next) => {
       if (!live) return
       setChoices(next)
+      setChoicesOf(node)
       // The rows start from the draft's, else the owner's last bot's picks; a pick no longer offered is empty again.
       const providers = next.providers
       if (providers) useBotsStore.getState().seedNewBotRows(next.last, (pick) => Boolean(offeredListing(providers, pick)))
@@ -180,7 +183,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
               options={[{ value: '', label: 'This computer' }, ...livesOn.map((computer) => ({ value: computer.node, label: computer.offline ? `${computer.name} · offline` : computer.name, ...(computer.offline ? { disabled: true } : {}) }))]} />
           </div>}
           {unreached && <p className="bot-about-next" role="status">{unreached}</p>}
-          {choices ? <NewBotRunsOn choices={choices} lives={livesOn.length > 0} model={draft.model} onModel={(model) => setNewBotDraft({ model })} rows={draft.slots}
+          {choices ? <NewBotRunsOn choices={choices} {...(choicesOf ? { offeredBy: choicesOf } : {})} lives={livesOn.length > 0} model={draft.model} onModel={(model) => setNewBotDraft({ model })} rows={draft.slots}
             image={draft.image} onImage={(image) => setNewBotDraft({ image })}
             onPick={(keys, pick) => setNewBotDraft({ slots: { ...(draft.slots ?? EMPTY_ROWS), ...Object.fromEntries(keys.map((key) => [key, pick])) } })}
             onOneWork={() => { const rows = draft.slots ?? EMPTY_ROWS; setNewBotDraft({ slots: { ...rows, light: rows.medium, hard: rows.medium } }) }} /> : null}
@@ -211,8 +214,10 @@ const EMPTY_ROWS: BotShownRows = { talk: null, light: null, medium: null, hard: 
  * others greyed), then the model rows, Talk and Work (and each kind of work under Advanced), in the app's model picker.
  * An older service without rows has its single Model picker, by usage unless a model is picked.
  */
-function NewBotRunsOn({ choices, lives, model, onModel, rows, image, onImage, onPick, onOneWork }: {
+function NewBotRunsOn({ choices, offeredBy, lives, model, onModel, rows, image, onImage, onPick, onOneWork }: {
   choices: BotRunsOnChoices
+  /** The other computer the bot will live on, whose offer `choices` is. */
+  offeredBy?: string
   /** Lives on is shown above, naming the computer: no Computer row then. */
   lives: boolean
   model: string | null
@@ -235,7 +240,7 @@ function NewBotRunsOn({ choices, lives, model, onModel, rows, image, onImage, on
       ? <BotModelRows name="New bot" providers={choices.providers} unavailableProviders={choices.unavailableProviders}
         slots={rows ?? EMPTY_ROWS}
         {...(choices.imageProviders ? { image: { providers: choices.imageProviders, pick: image, ...(choices.imagesMissing ? { missing: choices.imagesMissing } : {}), onPick: onImage } } : {})}
-        onPick={onPick} onOneWork={onOneWork} />
+        onPick={onPick} onOneWork={onOneWork} {...(offeredBy ? { offeredBy } : {})} />
       : <div className="bot-new-row">
         <span>Model</span>
         <BotModelSelect ariaLabel="New bot's model" models={choices.models} value={model} onChange={onModel} />

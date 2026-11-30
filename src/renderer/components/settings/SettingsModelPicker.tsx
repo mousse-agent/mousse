@@ -29,7 +29,8 @@ export function SettingsModelPicker({
   title,
   entry,
   disabled,
-  clear
+  clear,
+  offeredBy
 }: {
   providers: LlmProviderOption[]
   unavailableProviders?: readonly UnavailableModelProvider[]
@@ -58,6 +59,8 @@ export function SettingsModelPicker({
    * the menu when picked. With no provider listing a model, the menu opens for it only while it is not the choice already.
    */
   clear?: { label: string; title?: string; active?: boolean; onClear(): void }
+  /** The other computer whose offer `providers` is (`ModelFamilyMenu`'s `offeredBy`): nothing of this computer's filters it. */
+  offeredBy?: string
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -133,6 +136,7 @@ export function SettingsModelPicker({
           selectedModelId={pickerId}
           anchorRef={buttonRef}
           contentRef={menuRef}
+          {...(offeredBy ? { offeredBy } : {})}
           runSettings={modelPickerRunSettings({
             providers,
             onSelect: choose,

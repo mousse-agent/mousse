@@ -15,6 +15,7 @@ import { errorText } from '../../services/personalBotsClient'
 import { SettingsModelPicker } from '../settings/SettingsModelPicker'
 import { botSetupBlock } from './botSetup'
 import { borrowedRow, borrowedRowTitle, botRowTitle, offeredListing, PICK_A_MODEL, sameAsLabel, severalEntries } from './BotRunsOn'
+import { useOwnerModels } from './botOwnerModels'
 import { nextReading, NO_USAGE_INFO, remoteUsageReading, usageReading, type BotUsageReading } from './botUsageRing'
 import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import '../../styles/usage.css'
@@ -174,6 +175,8 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
   // Read again when the bot has done something (it may have changed its rows with `use_model`), and on opening.
   const refresh = `${bot.last?.at ?? ''}|${bot.lastOutcome ?? ''}`
   useEffect(() => { void useBotsStore.getState().loadModelInfo(botId) }, [botId, refresh])
+  // A bot of another computer: also when that computer's models change, or it is reached again.
+  useOwnerModels(bot)
   useEffect(() => {
     if (open) {
       void useBotsStore.getState().loadModelInfo(botId)
@@ -257,6 +260,8 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
               placeholder={isPinned(pick) && !rowListing ? `${shortModelName(pick.model)} · not available` : source ? sameAsLabel(source) : PICK_A_MODEL}
               title={source ? borrowedRowTitle(providers, slots, source) : botRowTitle(providers, pick, info.named?.[row.key])}
               entry={entries && rowListing ? rowListing.label : undefined}
+              // A bot of another computer: that computer's offer, as it lists it.
+              {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
               // Every pick is sent, also the one the row has: saving it again accepts an entry whose sign-in changed.
               onSelect={(_providerId, choice, instanceId) => {
                 if (instanceId) void save({ [row.key]: { instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) } })
