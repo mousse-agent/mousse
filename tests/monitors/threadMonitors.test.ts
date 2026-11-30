@@ -19,7 +19,6 @@ import {
   MONITOR_DEFAULT_MINUTES,
   MONITOR_EVENT_CHARS,
   MONITOR_KILL_GRACE_MS,
-  MONITOR_MAX_MINUTES,
   MONITOR_NOTICE_CHARS,
   MonitorInputError,
   ThreadMonitors,
@@ -177,7 +176,7 @@ describe('thread monitors', () => {
     if (kind === 'background') s.children[0]!.print('compiling\nall tests passed\n')
     end(s, view.id)
     // Anything else that might still fire.
-    vi.advanceTimersByTime(MONITOR_MAX_MINUTES * 60_000 * 20)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
     s.children[0]?.exit(0)
     s.sockets[0]?.emit('close', 1000, Buffer.from(''))
     const ends = s.posted.filter((entry) => entry.payload.end)
@@ -209,7 +208,7 @@ describe('thread monitors', () => {
     s.children[1]!.print('compiling\n')
     expect(s.monitors.stop('t1', monitor.id)).toMatchObject({ id: monitor.id, unreported: ['unsent line'] })
     expect(s.monitors.stop('t1', background.id)).toMatchObject({ id: background.id, tail: 'compiling\n' })
-    vi.advanceTimersByTime(MONITOR_MAX_MINUTES * 60_000)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
     expect(s.posted).toEqual([])
   })
 
@@ -306,10 +305,18 @@ describe('thread monitors', () => {
     expect(s.posted.some((entry) => entry.payload.end)).toBe(false)
   })
 
-  it('clamps the time limit, and a retry with the same request key starts nothing new', () => {
+  it('runs for the time limit the agent sets, however long, and a retry with the same request key starts nothing new', () => {
     const s = setup()
     const first = s.monitors.startMonitor(command('t1', { timeoutMinutes: 500, requestKey: 'k1' }))
-    expect(Date.parse(first.until) - Date.parse(first.startedAt)).toBe(MONITOR_MAX_MINUTES * 60_000)
+    expect(Date.parse(first.until) - Date.parse(first.startedAt)).toBe(500 * 60_000)
+    // A hold set past one timer's longest delay (about 24.8 days) waits its whole time, then ends once.
+    const days = 40
+    s.monitors.keepWorking({ threadId: 't2', reason: 'waiting for a long review', minutes: days * 24 * 60 })
+    vi.advanceTimersByTime((days - 1) * 24 * 60 * 60_000)
+    expect(s.monitors.list('t2')).toHaveLength(1)
+    vi.advanceTimersByTime(24 * 60 * 60_000)
+    expect(s.monitors.list('t2')).toEqual([])
+    expect(s.posted.filter((entry) => entry.threadId === 't2' && entry.payload.end)).toHaveLength(1)
     const again = s.monitors.startMonitor(command('t1', { requestKey: 'k1' }))
     expect(again).toMatchObject({ id: first.id, replayed: true })
     expect(s.children).toHaveLength(1)

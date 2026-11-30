@@ -1,22 +1,21 @@
 import type { PermissionMode } from '../../../../shared/permissionMode'
-import { isWorkflowPrompt, permissionsAfterEdit } from '../../../scheduled/jobPermission'
+import { permissionAboveCeiling, permissionsAfterEdit } from '../../../scheduled/jobPermission'
 import type { JobSchedule, ScheduledJob } from '../../../../shared/types'
 import { AGENT_JOB_LIMIT_DEFAULTS, type AgentJobLimits } from '../../../../shared/agentJobLimits'
+import { isLocalOnlyThread } from '../../../../shared/threadLineage'
 import { agentJobExpiry, isActiveAgentJob, isExpired } from '../../../scheduled/agentJobLimits'
 import { runNowRefusal } from '../../../scheduled/runNowRefusal'
 import { cronProblem, minCronGapMinutes } from '../../../scheduled/computeNextRun'
 import { asCreateScheduledJobInput, asScheduledJobPatch } from '../../../protocol/validators'
 import type { RunEngine } from '../../RunEngine'
 import type { AgentScheduleHost, AppToolHost } from './host'
-import { botThreadReach, lineageRelation } from './thread'
+import { botThreadReach } from './thread'
 import { checkedInHandler, CLIENT_REQUEST_ID_SCHEMA, json, McpToolError, type MousseTool, type ToolCallContext } from './types'
 
 /** The prompt `schedule_list` returns is cut to this many characters. */
 const PROMPT_LIST_CHARS = 2000
 /** Run records `schedule_list` returns per job. */
 const RECENT_RUNS = 3
-/** Subagent links followed up from a job's creating thread to the caller; a deeper chain is not the caller's. */
-const SUBAGENT_DEPTH = 64
 /**
  * The run-store receipt kind that keeps what `schedule_delete` removed (docs/plans/tool-api.md §1.2 "Retry"), under three
  * keys: the delete's own request key, the job (`job:<id>`), and the request key that created it (`created:<key>`). A retry
@@ -28,7 +27,7 @@ export const SCHEDULE_DELETE_RECEIPT = 'schedule_delete'
 function scheduleSchema(minMinutes: number) {
   return {
     type: 'object',
-    description: `When the job runs. kind "interval": minutes (at least ${minMinutes}). kind "cron": expr with exactly five fields whose minute field is a fixed list such as "0" or "15,45", with runs at least ${minMinutes} minutes apart. kind "once": runAt, an ISO date. kind "manual": no clock; a person's turn starts it with schedule_run.`,
+    description: `When the job runs. kind "interval": minutes (at least ${minMinutes}). kind "cron": expr with exactly five fields whose minute field is a fixed list such as "0" or "15,45", with runs at least ${minMinutes} minutes apart. kind "once": runAt, an ISO date. kind "manual": no clock; schedule_run starts it.`,
     properties: {
       kind: { type: 'string', enum: ['once', 'interval', 'cron', 'manual'] },
       minutes: { type: 'integer', minimum: minMinutes },
@@ -48,10 +47,13 @@ const SELECTION_SCHEMA = {
 
 const WORKSPACE_SCHEMA = {
   type: 'object',
-  description: 'Where a per-run thread works: "project" (the project checkout, the default) or "newWorktree" (a fresh Git worktree per run, agent mode only). A job bound to a thread runs in that thread\'s own workspace.',
-  properties: { kind: { type: 'string', enum: ['project', 'newWorktree'] } },
+  description: 'Where a per-run thread works: "project" (the project checkout, the default), "newWorktree" (a fresh Git worktree per run, agent mode only) or "worktree" with path (an existing worktree; the job then runs in the thread that owns it). A job bound to a thread runs in that thread\'s own workspace.',
+  properties: { kind: { type: 'string', enum: ['project', 'newWorktree', 'worktree'] }, path: { type: 'string' } },
   required: ['kind']
 }
+
+const PERMISSION_MODE_SCHEMA = { type: 'string', enum: ['ask', 'edit', 'full'], description: 'The permission mode its runs work in; at most your own. Leave it out for the thread\'s mode.' }
+const AGENT_SCHEMA = { type: 'object', description: 'A saved agent does the work instead of a model: { definitionId }.', properties: { definitionId: { type: 'string' } }, required: ['definitionId'] }
 
 /** `args` without the named keys. */
 function without(args: Record<string, unknown>, ...keys: string[]): Record<string, unknown> {
@@ -70,19 +72,20 @@ function requiredId(args: Record<string, unknown>, name: string): string {
   return value
 }
 
-/** Inputs an agent may never set, with the reason it is told. */
+/**
+ * Inputs an agent never sets, with the reason it is told: a trigger from outside (a webhook, a pull request's events)
+ * would let input nobody checked start the agent's work, the saved keys its runs read are the person's secrets, and the
+ * fields that hold a job to its maker are Mousse's.
+ */
 const FORBIDDEN_INPUTS: Readonly<Record<string, string>> = {
   trigger: 'Agent-created jobs cannot have a webhook trigger.',
   webhook: 'Agent-created jobs cannot have a webhook trigger.',
+  threadEvent: 'Agent-created jobs cannot wake on a pull request\'s events: use wake with pr instead.',
+  keys: 'The saved keys a job\'s runs read are chosen by a person.',
   accessCap: 'The access a job may be granted is set by Mousse from your own; you cannot choose it.',
-  permissionCeiling: 'The permission mode a job may run in is set by Mousse from your own; you cannot choose it.',
-  permissionMode: 'The permission mode a job runs in is set by Mousse from your own; you cannot choose it.',
-  heldTo: 'The permission mode a job may run in is set by Mousse from your own; you cannot choose it.',
-  createdBy: 'createdBy is set by Mousse.',
-  expiresAt: 'When a job ends is set by Mousse; only a person extends it.',
-  projectId: 'A job takes the project of your own thread; you cannot name another.',
-  createThread: 'createThread is not available to agents: leave threadId out for a thread per run.',
-  agent: 'A saved agent is chosen by a person; a job you create runs as you, no wider.'
+  permissionCeiling: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
+  heldTo: 'The widest mode a job may run in is set by Mousse from your own; choose permissionMode instead.',
+  createdBy: 'createdBy is set by Mousse.'
 }
 
 function refuseForbidden(args: Record<string, unknown>): void {
@@ -117,37 +120,51 @@ export function scheduleRefusal(schedule: JobSchedule, minMinutes: number): stri
   return undefined
 }
 
-/** A job that would start a workflow is refused: only a person starts one from a schedule. */
-function promptRefusal(prompt: string): string | undefined {
-  return isWorkflowPrompt(prompt) ? 'A job an agent creates cannot run workflows: its prompt may not start with "/".' : undefined
+/**
+ * When an agent's job ends, as the agent asked (`expiresAt`): a time to come, never later than the end it may give. A new
+ * job ends at most the profile's lifetime from now; a job that already has an end may be brought forward, never pushed
+ * back (only a person extends a job past its lifetime); a job without an end (a person's, or one a person kept) may be
+ * given one. Undefined when the call does not name it.
+ */
+function expiryOf(value: unknown, latest: string | undefined, lifetimeDays: number): string | undefined {
+  if (value === undefined) return undefined
+  if (value === null) {
+    if (latest === undefined) return undefined
+    throw new Error('A job\'s end cannot be removed by an agent: only a person keeps a job past its lifetime.')
+  }
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(at)) throw new Error('expiresAt must be an ISO date and time.')
+  if (at <= Date.now()) throw new Error('expiresAt must be in the future.')
+  if (latest !== undefined && at > Date.parse(latest))
+    throw new Error(`expiresAt can be at most ${latest}: a job made by an agent lasts ${lifetimeDays} ${lifetimeDays === 1 ? 'day' : 'days'}, and only a person extends it.`)
+  return new Date(at).toISOString()
 }
 
 /**
  * The job's permission mode and ceiling after an agent changed what it does: the stricter of the stored ceiling and the
- * editor's, with the mode brought down to it (`permissionsAfterEdit`, an editor that cannot raise a ceiling).
+ * editor's, with the mode brought down to it, or the mode the agent chose when that is no wider (`permissionsAfterEdit`,
+ * an editor that cannot raise a ceiling).
  */
-function permissionFieldsAfterAgentEdit(job: ScheduledJob, editor: PermissionMode): Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling'> {
-  const edit = permissionsAfterEdit({ stored: job, editor, patchMode: undefined, executable: true, canRaise: false })
+function permissionFieldsAfterAgentEdit(job: ScheduledJob, editor: PermissionMode, patchMode: PermissionMode | null | undefined): Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling'> {
+  const edit = permissionsAfterEdit({ stored: job, editor, patchMode, executable: true, canRaise: false })
   if (!edit.ok) throw new Error(edit.error)
   return { permissionMode: edit.permissionMode, permissionCeiling: edit.permissionCeiling }
 }
 
 /**
  * `schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run` and `schedule_delete`: an
- * agent's hand on the jobs its own thread made (docs/run-engine/SPEC.md §15.1). `schedule_delete` also removes a job one
- * of the thread's subagents made; a subagent has these tools as its parent has them. The
- * first automation a thread's agent adds is an ask the person answers (Allow or Not now); after Allow it adds more
- * within the limits. Only a turn that holds `person` (a person started it, in a thread that is not a subagent: §1.3) may
- * create or start a job or change what one does (`needsPerson`), so no scheduled run, agent message, remote send or
- * subagent can make jobs of its own and no chain of jobs can form. A job an
- * agent creates runs no wider than the agent that made it (its permission mode is recorded on the job, and a later
- * change can only narrow it), ends after the profile's lifetime for such jobs unless a person
- * extends it, and counts against a profile-wide cap. The three limits are settings only a person changes
- * (`schedules.jobLimits`, read at every use, so the tool text and checks follow a change at once; no tool writes
- * them). Offered over MCP only, like the other tools that act on the profile.
+ * agent's hand on the profile's scheduled jobs (docs/run-engine/SPEC.md §15.1). Every agent, a subagent's included, sees
+ * and changes every job of the profile, a person's too, across the private line only as every thread tool does; a
+ * personal bot sees and changes only the jobs it made ("schedule work in your threads"). A job an agent creates is made
+ * at once. It runs no wider than the agent that made or last changed it (its ceiling is that agent's permission mode,
+ * recorded on the job, and a change never raises it), cannot be started by input from outside (no webhook or pull
+ * request trigger), ends after the profile's lifetime for such jobs unless a person extends it, and counts against a
+ * profile-wide cap. The three limits are settings only a person changes (`schedules.jobLimits`, read at every use, so the
+ * tool text and checks follow a change at once; no tool writes them). Offered over MCP only, like the other tools that
+ * act on the profile.
  */
-/** A private thread's job runs only in that thread or its lineage, never in new threads that are shared. */
-const PRIVATE_JOB_REFUSAL = 'This is a private thread: a job that makes a new thread for each run would share that thread with the user\'s other devices. Give threadId (this thread or one of its lineage) so the job runs here.'
+/** A private thread's job runs only in a private thread, never in new threads that are shared. */
+const PRIVATE_JOB_REFUSAL = 'This is a private thread: a job that makes a new thread for each run would share that thread with the user\'s other devices. Give threadId (a private thread) so the job runs there.'
 
 export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[] {
   // The profile hands its scheduled jobs over after the registry is built: every use reads them then.
@@ -160,35 +177,34 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     }
   })
   const limitsNow = (): AgentJobLimits => (host.schedules ? host.schedules.jobLimits() : AGENT_JOB_LIMIT_DEFAULTS)
-  const allowed = (threadId: string): boolean => {
-    try {
-      return schedules.threadAllowed(threadId)
-    } catch {
-      return false
-    }
-  }
   const projectOf = (job: Pick<ScheduledJob, 'projectId' | 'threadId'>): string | undefined =>
     job.projectId ?? (job.threadId ? host.threadMeta?.(job.threadId)?.projectId : undefined)
   /**
-   * Whose jobs the caller makes and sees: its own thread's. A personal bot's are the bot's ("schedule work in your
-   * threads"), whichever of its turns made them: they are filed under its chat thread.
+   * The thread a job is filed under when the caller makes it: its own thread's. A personal bot's are the bot's ("schedule
+   * work in your threads"), whichever of its turns made them: they are filed under its chat thread.
    */
   const ownerOf = (ctx: ToolCallContext): string => (ctx.turn.bot ? host.botHomeOf?.(ctx.caller.threadId) ?? ctx.caller.threadId : ctx.caller.threadId)
-  /** The jobs an agent may see and change: the ones made through these tools by its own thread. A person's job is never one. */
-  const visible = (job: ScheduledJob, ctx: ToolCallContext): boolean => job.createdBy?.threadId === ownerOf(ctx)
-  /** The thread that delegated `threadId` as a subagent; undefined for a thread that is no one's subagent (a fork is not one). */
-  const subagentParent = (threadId: string): string | undefined => {
-    const lineage = engine.delegations.getLineage(threadId)
-    return lineage?.relationship === 'subagent' ? lineage.parentThreadId : undefined
+  /** Whether `threadId` is a private thread, or one below a private thread. */
+  const privateThread = (threadId: string | undefined): boolean => {
+    if (!threadId) return false
+    const thread = host.threadMeta?.(threadId)
+    if (!thread) return false
+    return isLocalOnlyThread(thread, thread.lineage?.rootThreadId ? host.listThreads?.() ?? [] : undefined)
   }
-  /** Whether a subagent of the caller (or a subagent of one of those) made the job through these tools. */
-  const madeBySubagent = (job: ScheduledJob, ctx: ToolCallContext): boolean => {
-    let current = job.createdBy?.threadId
-    for (let depth = 0; current && depth < SUBAGENT_DEPTH; depth += 1) {
-      current = subagentParent(current)
-      if (current === ctx.caller.threadId) return true
-    }
-    return false
+  /** A job of a private thread: bound to one, or made by one. */
+  const privateJob = (job: ScheduledJob): boolean => privateThread(job.threadId) || privateThread(job.createdBy?.threadId)
+  /**
+   * The jobs an agent sees: every job of the profile (a bot's schedules are never among them), except across the private
+   * line: a shared thread's agent never sees a private thread's job. A personal bot sees only the ones it made.
+   */
+  const visible = (job: ScheduledJob, ctx: ToolCallContext): boolean => {
+    if (ctx.turn.bot) return job.createdBy?.threadId === ownerOf(ctx)
+    return !privateJob(job) || privateThread(ctx.caller.threadId)
+  }
+  /** The jobs an agent changes: those it sees, and from a private thread only private threads' jobs. */
+  const changeable = (job: ScheduledJob, ctx: ToolCallContext): boolean => {
+    if (!visible(job, ctx)) return false
+    return ctx.turn.bot !== undefined || !privateThread(ctx.caller.threadId) || privateJob(job)
   }
   /** Jobs this tool set removed, by job id and by request key, so a repeat or a retry is answered rather than refused. */
   type Removal = { removedBy: string; job: { id: string; name: string } }
@@ -201,10 +217,11 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     if (engine.store.getReceipt(clientRequestId)) return
     engine.store.putReceipt({ clientRequestId, threadId: entry.removedBy, commandKind: SCHEDULE_DELETE_RECEIPT, status: 'accepted', result: entry, createdAt: new Date().toISOString() })
   }
-  const findVisible = (id: string, ctx: ToolCallContext): ScheduledJob => {
+  const findChangeable = (id: string, ctx: ToolCallContext): ScheduledJob => {
     const job = schedules.get(id)
     // A job the caller may not see is refused the same way whether it exists or not.
-    if (!job || !visible(job, ctx)) throw new McpToolError('mousse_scope_denied', `No scheduled job ${id} that you made.`)
+    if (!job || !visible(job, ctx)) throw new McpToolError('mousse_scope_denied', `No scheduled job ${id}. schedule_list shows the jobs you can change.`)
+    if (!changeable(job, ctx)) throw new McpToolError('mousse_scope_denied', 'This is a private thread: its agents cannot change a job of a thread that is shared with the user\'s other devices.')
     return job
   }
   /** Every change an agent makes is an `agent.action` event on its own thread, with a row in its transcript. */
@@ -220,16 +237,24 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       console.warn('a scheduled-job change by an agent could not be recorded', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
     }
   }
-  /** A thread a job may be bound to: the caller's own or one in its delegation lineage; never a bot's, never an archived one. */
+  /** A change to a job another agent's thread made shows in that thread too, by whom. */
+  const recordForMaker = (ctx: ToolCallContext, action: string, job: ScheduledJob, summaryText: string): void => {
+    const maker = job.createdBy?.threadId
+    if (maker && maker !== ctx.caller.threadId && maker !== ownerOf(ctx)) record(ctx, action, job, `${summaryText}, which this thread made; by thread ${ctx.caller.threadId}`, { threadId: maker })
+  }
+  /** A thread a job may be bound to: any thread of the profile the caller may reach; never a bot's, never an archived one. */
   const checkTarget = (threadId: string, ctx: ToolCallContext): void => {
     // A personal bot binds a job to one of its owner's threads it may reach (`botThreadReach`), never its own.
     if (ctx.turn.bot) {
       const reach = botThreadReach(host, engine, ctx.caller.threadId, threadId)
       if ('refused' in reach) throw new McpToolError('mousse_scope_denied', reach.refused)
-    } else if (threadId !== ctx.caller.threadId && lineageRelation(engine, ctx.caller.threadId, threadId) === null)
-      throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is not this thread or one of its lineage; a job can only be bound to those.`)
+    }
     const thread = host.threadMeta?.(threadId)
-    if (!thread) throw new Error(`Thread ${threadId} was not found.`)
+    const callerPrivate = privateThread(ctx.caller.threadId)
+    const targetPrivate = privateThread(threadId)
+    // A private thread is refused the same way whether it exists or not.
+    if (!thread || (targetPrivate && !callerPrivate)) throw new Error(`Thread ${threadId} was not found.`)
+    if (callerPrivate && !targetPrivate) throw new McpToolError('mousse_scope_denied', 'This is a private thread: its agents cannot bind a job to a thread that is shared with the user\'s other devices.')
     if (thread.archivedAt) throw new Error(`Thread ${threadId} is archived; a job cannot be bound to it.`)
     let role: string | undefined
     try {
@@ -238,6 +263,13 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       role = undefined
     }
     if (role) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} belongs to a bot; a job cannot be bound to it.`)
+  }
+  /** A project the job may run in: one of the profile's. */
+  const checkProject = (projectId: unknown): string => {
+    if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('projectId must be one of the profile\'s projects (thread_list).')
+    const id = projectId.trim()
+    if (!host.listProjects?.().some((project) => project.id === id)) throw new Error(`There is no project ${id}.`)
+    return id
   }
   const summary = (job: ScheduledJob, ctx: ToolCallContext) => ({
     id: job.id,
@@ -255,13 +287,17 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     projectId: job.projectId ?? null,
     selection: job.selection ?? null,
     workspace: job.workspace ?? null,
+    ...(job.agent ? { agent: job.agent } : {}),
+    ...(job.createThread ? { createThread: true } : {}),
     ...(job.repeat ? { repeat: job.repeat } : {}),
     createdByAgent: Boolean(job.createdBy),
     createdByYou: job.createdBy?.threadId === ownerOf(ctx),
-    ...(job.createdBy && job.createdBy.threadId !== ownerOf(ctx) ? { createdBySubagent: job.createdBy.threadId } : {}),
+    ...(job.createdBy && job.createdBy.threadId !== ownerOf(ctx) ? { createdByThread: job.createdBy.threadId } : {}),
     ...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
     ...(job.pausedReason ? { pausedReason: job.pausedReason } : {}),
+    ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}),
     ...(job.permissionCeiling ? { permissionCeiling: job.permissionCeiling } : {}),
+    ...(job.trigger?.webhook ? { webhook: true } : {}),
     ...(job.pendingOccurrence ? { pendingRun: job.pendingOccurrence.state } : job.state === 'running' ? { pendingRun: 'running' } : {}),
     recentRuns: (job.runHistory ?? []).slice(-RECENT_RUNS).reverse().map((record) => ({
       runAt: record.runAt,
@@ -277,13 +313,20 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
     if (active >= maxActive)
       throw new Error(`The profile already has ${active} active jobs made by agents (the limit is ${maxActive}). Pause one with schedule_pause, wait for one to end, or ask the user.`)
   }
+  /** Resumes a paused job; one an agent made counts against the cap again, so it needs room. */
+  const resume = (job: ScheduledJob): ScheduledJob => {
+    if (job.createdBy && !isActiveAgentJob(job)) assertRoomForAnotherJob()
+    const resumed = schedules.resume(job.id)
+    if (!resumed) throw new Error(`Job ${job.id} no longer exists.`)
+    return resumed
+  }
 
   const common = {
     access: 'managesOthers' as const,
-    // The central check reads this as a listing. Which jobs the caller may touch is the handler's decision (`visible`):
-    // the ones its own thread made.
+    // The central check reads this as a listing. Which jobs the caller may touch is the handler's decision (`visible`,
+    // `changeable`), and the thread it binds one to is checked there too (`checkTarget`).
     target: () => ({}),
-    authorize: checkedInHandler('the handlers accept the caller\'s own thread or its lineage only (checkTarget)'),
+    authorize: checkedInHandler('the handlers check every job and thread they reach (visible, changeable, checkTarget)'),
     offered: () => false,
     listed: () => host.schedules !== undefined,
     available: () => (host.schedules ? true as const : 'Scheduled jobs are not available in this profile.')
@@ -294,11 +337,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_list',
       description:
-        'List the scheduled jobs your thread created, and the ones your subagents created (createdBySubagent names the subagent\'s thread: you may remove those with schedule_delete, not change them). Jobs a person made, and jobs other threads made, are not shown and cannot be changed. Each job shows its cadence, state, when it ends, last runs and the limits its runs have.',
+        'List the profile\'s scheduled jobs: the ones people made, yours, and those other agents made (createdByThread names the thread that made one). Each job shows its cadence, state, when it ends, last runs and the limits its runs have. You may change any of them with the other schedule_* tools.',
+      botDescription: 'List the scheduled jobs you made for your owner, with their cadence, state, when each ends, last runs and the limits its runs have.',
       inputSchema: { type: 'object', properties: {} },
       class: 'read',
       handler: (_args, ctx) => {
-        const jobs = schedules.list().filter((job) => visible(job, ctx) || madeBySubagent(job, ctx)).map((job) => summary(job, ctx))
+        const jobs = schedules.list().filter((job) => visible(job, ctx)).map((job) => summary(job, ctx))
         return json({ jobs })
       }
     },
@@ -308,12 +352,12 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       // Read at every listing: the tool is built once, and a person may change the limits at any time.
       get description() {
         const limits = limitsNow()
-        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread (needs a turn a person started, or a subagent of one: a job, another agent's message or a remote send cannot create jobs; the first time, the person is asked and the job is made only if they allow it; a subagent's every job is asked). The job outlives this run. It runs no wider than you do: its runs get at most your permission mode. It takes your thread's project. Leave threadId out for a new thread per run, or give your own thread or one of your lineage. Not allowed: a prompt that starts with "/", a webhook trigger, a worktree workspace, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless a person extends it. A person sets these limits; you cannot change them. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once.`
+        return `Create a scheduled job that runs a prompt later or on a cadence, as a turn in a thread; it is made at once and outlives this run. It runs no wider than you do: permissionMode may be at most your own mode. Leave threadId out for a new thread per run (in projectId, else your thread's project), or bind it to any thread. You may pick a model (selection), a saved agent (agent), a workspace (an existing worktree too), a prompt that starts with "/" (a workflow), a number of runs (repeat) and an earlier end (expiresAt). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless a person extends it. A person sets these limits; you cannot change them. The job is labelled as made by an agent and each change you make is recorded in your thread. Use schedule_run to start it at once.`
       },
       // A personal bot ("schedule work in your threads"): its owner allowed its jobs once, and it names where they run.
       get botDescription() {
         const limits = limitsNow()
-        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access (or no wider than the device your owner wrote from). Not allowed: a prompt that starts with "/", a webhook trigger, a worktree workspace, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless your owner extends it. You see and change only the jobs you made. Use schedule_run to start it at once.`
+        return `Create a scheduled job for your owner that runs a prompt later or on a cadence, as Mousse's Scheduled jobs do: a turn in one of your owner's threads (threadId) or a new thread per run in one of their projects (projectId). Use it when your owner asks for work in their threads on a schedule; for something only you do at a time, use bot_schedule_add. Your owner allowed this, so nothing asks first. Its runs work in Full access (or no wider than the device your owner wrote from). Not allowed: a webhook or pull request trigger, an interval under ${limits.minIntervalMinutes} minutes. The profile allows ${limits.maxActive} active jobs made by agents in all, and a job ends ${limits.lifetimeDays} days after it is made unless your owner extends it. You see and change only the jobs you made. Use schedule_run to start it at once.`
       },
       get botInputSchema() {
         const schema = this.inputSchema as { properties: Record<string, unknown> }
@@ -331,28 +375,26 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           type: 'object',
           properties: {
             name: { type: 'string' },
-            prompt: { type: 'string', description: 'What the run is asked to do, written for an agent that has none of this conversation.' },
+            prompt: { type: 'string', description: 'What the run is asked to do, written for an agent that has none of this conversation. A prompt that starts with "/" runs that workflow.' },
             schedule: scheduleSchema(limitsNow().minIntervalMinutes),
             selection: SELECTION_SCHEMA,
+            agent: AGENT_SCHEMA,
             workspace: WORKSPACE_SCHEMA,
-            threadId: { type: 'string', description: 'Run in this thread (yours or one of your lineage); a new thread per run when omitted.' },
+            permissionMode: PERMISSION_MODE_SCHEMA,
+            threadId: { type: 'string', description: 'Run in this thread (thread_list); a new thread per run when omitted.' },
+            projectId: { type: 'string', description: 'For a new thread per run: this project (thread_list\'s projects) instead of your thread\'s.' },
+            createThread: { type: 'boolean', description: 'With threadId: true makes a new thread per run in that thread\'s project instead of running in it.' },
             repeat: { type: 'object', properties: { times: { type: 'integer', minimum: 1 } }, description: 'Stop after this many runs.' },
+            expiresAt: { type: 'string', description: `When the job ends, an ISO date and time; at most ${limitsNow().lifetimeDays} days from now (the default).` },
             clientRequestId: CLIENT_REQUEST_ID_SCHEMA
           },
           required: ['name', 'prompt', 'schedule']
         }
       },
       class: 'mutation',
-      needsPerson: true,
       handler: (args, ctx) => {
-        // A personal bot has no project of its own: a job that starts a new thread per run names the project. Any other
-        // caller's job takes its thread's project, so naming one is refused as before.
+        refuseForbidden(args)
         const bot = Boolean(ctx.turn.bot)
-        const { projectId: _named, ...checkedArgs } = args
-        refuseForbidden(bot ? checkedArgs : args)
-        if (bot && args.projectId !== undefined && (typeof args.projectId !== 'string' || !args.projectId.trim()))
-          throw new Error('projectId must be one of your owner\'s projects (thread_list).')
-        const botProject = bot && typeof args.projectId === 'string' ? args.projectId.trim() : undefined
         const owner = ownerOf(ctx)
         const requestKey = `schedule_create:${owner}:${toolRequestId(args, ctx)}`
         // A retry of a call that already made its job returns that job and changes nothing, however many jobs exist.
@@ -361,51 +403,47 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         // The job this key made was removed since: a stale retry says so and does not make it again.
         const gone = removal(`created:${requestKey}`)
         if (gone) return json({ job: gone.job, replayed: true, removed: true, note: 'This call already made this job, and it was removed since; nothing was made. Use a new clientRequestId to make a new one.' })
-        const { projectId: _botProject, ...rest } = args
-        const input = asCreateScheduledJobInput(without(rest, 'clientRequestId'))
-        const refusal = scheduleRefusal(input.schedule, limitsNow().minIntervalMinutes) ?? promptRefusal(input.prompt)
+        const limits = limitsNow()
+        const maxEnd = agentJobExpiry(limits.lifetimeDays)
+        const expiresAt = expiryOf(args.expiresAt, maxEnd, limits.lifetimeDays) ?? maxEnd
+        const input = asCreateScheduledJobInput(without(args, 'clientRequestId', 'expiresAt'))
+        const refusal = scheduleRefusal(input.schedule, limits.minIntervalMinutes)
         if (refusal) throw new Error(refusal)
-        if (input.workspace?.kind === 'worktree') throw new Error('A job an agent creates cannot run in an existing worktree.')
         const caller = host.threadMeta?.(ctx.caller.threadId)
         if (!caller) throw new Error(`Thread ${ctx.caller.threadId} was not found.`)
-        if (!input.threadId && caller.localOnly === true) throw new Error(PRIVATE_JOB_REFUSAL)
-        let projectId = bot ? botProject : caller.projectId
-        if (input.threadId) {
-          checkTarget(input.threadId, ctx)
-          projectId = host.threadMeta?.(input.threadId)?.projectId
-        } else if (bot && !botProject) {
+        const namedProject = input.projectId !== undefined ? checkProject(input.projectId) : undefined
+        if (input.threadId) checkTarget(input.threadId, ctx)
+        const perRun = !input.threadId || input.createThread === true
+        if (perRun && privateThread(ctx.caller.threadId) && input.workspace?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
+        if (bot && !input.threadId && !namedProject)
           throw new Error('Name where its runs happen: threadId (one of your owner\'s threads) for a turn there, or projectId (one of their projects) for a new thread per run.')
-        } else if (bot && !host.listProjects?.().some((project) => project.id === botProject)) {
-          throw new Error(`There is no project ${botProject}.`)
-        }
+        const projectId = namedProject ?? (input.threadId ? host.threadMeta?.(input.threadId)?.projectId : bot ? undefined : caller.projectId)
         const candidate = { ...(input.threadId ? { threadId: input.threadId } : {}), ...(projectId ? { projectId } : {}), ...(input.selection ? { selection: input.selection } : {}), ...(input.workspace ? { workspace: input.workspace } : {}) }
         const checked = schedules.validate(candidate)
-        const limits = schedules.limits(ctx.caller)
+        // A `worktree` workspace names the thread that owns it: the job runs there, and that thread is checked like any.
+        if (checked.threadId && checked.threadId !== input.threadId) checkTarget(checked.threadId, ctx)
+        const held = schedules.limits(ctx.caller)
+        const tooWide = permissionAboveCeiling(input.permissionMode, held.permissionCeiling)
+        if (tooWide) throw new Error(tooWide)
         const job = {
           name: input.name,
           prompt: input.prompt,
           schedule: input.schedule,
           ...candidate,
+          ...(checked.threadId ? { threadId: checked.threadId } : {}),
           ...(checked.selection ? { selection: checked.selection } : {}),
+          ...(input.createThread !== undefined ? { createThread: input.createThread } : {}),
+          ...(input.agent ? { agent: input.agent } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          ...(input.tellMe ? { tellMe: input.tellMe } : {}),
           ...(input.repeat ? { repeat: input.repeat } : {}),
           createdBy: { threadId: owner, runId: ctx.caller.runId, requestId: requestKey },
-          permissionCeiling: limits.permissionCeiling,
-          ...(limits.heldTo ? { heldTo: limits.heldTo } : {})
-        }
-        // The first time, the person is asked; the job is made only when they allow it, which also lets this thread add more.
-        // A personal bot's owner allowed "schedule work in your threads" once: that is their Allow for the bot's jobs.
-        // A subagent never gets here: it does not hold `person`.
-        if (!bot && !allowed(ctx.caller.threadId)) {
-          const ask = schedules.askFirst({ threadId: ctx.caller.threadId, requestKey, job })
-          return json({
-            waiting: true,
-            askId: ask.id,
-            message: `Not created yet: the person is asked whether to add "${job.name}" (Allow or Not now). It is made only if they allow it; do not ask again or retry. Tell them it is waiting for their answer in Automations.`
-          })
+          permissionCeiling: held.permissionCeiling,
+          ...(held.heldTo ? { heldTo: held.heldTo } : {})
         }
         // Counted from the saved jobs, right before the job is saved, with nothing awaited in between.
         assertRoomForAnotherJob()
-        const created = schedules.create({ ...job, expiresAt: agentJobExpiry(limitsNow().lifetimeDays) })
+        const created = schedules.create({ ...job, expiresAt })
         record(ctx, 'scheduled_job_created', created, `created scheduled job "${created.name}" (${created.id})`)
         return json({ job: summary(created, ctx) })
       }
@@ -414,7 +452,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_update',
       description:
-        'Change a scheduled job your thread created. Pass jobId and only the fields to change; null clears model, workspace or thread back to the default. Changing anything but the name needs a turn a person started. The rules of schedule_create hold. A change can only narrow the access and permission mode its runs get, to yours at most, and can only shorten how many runs it has; it never lengthens the job\'s life. To pause a job use schedule_pause; resuming or extending one is for a person.',
+        'Change any scheduled job of the profile (schedule_list), a person\'s too. Pass jobId and only the fields to change; null clears model, saved agent, workspace, thread, project, permission mode or repeat back to the default. enabled: true resumes a paused job, false pauses it. The rules of schedule_create hold: a change can raise the job\'s permission mode up to your own, never its ceiling, and never wider than yours; expiresAt may bring its end forward, never past the end it has (only a person extends a job).',
+      botDescription: 'Change a scheduled job you made. Pass jobId and only the fields to change; null clears model, workspace or thread back to the default. enabled: true resumes it, false pauses it. Its runs never get wider access than your owner gave you; only your owner extends a job past its end.',
       get inputSchema() {
         return {
           type: 'object',
@@ -423,76 +462,79 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
             name: { type: 'string' },
             prompt: { type: 'string' },
             schedule: scheduleSchema(limitsNow().minIntervalMinutes),
+            enabled: { type: 'boolean', description: 'true resumes the job, false pauses it.' },
             selection: { ...SELECTION_SCHEMA, type: ['object', 'null'] },
+            agent: { ...AGENT_SCHEMA, type: ['object', 'null'] },
             workspace: { ...WORKSPACE_SCHEMA, type: ['object', 'null'] },
-            threadId: { type: ['string', 'null'], description: 'Your thread or one of your lineage; null for a new thread per run.' },
-            repeat: { type: ['object', 'null'], properties: { times: { type: 'integer', minimum: 1 } } }
+            permissionMode: { ...PERMISSION_MODE_SCHEMA, type: ['string', 'null'] },
+            threadId: { type: ['string', 'null'], description: 'A thread to run in (thread_list); null for a new thread per run.' },
+            projectId: { type: ['string', 'null'], description: 'The project of a new thread per run.' },
+            createThread: { type: 'boolean' },
+            repeat: { type: ['object', 'null'], properties: { times: { type: 'integer', minimum: 1 } } },
+            expiresAt: { type: 'string', description: 'An earlier end, as an ISO date and time.' }
           },
           required: ['jobId']
         }
       },
       class: 'mutation',
-      // Changing what a job does; renaming it is for any turn.
-      needsPerson: (args) => {
-        try {
-          return Object.keys(asScheduledJobPatch(without(args, 'jobId'))).some((key) => key !== 'name')
-        } catch {
-          return false
-        }
-      },
       handler: (args, ctx) => {
         refuseForbidden(args)
-        if (args.enabled !== undefined) throw new Error('schedule_update does not change whether a job is enabled: pause it with schedule_pause; a person resumes it.')
-        const job = findVisible(requiredId(args, 'jobId'), ctx)
-        const patch = asScheduledJobPatch(without(args, 'jobId'))
-        if (Object.keys(patch).length === 0) throw new Error('Pass at least one field to change.')
-        const executable = Object.keys(patch).some((key) => key !== 'name')
-        if (executable && isWorkflowPrompt(job.prompt)) throw new Error('This job runs a workflow; an agent does not change those.')
-        if (patch.repeat === null) throw new Error('A job\'s number of runs cannot be removed; it can only be shortened.')
-        if (patch.repeat?.times !== undefined && job.repeat?.times !== undefined && patch.repeat.times > job.repeat.times)
-          throw new Error(`A job's number of runs can only be shortened (it has ${job.repeat.times}).`)
-        if (patch.prompt !== undefined) {
-          const refusal = promptRefusal(patch.prompt)
-          if (refusal) throw new Error(refusal)
-        }
+        const job = findChangeable(requiredId(args, 'jobId'), ctx)
+        const expiresAt = expiryOf(args.expiresAt, job.expiresAt, limitsNow().lifetimeDays)
+        const { enabled, ...patch } = asScheduledJobPatch(without(args, 'jobId', 'expiresAt'))
+        if (Object.keys(patch).length === 0 && enabled === undefined && expiresAt === undefined) throw new Error('Pass at least one field to change.')
         if (patch.schedule) {
           const refusal = scheduleRefusal(patch.schedule, limitsNow().minIntervalMinutes)
           if (refusal) throw new Error(refusal)
         }
-        if (patch.workspace?.kind === 'worktree') throw new Error('A job an agent changes cannot run in an existing worktree.')
+        if (job.trigger?.webhook && patch.schedule?.kind === 'once') throw new Error('A job with a webhook cannot become a one-time job.')
+        if (job.trigger?.threadEvent && patch.schedule && patch.schedule.kind !== 'manual') throw new Error('It wakes on its pull request, so it has no clock.')
+        const namedProject = typeof patch.projectId === 'string' ? checkProject(patch.projectId) : undefined
+        if (typeof patch.threadId === 'string') checkTarget(patch.threadId, ctx)
         // The thread the job is bound to follows the project it belongs to; a cleared thread keeps the project it had.
-        let projectId = job.projectId
-        if (typeof patch.threadId === 'string') {
-          checkTarget(patch.threadId, ctx)
-          projectId = host.threadMeta?.(patch.threadId)?.projectId
-        } else if (patch.threadId === null) {
-          if (host.threadMeta?.(ctx.caller.threadId)?.localOnly === true) throw new Error(PRIVATE_JOB_REFUSAL)
-          projectId = projectOf(job)
-        }
+        let projectId = patch.projectId === null ? undefined : namedProject ?? job.projectId
+        if (typeof patch.threadId === 'string' && namedProject === undefined) projectId = host.threadMeta?.(patch.threadId)?.projectId
+        else if (patch.threadId === null && namedProject === undefined && patch.projectId === undefined) projectId = projectOf(job)
+        const threadAfter = patch.threadId === undefined ? job.threadId : patch.threadId ?? undefined
+        const perRunAfter = !threadAfter || (patch.createThread ?? job.createThread) === true
+        const workspaceAfter = patch.workspace === undefined ? job.workspace : patch.workspace ?? undefined
+        if (perRunAfter && privateThread(ctx.caller.threadId) && workspaceAfter?.kind !== 'worktree') throw new Error(PRIVATE_JOB_REFUSAL)
         const merged = {
-          threadId: patch.threadId === undefined ? job.threadId : patch.threadId ?? undefined,
+          threadId: threadAfter,
           projectId,
           selection: patch.selection === undefined ? job.selection : patch.selection ?? undefined,
-          workspace: patch.workspace === undefined ? job.workspace : patch.workspace ?? undefined
+          workspace: workspaceAfter
         }
-        const touchesOptions = ['selection', 'workspace', 'threadId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
+        const touchesOptions = ['selection', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
         const checked = touchesOptions ? schedules.validate(merged) : {}
-        const limits = executable ? schedules.limits(ctx.caller) : undefined
+        if (checked.threadId && checked.threadId !== threadAfter) checkTarget(checked.threadId, ctx)
+        const executable = Object.keys(patch).some((key) => key !== 'name')
+        const held = executable ? schedules.limits(ctx.caller) : undefined
         const changes: Partial<ScheduledJob> = {
           ...(patch.name !== undefined ? { name: patch.name } : {}),
           ...(patch.prompt !== undefined ? { prompt: patch.prompt.trim() } : {}),
           ...(patch.schedule !== undefined ? { schedule: patch.schedule } : {}),
-          ...(patch.threadId !== undefined ? { threadId: patch.threadId ?? undefined, projectId } : {}),
+          ...(patch.threadId !== undefined || checked.threadId ? { threadId: checked.threadId ?? threadAfter } : {}),
+          ...(patch.threadId !== undefined || patch.projectId !== undefined ? { projectId } : {}),
+          ...(patch.createThread !== undefined ? { createThread: patch.createThread } : {}),
           ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
+          ...(patch.agent !== undefined ? { agent: patch.agent ?? undefined } : {}),
           ...(patch.workspace !== undefined ? { workspace: patch.workspace ?? undefined } : {}),
-          ...(patch.repeat !== undefined && patch.repeat !== null ? { repeat: { times: patch.repeat.times, completed: job.repeat?.completed ?? 0 } } : {}),
-          // Whatever mode the job could run in before, it can run in no wider one now: the narrower of what it had and what
-          // this caller holds. It is never raised.
-          ...(limits ? permissionFieldsAfterAgentEdit(job, limits.permissionCeiling) : {})
+          ...(patch.tellMe !== undefined ? { tellMe: patch.tellMe } : {}),
+          ...(patch.repeat === null ? { repeat: undefined } : patch.repeat !== undefined ? { repeat: { times: patch.repeat.times, completed: job.repeat?.completed ?? 0 } } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+          // Whatever mode the job could run in before, its ceiling is now no wider than this caller's: the narrower of what
+          // it had and what this caller holds. A mode the caller chose is kept when it is no wider than that.
+          ...(held ? permissionFieldsAfterAgentEdit(job, held.permissionCeiling, patch.permissionMode) : {})
         }
-        const updated = schedules.update(job.id, changes)
+        let updated = Object.keys(changes).length ? schedules.update(job.id, changes) : job
         if (!updated) throw new Error(`Job ${job.id} no longer exists.`)
-        record(ctx, 'scheduled_job_updated', updated, `changed ${Object.keys(patch).join(', ')} of scheduled job "${updated.name}" (${updated.id})`)
+        if (enabled === true && (!updated.enabled || updated.state === 'paused')) updated = resume(updated)
+        if (enabled === false && updated.enabled && updated.state !== 'paused') updated = schedules.pause(job.id, 'Paused by an agent') ?? updated
+        const changed = [...Object.keys(patch), ...(enabled !== undefined ? ['enabled'] : []), ...(expiresAt !== undefined ? ['expiresAt'] : [])].join(', ')
+        const text = `changed ${changed} of scheduled job "${updated.name}" (${updated.id})`
+        record(ctx, 'scheduled_job_updated', updated, text)
+        recordForMaker(ctx, 'scheduled_job_updated', updated, text)
         return json({ job: summary(updated, ctx) })
       }
     },
@@ -500,7 +542,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_pause',
       description:
-        'Pause a scheduled job your thread created, so it starts no further runs. A run in progress finishes. Only a person resumes a paused job.',
+        'Pause any scheduled job of the profile, so it starts no further runs. A run in progress finishes. schedule_update with enabled: true, or schedule_run, resumes it.',
+      botDescription: 'Pause a scheduled job you made, so it starts no further runs. A run in progress finishes.',
       inputSchema: {
         type: 'object',
         properties: { jobId: { type: 'string' }, reason: { type: 'string', description: 'Shown next to the paused job.' } },
@@ -508,12 +551,14 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       },
       class: 'mutation',
       handler: (args, ctx) => {
-        const job = findVisible(requiredId(args, 'jobId'), ctx)
+        const job = findChangeable(requiredId(args, 'jobId'), ctx)
         if (args.reason !== undefined && typeof args.reason !== 'string') throw new Error('reason must be a string')
         const reason = `Paused by an agent${typeof args.reason === 'string' && args.reason.trim() ? `: ${args.reason.trim()}` : ''}`.slice(0, 512)
         const paused = schedules.pause(job.id, reason)
         if (!paused) throw new Error(`Job ${job.id} no longer exists.`)
-        record(ctx, 'scheduled_job_paused', paused, `paused scheduled job "${paused.name}" (${paused.id})`)
+        const text = `paused scheduled job "${paused.name}" (${paused.id})`
+        record(ctx, 'scheduled_job_paused', paused, text)
+        recordForMaker(ctx, 'scheduled_job_paused', paused, text)
         return json({ job: summary(paused, ctx) })
       }
     },
@@ -521,24 +566,24 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_run',
       description:
-        'Start a scheduled job your thread created now, as Run now does (needs a turn a person started: a job cannot start another). It starts within seconds, runs under the limits recorded on the job, and is refused while the job is running, waits in a queue, is paused, or has ended (a person resumes or extends it). The result is in the job\'s run history: read it with schedule_list.',
+        'Start any scheduled job of the profile now, as Run now does; a paused job is resumed first. It starts within seconds, runs under the limits recorded on the job, and is refused while the job is running or waits in a queue, or once it has ended (only a person extends it). The result is in the job\'s run history: read it with schedule_list.',
+      botDescription: 'Start a scheduled job you made now, as Run now does; a paused one is resumed first. It is refused while the job is running or waits in a queue, or once it has ended.',
       inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
       class: 'mutation',
-      needsPerson: true,
       handler: (args, ctx) => {
-        const job = findVisible(requiredId(args, 'jobId'), ctx)
-        if (isWorkflowPrompt(job.prompt)) return { text: 'This job runs a workflow; an agent does not start those.', isError: true }
-        const refusal = runNowRefusal(job)
-        if (refusal) return { text: refusal, isError: true }
-        // Starting a job also resumes it; a person's pause is not undone by an agent's run.
-        if (!job.enabled || job.state === 'paused') return { text: `Job ${job.name} is paused; only a person resumes it.`, isError: true }
+        let job = findChangeable(requiredId(args, 'jobId'), ctx)
         // A finished job (a one-time job that ran, a job that ran out of runs or time) is not brought back.
         if (job.state === 'completed' || isExpired(job)) return { text: `Job ${job.name} has ended; only a person extends or recreates it.`, isError: true }
+        if (!job.enabled || job.state === 'paused') job = resume(job)
+        const refusal = runNowRefusal(job)
+        if (refusal) return { text: refusal, isError: true }
         const started = schedules.trigger(job.id)
         if (!started) throw new Error(`Job ${job.id} no longer exists.`)
         // Run now starts within seconds: the scheduler ticks now instead of at the next minute.
         schedules.wake()
-        record(ctx, 'scheduled_job_run', started, `started scheduled job "${started.name}" (${started.id})`)
+        const text = `started scheduled job "${started.name}" (${started.id})`
+        record(ctx, 'scheduled_job_run', started, text)
+        recordForMaker(ctx, 'scheduled_job_run', started, text)
         return json({ job: summary(started, ctx), started: true })
       }
     },
@@ -546,7 +591,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
       ...common,
       name: 'schedule_delete',
       description:
-        'Remove a scheduled job your thread created, or one your subagents created, for good: it leaves Automations and schedule_list and starts no further runs. A run that already started, or already waits in its thread\'s queue, still runs and finishes in that thread; its result is not recorded on any job. A person\'s job and another thread\'s job are never removed. A subagent removes the jobs it made, as its parent does. Any turn of your thread may remove one, so a job bound to your thread can remove itself when its work is done. The removal is recorded in your thread with the job\'s name. A repeat for a job already removed, or a retry with the same clientRequestId, says it is gone and changes nothing.',
+        'Remove any scheduled job of the profile for good, a person\'s too: it leaves Automations and schedule_list and starts no further runs. A run that already started, or already waits in its thread\'s queue, still runs and finishes in that thread; its result is not recorded on any job. A job bound to your thread can remove itself when its work is done. The removal is recorded in your thread with the job\'s name, and in the thread that made it. A repeat for a job already removed, or a retry with the same clientRequestId, says it is gone and changes nothing.',
+      botDescription: 'Remove a scheduled job you made for good: it starts no further runs. A run that already started still finishes. A retry with the same clientRequestId says it is gone and changes nothing.',
       inputSchema: { type: 'object', properties: { jobId: { type: 'string' }, clientRequestId: CLIENT_REQUEST_ID_SCHEMA }, required: ['jobId'] },
       class: 'mutation',
       handler: (args, ctx) => {
@@ -555,15 +601,13 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         const replay = removal(requestKey)
         if (replay) return json({ removed: true, alreadyRemoved: true, replayed: true, job: replay.job })
         const job = schedules.get(id)
-        if (!job || !(visible(job, ctx) || madeBySubagent(job, ctx))) {
-          // A job this thread removed before is gone, not refused; anything else is refused the same way whether it exists or not.
+        if (!job) {
+          // A job removed before through these tools is gone, not refused; anything else is refused whether it exists or not.
           const earlier = removal(`job:${id}`)
-          if (!job && earlier?.removedBy === ctx.caller.threadId) return json({ removed: true, alreadyRemoved: true, job: earlier.job })
-          throw new McpToolError(
-            'mousse_scope_denied',
-            `No scheduled job ${id} that you or your subagents made. A thread removes only the jobs it made and the ones its subagents made; a person's job and another thread's job are not removed by an agent. A job you removed already is gone: schedule_list shows the ones you can remove.`
-          )
+          if (earlier) return json({ removed: true, alreadyRemoved: true, job: earlier.job })
         }
+        if (!job || !visible(job, ctx)) throw new McpToolError('mousse_scope_denied', `No scheduled job ${id}. schedule_list shows the jobs you can remove.`)
+        findChangeable(id, ctx)
         const entry = { removedBy: ctx.caller.threadId, job: { id: job.id, name: job.name } }
         // The deletion Automations' Delete makes. False: someone removed it in between, which is the same outcome.
         if (!schedules.remove(job.id)) return json({ removed: true, alreadyRemoved: true, job: entry.job })
@@ -572,9 +616,7 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         if (job.createdBy?.requestId) remember(`created:${job.createdBy.requestId}`, entry)
         const summaryText = `removed scheduled job "${job.name}" (${job.id})`
         record(ctx, 'scheduled_job_deleted', job, summaryText)
-        // A subagent's job: its own thread shows the removal too, by whom.
-        const creator = job.createdBy!.threadId
-        if (creator !== ctx.caller.threadId) record(ctx, 'scheduled_job_deleted', job, `${summaryText}, which this thread made; removed by thread ${ctx.caller.threadId}`, { threadId: creator })
+        recordForMaker(ctx, 'scheduled_job_deleted', job, summaryText)
         const started = job.state === 'running' || job.pendingOccurrence !== undefined
         return json({
           removed: true,

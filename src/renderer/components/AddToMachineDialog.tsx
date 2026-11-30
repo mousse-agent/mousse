@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Project } from '../../shared/types'
-import { Folder, GitBranch, GitHub } from '../lib/icons'
-import { addPlan, addTargets, cloneDestination, HERE, type AddTarget } from '../lib/addToMachine'
+import { Folder, GitBranch, GitHub, RefreshCw } from '../lib/icons'
+import { addPlan, addTargets, cloneDestination, HERE, type AddTarget, type DraftProjectPlaces } from '../lib/addToMachine'
+import { computerProjectsOf, retryComputerProjects, type ComputerListsView, type ComputerProjects } from '../lib/computerProjects'
+import { projectsUnread, readingProjects } from './sideCard/deviceMenu'
 import type { Device } from '../lib/netDevices'
 import { remoteReason } from '../lib/remoteComputers'
 import { sourceControlClient, useComputerGitHub } from '../lib/sourceControl'
@@ -26,20 +28,22 @@ const PHASE_TEXT = { installing: 'Installing GitHub CLI…', starting: 'Starting
  * repository is read on the computer that has it. `onAdded` gets the project on the computer it went to (`HERE` for
  * this one); closing changes nothing.
  */
-export function AddToMachineDialog({ project, projects, devices, withProject, here, notSharing, onAdded, onClose }: {
+export function AddToMachineDialog({ project, projects, devices, places, lists, here, notSharing, onAdded, onClose }: {
   /** The project to add, of this computer or (with `node`) of another. */
   project: Pick<Project, 'id' | 'name' | 'node' | 'path' | 'sameAs' | 'similarTo'>
   projects: readonly Project[]
   devices: readonly Device[]
-  /** The other computers that already have the project. */
-  withProject: ReadonlySet<string>
+  /** Which other computers already have the project (`draftProjectPlaces`). */
+  places: DraftProjectPlaces
+  /** The other computers' project lists (`useComputerProjects`): what is on the computer picked. */
+  lists: ComputerListsView
   /** This computer's name, when it does not have the project: it is offered first. */
   here?: string
   notSharing?: ReadonlySet<string>
   onAdded: (node: string, project: Project) => void
   onClose: () => void
 }) {
-  const targets = useMemo(() => addTargets(devices, withProject, notSharing, here), [devices, withProject, notSharing, here])
+  const targets = useMemo(() => addTargets(devices, places, notSharing, here), [devices, places, notSharing, here])
   // The computer picked; until one is, the first that can be picked, so one that comes online while the dialog is
   // open is picked without a click.
   const [picked, setPicked] = useState<string | null>(null)
@@ -60,7 +64,11 @@ export function AddToMachineDialog({ project, projects, devices, withProject, he
     return () => { live = false }
   }, [project.id, owner, reading])
   const repository = source?.value
-  const plan = node !== null && source?.value ? addPlan({ projects, node, from: project, source: source.value }) : null
+  // The projects of the computer picked: this computer's, or that computer's list once it is ready.
+  const there: ComputerProjects | null = node === null ? null
+    : node === HERE ? { kind: 'ready', revision: 0, live: true, projects: projects.filter((entry) => !entry.node) }
+    : computerProjectsOf(lists, node)
+  const plan = node !== null && source?.value && there?.kind === 'ready' ? addPlan({ there: there.projects, node, from: project, source: source.value }) : null
   const [useExisting, setUseExisting] = useState(true)
   // The clone's own folder on each computer: picked or typed there, else its projects folder and the repository's name.
   const [destinations, setDestinations] = useState<Record<string, string>>({})
@@ -100,7 +108,9 @@ export function AddToMachineDialog({ project, projects, devices, withProject, he
 
   const connected = github?.state === 'connected'
   const ready = Boolean(node !== null && plan && !busy && ((plan.existing && useExisting) || (plan.clone && destination && !folderProblem && connected)))
-  const why = node === null ? 'Pick a computer' : source?.error ? source.error : !plan ? 'Reading the project…' : plan.existing && useExisting ? undefined
+  const why = node === null ? 'Pick a computer' : source?.error ? source.error
+    : there?.kind === 'failed' ? projectsUnread(name, there.failure) : there && there.kind !== 'ready' ? readingProjects(name)
+    : !plan ? 'Reading the project…' : plan.existing && useExisting ? undefined
     : !plan.clone ? 'It has no GitHub remote to clone' : folderProblem ?? (!connected ? `Connect GitHub on ${name} first` : undefined)
 
   return (
@@ -144,6 +154,19 @@ export function AddToMachineDialog({ project, projects, devices, withProject, he
               />
             )}
           </Row>
+
+          {node !== null && there && there.kind !== 'ready' && there.kind !== 'failed' && (
+            <Row title="Projects" description={<span className="add-machine-muted"><Spinner size={12} /> {readingProjects(name)}</span>} />
+          )}
+          {node !== null && there?.kind === 'failed' && (
+            <Row title="Projects" description={<span className="settings-status-warn" title={there.code}>{projectsUnread(name, there.failure)}</span>}>
+              {there.failure === 'error' && (
+                <button type="button" className="settings-icon-btn" title="Read again" aria-label="Retry" onClick={() => void retryComputerProjects(node)}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                </button>
+              )}
+            </Row>
+          )}
 
           {plan?.existing && plan.clone && (
             <Row title="From">

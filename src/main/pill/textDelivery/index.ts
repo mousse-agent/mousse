@@ -1,25 +1,11 @@
 import { clipboard } from 'electron'
 import { setTimeout } from 'node:timers/promises'
+import type { NonEmptyPaste, PasteResult, UndoHandle, UndoResult } from '../../../shared/pillTextDelivery'
 import { clipboardHasPlainText, readClipboard } from './clipboard'
-import { pressKeys, type KeyFailure } from './keys'
+import { pressKeys } from './keys'
 
 // The receiving app reads the clipboard asynchronously. The timer is a best effort.
 const PASTE_SETTLE_MS = 500
-
-export type UndoHandle = { readonly target: string }
-
-type NonEmptyPaste =
-  | { status: 'sent'; undo: UndoHandle; clipboard: 'restored' | 'restore-skipped' | 'changed' | 'restore-failed' }
-  | ({ status: 'copied' } & KeyFailure)
-  | { status: 'failed'; reason: 'clipboard-write-failed' | 'clipboard-read-failed' | 'clipboard-changed' }
-
-export type PasteResult =
-  | (NonEmptyPaste & { text: string })
-  | { status: 'empty' }
-
-export type UndoResult =
-  | { status: 'sent' }
-  | ({ status: 'refused' } & (KeyFailure | { reason: 'expired-undo' }))
 
 let pending: Promise<unknown> = Promise.resolve()
 let lastPaste: UndoHandle | undefined

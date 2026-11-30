@@ -59,8 +59,6 @@ export interface ScheduledConfigSection {
   jobs: ScheduledJobDefinition[]
   /** The loopback listener for job webhooks; off until a job's webhook is enabled. */
   webhooks?: { enabled: boolean; port: number }
-  /** Agents may list, create, change, pause and run jobs through the Mousse tools; off until a person turns it on. */
-  agentJobs?: boolean
   /** Active jobs agents may have in the profile at once (1 to 100; unset reads as 10). Only a person sets it. */
   agentJobMaxActive?: number
   /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; unset reads as 15). Only a person sets it. */

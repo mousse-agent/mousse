@@ -4,6 +4,7 @@ import type { RunEngine } from '../../RunEngine'
 import { familyOf, recordAddress, recordedAddress, resolveAddress, type AddressSources } from '../../addressing'
 import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddress'
 import { isLifecycleIdentity } from '../../../lifecycle/ResourceLifecycleStore'
+import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
 import type { ThreadAddresses } from './addressedCall'
 import { appearanceTools } from './appearance'
 import { appletTools } from './applets'
@@ -48,10 +49,10 @@ const ANSWER_TOOLS: readonly string[] = Object.values(REQUEST_ANSWER_KINDS).map(
 export * from './types'
 export * from './refusal'
 export * from './registry'
-export { compileTool, heldBeforeArguments, holdsPerson, parentHolds, toolNeeds, unattendedRefusal, type CompiledTool, type RunProvenance, type ToolEffect, type ToolNeeds } from './authority'
+export { compileTool, heldBeforeArguments, parentHolds, toolNeeds, unattendedRefusal, type CompiledTool, type ToolEffect, type ToolNeeds } from './authority'
 export * from './turns'
 export type { AgentAccessResult, AgentActionDetails, AgentApprovalResult, AgentArchiveResult, AgentArchiveOwnResult, AgentCreatedThread, AgentRemoteThreadRequest, AgentRemoteThreadResult, RemoteProjectCandidate, AgentQueueCommand, AgentQueueResult, AgentScheduleHost, AgentRunCommandResult, AgentSendResult, AgentThreadRequest, ApprovalRequestInfo, AppToolHost, QueueSnapshot, RemoteThreadsHost, ThreadSearchHit } from './host'
-export { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText, cleanRemoteSenderTitle, BOT_MESSAGE_END, BOT_MESSAGE_PREFIX, botMessage, botMessageText, isPersonMessage, personTurnRequest } from './agentMessage'
+export { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText, cleanRemoteSenderTitle, BOT_MESSAGE_END, BOT_MESSAGE_PREFIX, botMessage, botMessageText, isPersonMessage } from './agentMessage'
 export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
@@ -125,7 +126,7 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       }
       const deps = bots?.()
       const activation = deps?.host.activationOf(callerThreadId)
-      return activation && activation.role !== 'subagent' ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
+      return activation ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
     }
   }
   return {
@@ -166,11 +167,12 @@ export function createAppToolRegistry(input: {
     toolLedger: host.toolLedger ? (runId) => host.toolLedger!(runId) : undefined,
     readOnlyThread: host.readOnlyThread ? (threadId) => host.readOnlyThread!(threadId) : undefined,
     subagentThread: host.subagentThread ? (threadId) => host.subagentThread!(threadId) : undefined,
-    personHeld: host.personHeld ? (caller) => host.personHeld!(caller) : undefined,
     parentThread: host.parentThread ? (threadId) => host.parentThread!(threadId) : undefined,
     reportLacks: host.reportLacks ? (report) => host.reportLacks!(report) : undefined,
     botRole: host.botRole ? (threadId) => host.botRole!(threadId) : undefined,
     permissionModeFor: host.permissionModeFor ? (runId) => host.permissionModeFor!(runId) : undefined,
+    // The one provenance rule (`WEBHOOK_ROOTED_REFUSED`), read from the run engine's record of what caused each run.
+    rootedInWebhook: engine ? (runId) => rootedInWebhook(runEngineTreeFacts(engine), runId) : undefined,
     askApproval: host.askApproval ? (threadId, questions, options) => host.askApproval!(threadId, questions, options) : undefined,
     turns: input.turns,
     access: engine ? agentAccessPolicy(host, engine) : undefined,

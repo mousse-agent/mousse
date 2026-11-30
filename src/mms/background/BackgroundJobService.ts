@@ -241,9 +241,17 @@ function groupAlive(pid: number): boolean {
   }
 }
 
-function defaultTimer(fn: () => void, ms: number): { clear(): void } {
-  const timer = setTimeout(fn, ms)
-  timer.unref?.()
+/** The longest delay one `setTimeout` takes; a longer one would fire at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/** Calls `fn` after `ms`, however long: a delay past `MAX_TIMER_MS` (a monitor's time limit has no cap) waits in steps. */
+export function defaultTimer(fn: () => void, ms: number): { clear(): void } {
+  let timer: ReturnType<typeof setTimeout>
+  const wait = (left: number): void => {
+    timer = setTimeout(() => (left > MAX_TIMER_MS ? wait(left - MAX_TIMER_MS) : fn()), Math.min(left, MAX_TIMER_MS))
+    timer.unref?.()
+  }
+  wait(ms)
   return { clear: () => clearTimeout(timer) }
 }
 

@@ -3,6 +3,7 @@ import type { AudioLevels } from '../speech/audioLevels'
 import type { VoiceSession, VoiceSessionSnapshot } from '../voice/VoiceSession'
 import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore } from './pillStore'
+import { onPillHidden, pillShown } from './pillVisibility'
 import { endQuickChatVoice, startQuickChatVoice, useQuickChatStore } from './quickChatStore'
 
 /** Why voice chat stopped or could not start, shown beside the bead until dismissed. */
@@ -49,7 +50,7 @@ export function startPillVoice(): void {
   if (usePillVoiceStore.getState().snapshot) return
   // A hidden pill could not show the microphone it opens (rule 8). Main shows the pill only for its own shortcut, so the
   // voice chat shortcut does nothing while the pill is hidden.
-  if (document.visibilityState !== 'visible') return
+  if (!pillShown()) return
   // One microphone use at a time (rule 7): a meeting recording says so, and voice chat does not start.
   if (meetingHoldsPill('voice chat')) return
   const mine = ++generation
@@ -155,10 +156,8 @@ export function dismissPillVoiceNotice(): void {
  */
 export function startPillVoiceChat(): () => void {
   const running = () => usePillVoiceStore.getState().snapshot !== null
-  const onVisibility = () => {
-    if (document.visibilityState === 'hidden' && running()) endPillVoice()
-  }
-  document.addEventListener('visibilitychange', onVisibility)
+  // Not for the blink of Quick chat giving focus back as voice chat starts from its composer.
+  const stopHidden = onPillHidden(endPillVoice, running)
   const stops = [
     window.mousse.pill.onAction((action) => {
       if (action === 'voice-chat') togglePillVoice()
@@ -173,7 +172,7 @@ export function startPillVoiceChat(): () => void {
       // Another mode takes the place of a notice beside the bead.
       if (state.mode !== 'rest' && state.mode !== 'voice' && usePillVoiceStore.getState().notice) dismissPillVoiceNotice()
     }),
-    () => document.removeEventListener('visibilitychange', onVisibility),
+    stopHidden,
     () => endPillVoice()
   ]
   return () => {

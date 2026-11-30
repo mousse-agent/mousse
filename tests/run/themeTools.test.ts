@@ -17,7 +17,6 @@ import { pngHeader } from '../fixtures/wallpaperBytes'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
-import { canAnswerApproval } from '../../src/mms/run/approvalRights'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
@@ -31,7 +30,7 @@ describe('theme_read and theme_set', () => {
     home = undefined
   })
 
-  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; subagent?: boolean; unattended?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
+  const setup = async (options: { mode?: 'ask' | 'accept_edits' | 'full'; answer?: 'allow' | 'reject'; readOnlyTurn?: boolean; readOnlyChild?: boolean; subagent?: boolean; unattended?: boolean; projectInHome?: boolean; importWallpaper?: AppearanceToolHost['importWallpaper'] } = {}) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-theme-tools-'))
     const settings = new SettingsStore(MousseConfigStore.load(home))
     const saves: unknown[] = []
@@ -65,6 +64,7 @@ describe('theme_read and theme_set', () => {
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
     turns.register(appTurn({
       threadId: 'parent', runId: run.runId, subagent: options.subagent ?? false,
+      ...(options.projectInHome ? { projectPath: home } : {}),
       ...(options.unattended ? { approvals: 'never' as const } : {}),
       ...(options.readOnlyTurn ? { mode: 'reviewer', modeFacts: { readOnly: true, agent: false, build: false } } : {})
     }))
@@ -173,10 +173,10 @@ describe('theme_read and theme_set', () => {
     expect(child.saves).toEqual([])
   })
 
-  it('a subagent is refused: only the thread\'s own agent changes the theme', async () => {
-    const { call, saves } = await setup({ subagent: true })
-    await expect(call('theme_set', { theme: 'light' })).resolves.toMatchObject({ isError: true })
-    expect(saves).toEqual([])
+  it('a subagent changes the theme as its parent does', async () => {
+    const { call, settings } = await setup({ subagent: true })
+    await expect(call('theme_set', { theme: 'light' })).resolves.not.toMatchObject({ isError: true })
+    expect(settings.get().appearance.theme).toBe('light')
   })
 
   it('under Ask the person is asked first; a rejection changes nothing', async () => {
@@ -207,24 +207,17 @@ describe('theme_read and theme_set', () => {
     expect(edits.settings.get().appearance.theme).toBe('light')
   })
 
-  it('a theme with CSS asks unless the run is in Full access; colors alone do not', async () => {
+  it('a theme with CSS asks like any edit: an Accept edits run saves it unasked, an Ask run asks', async () => {
     const edits = await setup({ mode: 'accept_edits', answer: 'reject' })
-    await expect(edits.call('theme_set', { userTheme: { name: 'Plain', base: 'dark', colors: { '--surface-base': '#101010' } } })).resolves.not.toMatchObject({ isError: true })
+    await expect(edits.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.not.toMatchObject({ isError: true })
     expect(edits.asked).toEqual([])
-    await expect(edits.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { position: fixed; inset: 0; opacity: 0 }' } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(edits.asked).toHaveLength(1)
-    expect(edits.settings.get().appearance.userThemes.map((theme) => theme.name)).toEqual(['Plain'])
-    // The person's alone: another agent, even one in Full access with the right to answer approvals, cannot allow it.
-    const asked = edits.asked[0]!.approval as { action: 'edit'; permissionKey: string; reason?: string }
-    expect(asked.reason).toBeTruthy()
-    const agent = { kind: 'agent' as const, threadId: 'other', runId: 'run-other', permissionMode: 'full' as const, access: { level: 'manage' as const, answerApprovals: true, projectAllowed: () => true } }
-    expect(canAnswerApproval({ threadId: 'parent', ...asked }, agent as never, { decision: 'allow', scope: 'once' }, () => undefined)).toMatchObject({ ok: false, code: 'person_only' })
+    expect(edits.settings.get().appearance.userThemes.map((theme) => theme.name)).toEqual(['Cover'])
     fx?.dispose()
     fx = undefined
 
-    const full = await setup({ mode: 'full' })
-    await expect(full.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.not.toMatchObject({ isError: true })
-    expect(full.asked).toEqual([])
+    const ask = await setup({ mode: 'ask', answer: 'reject' })
+    await expect(ask.call('theme_set', { userTheme: { name: 'Cover', base: 'dark', css: 'a { color: red }' } })).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
+    expect(ask.asked).toHaveLength(1)
   })
 
   it('an update by id keeps the CSS, colors and accent it leaves out', async () => {
@@ -338,7 +331,14 @@ describe('theme_read and theme_set', () => {
     expect(saves).toEqual([])
   })
 
-  it('a new image asks unless the run is in Full access, naming the file, and nothing is read before the answer', async () => {
+  it('a new image from inside the thread\'s project folder runs under Accept edits without asking', async () => {
+    const edits = await setup({ mode: 'accept_edits', answer: 'reject', projectInHome: true })
+    await expect(edits.call('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(edits.home) } } })).resolves.not.toMatchObject({ isError: true })
+    expect(edits.asked).toEqual([])
+    expect(edits.settings.get().appearance.userThemes[0]!.wallpaper).toMatchObject({ type: 'image/png' })
+  })
+
+  it('a new image from outside the thread\'s project folder asks unless the run is in Full access, naming the file, and nothing is read before the answer', async () => {
     const full = await setup({ mode: 'full' })
     await expect(full.call('theme_set', { userTheme: { name: 'Wall', base: 'dark', wallpaper: { path: picture(full.home) } } })).resolves.not.toMatchObject({ isError: true })
     expect(full.asked).toEqual([])

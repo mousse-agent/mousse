@@ -3,6 +3,7 @@ import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnPause
 import { currentPillBot } from './pillBots'
 import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore, type PillState } from './pillStore'
+import { releaseTypingFocus } from './pillVisibility'
 import { mergeMessages, replyOf, turnGoing, upsertMessage } from './quickChatReply'
 
 /**
@@ -191,7 +192,7 @@ export function closeQuickChat(): void {
   if (!quick().open) return
   useQuickChatStore.setState({ open: false, draft: '' })
   usePillStore.getState().setMode('rest')
-  void window.mousse.pill.focusForTyping(false).catch(report('give focus back'))
+  void releaseTypingFocus()
   if (threadNeedsPill()) {
     // An open question stays on screen beside the bead until it is answered; a reply on its way shows when it comes.
     if (!quick().toast?.ask) patchToast({ shown: 'hidden' })

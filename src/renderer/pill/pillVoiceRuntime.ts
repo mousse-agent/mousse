@@ -14,14 +14,7 @@ import { sendQuickChatText, useQuickChatStore } from './quickChatStore'
  * the Quick chat target.
  */
 
-/**
- * Points the speech stores at the profile this window is bound to. The pill has no profile of its own; the speech
- * choices are kept per profile in this computer's storage, which the pill shares with the main window.
- */
-export async function readBoundProfile(): Promise<void> {
-  const profileId = (await window.mousse.profiles.status()).binding?.profileId
-  if (profileId && profileId !== useAppStore.getState().profileId) useAppStore.setState({ profileId })
-}
+export { readBoundProfile } from './pillSpeechProfile'
 
 /**
  * The speech model voice chat still needs, or null when both are chosen. The picker that chooses one is in the main

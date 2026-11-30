@@ -104,6 +104,8 @@ export const BOT_IMAGE_TOOL = 'make_image'
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
+/** Reading the stored source of an applet its thread shows (`read_applet`), to revise it: with `publish_applet`, always. */
+export const BOT_READ_APPLET_TOOL = 'read_applet'
 
 /**
  * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
@@ -173,7 +175,7 @@ export const BOT_COMPUTER_TOOLS: readonly string[] = COMPUTER_TOOL_NAMES
 
 /**
  * The tool a bot's work asks its owner to set up computer use on this computer with (`computer_use_request`): under "use
- * the computer" too, and only in work its owner asked for in its chat (`compileBotThread`, `BotAuthority.ownerRequested`).
+ * the computer" too, in any of its work (`compileBotThread`).
  */
 export const BOT_COMPUTER_REQUEST_TOOL = COMPUTER_USE_REQUEST_TOOL
 
@@ -217,7 +219,7 @@ export const BOT_THREAD_READ_TOOLS: readonly string[] = ['thread_list', 'thread_
 /**
  * What changes threads: start one, message one, steer or stop one's turn, archive or unarchive one, hide one it started
  * from the owner's sidebar or show it again, fork one and hand a fork's work back, change what waits in a thread's queue,
- * and answer an approval in a thread (only while the owner lets agents answer approvals). A run (work, a reminder, a wake,
+ * and answer a question or an approval in a thread. A run (work, a reminder, a wake,
  * a schedule), a chat turn the owner's message or tapped answer started, and the bot's first message get them; a turn
  * another bot's message started does not.
  */
@@ -385,6 +387,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_RUNNING_TOOL,
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
+  BOT_READ_APPLET_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
   BOT_QUESTION_WITHDRAW_TOOL,

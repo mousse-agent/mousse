@@ -9,9 +9,9 @@ import { beadBox, botMenuHeight, composerMinHeight, meetingCardSizeRequest, more
  * - `rest`: the bead; hovered, the capsule with its buttons; the bot list and More above or below it.
  * - `quickChat`: the composer and the reply toast (B3).
  * - `voice`: the voice capsule (C5).
- * - `dictation`: the dictation capsule (D2).
+ * - `dictation`: the recorder, in the composer's shape (D2).
  * - `meeting`: the start card beside the bead, then the recording bar in the composer's shape (E5).
- * `rest`, `quickChat`, `voice` and `meeting` are built; `dictation` draws as `rest` until its slice adds it.
+ * All five are built.
  */
 export type PillMode = 'rest' | 'quickChat' | 'voice' | 'dictation' | 'meeting'
 
@@ -47,8 +47,8 @@ export interface PillPanel {
   cardHeight: number
 }
 
-/** The hover buttons before More: Quick chat and Voice chat. */
-export const MODE_BUTTONS = 2
+/** The hover buttons before More: Quick chat, Voice chat and Dictate. */
+export const MODE_BUTTONS = 3
 
 export interface PillState {
   mode: PillMode
@@ -140,13 +140,14 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
   if (state.mode === 'quickChat') return quickChatSizeRequest({ size, composerHeight, toastHeight })
   // Voice chat's bar is the composer's shape, one line high, with Quick chat's toast.
   if (state.mode === 'voice') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
+  // The dictation recorder is the composer's shape, one line high. Its toast shows once it ends, at rest.
+  if (state.mode === 'dictation') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight: 0 })
   // Meeting notes: the start card beside the bead while it is open; then the recording bar, the voice bar's shape, with
   // its notice beside it.
   if (state.mode === 'meeting') {
     const { cardHeight } = state.panel
     return cardHeight > 0 ? meetingCardSizeRequest({ size, cardHeight }) : quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
   }
-  // Dictation (D2) adds its own size and its hover button.
   const expanded = state.hovered || state.menu !== null
   // A reply toast at rest gives way to an open menu.
   if (toastHeight > 0 && !state.menu) return restToastSizeRequest({ size, expanded, modeButtons: MODE_BUTTONS, toastHeight })

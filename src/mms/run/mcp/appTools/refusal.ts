@@ -135,13 +135,15 @@ const LEGACY_CODES: Readonly<Record<string, RefusalCode>> = {
   mousse_scope_denied: 'scope_denied',
   mousse_read_only: 'read_only',
   mousse_conflict: 'conflict',
-  mousse_unknown_tool: 'unknown_tool'
+  mousse_unknown_tool: 'unknown_tool',
+  mousse_unreadable: 'unavailable'
 }
 
 /** Conflicts that clear by themselves: the same call may succeed later. */
 const LATER_CONFLICTS: ReadonlySet<string> = new Set([
   'thread_paused',
   'questions_pending',
+  // An older computer's queue caps, for a routed send there.
   'agent_queue_full_per_sender',
   'agent_queue_full',
   'duplicate_message',

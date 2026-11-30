@@ -1,8 +1,9 @@
 /**
- * The first call to another computer whose status is `connecting` waits for the status to change (never asking again on
- * a timer), at most `connectWaitMs`, instead of failing at once as offline. It goes on once the computer is online and
- * fails at once when the status turns to anything else. A computer with no connection coming fails at once, and one
- * that does not connect within the wait is offline.
+ * The computer's status is the only gate of a call to it. Connecting, the call waits for the status to change (never
+ * asking again on a timer), at most `connectWaitMs`, and goes on once it is online, or is "connecting" if it still is.
+ * Offline, cut off for its version, or no longer letting this computer in, it fails at once with that kind and nothing
+ * is sent. Bot calls and version reads go through the same gate. A computer without a status (a v1 device) is asked
+ * for its session as it is.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
@@ -11,33 +12,51 @@ import { engineLimits } from '../../../../src/mms/netEngine/limits'
 import { ROUTED_METHODS } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
 import { computerFailureKind } from '../../../../src/shared/bridge/computerErrors'
+import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 
 const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
 const versions = Object.fromEntries(Object.entries(ROUTED_METHODS).map(([method, row]) => [method, row.version]))
-const session = {
-  state: () => 'open',
-  rpc: async (method: string) => (method === 'net.info' ? { routed: versions } : { ok: true, result: { pullRequests: [] } })
-}
 
 afterEach(() => vi.useRealTimers())
 
+const statusOf = (kind: ComputerStatusKind): ComputerStatus =>
+  ({
+    kind,
+    since: 0,
+    revision: 1,
+    lastSeenAt: undefined,
+    links: { out: kind === 'online' ? 'ready' : 'down', in: false },
+    facts: { calls: true, accepted: kind !== 'denied' },
+    ...(kind === 'update' ? { side: 'here' } : {})
+  }) as ComputerStatus
+
 /**
- * A client whose session is ready after `missing` lookups; `connecting` says whether one is coming meanwhile. Each
- * change of the computer's status is `change()`; the connect wait's own deadline moves the clock on at once, so it runs
- * out without real time passing.
+ * A client of a computer whose status is `kind` (undefined: no status, a v1 device). Its session is there only while
+ * the status is online (or, without a status, when `v1Open`). `change()` is a change of the status; the connect wait's
+ * own deadline moves the clock on at once, so it runs out without real time passing.
  */
-function client(missing: number, connecting: boolean) {
+function client(kind: ComputerStatusKind | undefined, v1Open = false) {
+  let current = kind
   let lookups = 0
+  let sent = 0
   const waits: number[] = []
   let heard: Array<() => void> = []
+  let deadlines = true
   vi.useFakeTimers({ toFake: ['Date'] })
+  const session = {
+    state: () => 'open',
+    rpc: async (method: string) => {
+      sent += 1
+      return method === 'net.info' ? { routed: versions, bots: { 'bots.list': 1 } } : { ok: true, result: { pullRequests: [] } }
+    }
+  }
   const routed = new RoutedClient({
     session: () => {
       lookups += 1
-      if (lookups <= missing) throw new NetError('peer_offline')
-      return session as never
+      if (current === 'online' || (current === undefined && v1Open)) return session as never
+      throw new NetError('peer_offline')
     },
-    connecting: () => connecting,
+    status: () => (current === undefined ? undefined : statusOf(current)),
     changed: (_node, signal) =>
       new Promise<void>((resolve) => {
         heard.push(resolve)
@@ -56,65 +75,97 @@ function client(missing: number, connecting: boolean) {
         })
       })
   })
-  let deadlines = true
   return {
     routed,
     lookups: () => lookups,
+    sent: () => sent,
     waits,
-    /** The computer's status changed: every wait hears it. */
-    change: () => {
+    /** The status becomes `next`, and every wait hears it. */
+    becomes: (next: ComputerStatusKind) => {
+      current = next
       for (const resolve of heard.splice(0)) resolve()
     },
     /** From now on only a change ends a wait. */
     onlyChanges: () => {
       deadlines = false
     },
-    becomes: (now: boolean) => {
-      connecting = now
-    },
     heardCount: () => heard.length
   }
 }
 
+const failure = (promise: Promise<unknown>) => promise.then(() => undefined, (caught: unknown) => caught as DomainRpcError)
+
 describe('a call to a computer whose connection is coming up', () => {
   it('waits for its status to change, not on a timer, then runs once it is online', async () => {
-    const c = client(1, true)
+    const c = client('connecting')
     c.onlyChanges()
     const call = c.routed.call(node, 'pullRequests.list', { projectId: 'p1' })
     await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    // One wait, for the whole connect deadline: nothing asks again meanwhile.
+    // One wait, for the whole connect deadline, and no session asked for while it is connecting.
     expect(c.waits).toEqual([engineLimits().connectWaitMs])
-    expect(c.lookups()).toBe(1)
-    c.change()
+    expect(c.lookups()).toBe(0)
+    c.becomes('online')
     await expect(call).resolves.toEqual({ pullRequests: [] })
   })
 
-  it('fails at once with its reason when the status turns to something other than online', async () => {
-    const c = client(Number.POSITIVE_INFINITY, true)
+  it('fails at once with its reason when the status turns to something other than online, sending nothing', async () => {
+    const c = client('connecting')
     c.onlyChanges()
-    const call = c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }).catch((caught: unknown) => caught)
+    const call = failure(c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }))
     await vi.waitFor(() => expect(c.heardCount()).toBe(1))
-    c.becomes(false)
-    c.change()
-    const error = await call
-    expect((error as DomainRpcError).code).toBe('computer_offline')
-    expect(c.lookups()).toBe(2)
-  })
-
-  it('fails at once as offline when no connection is coming', async () => {
-    const { routed, lookups } = client(Number.POSITIVE_INFINITY, false)
-    const error = await routed.call(node, 'pullRequests.list', { projectId: 'p1' }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(DomainRpcError)
-    expect((error as DomainRpcError).message).toBe('ANIMATRIX is offline.')
-    expect(lookups()).toBe(1)
+    c.becomes('offline')
+    expect((await call)?.code).toBe('computer_offline')
+    expect(c.lookups()).toBe(0)
+    expect(c.sent()).toBe(0)
   })
 
   it('is connecting, not offline, when the connection is still coming up after the wait', async () => {
-    const { routed } = client(Number.POSITIVE_INFINITY, true)
+    const { routed } = client('connecting')
     const started = Date.now()
-    const error = await routed.call(node, 'pullRequests.list', { projectId: 'p1' }).catch((caught: unknown) => caught)
-    expect((error as DomainRpcError).code).toBe('computer_connecting')
+    const error = await failure(routed.call(node, 'pullRequests.list', { projectId: 'p1' }))
+    expect(error?.code).toBe('computer_connecting')
     expect(computerFailureKind(error)).toBe('connecting')
     expect(Date.now() - started).toBeGreaterThanOrEqual(engineLimits().connectWaitMs)
+  })
+
+  it('waits the same way for a bot call', async () => {
+    const c = client('connecting')
+    c.onlyChanges()
+    const call = c.routed.callBot(node, 'bots.list', {}, { write: false })
+    await vi.waitFor(() => expect(c.heardCount()).toBe(1))
+    expect(c.lookups()).toBe(0)
+    c.becomes('online')
+    // A bot method's reply is its own value, not a routed envelope.
+    await expect(call).resolves.toEqual({ ok: true, result: { pullRequests: [] } })
+  })
+})
+
+describe('a call to a computer whose status is not callable', () => {
+  it.each([
+    ['offline', 'computer_offline', 'ANIMATRIX is offline.'],
+    ['update', 'computer_needs_update', 'Update Mousse here to use ANIMATRIX.'],
+    ['denied', 'computer_forbidden', 'ANIMATRIX refused this device.']
+  ] as const)('fails at once when %s, with its kind, and sends nothing', async (kind, code, message) => {
+    const c = client(kind)
+    for (const attempt of [
+      c.routed.call(node, 'pullRequests.list', { projectId: 'p1' }),
+      c.routed.callBot(node, 'bots.list', {}, { write: false }),
+      c.routed.versions(node),
+      c.routed.openStream(node, { kind: 'thread', threadId: 't1' })
+    ]) {
+      const error = await failure(attempt)
+      expect(error).toMatchObject({ code, message })
+    }
+    expect(c.lookups()).toBe(0)
+    expect(c.sent()).toBe(0)
+    expect(c.waits).toEqual([])
+  })
+})
+
+describe('a computer without a status (a v1 device)', () => {
+  it('is asked for its session as it is, and a missing one reads as offline', async () => {
+    await expect(client(undefined, true).routed.call(node, 'pullRequests.list', { projectId: 'p1' })).resolves.toEqual({ pullRequests: [] })
+    const error = await failure(client(undefined, false).routed.call(node, 'pullRequests.list', { projectId: 'p1' }))
+    expect(error?.code).toBe('computer_offline')
   })
 })

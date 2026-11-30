@@ -694,16 +694,23 @@ describe('a usage limit pauses the run', () => {
       expect(runsOf(d, thread.id)[1].outcome!.pause).toMatchObject({ count: 2 })
     })
 
-    it('a message another thread\'s agent sends is refused too: it never ends the pause', async () => {
+    it('a message another thread\'s agent sends joins the queue like a person\'s: it never ends the pause, and runs after the continue turn', async () => {
       const pi = scripted([{ fail: () => limit({ ms: 60_000 }) }])
       const d = boot(newHome(), [pi])
       const { thread, run } = await paused(d, pi)
 
-      await expect(agentSend(d, thread.id, 'agent-1')).rejects.toMatchObject({ code: 'thread_paused' })
+      const sent = await agentSend(d, thread.id, 'agent-1')
 
+      expect(sent).toMatchObject({ queued: true })
       expect(d.engine.getRun(run.runId)!.status).toBe('paused')
       expect(effectsOf(d, run.runId, 'run.resume').map((effect) => effect.status)).toEqual(['pending'])
-      expect(runsOf(d, thread.id)).toHaveLength(1)
+      expect(queueOf(d, thread.id).filter((item) => !item.internal).map((item) => item.content)).toEqual([expect.stringContaining('second')])
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(pi.turns).toHaveLength(1)
+
+      await d.orch.resumePausedRun(run.runId)
+      await waitFor(() => pi.turns.length === 3 && settled(d, thread.id), 'the continue turn and the agent\'s message')
+      expect(pi.turns.map((turn) => turn.prompt)).toEqual(['Do the work', CONTINUE_TEXT, expect.stringContaining('second')])
     })
 
     it('a scheduled run admitted before the pause waits: starting it neither ends the pause nor runs beside it', async () => {

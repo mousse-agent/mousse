@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { PROFILER_TOOL_LABELS, PROFILER_TOOL_NAMES, type ProfilerSettings } from '../../../shared/diagnostics/profiler'
+import type { ProfilerSettings } from '../../../shared/diagnostics/profiler'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
 import { Cloud, Cpu, Gauge, MessageSquare } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
@@ -13,13 +13,13 @@ export const HEAP_SNAPSHOT_WARNING = 'Holds thread text, prompts, paths and toke
 /**
  * Settings → Labs. Mousse ID (legacy): one switch, on by default; off, this profile's networking leaves Mousse Plus
  * alone (no sign-in, hosted relay or phone requests through it). The profiler: one switch, off by default; everything else shows only while it is on. The
- * Memory row stays in view; notices, heap snapshot, agent access and the tools fold under Advanced, the tools only
- * while agent access is on.
+ * Memory row stays in view; notices and the heap snapshot fold under Advanced. While it is on, every agent may read it
+ * with the profiler tools.
  */
 export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
   const profiler = settings.experimental.profiler
   const set = (next: Partial<ProfilerSettings>) =>
-    onUpdate({ experimental: { profiler: { ...profiler, ...next, tools: { ...profiler.tools, ...next.tools } } } })
+    onUpdate({ experimental: { profiler: { ...profiler, ...next } } })
   return (
     <section id="labs" className="settings-section">
       <SettingsGroup title="Mousse ID" icon={Cloud}>
@@ -125,7 +125,7 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
           title="Profiler"
           anchor="labs-profiler"
           htmlFor="labs-profiler"
-          description={<span title="Samples every Mousse process about once a minute and keeps a local log of numbers only. Off: nothing samples, logs or shows.">Memory and CPU of every Mousse process.</span>}
+          description={<span title="Samples every Mousse process about once a minute and keeps a local log of numbers only, which agents can read with the profiler tools. Off: nothing samples, logs or shows.">Memory and CPU of every Mousse process.</span>}
           control={<Switch id="labs-profiler" label="Profiler" checked={profiler.enabled} onChange={(enabled) => void set({ enabled })} />}
         />
         {profiler.enabled && <MemoryRows />}
@@ -134,8 +134,6 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
         <SettingsAdvanced>
           <SettingsGroup>
             <ProfilerAdvancedRows
-              profiler={profiler}
-              set={set}
               notices={settings.notifications.memoryNotices !== false}
               setNotices={(memoryNotices) => onUpdate({ notifications: { ...settings.notifications, memoryNotices } })}
             />
@@ -146,9 +144,7 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
   )
 }
 
-function ProfilerAdvancedRows({ profiler, set, notices, setNotices }: {
-  profiler: ProfilerSettings
-  set: (next: Partial<ProfilerSettings>) => Promise<void>
+function ProfilerAdvancedRows({ notices, setNotices }: {
   notices: boolean
   setNotices: (on: boolean) => Promise<void>
 }) {
@@ -162,30 +158,6 @@ function ProfilerAdvancedRows({ profiler, set, notices, setNotices }: {
         control={<Switch id="labs-memory-notices" label="Memory notices" checked={notices} onChange={(on) => void setNotices(on)} />}
       />
       <HeapSnapshotRow />
-      <SettingsRow
-        title="Agents can read the profiler"
-        anchor="labs-profiler-agents"
-        htmlFor="labs-profiler-agents"
-        description={<span title="Agents in Mousse threads can call the profiler tools turned on below. They return numbers only; thread titles only for this profile's threads.">Numbers only, through the tools below.</span>}
-        control={<Switch id="labs-profiler-agents" label="Agents can read the profiler" checked={profiler.agentAccess} onChange={(agentAccess) => void set({ agentAccess })} />}
-      />
-      {profiler.agentAccess && PROFILER_TOOL_NAMES.map((name) => (
-        <SettingsRow
-          key={name}
-          title={<span title={PROFILER_TOOL_LABELS[name].detail}>{PROFILER_TOOL_LABELS[name].label}</span>}
-          htmlFor={`labs-tool-${name}`}
-          indent
-          description={<code className="settings-tool-name">{name}</code>}
-          control={
-            <Switch
-              id={`labs-tool-${name}`}
-              label={PROFILER_TOOL_LABELS[name].label}
-              checked={profiler.tools[name]}
-              onChange={(on) => void set({ tools: { ...profiler.tools, [name]: on } })}
-            />
-          }
-        />
-      ))}
     </>
   )
 }

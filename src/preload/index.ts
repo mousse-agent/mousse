@@ -12,6 +12,7 @@ import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../sh
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
+import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
@@ -133,6 +134,7 @@ import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '.
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
 import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
+import type { PasteResult, UndoResult } from '../shared/pillTextDelivery'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -1080,6 +1082,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, projects: Project[]) => cb(projects)
       ipcRenderer.on('projects:updated', handler)
       return () => ipcRenderer.removeListener('projects:updated', handler)
+    },
+    /** Where this computer is with each other computer's project list, pushed with the project rows. */
+    onComputers: (cb: (computers: ComputerProjectList[]) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, computers: ComputerProjectList[]) => cb(computers)
+      ipcRenderer.on('projects:computers', handler)
+      return () => ipcRenderer.removeListener('projects:computers', handler)
     }
   },
   threads: {
@@ -1804,6 +1812,10 @@ const api = {
     },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
+    deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
+    undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
+    /** Available when delivery reports the Accessibility settings link. Returns false off macOS. */
+    openInputPermissionSettings: (): Promise<boolean> => invoke('pill:openInputPermissionSettings'),
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
     hide: (): Promise<void> => invoke('pill:hide'),

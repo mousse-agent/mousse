@@ -69,8 +69,6 @@ const userMcpTool = (name: string): McpToolDescriptor => ({
 /** One kind of turn as the daemon registers it, and what the thread's owner says about the thread. */
 interface TurnKind {
   turn: Partial<AppToolTurn>
-  /** The owner says a person started the run (`personHeld`); the registry adds that a subagent never holds `person`. */
-  person?: boolean
   /** `subagent`: its lineage says it is a Mousse subagent. */
   thread?: { readOnly?: boolean; botRole?: 'activation' | 'subagent'; subagent?: boolean }
   permissionMode?: PermissionMode
@@ -91,12 +89,12 @@ const JOB_BOT_TOOLS: CompileInput['botTools'] = {
 const SUBAGENT_BOT_TOOLS: CompileInput['botTools'] = { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true }
 
 const KINDS: Record<string, () => TurnKind> = {
-  'person, Ask': () => ({ turn: {}, person: true, permissionMode: 'ask' }),
-  'person, Full access': () => ({ turn: {}, person: true, permissionMode: 'full' }),
-  'person, browser bound without vision': () => ({ turn: { browser: BROWSER }, person: true, permissionMode: 'ask' }),
-  'build-mode turn': () => ({ turn: { mode: 'build', modeFacts: { readOnly: false, agent: false, build: true } }, person: true, permissionMode: 'edit' }),
-  // A subagent of a person's turn: the owner reads its run as the person's, and the registry still never lets `person` pass down.
-  'delegated subagent': () => ({ turn: { subagent: true }, person: true, permissionMode: 'edit', thread: { subagent: true } }),
+  'person, Ask': () => ({ turn: {}, permissionMode: 'ask' }),
+  'person, Full access': () => ({ turn: {}, permissionMode: 'full' }),
+  'person, browser bound without vision': () => ({ turn: { browser: BROWSER }, permissionMode: 'ask' }),
+  'build-mode turn': () => ({ turn: { mode: 'build', modeFacts: { readOnly: false, agent: false, build: true } }, permissionMode: 'edit' }),
+  // A subagent of a person's turn: it holds what its parent holds.
+  'delegated subagent': () => ({ turn: { subagent: true }, permissionMode: 'edit', thread: { subagent: true } }),
   'read-only subagent': () => ({
     turn: { subagent: true, toolAccess: createAgentToolAccess({ version: 1, workspace: 'shared', access: 'read-only' }, process.cwd()) },
     permissionMode: 'ask', thread: { readOnly: true, subagent: true }
@@ -119,7 +117,7 @@ const KINDS: Record<string, () => TurnKind> = {
   }),
   'scheduled or automation turn': () => ({ turn: { approvals: 'never' }, permissionMode: 'edit' }),
   'remote-started turn': () => ({ turn: {}, permissionMode: 'ask' }),
-  'Pi turn': () => ({ turn: { attemptToken: 'attempt-1' }, person: true, permissionMode: 'ask', credential: { binding: 'per_call', provider: 'pi' } })
+  'Pi turn': () => ({ turn: { attemptToken: 'attempt-1' }, permissionMode: 'ask', credential: { binding: 'per_call', provider: 'pi' } })
 }
 
 /** The requests `request_answer` is called with, one of each kind, by id: what each row of it is called. */
@@ -140,7 +138,6 @@ async function snapshotOf(kind: TurnKind) {
       readOnlyThread: () => kind.thread?.readOnly === true,
       botRole: () => kind.thread?.botRole,
       subagentThread: () => kind.thread?.subagent === true,
-      personHeld: () => kind.person === true,
       permissionModeFor: () => kind.permissionMode,
       askApproval: async (_threadId, _questions, { approval }) => {
         asked.push(`${approval.permissionKey}${approval.reason ? ' (Full access only)' : ''}`)

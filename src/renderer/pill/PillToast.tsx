@@ -9,7 +9,7 @@ export const TOAST_FALLBACK_HEIGHT = 64
 const COPIED_MS = 1_400
 
 /** Copies text to the clipboard. The pill's window may not have focus, so the older copy command backs it up. */
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
     return true

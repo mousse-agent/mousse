@@ -670,7 +670,7 @@ interface LiveDispatch {
  * that asks the owner, and none of the bot's own tools.
  */
 function subagentBotTools(row: BotActivationRow) {
-  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true, subagents: turnRightsOf(row).subagents } as const
+  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true, subagents: turnRightsOf(row).subagents, cards: true, bots: turnRightsOf(row).botSend } as const
 }
 
 /** What a compiled turn started with that a runtime opens once for the whole turn (`LiveDispatch.powers`). */
@@ -3299,6 +3299,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const remainingMs = BOT_TURN_WINDOW_MS
     const scratch = row.scratch ?? join(this.store.directory, 'scratch', row.id)
     const rights = turnRightsOf(row)
+    // A start no build names (a newer build's row, or a provenance on the wrong lane): what it may do is not known, so it
+    // does not run, and the chat or the run's end says what could not be read. It is never run with fewer rights instead.
+    if (rights === BOT_TURN_KINDS.unknown) return this.block(row, 'bot_turn_unreadable', unreadableStart(row))
     const compileWith = (manifest: BotManifest, digest: string) => compileBotThread({
       grant: manifest,
       digest,
@@ -4556,8 +4559,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The chat's own turns may run on a process kept warm between them, only while lane, turn kind and grant stay these.
       // The default switches change what it is offered without a new grant, so they are part of the key.
       ...(row.lane === 'chat' && input.role === 'activation' ? { warm: `chat:${input.role}:${input.grantDigest}${this.defaultsKey(row.botId)}` } : {}),
-      // Work its owner asked for in the chat: only its main turn may ask the owner to set up computer use.
-      ...(input.role === 'activation' && ownerRequestedWork(row, (id) => this.store.activation(id)) ? { ownerRequested: true } : {}),
       // The tool's level read as it is now, right before every MCP call is sent, whatever the turn started with: Asks
       // First turned on, or a tool that came to ask first, while the call connected stops it (`callForBot`).
       mcpHeldNow: (tool: import('../../../shared/bots/personal/authority').BotMcpTool) => this.mcpAsksFirstNow(row.botId, tool),
@@ -9478,10 +9479,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * the bot must know now. It arrives as a job's notice does, out of sight: a chat turn of the bot's own
    * (`threadmsg:<thread>:<request>`) that starts with the message framed as data from that thread, with its link, and it
    * wakes an idle bot. A line the owner never sees (`outOfSightRow`) is kept per message for the flood guard below. The same request again replays. Refused, in words for the thread: a deleted or paused bot, or one
-   * that can't run now; `maxWaiting` of the thread's messages still waiting for the bot to read them; or
+   * that can't run now; or
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages since the owner last wrote, with no person in between.
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; maxWaiting: number }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'The bot that started this thread was deleted, so nothing was sent. Ask the user with question_ask if you need an answer.')
     let name = 'The bot'
@@ -9493,9 +9494,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const key = `${THREAD_MESSAGE_KEY_PREFIX}${threadId}:${input.requestKey}`
     if (this.store.activationByKey(key)) return { bot: name, replayed: true }
     if (registry.pausedReason) throw new BotEngineError('bot_paused', `${name} is paused, so it reads no messages now. Nothing was sent: carry on, or ask the user with question_ask.`)
-    const waiting = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => row.idempotencyKey.startsWith(`${THREAD_MESSAGE_KEY_PREFIX}${threadId}:`)).length
-    if (waiting >= input.maxWaiting)
-      throw new BotEngineError('agent_queue_full_per_sender', `${name} has ${waiting} messages from this thread it has not read yet, the most one thread may have waiting. Nothing was sent: carry on, and send again once it has read them.`)
     const rowPrefix = `${WAKE_LINE_PREFIX}threadmsg_${threadId}_`
     const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId))
     if (sent >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
@@ -11933,6 +11931,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         row = turns.find((each) => each.threadId === threadId) ?? turns.find((each) => !each.threadId && chatSideOf(each) === side)
       }
       else if (thread.role === 'activation' && typeof thread.activation_id === 'string') row = this.store.activation(thread.activation_id)
+      // A subagent of the bot's work: the work it belongs to (`putThread` keeps it on the subagent's thread).
+      else if (typeof thread.activation_id === 'string' && this.store.threadRole(threadId) === 'subagent') row = this.store.activation(thread.activation_id)
       else {
         // A consult's context thread serves many activations, and a subagent's turn is kept as a consult's: the one whose
         // turn runs there now.
@@ -12367,8 +12367,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || ENDED_ACTIVATION_STATUSES.has(row.status)) throw new BotEngineError('activation_not_found', 'This work has ended.')
-    // A run may change its depth, never its model: only the owner names one, in the chat.
-    if (row.lane === 'run' && 'pick' in change) throw new BotEngineError('invalid_model', 'Only the owner can change this, in your chat.')
+    // A run may change its own depth and model for the rest of the run (`use_model` with `now`); the rows for good are the owner's.
     const definition = this.host.definitions.revision(botId, row.revision) ?? this.published(botId)
     const current: BotModelOverride = row.modelOverride ?? { mode: 'auto', depth: startDepthOf(definition.main, row) }
     if ('slots' in change) throw new BotEngineError('invalid_model', 'That is not a model choice.')
@@ -12881,6 +12880,15 @@ function provenanceOf(row: Pick<BotActivationRow, 'lane'> & Partial<Pick<BotActi
   return row.provenance ?? deriveBotProvenance({ lane: row.lane, idempotencyKey: row.idempotencyKey ?? '', ...(row.trigger ? { trigger: row.trigger } : {}) })
 }
 
+/**
+ * What a turn whose start no build names is refused with (`bot_turn_unreadable`): what Mousse read of its start, and that
+ * it did not run.
+ */
+function unreadableStart(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey' | 'provenance' | 'trigger'>): string {
+  const provenance = row.provenance && row.provenance !== 'unknown' ? `, whose start reads as ${row.provenance}` : ''
+  return `Mousse couldn't read what started this ${row.lane === 'run' ? 'run' : 'chat turn'} (key "${row.idempotencyKey}", trigger ${row.trigger.kind}${provenance}), so it did not run: a newer version of Mousse may have written it.`
+}
+
 /** What the activation may do, by what started it: its row of `BOT_TURN_KINDS`. */
 export function turnRightsOf(row: Pick<BotActivationRow, 'lane'> & Partial<Pick<BotActivationRow, 'idempotencyKey' | 'provenance' | 'trigger'>>): BotTurnRights {
   return turnRights(row.lane, provenanceOf(row))
@@ -12923,27 +12931,6 @@ function noticeDeviceKey(row: Pick<BotActivationRow, 'trigger'>): string {
   return device ? JSON.stringify([device.node ?? null, device.limit, device.readOnly === true]) : ''
 }
 
-/**
- * Whether `row` is work its owner asked for in the chat (`BotAuthority.ownerRequested`): a work run the bot's own chat
- * turn started, that turn one its owner's message or tapped answer started, and not one another bot's message led to.
- * A schedule, a reminder's work (its `from` is the reminder's id), a run started by hand, a run whose stored start
- * reads as `unknown`, or an activation that can't be read is not.
- */
-export function ownerRequestedWork(
-  row: Pick<BotActivationRow, 'botId' | 'lane' | 'trigger'> & Partial<Pick<BotActivationRow, 'idempotencyKey' | 'provenance'>>,
-  activation: (id: string) => Pick<BotActivationRow, 'botId' | 'lane' | 'idempotencyKey' | 'trigger'> | undefined
-): boolean {
-  // Work, by the turn-kind table: a run whose stored start this build doesn't know reads as `unknown` and asks nobody.
-  if (turnRightsOf(row) !== BOT_TURN_KINDS.work || row.trigger.kind !== 'work') return false
-  let from: Pick<BotActivationRow, 'botId' | 'lane' | 'idempotencyKey' | 'trigger'> | undefined
-  try {
-    from = activation(row.trigger.from)
-  } catch {
-    return false
-  }
-  if (!from || from.botId !== row.botId || memoryLaneOf(from) !== 'chat') return false
-  return !(from.trigger.kind === 'manual' && from.trigger.fromBot)
-}
 
 /**
  * The chat turns no message of the owner's started that may still act on the owner's threads (#1359): the bot's first
@@ -13181,6 +13168,7 @@ const BARE_CODE = /^[a-z][a-z0-9_.-]*$/i
 /** Mousse's own failures, by code, each with its fixed line. */
 const FAILURE_LINES: Readonly<Record<string, string>> = {
   bot_grant_revoked: 'My permissions changed, so I stopped.',
+  bot_turn_unreadable: 'Mousse couldn\'t read what started this turn (a newer version may have written it), so I didn\'t run it. Send your message again.',
   bot_context_failed: 'I couldn\'t read my notes, so I stopped. Try again.',
   bot_context_not_cleared: 'I couldn\'t start fresh, so I stopped. Try again.',
   bot_home_trashed: 'My chat is in the trash. Restore it to keep going.',

@@ -11,7 +11,7 @@ import { computerFailureLine } from './bridge/computerErrors'
  */
 
 export const AUTOMATIONS_METHODS = [
-  'automations.list', 'automations.asks.answer', 'automations.keep', 'automations.request.resend', 'automations.keys.list', 'automations.keys.set',
+  'automations.list', 'automations.keep', 'automations.request.resend', 'automations.keys.list', 'automations.keys.set',
   'automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho',
   'automations.manager.thread', 'automations.manager.turn',
   'automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'
@@ -32,7 +32,7 @@ export interface ManagerTurn {
  * What an automation is, underneath: where its record lives and what opens it. A bot's schedule is a job whose Who is
  * the bot.
  */
-export type AutomationKind = 'job' | 'watch' | 'ask'
+export type AutomationKind = 'job' | 'watch'
 
 /** What starts it: a time, a signed request (webhook), something on its thread (a pull request), or a person. */
 export type AutomationTrigger = 'time' | 'request' | 'thread_event' | 'on_demand'
@@ -199,22 +199,19 @@ export type AutomationWho =
   | { kind: 'workflow'; name: string }
   | { kind: 'none'; name: string }
 
-/** What opens it: the job's detail (a bot's schedule names its bot too), an agent's ask, or the thread that watches. */
+/** What opens it: the job's detail (a bot's schedule names its bot too), or the thread that watches. */
 export type AutomationLink =
   | { kind: 'job'; jobId: string; botId?: string }
-  /** An agent's first-creation ask: Allow makes the automation (`automations.asks.answer`). */
-  | { kind: 'ask'; askId: string; threadId: string }
   | { kind: 'thread'; threadId: string }
 
 /**
  * How Needs you answers an open ask in place, with the same daemon method its own surface uses: a thread's permission
- * request (`orchestrator.answerQuestions`), a workflow step's approval (`workflowRuns.approve`), an agent's
- * first-creation ask (`automations.asks.answer`) or a bot's ask (`bots.asks.answer`).
+ * request (`orchestrator.answerQuestions`), a workflow step's approval (`workflowRuns.approve`) or a bot's ask
+ * (`bots.asks.answer`).
  */
 export type AttentionAnswer =
   | { kind: 'thread_approval'; threadId: string; requestId: string; questionId: string; allow: string; deny: string }
   | { kind: 'workflow_approval'; runId: string; approvalId: string; nodeId: string; instanceKey: string; attempt: number }
-  | { kind: 'agent_ask'; askId: string }
   | { kind: 'bot_ask'; botId: string; askId: string }
 
 /** Why it needs the person: an open ask (answered where it was asked), or a run that ended Failed or Incomplete. */
@@ -229,7 +226,7 @@ export interface AutomationAttention {
 }
 
 export interface AutomationItem {
-  /** Unique in the list: `job:<id>`, `ask:<id>`, `watch:<threadId>`. */
+  /** Unique in the list: `job:<id>`, `watch:<threadId>`. */
   key: string
   kind: AutomationKind
   id: string

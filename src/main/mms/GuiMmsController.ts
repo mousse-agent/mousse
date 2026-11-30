@@ -53,7 +53,7 @@ import {
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
 import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
-import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
+import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, PARTIAL_MESSAGES_CAPABILITY, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
 import { WORKFLOW_DEFINITIONS_CAPABILITY } from '../../shared/workflowPlatform'
@@ -270,7 +270,9 @@ const GUI_PLATFORM_CAPABILITIES = [
   BOT_TELLING_CAPABILITY,
   KEEP_AWAKE_CAPABILITY,
   // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
-  MESSAGE_APPEND_CAPABILITY
+  MESSAGE_APPEND_CAPABILITY,
+  // A turn's end sends only its rows; the window, its side chats and the warm start file merge them.
+  PARTIAL_MESSAGES_CAPABILITY
 ] as const
 
 export class GuiMmsController extends EventEmitter {

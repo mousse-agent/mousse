@@ -5,6 +5,7 @@ import type {
   ThreadSearchResult,
   ThreadSearchSkipped
 } from '../../shared/types'
+import type { ComputerProjectList } from '../../shared/bridge/computerProjects'
 
 /**
  * What the protocol handlers and the server need from the merged lists of the user's other computers
@@ -21,6 +22,8 @@ export interface RemoteListsPort {
   threads(scope?: { projectId: string | null }): Thread[]
   /** The projects of other computers, with `sameAs` where this computer has the same repository. */
   projects(): Project[]
+  /** Where this computer is with each other computer's project list: loading, ready or failed (`ComputerProjectList`). */
+  projectLists?(): ComputerProjectList[]
   /** The status of the other computers' threads that are not idle, by qualified thread id. */
   activity(): ThreadActivitySnapshot
   /** The name a listed computer goes by (its Net node id), when it is listed. */

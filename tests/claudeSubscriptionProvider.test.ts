@@ -2199,3 +2199,39 @@ describe('a plan usage limit (one-shot query)', () => {
     expect(inputs[1].options.resume).toBeUndefined()
   })
 })
+
+// Each turn waits for a `claude auth status` of its own (`turnSignIn`): the one its setup started (`warm`, while the
+// workspace and snapshots are prepared) or the one its start ran because the last was due. Neither runs twice, and a
+// reading taken before the turn, or under another account subject, never stands for it.
+describe("a Claude turn's own sign-in check", () => {
+  it('counts one check per turn, two when the account changed after the turn\'s setup checked it', async () => {
+    const { accountSubject, saveKey } = managedDropIn()
+    saveKey('first-fixture-key')
+    const query = vi.fn(() => fakeQuery([result]))
+    const f = fixture(query, true, undefined, undefined, { accountSubject })
+    const checks = () => f.runAuth.mock.calls.length
+    try {
+      const turns: Array<{ case: string; warm: boolean; change?: string; checks: number }> = [
+        { case: 'first turn, no reading yet: the due check is the turn\'s', warm: false, checks: 1 },
+        { case: 'no warm: the last turn\'s reading is not this one\'s', warm: false, checks: 1 },
+        { case: 'warmed: the setup\'s check is the turn\'s', warm: true, checks: 1 },
+        { case: 'warmed, then the key changed: the turn checks again', warm: true, change: 'second-fixture-key', checks: 2 }
+      ]
+      const seen: Array<{ case: string; checks: number }> = []
+      for (const turn of turns) {
+        const before = checks()
+        if (turn.warm) f.service.warm('thread')
+        if (turn.change) {
+          await vi.waitFor(() => expect(checks()).toBe(before + 1))
+          saveKey(turn.change)
+        }
+        const reply = await f.service.chat(chatInput(f.home)).catch((error: Error) => `${turn.case}: ${error.message}`)
+        expect(reply).toBe('hello')
+        seen.push({ case: turn.case, checks: checks() - before })
+      }
+      expect(seen).toEqual(turns.map((turn) => ({ case: turn.case, checks: turn.checks })))
+    } finally {
+      await f.service.stop()
+    }
+  })
+})

@@ -28,8 +28,7 @@ import type { PendingApprovalInfo, PendingUserQuestions, UserQuestionAnswers, Us
 import {
   canAnswerApproval,
   type Answerer,
-  type ApprovalRefusal,
-  type LineageLookup
+  type ApprovalRefusal
 } from '../run/approvalRights'
 import { approvalFingerprint } from '../run/approvalFingerprint'
 import type { OpenQuestionCloseReason, OpenQuestionRecord, OpenQuestions } from '../run/OpenQuestions'
@@ -187,19 +186,10 @@ export class UserQuestionService extends EventEmitter {
   private pending = new Map<string, PendingRequest>()
   private settledWaiters = new Map<string, SettledWaiter>()
   private stopped = false
-  private lineage: LineageLookup = () => null
   private binding: ApprovalBinding | null = null
   private openStore: OpenQuestions | null = null
   /** True after this process started; plain questions never survive process death. */
   readonly survivesDaemonRestart = false
-
-  /**
-   * Where `canAnswerApproval` finds a thread's parent. Without a source no agent may answer an
-   * approval: only the user can.
-   */
-  setLineageSource(lookup: LineageLookup): void {
-    this.lineage = lookup
-  }
 
   /**
    * Saves approval requests in `binding.store` from now on. `null` returns to plain in-memory
@@ -455,8 +445,7 @@ export class UserQuestionService extends EventEmitter {
       const rights = canAnswerApproval(
         { threadId: pending.threadId, action: pending.approval.action, permissionKey: pending.approval.permissionKey, reason: pending.approval.reason },
         answeredBy,
-        meaning,
-        this.lineage
+        meaning
       )
       if (!rights.ok) return { ok: false, reason: rights.code }
     }
@@ -611,8 +600,7 @@ export class UserQuestionService extends EventEmitter {
       const rights = canAnswerApproval(
         { threadId: pending.threadId, action: pending.approval.action, permissionKey: pending.approval.permissionKey, reason: pending.approval.reason },
         answeredBy,
-        { decision: 'reject' },
-        this.lineage
+        { decision: 'reject' }
       )
       if (!rights.ok) return false
     }

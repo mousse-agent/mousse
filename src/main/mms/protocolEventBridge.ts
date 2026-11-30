@@ -91,6 +91,9 @@ export function bridgeProtocolEvent(
       const projects =
         (event.data as { projects?: unknown } | null)?.projects ?? event.data
       broadcast('projects:updated', projects)
+      // Where this computer is with each other computer's project list, after the rows it describes.
+      const computers = (event.data as { computers?: unknown } | null)?.computers
+      if (Array.isArray(computers)) broadcast('projects:computers', computers)
       return true
     }
     case 'threads.updated': {

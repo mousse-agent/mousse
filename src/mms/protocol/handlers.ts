@@ -181,7 +181,7 @@ import { grepWorkspace } from '../files/WorkspaceGrep'
 import { getWorkspaceIndexRegistry } from '../files/WorkspaceIndexRegistry'
 import { searchWorkspacePaths } from '../files/WorkspaceSearch'
 import { devGuiBridge } from '../devgui/DevGuiBridge'
-import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
@@ -2062,12 +2062,11 @@ function harnessGateway(ctx: HandlerContext): HarnessGateway {
 
 
 /** A scheduled-job request the profile refuses, with a message the person can act on (a plain Error would be hidden). */
-const SCHEDULED_SETTING_KEYS: readonly string[] = ['agentJobs', ...Object.values(AGENT_JOB_LIMIT_SETTINGS)]
+const SCHEDULED_SETTING_KEYS: readonly string[] = Object.values(AGENT_JOB_LIMIT_SETTINGS)
 
 function scheduledSettings(config: MousseConfigStore): ScheduledSettings {
   const limits = config.agentJobLimits()
   return {
-    agentJobs: config.agentJobsEnabled(),
     agentJobMaxActive: limits.maxActive,
     agentJobMinIntervalMinutes: limits.minIntervalMinutes,
     agentJobLifetimeDays: limits.lifetimeDays
@@ -3429,7 +3428,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const text = asString(p.text, 'text')
       const runId = asOptionalString(p.runId, 256)
       // A person's steer, from a window or the CLI, brings an archived thread back first.
-      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveOnSend(threadId)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
         const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx)), runId)
@@ -3463,7 +3462,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!Array.isArray(p.itemIds) || p.itemIds.length > 100) throw new DomainRpcError('invalid_params', 'itemIds must be a list of at most 100 ids')
       const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-      await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      await ctx.mms.orchestrator.unarchiveOnSend(threadId)
       ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
       const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
       return { ...runCommandResponse(result, runId), clientRequestId }
@@ -3963,6 +3962,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const task = threadId !== '__unbound__' ? ctx.mms.threads.getThread(threadId) : undefined
       if (threadId !== '__unbound__' && !task) throw new DomainRpcError('thread_not_found', 'Task not found for terminal', { threadId })
       const directory = task ? ctx.mms.threads.getThreadDir(threadId) : undefined
+      // A shell started in a folder that is not there ends at once; say so instead of handing back a terminal that died.
+      const startable = (folder: string): string => {
+        let folderThere = false
+        // Resolved as the terminal resolves it (`PtyManager.create`).
+        try { folderThere = statSync(resolve(folder || process.env.HOME || process.cwd())).isDirectory() } catch { /* not there */ }
+        if (!folderThere) throw new DomainRpcError('folder_missing', 'That folder is not on this computer, so the terminal cannot start in it.', { threadId })
+        return folder
+      }
       if (task && ctx.mms.threadRuntimes.listAgents(threadId).find((agent) => agent.id === agentId)?.workspacePolicy?.access === 'read-only') throw new DomainRpcError('terminal_not_allowed', 'Read-only agents cannot open an arbitrary shell')
       if (task && directory && terminalBeforeWork(ctx, threadId, directory, task)) {
         // The project's own folder, as a new project-folder chat uses it; a folder the window names inside it is kept.
@@ -3971,7 +3978,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         let folder = projectPath
         if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
         // Admitted like a terminal that takes the lease: not while the thread is trashed or deleted.
-        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, folder, command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
+        const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, startable(folder), command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
         routed?.onTerminalCreated?.(ptyId)
         ctx.mms.threadRuntimes.registerPty(threadId, ptyId)
         return { ptyId, ptys: ctx.mms.ptyManager.list(threadId) }
@@ -4042,7 +4049,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           mkdirSync(cwd, { recursive: true })
           cwd = assertEpisodePath(directory!, binding.workspaceRelativePath)
         }
-        ptyId = ctx.mms.ptyManager.create(agentId, cwd, command, { threadId, env, shellArgs, ...(label ? { label } : {}),
+        ptyId = ctx.mms.ptyManager.create(agentId, startable(cwd), command, { threadId, env, shellArgs, ...(label ? { label } : {}),
           ownership: member ? { assert: () => assertHeldThreadLease(directory!, member.lease), heartbeat: () => { heartbeatExecutionLease(member.lease) },
             settled: () => member.leave() } : undefined
         })
@@ -4332,15 +4339,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (Object.keys(p).length === 0) throw jobRefused('Name at least one setting to change')
       // Every value is checked before any is saved, so a refused one changes nothing.
       const update: Partial<ScheduledConfigSection> = {}
-      if (p.agentJobs !== undefined) update.agentJobs = asBoolean(p.agentJobs, 'agentJobs')
       for (const key of Object.keys(AGENT_JOB_LIMIT_SETTINGS) as AgentJobLimitKey[]) {
         const setting = AGENT_JOB_LIMIT_SETTINGS[key]
         if (p[setting] !== undefined) update[setting] = asBoundedInt(p[setting], setting, AGENT_JOB_LIMIT_RANGES[key])
       }
       ctx.mms.config.updateScheduledSection(update)
-      // `agentJobs` is legacy: on lets every thread add automations without the first ask; off brings the ask back and
-      // stops nothing that exists (a person pauses or deletes those in the inbox). A lower limit never pauses or
-      // removes a job: it only refuses the next create or change.
+      // A lower limit never pauses or removes a job: it only refuses the next create or change.
       return { settings: scheduledSettings(ctx.mms.config) }
     }
     case 'scheduled.extend': {

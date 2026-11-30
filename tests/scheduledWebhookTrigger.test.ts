@@ -1159,30 +1159,17 @@ describe('scheduled job webhook trigger', () => {
       expect(calls[0]).toMatch(/^Triage issue <webhook-data-[0-9a-f]{16}>8<\/webhook-data-[0-9a-f]{16}>\n/)
     })
 
-    it('"Agents may create jobs" is off by default, is chosen over the protocol, and refuses anything else', async () => {
-      const limits = { agentJobMaxActive: 10, agentJobMinIntervalMinutes: 15, agentJobLifetimeDays: 7 }
-      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobs: false, ...limits } })
-      expect(await client.request('scheduled.settings.set', { agentJobs: true })).toEqual({ settings: { agentJobs: true, ...limits } })
-      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobs: true, ...limits } })
-      expect(mms.config.agentJobsEnabled()).toBe(true)
-      await expect(client.request('scheduled.settings.set', { agentJobs: 'yes' })).rejects.toThrow()
-      await expect(client.request('scheduled.settings.set', { agentJobs: false, other: 1 })).rejects.toThrow(/not allowed/)
-      expect(mms.config.agentJobsEnabled()).toBe(true)
-      expect(await client.request('scheduled.settings.set', { agentJobs: false })).toEqual({ settings: { agentJobs: false, ...limits } })
-    })
-
     it('the limits on jobs agents create are chosen over the protocol, take effect at once, and refuse a value out of range', async () => {
       const schedules = mms.orchestrator.mcpToolHost().schedules!
       expect(schedules.jobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
       const changed = await client.request('scheduled.settings.set', { agentJobMaxActive: 3, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 })
-      expect(changed).toEqual({ settings: { agentJobs: false, agentJobMaxActive: 3, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
+      expect(changed).toEqual({ settings: { agentJobMaxActive: 3, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
       // The tools read them at the next call: no restart.
       expect(schedules.jobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 30 })
       expect(mms.config.agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 30 })
-      // Naming one limit leaves the others and "Agents may create jobs" alone.
-      await client.request('scheduled.settings.set', { agentJobs: true })
+      // Naming one limit leaves the others alone.
       await client.request('scheduled.settings.set', { agentJobMaxActive: 4 })
-      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobs: true, agentJobMaxActive: 4, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
+      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobMaxActive: 4, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
 
       const refused: Array<[Record<string, unknown>, RegExp]> = [
         [{ agentJobMaxActive: 0 }, /between 1 and 100/],
@@ -1196,11 +1183,13 @@ describe('scheduled job webhook trigger', () => {
         [{ agentJobLifetimeDays: null }, /integer/],
         [{}, /at least one setting/],
         [{ agentJobMaxActive: 5, other: 1 }, /not allowed/],
+        // The old "Agents may create jobs" switch is gone.
+        [{ agentJobs: true }, /not allowed/],
         // One bad value in a request saves none of it.
         [{ agentJobMaxActive: 5, agentJobLifetimeDays: 400 }, /between 1 and 365/]
       ]
       for (const [params, message] of refused) await expect(client.request('scheduled.settings.set', params), JSON.stringify(params)).rejects.toThrow(message)
-      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobs: true, agentJobMaxActive: 4, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
+      expect(await client.request('scheduled.settings.get')).toEqual({ settings: { agentJobMaxActive: 4, agentJobMinIntervalMinutes: 60, agentJobLifetimeDays: 30 } })
 
       // A lower limit pauses nothing: the jobs agents made keep running.
       const agent = schedules.create({ name: 'By an agent', prompt: 'x', schedule: { kind: 'interval', minutes: 120 }, createdBy: { threadId: 'agent-thread' }, expiresAt: new Date(Date.now() + 3_600_000).toISOString() })
@@ -1227,19 +1216,9 @@ describe('scheduled job webhook trigger', () => {
       expect(kept?.expiresAt).toBeUndefined()
     })
 
-    it('the agents\' schedule tools are wired to the profile: a thread asks first, the profile checks a job, and a run wakes the scheduler', async () => {
+    it('the agents\' schedule tools are wired to the profile: the profile checks a job, and a run wakes the scheduler', async () => {
       const schedules = mms.orchestrator.mcpToolHost().schedules!
       expect(schedules).toBeDefined()
-      expect(schedules.threadAllowed('agent-thread')).toBe(false)
-      // The owner says which run holds person: a run that does not exist does not.
-      expect(mms.orchestrator.mcpToolHost().personHeld!({ threadId: 'no-thread', runId: 'no-run' })).toBe(false)
-      // The first ask is durable and listed; Allow lets the thread add more.
-      const ask = schedules.askFirst({ threadId: 'agent-thread', requestKey: 'k1', job: { name: 'Asked', prompt: 'x', schedule: { kind: 'manual' }, createdBy: { threadId: 'agent-thread' } } })
-      expect(mms.automationIndex().items.find((item) => item.kind === 'ask')).toMatchObject({ id: ask.id, attention: { kind: 'ask', answer: { kind: 'agent_ask', askId: ask.id } } })
-      await client.request('scheduled.settings.set', { agentJobLifetimeDays: 7 })
-      const answered = mms.answerAgentJobAsk(ask.id, 'allow')
-      expect(mms.scheduled.getJob(answered.jobId!)).toMatchObject({ name: 'Asked', createdBy: { threadId: 'agent-thread' }, expiresAt: expect.any(String) })
-      expect(schedules.threadAllowed('agent-thread')).toBe(true)
       // The profile's own checks: a model it does not have, and a new worktree with no project.
       expect(() => schedules.validate({ workspace: { kind: 'newWorktree' } })).toThrow(/needs a project/)
       expect(() => schedules.validate({ selection: { instanceId: 'no-such-instance', llmProvider: '', model: 'x' } })).toThrow()
@@ -1251,7 +1230,8 @@ describe('scheduled job webhook trigger', () => {
       schedules.wake()
       expect(wake).toHaveBeenCalledTimes(1)
       expect(schedules.pause(job.id, 'Paused by an agent')?.state).toBe('paused')
-      expect(schedules.list().map((entry) => entry.id).sort()).toEqual([answered.jobId!, job.id].sort())
+      expect(schedules.resume(job.id)?.state).not.toBe('paused')
+      expect(schedules.list().map((entry) => entry.id)).toEqual([job.id])
     })
 
     it('refuses to enable a one-time job and reports a listener that cannot bind', async () => {

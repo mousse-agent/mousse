@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type CSSProperties, type FocusEvent, type KeyboardEvent, type MouseEvent } from 'react'
-import { AudioWave, ChevronDown, MessageSquare, MoreHorizontal } from '../lib/icons'
+import { AudioWave, ChevronDown, MessageSquare, Mic, MoreHorizontal } from '../lib/icons'
 import { PillBead } from './PillBead'
 import { PillComposer } from './PillComposer'
+import { PillDictationBar } from './PillDictationBar'
+import { PillDictationToast } from './PillDictationToast'
 import { PillMeetingBar } from './PillMeetingBar'
 import { PillMeetingCard } from './PillMeetingCard'
 import { PillMeetingNotice } from './PillMeetingNotice'
@@ -12,6 +14,7 @@ import { currentPillBot, MOUSSE_FACE } from './pillBots'
 import {
   BEAD_INSET, BOT_MENU_WIDTH, COMPOSER_WIDTH, MEETING_CARD_WIDTH, MORE_MENU_WIDTH, beadBox, beadDiameter, composerHeightOf, menuPlacement, quickChatPlacement
 } from './pillLayout'
+import { cancelPillDictation, startPillDictation, usePillDictationStore } from './pillDictation'
 import { closeMeetingCard, openMeetingCard, usePillMeetingStore } from './pillMeeting'
 import { pillMenuHeight, usePillStore } from './pillStore'
 import { endPillVoice, startPillVoice, usePillVoiceStore } from './pillVoice'
@@ -40,8 +43,9 @@ function useToastTimer(toast: QuickChatToast | null, shown: boolean, held: boole
  * (a click on the face, its hover button or its shortcut) grows the bead into the composer, with the reply toast on the
  * side main gives room on; a reply that comes after Quick chat closed shows beside the bead. Voice chat (its hover
  * button or its shortcut) puts the voice bar in the composer's place, with the same toast, and takes no focus.
- * Meeting notes (More, or its shortcut) opens the start card beside the bead; Start puts the recording bar in the
- * composer's place, and how it ended shows in a toast.
+ * Dictation (its hover button or its shortcut) puts the recorder there, takes no focus either, and says how it ended in
+ * a toast beside the bead. Meeting notes (More, or its shortcut) opens the start card beside the bead; Start puts the
+ * recording bar in the composer's place, and how it ended shows in a toast.
  */
 export function PillApp() {
   const state = usePillStore()
@@ -55,10 +59,16 @@ export function PillApp() {
   // Meeting notes: the start card beside the bead (Start pressed and still starting, too), then the recording bar.
   const meetingCard = meetingPhase === 'card' || meetingPhase === 'starting'
   const meetingBar = meetingPhase !== null && !meetingCard
+  const dictating = state.mode === 'dictation'
+  const dictationToast = usePillDictationStore((store) => store.toast)
+  const keptText = usePillDictationStore((store) => store.kept)
+  // A meeting notice takes the place of every other toast beside the pill; the start card says its own errors.
+  const meetingNoticeShown = meetingNotice !== null && menu === null && !meetingCard && !dictating
+  // How dictation ended, or why it could not start, shows at once in the reply's place: beside the bead at rest, above
+  // Quick chat's composer or voice chat's bar otherwise (rules 7 and 14).
+  const dictationToastShown = (dictationToast !== null || keptText !== null) && !dictating && menu === null && !meetingNoticeShown
   // Quick chat's composer, the voice bar or the meeting bar: the toast sits beside it.
   const panelOpen = quickChat || voice !== null || meetingBar
-  // A meeting notice takes the place of every other toast beside the pill; the start card says its own errors.
-  const meetingNoticeShown = meetingNotice !== null && menu === null && !meetingCard
   // The pointer or focus on the toast, or focus anywhere in the pill (the composer), keeps a reply on screen.
   const [toastHeld, setToastHeld] = useState(false)
   const [focusInside, setFocusInside] = useState(false)
@@ -67,7 +77,7 @@ export function PillApp() {
     if (!quickChat) setFocusInside(false)
   }, [quickChat])
   // A voice notice takes the toast's place beside the bead.
-  const toastShown = toast?.shown === 'shown' && (panelOpen || menu === null) && !notice && !meetingNoticeShown
+  const toastShown = toast?.shown === 'shown' && (panelOpen || menu === null) && !notice && !dictating && !dictationToastShown && !meetingNoticeShown
   // Voice chat holds the reply on screen as the composer's focus does: it is still being spoken, or answered aloud.
   useToastTimer(toast, toastShown, toastHeld || focusInside || voice !== null, look.toastSeconds)
   const onToastHeight = useCallback((height: number) => usePillStore.getState().setPanel({ toastHeight: height }), [])
@@ -83,8 +93,9 @@ export function PillApp() {
   // A menu shows once main has returned the window for it, which names the side it goes on.
   const menuShown = menu !== null && content.menuSide !== undefined
   const mirrored = expanded && content.beadX > 0
-  // Faded at rest; solid while hovered, while a menu is open, while it waits for you, and while meeting notes show.
-  const faded = !hovered && menu === null && !signs.waiting && !signs.recording && meetingPhase === null
+  // Faded at rest; solid while hovered, while a menu is open, while it waits for you, records or dictates, and while
+  // meeting notes show.
+  const faded = !hovered && menu === null && !signs.waiting && !signs.recording && !dictating && meetingPhase === null
 
   const capsuleStyle: CSSProperties = mirrored
     ? { top: content.beadY + BEAD_INSET, right: content.width - content.beadX - box + BEAD_INSET }
@@ -106,6 +117,9 @@ export function PillApp() {
     } else if (voice) {
       event.preventDefault()
       endPillVoice()
+    } else if (dictating) {
+      event.preventDefault()
+      cancelPillDictation()
     } else if (meetingPhase === 'card') {
       event.preventDefault()
       closeMeetingCard()
@@ -116,7 +130,7 @@ export function PillApp() {
   }
 
   // Quick chat's composer and toast, placed on the side main chose; a toast at rest sits beside the bead as a menu does.
-  const quickPlace = quickChatPlacement(content, look.size, voice || meetingBar ? 0 : panel.composerHeight, panel.toastHeight)
+  const quickPlace = quickChatPlacement(content, look.size, voice || dictating || meetingBar ? 0 : panel.composerHeight, panel.toastHeight)
   const cardPlace = menuPlacement(content, box, MEETING_CARD_WIDTH, panel.cardHeight)
   const toastPlaced = content.menuSide !== undefined
   const restToast = menuPlacement(content, box, COMPOSER_WIDTH, panel.toastHeight)
@@ -143,12 +157,23 @@ export function PillApp() {
       onBlur={onBlur}
     >
       {/* The bead's outer ring moves the pill. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
-      {menu === null && !panelOpen && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} />}
+      {menu === null && !panelOpen && !dictating && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} />}
       {toast && toastShown && (
         <PillToast toast={toast} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} onHold={setToastHeld} />
       )}
-      {notice && !panelOpen && menu === null && !meetingNoticeShown && (
+      {notice && !panelOpen && menu === null && !dictating && !dictationToastShown && !meetingNoticeShown && (
         <PillVoiceNotice notice={notice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
+      )}
+      {dictationToastShown && (
+        <PillDictationToast
+          toast={dictationToast}
+          kept={keptText}
+          style={toastStyle}
+          placed={toastPlaced}
+          seconds={look.toastSeconds}
+          transient={state.mode !== 'rest'}
+          onHeight={onToastHeight}
+        />
       )}
       {meetingNotice && meetingNoticeShown && (
         <PillMeetingNotice notice={meetingNotice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
@@ -178,6 +203,16 @@ export function PillApp() {
           height={composerHeightOf(look.size, 0)}
           mirrored={content.beadX > 0}
           snapshot={voice}
+          style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
+        />
+      ) : dictating ? (
+        <PillDictationBar
+          name={face.name}
+          look={face.look}
+          signs={signs}
+          diameter={diameter}
+          height={composerHeightOf(look.size, 0)}
+          mirrored={content.beadX > 0}
           style={{ position: 'absolute', left: quickPlace.left, top: quickPlace.composerTop, width: COMPOSER_WIDTH }}
         />
       ) : meetingBar ? (
@@ -214,12 +249,14 @@ export function PillApp() {
             >
               <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />
             </button>
-            {/* Dictation (D2) and meeting notes (E5) put their buttons here, after Voice chat and before More. */}
             <button type="button" className="pill-button" aria-label="Quick chat" title="Quick chat" onClick={openQuickChat}>
               <MessageSquare size={16} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <button type="button" className="pill-button" aria-label="Voice chat" title="Voice chat" onClick={startPillVoice}>
               <AudioWave size={16} strokeWidth={1.8} aria-hidden="true" />
+            </button>
+            <button type="button" className="pill-button" aria-label="Dictate" title="Dictate into the app in front" onClick={startPillDictation}>
+              <Mic size={16} strokeWidth={1.8} aria-hidden="true" />
             </button>
             <button
               type="button"

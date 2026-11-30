@@ -375,13 +375,12 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.archived()).toBe(false)
   })
 
-  it('a turn no person started is refused, and the thread stays open', async () => {
+  it('a turn no person started archives its thread once it ends, as a person\'s does', async () => {
     const w = world()
     await w.send('archive yourself when done', 'internal')
-    await w.idle()
-    await afterTurnEnd()
-    expect(w.adapter.answers).toEqual([expect.objectContaining({ isError: true, text: expect.stringContaining('"lacks":"person"') })])
-    expect(w.archived()).toBe(false)
+    await waitFor(() => w.archived(), 'archived after the turn')
+    expect(w.adapter.answers).toEqual([expect.objectContaining({ text: expect.stringContaining('after_this_turn') })])
+    expect(w.adapter.answers[0]!.isError).toBeFalsy()
   })
 
   it('refuses another thread it names while that thread runs a background command, naming it, and archives nothing', async () => {

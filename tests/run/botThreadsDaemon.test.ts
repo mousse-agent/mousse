@@ -125,7 +125,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(named.model).toMatchObject({ model: PI.model })
   })
 
-  it('its message runs in the thread\'s own mode, as the owner\'s would, and is refused while a question waits there', async () => {
+  it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {
     const w = world()
     const full = w.d.store.createThread('Full thread', w.project.id)
     w.d.orch.setThreadPermissionMode(full.id, 'full')
@@ -138,10 +138,10 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.runMode(toFull.runId)).toBe('full')
     expect(w.runMode(toAsk.runId)).toBe('ask')
     expect(w.d.orch.getMessages(full.id).find((entry) => entry.role === 'user')!.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-    // A question waiting in a thread is the owner's: the bot's message never answers or skips it.
+    // A question waiting in a thread is the owner's: the bot's message never answers or skips it; it queues behind it.
     const waiting = w.d.store.createThread('Waiting', w.project.id)
     void w.orch.questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], waiting.id, {})
-    await expect(w.send(waiting.id, 's3')).rejects.toMatchObject({ code: 'questions_pending' })
+    expect(await w.send(waiting.id, 's3')).toMatchObject({ queued: true })
     expect(w.orch.questions.listPendingForThread(waiting.id)).toHaveLength(1)
   })
 

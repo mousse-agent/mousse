@@ -340,6 +340,10 @@ button.clone-folder-row:disabled {
   font-size: var(--settings-fs-small, 12.5px);
 }
 
+/* A read that failed: what failed, and Retry at the end of the line. */
+.clone-folder-note.warn { color: var(--warning); }
+.clone-folder-note.warn .settings-icon-btn { margin-left: auto; }
+
 /* One line under the bar, only when it matters: the folders the clone makes, or what is wrong. */
 .clone-folder-hint {
   display: flex;
