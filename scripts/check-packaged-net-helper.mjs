@@ -14,13 +14,15 @@
 //
 // It prints, one per line: `helper=<path>`, `helper_build=<build>`, `helper_target=<triple>`, then `app_started=<ms>`
 // with --start. It exits 0 and ends with `net helper: ok`, or exits 1 with `net helper: FAIL reason=<word> <why>`:
-// `no_app`, `missing_helper`, `helper_does_not_run`, `stale_helper` (another build than expected, a dirty one or one
-// with a must-fail control), `app_not_started`.
+// `no_app`, `missing_helper`, `glibc_too_new` (a Linux helper that needs a glibc above `GLIBC_FLOOR` in
+// `glibc-floor.mjs`), `helper_does_not_run`, `stale_helper` (another build than expected, a dirty one or one with a
+// must-fail control), `app_not_started`.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { glibcFloorProblem, isElf } from './glibc-floor.mjs'
 import { findUnpackedApp, packagedLayout, parseHelperVersion, sameBuild } from './net-helper-build.mjs'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -46,6 +48,9 @@ export function expectedBuild({ expect, env = process.env, root = project } = {}
 export function checkHelper(app, expected, run = spawnSync) {
   const { helper } = packagedLayout(app)
   if (!existsSync(helper)) throw new CheckFailed('missing_helper', `${app} has no ${helper}`)
+  // Checked before it runs: the computer checking may have a newer glibc than the oldest one the package supports.
+  const glibc = isElf(helper) ? glibcFloorProblem(helper) : undefined
+  if (glibc) throw new CheckFailed('glibc_too_new', glibc)
   const version = run(helper, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
   if (version.error || version.status !== 0)
     throw new CheckFailed(

@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppChannel } from '../../src/mms/netEngine/helper/appChannel'
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
-import type { LaunchedHelper } from '../../src/mms/netEngine/helper/process'
+import { glibcNeeded, HelperNeedsGlibc, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
 import { HELPER_TEXT, HelperNotInBuild, HelperSupervisor } from '../../src/mms/netEngine/helper/supervisor'
 import { FakeNetwork, type FakeHelper } from './fakeHelper'
 
@@ -243,5 +243,44 @@ describe('the helper supervisor', () => {
     supervisor.start()
     await settle()
     expect(supervisor.status()).toEqual({ state: 'not_in_build', text: 'Not in this build' })
+  })
+
+  // What the loader says on Ubuntu 22.04 (glibc 2.35) for a helper built on Ubuntu 24.04 (issue #2450).
+  const LOADER = [
+    "mousse-helper: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found (required by resources/net-helper/mousse-helper)",
+    "mousse-helper: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.39' not found (required by resources/net-helper/mousse-helper)"
+  ]
+
+  it.each([
+    ['serve exits at load', { exitAtStart: () => LOADER.join('
+') }],
+    ['init exits at load', { failLaunch: () => new HelperNeedsGlibc('2.39') }]
+  ] as const)('says networking needs glibc 2.39 or newer, and does not restart, when %s', async (_name, options) => {
+    const { supervisor, runs } = harness(options)
+    supervisor.start()
+    await settle()
+    expect(supervisor.status()).toEqual({
+      state: 'needs_glibc',
+      glibc: '2.39',
+      text: 'Networking needs glibc 2.39 or newer'
+    })
+    const started = runs.length
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await settle()
+    expect(runs).toHaveLength(started)
+    expect(supervisor.status().state).toBe('needs_glibc')
+  })
+
+  it.each([
+    ['both lines', LOADER.join('
+'), '2.39'],
+    ['the newer one first', [...LOADER].reverse().join('
+'), '2.39'],
+    ['2.4 is older than 2.38', "version `GLIBC_2.4' not found
+version `GLIBC_2.38' not found", '2.38'],
+    ['another failure', 'error: keystore locked', undefined],
+    ['a missing library, not a version', 'error while loading shared libraries: libdbus-1.so.3: cannot open shared object file', undefined]
+  ])('reads the glibc the loader asked for from %s', (_name, stderr, version) => {
+    expect(glibcNeeded(stderr)).toBe(version)
   })
 })

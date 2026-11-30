@@ -1,0 +1,15 @@
+name: Temporary package check (#2450)
+
+# Temporary: runs the package workflow once on this branch to prove the Ubuntu 22.04 Linux packages. Removed before merge.
+on:
+  push:
+    branches: [issue-2450-linux-glibc-floor]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    uses: ./.github/workflows/package.yml
+    with:
+      version: 0.1.5-nightly.20261130.9999

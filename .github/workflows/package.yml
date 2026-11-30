@@ -42,17 +42,19 @@ env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
 
 jobs:
+  # Ubuntu 22.04 runners: the native helpers link the runner's glibc, and Ubuntu 22.04 LTS (glibc 2.35) must run
+  # them. scripts/glibc-floor.mjs fails the job when one needs more.
   linux:
     name: Package Linux (${{ matrix.arch }})
     strategy:
       matrix:
         include:
           - arch: x64
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
             unpacked: linux-unpacked
             artifact: mousse-linux
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
             unpacked: linux-arm64-unpacked
             artifact: mousse-linux-arm64
     runs-on: ${{ matrix.runner }}
@@ -105,6 +107,9 @@ jobs:
         run: test -x "$UNPACKED/resources/input-helper/mousse-input"
       - name: Check the package carries the voice engine
         run: test -x "$UNPACKED/resources/voice-engine/mousse-voice"
+      # The network helper's own check below does the same for it.
+      - name: Check the input helper and the voice engine load on the oldest supported glibc
+        run: node scripts/glibc-floor.mjs "$UNPACKED/resources/input-helper/mousse-input" "$UNPACKED/resources/voice-engine/mousse-voice"
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$UNPACKED"
