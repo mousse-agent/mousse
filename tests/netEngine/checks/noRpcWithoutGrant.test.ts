@@ -35,7 +35,7 @@ import {
 import type { EnginePeerStore } from '../../../src/mms/netEngine/store'
 import { KEY_B } from '../../net/ssh/bed'
 import { fakeLink } from '../fakeLink'
-import { CHECK_ROUTE, Fabric, REAL_HELPER, rowFor, step, type Computer } from './harness'
+import { CHECK_ROUTE, Fabric, REAL_HELPER, eventually, rowFor, step, type Computer } from './harness'
 
 /** `mousse-check probe` from the kit's checkout (run.mjs builds it), with the real helper. */
 const PROBE = process.env.MOUSSE_CHECK_PROBE_BIN?.trim()
@@ -93,6 +93,9 @@ describe('phase1b.no-rpc-without-grant (app)', () => {
     ;({ callerOnOwner: onOwner } = await fabric.pair(owner, caller))
     // The caller goes quiet: what reaches the owner from now on is only what the cases send.
     await caller.mms.netEngine.stop()
+    // The owner's own reaction to it going away (its bots' feed checks the device's grant again) settles first.
+    await eventually(() => expect(owner.mms.netEngine.online(onOwner)).toBe(false))
+    await new Promise((resolve) => setTimeout(resolve, 250))
     // Every call the owner's dispatcher let through the engine's authorization.
     const spy = vi.spyOn(owner.mms.netEngine, 'authorizeEngine')
     authorized = () => spy.mock.results.filter((result) => result.type === 'return').length
