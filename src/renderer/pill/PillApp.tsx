@@ -38,6 +38,17 @@ function useToastTimer(toast: QuickChatToast | null, shown: boolean, held: boole
   }, [due, seconds])
 }
 
+/** Whether keyboard focus, not a click, is on something inside the element. */
+function keyboardIn(element: Element): boolean {
+  const active = document.activeElement
+  if (!active || !element.contains(active) || !document.hasFocus()) return false
+  try {
+    return active.matches(':focus-visible')
+  } catch {
+    return false
+  }
+}
+
 /**
  * The pill at rest: the bot's face in the bead. Hovered, the bead grows into a capsule with the arrow that opens the bot
  * list, Quick chat and More. Nothing here takes focus (rule 10), and nothing moves while it rests (rule 11). Quick chat
@@ -154,13 +165,17 @@ export function PillApp() {
         '--pill-bead': `${diameter}px`,
         '--pill-composer-min': `${composerHeightOf(look.size, 0)}px`
       } as CSSProperties}
-      onPointerLeave={() => {
-        state.setHovered(false)
-        if (menu) closeMenu()
+      onPointerLeave={(event) => {
+        // A keyboard on the buttons keeps them, wherever the pointer goes.
+        if (!keyboardIn(event.currentTarget)) state.hoverOut()
       }}
       onKeyDown={onKeyDown}
       onFocus={() => setFocusInside(true)}
-      onBlur={onBlur}
+      onBlur={(event) => {
+        onBlur(event)
+        const root = event.currentTarget
+        if (!root.contains(event.relatedTarget as Node | null) && !root.matches(':hover')) state.hoverOut()
+      }}
     >
       {/* The bead's outer ring moves the pill natively, as the face does through main. It goes while a menu or the composer is open, so the way to them stays inside the page. */}
       {menu === null && !panelOpen && !dictating && <div className="pill-drag" style={{ left: content.beadX, top: content.beadY, width: box, height: box }} />}
@@ -236,7 +251,8 @@ export function PillApp() {
         data-expanded={expanded ? 'true' : undefined}
         data-mirrored={mirrored ? 'true' : undefined}
         style={capsuleStyle}
-        onPointerEnter={() => state.setHovered(true)}
+        onPointerEnter={() => state.hoverIn()}
+        onFocus={(event) => { if (keyboardIn(event.currentTarget)) state.hoverIn(true) }}
         onContextMenu={openMore}
       >
         <span className="pill-face-hit" {...faceDrag}>
