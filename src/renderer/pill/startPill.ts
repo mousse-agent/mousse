@@ -3,6 +3,7 @@ import type { MousseSettings } from '../../shared/settings'
 import { applyAppearance } from '../hooks/useTheme'
 import { createPersonalBotsClient } from '../services/personalBotsClient'
 import { pillBotsOf } from './pillBots'
+import { connectPillMeeting } from './pillMeeting'
 import { startPillSizing, usePillStore } from './pillStore'
 import { startPillVoiceChat } from './pillVoice'
 import { startQuickChat } from './quickChatStore'
@@ -10,7 +11,8 @@ import { startQuickChat } from './quickChatStore'
 /**
  * Connects the pill to the daemon through its window's connection: the settings (the bot, size, opacity and the app's
  * appearance) and this profile's bots, read again when either changes. Sizing starts once the settings are known, so
- * the first size main gets is the right one. Then Quick chat (`startQuickChat`) and voice chat (`startPillVoiceChat`).
+ * the first size main gets is the right one. Then Quick chat (`startQuickChat`), voice chat (`startPillVoiceChat`) and
+ * meeting notes (`connectPillMeeting`).
  * Returns a stop function.
  */
 export function startPill(listBots: () => Promise<BotSummary[]> = () => createPersonalBotsClient(window.mousse.platformRequest).list()): () => void {
@@ -64,6 +66,7 @@ export function startPill(listBots: () => Promise<BotSummary[]> = () => createPe
   void readBots()
   stops.push(startQuickChat())
   stops.push(startPillVoiceChat())
+  stops.push(connectPillMeeting())
 
   return () => {
     stopped = true
