@@ -4,7 +4,8 @@ import { WindowRoles } from '../src/main/windows/windowRoles'
 
 const electron = vi.hoisted(() => ({
   calls: [] as Array<string | boolean>,
-  options: undefined as Electron.BrowserWindowConstructorOptions | undefined
+  options: undefined as Electron.BrowserWindowConstructorOptions | undefined,
+  restoreForeground: vi.fn(() => true)
 }))
 
 vi.mock('electron', async () => {
@@ -38,12 +39,13 @@ vi.mock('electron', async () => {
   }
 })
 vi.mock('../src/main/windowResume', () => ({ attachWindowWebContentsRecovery() {} }))
-vi.mock('../src/main/pill/windowsForeground', () => ({ rememberWindowsForeground: () => undefined }))
+vi.mock('../src/main/pill/windowsForeground', () => ({ rememberWindowsForeground: () => electron.restoreForeground }))
 
 const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
 afterEach(() => {
   Object.defineProperty(process, 'platform', platform)
   electron.calls.length = 0
+  electron.restoreForeground.mockClear()
 })
 
 function makePill(onPlatform: NodeJS.Platform): PillWindow {
@@ -68,4 +70,12 @@ it('keeps the Windows pill out of the taskbar when typing opens and closes', () 
     'showInactive', 'setFocusable', true, 'setSkipTaskbar', true, 'focus',
     'hide', 'setFocusable', false, 'setSkipTaskbar', true, 'showInactive'
   ])
+})
+
+it('returns focus to the previous app when the pill stayed focused while typing', () => {
+  const pill = makePill('win32')
+  pill.focusForTyping(true)
+  pill.focusForTyping(false)
+
+  expect(electron.restoreForeground).toHaveBeenCalledOnce()
 })
