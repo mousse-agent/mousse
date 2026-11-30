@@ -7,6 +7,7 @@ import { useAppStore } from '../stores/appStore'
 import { ExpiryMenu } from './ExpiryMenu'
 import { SunglassesIcon } from './IncognitoGlasses'
 import '../styles/private-threads.css'
+import { errorText } from '../lib/errorText'
 
 interface ThreadModeBarViewProps {
   /** A started private thread; an empty one says so on its logo (EmptyThreadHeading). */
@@ -86,7 +87,7 @@ export function ThreadModeBar() {
           setError(null)
           void window.mousse.threads.setExpiry(thread.id, next, stopsRun)
             .then((updated) => upsertThread(updated))
-            .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
+            .catch((reason: unknown) => setError(errorText(reason)))
         }}
       />
       {error && <div className="thread-mode-bar thread-mode-bar-error" role="alert">{error}</div>}

@@ -82,6 +82,7 @@ import { startDragOut } from '../../lib/fileDragOut'
 import { FileJump, type JumpRow } from './FileJump'
 import { MenuButton } from './MenuButton'
 import './changes.css'
+import { errorText } from '../../lib/errorText'
 
 const NO_REFERENCES: ChatReference[] = []
 const NO_COUNTS: ReadonlyMap<string, number> = new Map()
@@ -296,7 +297,7 @@ export function ChangesPanel() {
       setListError(null)
       setVersion((value) => value + 1)
     } catch (error) {
-      if (id === requestId.current) setListError({ key, message: error instanceof Error ? error.message : String(error) })
+      if (id === requestId.current) setListError({ key, message: errorText(error) })
     }
   }, [targetJson, scopeReady, isRepo, listKey, scopeJson])
 

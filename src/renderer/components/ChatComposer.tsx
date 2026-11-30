@@ -116,6 +116,7 @@ import { BotFace } from './bots/face/BotFace'
 
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
 import { countRender } from '../chat/components/agent-elements/render-counts'
+import { errorText } from '../lib/errorText'
 
 export interface AttachedFile {
   id: string
@@ -1522,7 +1523,7 @@ export function ChatComposer({
     setPendingReferences((count) => count + 1)
     void Promise.resolve().then(() => onAddReference(reference)).catch((error) => {
       dropChips(referenceChipKey(reference.id), true)
-      onReferenceError(error instanceof Error ? error.message : String(error))
+      onReferenceError(errorText(error))
     }).finally(() => setPendingReferences((count) => count - 1))
   }
 

@@ -68,6 +68,9 @@ describe('production Electron error bridge', () => {
       expect(observed.gitErrors).toEqual([
         expect.objectContaining({ code: 'project_not_found', message: 'Project not found', details: { projectId: 'missing_fixture_project' } })
       ])
+      expect(observed.ordinary).toEqual({ name: 'AppError', code: 'handler_error', message: expect.stringMatching(/^Something went wrong\. .* Reference: [0-9a-f-]{36}$/),
+        details: { supportId: expect.stringMatching(/^[0-9a-f-]{36}$/) } })
+      expect(observed.ordinary.message).toContain(observed.ordinary.details.supportId)
       expect(observed.listedAfterRefusedDelete).toBe(true)
       expect(observed.controlledNativeFailure).toMatchObject({
         chat: { requestAcknowledged: false, error: { code: 'internal_error', errorInfo: { category: 'internal', retryable: false } } },

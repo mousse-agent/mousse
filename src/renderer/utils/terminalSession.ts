@@ -4,6 +4,7 @@
  */
 
 import { parseTerminalOffMessage } from '../../shared/bridge/routed'
+import { errorText } from '../lib/errorText'
 
 export type TerminalShellAction = 'none' | 'recreate' | 'show_exited' | 'spawn_missing'
 
@@ -49,7 +50,7 @@ export interface TerminalNotice {
  * shows what the computer said, without the wrapper the window's own process adds.
  */
 export function terminalNoticeFor(error: unknown): TerminalNotice {
-  const text = error instanceof Error ? error.message : String(error)
+  const text = errorText(error)
   const off = parseTerminalOffMessage(text)
   if (off)
     return {

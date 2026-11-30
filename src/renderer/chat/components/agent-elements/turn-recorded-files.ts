@@ -3,6 +3,7 @@ import type { ReviewFileEntry } from "../../../../shared/review";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import type { TurnFileResult } from "../../../../shared/turnFiles";
 import { watchOffscreen } from "../../../lib/offscreenMotion";
+import { errorText } from '../../../lib/errorText'
 
 /**
  * What the changed-files summary under a turn reads beyond the turn's own Edit and Write calls:
@@ -163,7 +164,7 @@ export async function readGoneFiles(threadId: string, queries: PresenceQuery[], 
       const present = new Set(entries.map((entry) => fold(entry.name)));
       for (const file of files) if (!present.has(fold(nameOf(file.inFolder!)))) gone.add(file.key);
     } catch (error) {
-      if (GONE_ERROR.test(error instanceof Error ? error.message : String(error))) for (const file of files) gone.add(file.key);
+      if (GONE_ERROR.test(errorText(error))) for (const file of files) gone.add(file.key);
     }
   });
   const lookups = outside.map((file) => async () => {

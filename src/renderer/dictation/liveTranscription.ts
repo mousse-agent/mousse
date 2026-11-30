@@ -3,6 +3,7 @@ import { isSilent, MIN_SEGMENT_SECONDS } from './audio'
 import { LIVE_CHUNKS, LiveChunker } from './liveChunker'
 import { transcribeLocalSamples } from './localEngine'
 import { capturePcm, type PcmCapture } from './pcmCapture'
+import { errorText } from '../lib/errorText'
 
 /**
  * Local dictation that transcribes while the user speaks: the microphone's raw audio is cut into
@@ -66,7 +67,7 @@ export async function startLiveTranscription(
         turn.parts.push(text)
         onPartial?.(turn.parts.join(' '), turn === current)
       } catch (error) {
-        turn.failure = error instanceof Error ? error : new Error(String(error))
+        turn.failure = error instanceof Error ? error : new Error(errorText(error))
       }
     })
   }
