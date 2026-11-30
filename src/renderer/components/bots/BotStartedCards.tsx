@@ -7,6 +7,7 @@ import { qualifyId } from '../../../shared/threadRef'
 import '../../chat/components/agent-elements/tools/subagent-card.css'
 import '../subagentAvatar.css'
 import './botStartedCards.css'
+import { errorText } from '../../lib/errorText'
 
 /** "4m", "1h 12m": how long a background command has run. */
 export function runningFor(startedAt: string, now: number): string {
@@ -81,7 +82,7 @@ export function BotAutomationRow({ botId, card }: { botId: string; card: BotAuto
     const scheduled = window.mousse.scheduled
     void (paused ? scheduled.resume(jobId) : scheduled.pause(jobId))
       .then(() => useBotsStore.getState().loadDetail(botId))
-      .catch((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)))
+      .catch((cause: unknown) => setFailed(errorText(cause)))
       .finally(() => setBusy(false))
   }
   const note = gone ? 'Removed' : paused ? 'Paused' : null

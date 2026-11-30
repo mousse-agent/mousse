@@ -115,6 +115,8 @@ import Logout01Icon from '@hugeicons/core-free-icons/Logout01Icon'
 import MagicWand01Icon from '@hugeicons/core-free-icons/MagicWand01Icon'
 import MessageMultiple01Icon from '@hugeicons/core-free-icons/MessageMultiple01Icon'
 import Mic01Icon from '@hugeicons/core-free-icons/Mic01Icon'
+import MicOff01Icon from '@hugeicons/core-free-icons/MicOff01Icon'
+import AudioWave01Icon from '@hugeicons/core-free-icons/AudioWave01Icon'
 import MoreHorizontalIcon from '@hugeicons/core-free-icons/MoreHorizontalIcon'
 import MoreVerticalIcon from '@hugeicons/core-free-icons/MoreVerticalIcon'
 import NetworkIcon from '@hugeicons/core-free-icons/NetworkIcon'
@@ -299,6 +301,7 @@ export const MessageSquare = /* @__PURE__ */ createIcon('MessageSquare', BubbleC
 export const MessageSquarePlus = /* @__PURE__ */ createIcon('MessageSquarePlus', BubbleChatAddIcon)
 export const MessagesSquare = /* @__PURE__ */ createIcon('MessagesSquare', MessageMultiple01Icon)
 export const Mic = /* @__PURE__ */ createIcon('Mic', Mic01Icon)
+export const MicOff = /* @__PURE__ */ createIcon('MicOff', MicOff01Icon)
 export const Milestone = /* @__PURE__ */ createIcon('Milestone', Flag01Icon)
 export const Minus = /* @__PURE__ */ createIcon('Minus', Remove01Icon)
 export const Monitor = /* @__PURE__ */ createIcon('Monitor', ComputerIcon)
@@ -394,6 +397,7 @@ export const MessageQuestion = /* @__PURE__ */ createIcon('MessageQuestion', Bub
 export const Image = /* @__PURE__ */ createIcon('Image', Image01Icon)
 export const Stop = /* @__PURE__ */ createIcon('Stop', StopIcon)
 export const VolumeHigh = /* @__PURE__ */ createIcon('VolumeHigh', VolumeHighIcon)
+export const AudioWave = /* @__PURE__ */ createIcon('AudioWave', AudioWave01Icon)
 export const ArchiveRestore = /* @__PURE__ */ createIcon('ArchiveRestore', ArchiveRestoreIcon)
 export const ArrowShrink = /* @__PURE__ */ createIcon('ArrowShrink', ArrowShrink02Icon)
 export const Clean = /* @__PURE__ */ createIcon('Clean', CleanIcon)

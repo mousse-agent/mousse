@@ -46,6 +46,8 @@ import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle }
 import { threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
 import { useDictation } from '../dictation/useDictation'
+import { useVoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
+import type { VoiceSessionState } from '../voice/VoiceSession'
 import { useCommand } from '../commands/commandRegistry'
 import { formatBinding } from '../../shared/commands'
 import { useAppStore } from '../stores/appStore'
@@ -114,6 +116,7 @@ import { BotFace } from './bots/face/BotFace'
 
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
 import { countRender } from '../chat/components/agent-elements/render-counts'
+import { errorText } from '../lib/errorText'
 
 export interface AttachedFile {
   id: string
@@ -250,6 +253,13 @@ export interface ChatComposerProps {
   connecting?: boolean
   /** Enter while connecting still reaches `onSend`: the parent keeps the message and sends it once connected. */
   sendsWhenConnected?: boolean
+  /**
+   * The conversation voice chat talks to. With it, an empty box with no run offers Voice chat where Send was; while it
+   * runs, the footer is the voice bar and the words heard show in the box.
+   */
+  voiceChat?: VoiceChatSource
+  /** What voice chat is doing, or null when it is not running (a bot chat's face follows it). */
+  onVoiceChatStateChange?: (state: VoiceSessionState | null) => void
 }
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
@@ -336,7 +346,9 @@ export function ChatComposer({
   sendBlocked = null,
   attachRules,
   connecting: connectingProp,
-  sendsWhenConnected = false
+  sendsWhenConnected = false,
+  voiceChat: voiceChatSource,
+  onVoiceChatStateChange
 }: ChatComposerProps) {
   countRender('ChatComposer')
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -447,6 +459,25 @@ export function ChatComposer({
   }
   const dictation = useDictation({ disabled, onTranscript: insertDictation })
   const { isRecording, recordingPending, transcribing, recordingDuration } = dictation
+  const voiceChat = useVoiceChat(voiceChatSource)
+  const voiceState = voiceChat.snapshot?.state ?? null
+  const voiceActive = voiceState !== null
+  const voiceStateListener = useRef(onVoiceChatStateChange)
+  voiceStateListener.current = onVoiceChatStateChange
+  useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
+  useEffect(() => () => voiceStateListener.current?.(null), [])
+  // A composer hidden with its pane (another view in front, a kept-mounted pane put away) ends its voice chat.
+  const endVoiceChat = voiceChat.end
+  useEffect(() => {
+    const node = composerInputRef.current
+    if (!voiceActive || !node || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => !entry.isIntersecting)) endVoiceChat()
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [voiceActive, endVoiceChat])
+  useComposerNotice(voiceChat.error ? { tone: 'error', title: voiceChat.error, onDismiss: voiceChat.dismissError } : null)
   const startDictation = () => {
     const node = composerInputRef.current
     dictationRangeRef.current = node ? { start: node.selectionStart, end: node.selectionEnd, value: node.value } : null
@@ -456,12 +487,18 @@ export function ChatComposer({
   useCommand(
     'composer.dictate',
     () => (isRecording ? dictation.stop() : startDictation()),
-    () => !disabled && isShown(composerInputRef.current) && (isRecording || (!connecting && !recordingPending && !transcribing))
+    () => !disabled && !voiceActive && isShown(composerInputRef.current) && (isRecording || (!connecting && !recordingPending && !transcribing))
   )
   const [pendingReferences, setPendingReferences] = useState(0)
   // Dictation and reference progress share the composer's one notice line, so the composer never changes height.
   useComposerNotice(pendingReferences > 0 ? { tone: 'info', title: 'Attaching reference…' } : null)
   useComposerNotice(recordingPending ? { tone: 'info', title: 'Requesting microphone access…' } : null)
+  // The first use downloads the recommended local model, then records.
+  useComposerNotice(dictation.downloading ? {
+    tone: 'info',
+    title: `Downloading ${dictation.downloading}…`,
+    actions: [{ label: 'Cancel download', icon: <X size={14} strokeWidth={1.8} />, onClick: dictation.cancelDownload }]
+  } : null)
   useComposerNotice(dictation.notice ? { tone: 'info', title: dictation.notice } : null)
   useComposerNotice(dictation.error ? {
     tone: 'error',
@@ -592,7 +629,11 @@ export function ChatComposer({
     !disabled &&
     !sendBlocked &&
     (!connecting || sendsWhenConnected) &&
-    skillsPickerQuery === null
+    skillsPickerQuery === null &&
+    !voiceActive
+  // Voice chat is offered while the box holds nothing to send. The footer shows it only with no run going.
+  const voiceOffered = Boolean(voiceChatSource) && !voiceActive && input.trim() === '' && !hasAttachments &&
+    !isRecording && !recordingPending && !transcribing && pendingReferences === 0 && !connecting
 
   useEffect(() => {
     if (!pickerOpen) return
@@ -1482,7 +1523,7 @@ export function ChatComposer({
     setPendingReferences((count) => count + 1)
     void Promise.resolve().then(() => onAddReference(reference)).catch((error) => {
       dropChips(referenceChipKey(reference.id), true)
-      onReferenceError(error instanceof Error ? error.message : String(error))
+      onReferenceError(errorText(error))
     }).finally(() => setPendingReferences((count) => count - 1))
   }
 
@@ -1687,8 +1728,13 @@ export function ChatComposer({
           onScroll={handleInputScroll}
           onPaste={handlePaste}
           onFocus={resizeDraft}
+          // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
+          // draft. It cannot be typed in until voice chat ends.
+          readOnly={voiceActive}
+          data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
           placeholder={
-            connecting ? CONNECTING_TEXT : placeholder ?? (loading
+            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted' : 'Speak · Esc ends voice chat')
+            : connecting ? CONNECTING_TEXT : placeholder ?? (loading
               ? sendMode === 'steer'
                 ? `Steer the reply · ${formatBinding(STEER_BINDING, platform)} queues`
                 : `Queue a follow-up · ${formatBinding(STEER_BINDING, platform)} steers`
@@ -1826,6 +1872,17 @@ export function ChatComposer({
         onCancelRecording={dictation.cancel}
         recordingDuration={recordingDuration}
         recordingLevels={dictation.levels}
+        {...(voiceOffered ? { onStartVoiceChat: voiceChat.start } : {})}
+        {...(voiceChat.snapshot ? {
+          voiceBar: {
+            state: voiceChat.snapshot.state,
+            levels: voiceChat.snapshot.levels,
+            onMute: voiceChat.setMuted,
+            onSendNow: voiceChat.sendNow,
+            onEnd: voiceChat.end,
+            onInterrupt: voiceChat.interrupt
+          }
+        } : {})}
         allowAttachWhileLoading
         permission={permission}
         extraActions={extraActions}

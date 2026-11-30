@@ -64,6 +64,17 @@ describe('a window’s calls about a bot of another computer', () => {
       method,
       params
     )
+  /** A call that came to this computer from another one: it never goes on to a third. */
+  const fromAnotherComputer = (method: string, params: unknown) =>
+    dispatchMethod(
+      {
+        mms: viewer.mms,
+        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } },
+        globalSequence: () => 0
+      },
+      method,
+      params
+    )
   const say = (botId: string, seq: number, text: string) =>
     owner.mms.personalBots!.events.emit('message', {
       botId,
@@ -92,15 +103,16 @@ describe('a window’s calls about a bot of another computer', () => {
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
-  it('runs a window’s call on the bot’s computer and names the bot as the window does; the command line is refused', async () => {
+  it('runs a window’s or the command line’s call on the bot’s computer and names the bot as the window does; a call from another computer is refused', async () => {
     const detail = await viewer.dispatch('bots.get', { botId: q })
     expect(detail.summary).toMatchObject({ id: q, name: 'Server keeper' })
+    expect((await fromCli('bots.get', { botId: q }) as { summary: { id: string } }).summary.id).toBe(q)
 
     const from = fabric.crossed.length
-    expect(await refused(fromCli('bots.get', { botId: q }))).toMatchObject({ code: 'forbidden' })
-    expect(await refused(fromCli('bots.chat.send', { botId: q, text: 'from the shell', clientRequestId: 'cli-send-1' }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.get', { botId: q }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.chat.send', { botId: q, text: 'from a third', clientRequestId: 'hop-send-1' }))).toMatchObject({ code: 'forbidden' })
     expect(sent(from)).toEqual([])
-    expect(ownerChat()).not.toContain('from the shell')
+    expect(ownerChat()).not.toContain('from a third')
   }, 60_000)
 
   it('keeps a plain id on this computer, and never sends a row kept to the bot’s own computer', async () => {
@@ -114,12 +126,12 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(from)).toEqual(['bots.get'])
   }, 60_000)
 
-  it('takes a window’s Continue or Stop on what a bot there holds as a person’s; the command line is refused, and a stale batch is hold_settled', async () => {
+  it('takes a window’s Continue or Stop on what a bot there holds as a person’s; a call from another computer is refused, and a stale batch is hold_settled', async () => {
     const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
     const hold = store.holdChainStep(keeper, 'message', { to: 'bot-elsewhere', toName: 'Ledger', message: 'The disk is full.', sender: { botId: keeper, name: 'Server keeper', chain: 7 }, budgetFrom: 0 })
     expect((await viewer.dispatch('bots.get', { botId: q })).summary.chainHold).toMatchObject({ holdId: hold.holdId, held: 1 })
     const from = fabric.crossed.length
-    expect(await refused(fromCli('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop' }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop' }))).toMatchObject({ code: 'forbidden' })
     expect(sent(from)).toEqual([])
     // The router marks a window's answer as a person's itself: a window's own value is never passed on.
     expect(await viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop', window: 'agent' })).toEqual({ sent: 0, stopped: 1, failed: 0 })
@@ -181,14 +193,15 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(viewer.events.slice(after).filter((event) => event.type === 'bots.message')).toEqual([])
   }, 60_000)
 
-  it('lists the other computers’ bots to a window under their qualified ids, with the computer each lives on; the command line is refused', async () => {
+  it('lists the other computers’ bots to a window under their qualified ids, with the computer each lives on, and to the command line; a call from another computer is refused', async () => {
     const home = owner.mms.personalBots!.service.get(keeper).summary.homeThreadId
     expect(home).toEqual(expect.any(String))
     const { bots } = await viewer.dispatch('bots.remote.list', {})
     expect(bots).toEqual([expect.objectContaining({ id: q, name: 'Server keeper', homeThreadId: qualifyId(ownerOnViewer, home!), lives: { node: ownerOnViewer, name: expect.any(String) } })])
     // What the feed adds for this computer's own reading stays here.
     for (const key of ['botId', 'readSeq', 'telling', 'activity']) expect(bots[0]).not.toHaveProperty(key)
-    expect(await refused(fromCli('bots.remote.list', {}))).toMatchObject({ code: 'forbidden' })
+    expect((await fromCli('bots.remote.list', {}) as { bots: Array<{ id: string }> }).bots.map((bot) => bot.id)).toEqual([q])
+    expect(await refused(fromAnotherComputer('bots.remote.list', {}))).toMatchObject({ code: 'forbidden' })
   }, 60_000)
 
   it('has a window read a shown chat again when its stream opens, and passes on the reply as the bot writes it', async () => {
@@ -313,12 +326,12 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(router().attached.state()).toEqual([])
   }, 60_000)
 
-  it('refuses staged ids from a window, and a copy of the bot’s files to the command line; nothing is sent', async () => {
+  it('refuses staged ids from a window, and a copy of the bot’s files to a call from another computer; nothing is sent', async () => {
     const from = fabric.crossed.length
     // Only this computer stages files, from the paths a window gives: a window never names another device's staged ids.
     const staged = await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Mine', clientRequestId: 'router-staged-1', staged: [`bst_${'a'.repeat(32)}`] }))
     expect(staged.code).toBe('invalid_params')
-    expect(await refused(fromCli('bots.remote.file', { botId: q, path: 'images/chart.png' }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.remote.file', { botId: q, path: 'images/chart.png' }))).toMatchObject({ code: 'forbidden' })
     expect(sent(from)).toEqual([])
     expect(ownerChat()).not.toContain('Mine')
   }, 60_000)

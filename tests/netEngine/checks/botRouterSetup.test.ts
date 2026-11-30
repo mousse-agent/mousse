@@ -134,11 +134,15 @@ describe('setting up a bot of another computer from a window', () => {
   }, 120_000)
 
   it('at Full, each setup row runs on the bot’s computer, the viewer always reaches it, and a bot made there is deleted from here', async () => {
+    const from = fabric.crossed.length
     await level({ bots: 'full' })
-    // The viewer learns its level there in the background, and Lives on offers that computer.
+    // The viewer learns its level there from its bots feed, and Lives on offers that computer.
     await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
-    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.level).toBe('full')
+    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
+    expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.levelProblem).toBeUndefined()
+    // Nothing was asked: the feed carried it.
+    expect(fabric.crossed.slice(from).filter((row) => row.from === viewer.endpoint && row.method === 'bridge.access.mine')).toEqual([])
 
     expect((await viewer.dispatch('bots.update', { botId: q, name: 'Renamed' })).bot).toMatchObject({ id: q, name: 'Renamed' })
     expect(service().get(keeper).summary.name).toBe('Renamed')

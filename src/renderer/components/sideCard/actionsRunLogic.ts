@@ -1,4 +1,5 @@
 import type { QuickAction } from '../../lib/quickActions'
+import { errorMessage } from '../../lib/errorText'
 
 /** How long the done check stays, and how long an error stays, after a run. */
 export const DONE_FEEDBACK_MS = 1600
@@ -55,7 +56,7 @@ export function createRunController({ execute, onFeedback }: RunControllerOption
       await execute(action, profileId)
       next = { id: action.id, phase: 'done' }
     } catch (error) {
-      next = { id: action.id, phase: 'error', message: error instanceof Error ? error.message : 'Action failed.' }
+      next = { id: action.id, phase: 'error', message: errorMessage(error) ?? 'Action failed.' }
     } finally {
       inFlight = false
     }

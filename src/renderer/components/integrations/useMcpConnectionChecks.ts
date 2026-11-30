@@ -179,5 +179,10 @@ export function useMcpConnectionChecks(
         }
       }))
   }
-  return { checks, authenticate, cancel, reset: () => checked.current.clear() }
+  /**
+   * A server Add server just made: its connection is checked at once, and one on OAuth starts its sign-in instead
+   * (which checks it again once signed in).
+   */
+  const added = (server: McpServerConfig) => (server.authMode === 'oauth' ? authenticate(server) : check(server, true))
+  return { checks, authenticate, cancel, added, reset: () => checked.current.clear() }
 }

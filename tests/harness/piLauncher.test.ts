@@ -78,7 +78,7 @@ describe('Pi launcher: command and arguments', () => {
     expect(piRuntimePaths(app)).toEqual({
       root: join(`${app}.unpacked`, 'out', 'pi-runtime', 'pi-coding-agent'),
       entry: join(`${app}.unpacked`, 'out', 'pi-runtime', 'pi-coding-agent', 'dist', 'bundle', 'rpc-entry.js'),
-      extension: join(`${app}.unpacked`, 'out', 'pi-runtime', 'mousse-extension.mjs')
+      extension: join(`${app}.unpacked`, 'out', 'pi-runtime', 'mousse-extension.js')
     })
     expect(() => piRuntimePaths('relative/app')).toThrow()
   })

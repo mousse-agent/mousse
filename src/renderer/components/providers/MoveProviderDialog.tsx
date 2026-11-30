@@ -46,7 +46,7 @@ export function isMoveReady(target: InstanceSnapshot): boolean {
 
 /** How a target runs, under its name in the dialog. */
 function targetDescription(target: InstanceSnapshot): string {
-  return isManagedSetup(target) ? 'Managed by Mousse, signs in with ChatGPT' : 'Your installed CLI, with its own sign-in'
+  return isManagedSetup(target) ? 'A separate Codex in Mousse, signs in with ChatGPT' : 'Your installed CLI, with its own sign-in'
 }
 
 /**

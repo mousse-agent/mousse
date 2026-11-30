@@ -1,6 +1,7 @@
 import type { KokoroTtsModel, NativeSpeechResult } from '../../shared/readAloud'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import type { SentenceCut } from './speechText'
+import { errorText } from '../lib/errorText'
 
 /** What the read aloud engine uses of a worker; a WebAssembly `Worker` or a `NativeTtsSlot`. */
 export interface TtsWorker {
@@ -33,7 +34,7 @@ export function nativeKokoroUnavailable(): boolean {
   return nativeUnavailable
 }
 
-const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const errorMessage = (error: unknown): string => errorText(error)
 
 function errorEvent(message: string): ErrorEvent {
   return Object.assign(new Event('error'), { message }) as ErrorEvent

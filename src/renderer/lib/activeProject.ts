@@ -6,6 +6,8 @@ export interface ActiveProjectInput {
   /** Project of the composer workspace draft, falling back to the thread's own. */
   draftProjectId: string | undefined
   draftWorktree?: boolean
+  /** With `draftWorktree`: the branch the new worktree starts from, when the new-thread menu picked one. */
+  draftBaseBranch?: string
   /** Project the selected thread belongs to. */
   threadProjectId: string | null
   projects: ReadonlyArray<{ id: string; path: string }>
@@ -39,6 +41,11 @@ export interface ActiveProject {
   workspaceGeneration?: number
   /** Why the thread's own worktree cannot be read now; the Git section says so instead of reading anything. */
   unavailable?: string
+  /**
+   * The new chat will work in a new worktree, made when its first message is sent: there is no folder to read yet.
+   * `baseBranch` is the branch it starts from when the new-thread menu picked one; absent, the project folder's own.
+   */
+  plannedWorktree?: { baseBranch?: string }
   /** Looks the folder up again (Retry). */
   retry?: () => void
 }
@@ -46,11 +53,15 @@ export interface ActiveProject {
 /**
  * The project and folder the surfaces beside the thread work on. An empty new
  * chat follows the project picked in the composer, since picking only changes
- * the workspace draft; any other thread keeps its own project and resolved folder.
+ * the workspace draft; with a new worktree picked it has no folder yet, only where the worktree will start
+ * (`plannedWorktree`). Any other thread keeps its own project and resolved folder.
  */
 export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
   if (input.isNewChat && input.draftProjectId) {
-    if (input.draftWorktree) return { projectId: input.draftProjectId, path: null, key: null, loading: true, provisioning: true, workspaceThreadId: null }
+    if (input.draftWorktree) {
+      const plannedWorktree = input.draftBaseBranch ? { baseBranch: input.draftBaseBranch } : {}
+      return { projectId: input.draftProjectId, path: null, key: null, loading: false, workspaceThreadId: null, plannedWorktree }
+    }
     const path = input.projects.find((project) => project.id === input.draftProjectId)?.path ?? null
     return { projectId: input.draftProjectId, path, key: path ? folderKey({ projectId: input.draftProjectId, workspaceThreadId: null }) : null, loading: false, workspaceThreadId: null }
   }

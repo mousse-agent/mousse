@@ -389,6 +389,11 @@
     "digest": "17e18b3b34ebef49",
     "security": "56bf730c16aa9cd1"
   },
+  "projects.icon": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
+  },
   "projects.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
@@ -419,6 +424,16 @@
     "digest": "10c6fd7389bbd96b",
     "security": "de3ef6c62fff7e7d"
   },
+  "projects.setIcon": {
+    "version": 1,
+    "digest": "e90dfab85c98dffc",
+    "security": "de3ef6c62fff7e7d"
+  },
+  "projects.setPath": {
+    "version": 1,
+    "digest": "12954c638088693e",
+    "security": "dd3394ef8e4f6b34"
+  },
   "projects.trustGitSettings": {
     "version": 1,
     "digest": "0b514123a517746d",
@@ -439,6 +454,11 @@
     "digest": "3b66affe3ee20f84",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.addPreview": {
+    "version": 1,
+    "digest": "02839c5691e5848d",
+    "security": "2455464eaace895f"
+  },
   "providers.instances.cancelInstall": {
     "version": 1,
     "digest": "08bb84fe4d7736d0",
@@ -453,6 +473,11 @@
     "version": 1,
     "digest": "f0782cac7656bdc6",
     "security": "6f4539c345ae2836"
+  },
+  "providers.instances.modelRoute": {
+    "version": 1,
+    "digest": "f0782cac7656bdc6",
+    "security": "2455464eaace895f"
   },
   "providers.instances.recheck": {
     "version": 1,
@@ -494,6 +519,11 @@
     "digest": "f952ed7ea788601d",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.setModelRoute": {
+    "version": 1,
+    "digest": "228dc3ebf7a40650",
+    "security": "6f4539c345ae2836"
+  },
   "providers.instances.setSecret": {
     "version": 1,
     "digest": "82c4011f6bf674ec",
@@ -510,8 +540,8 @@
     "security": "6f4539c345ae2836"
   },
   "providers.instances.update": {
-    "version": 1,
-    "digest": "f0782cac7656bdc6",
+    "version": 2,
+    "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
   },
   "providers.local.checkTools": {
@@ -960,8 +990,8 @@
     "security": "38223490f704a80a"
   },
   "threads.delete": {
-    "version": 1,
-    "digest": "d536a70a70cc7c8c",
+    "version": 2,
+    "digest": "3018ebf01571707f",
     "security": "ceacd93869361a7a"
   },
   "threads.dismissArchiveKept": {

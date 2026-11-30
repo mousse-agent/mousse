@@ -1152,9 +1152,10 @@ export class BotMemoryStore {
     // A digest being written may have read what was forgotten: it is dropped, and asked for again from what is left.
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key = 'chat_digest_pending'", botId)
     this.dropPacks(botId)
-    // Privacy beats the cache: the chat's runtime conversation may hold what was forgotten, so its epoch ends now and the
-    // next chat turn starts from a cleared context (docs/plans/bot-context.md §14).
-    this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key = 'chat_epoch'", botId)
+    // Privacy beats the cache: the chat's runtime conversations may hold what was forgotten, so both epochs (the owner's
+    // and the notices', `ChatSide`) end now and each side's next chat turn starts from a cleared context
+    // (docs/plans/bot-context.md §14).
+    this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN ('chat_epoch', 'chat_epoch:notices')", botId)
   }
 
   /** The chat rows a digest summarised (`windowRows` of its range), as they are now. */

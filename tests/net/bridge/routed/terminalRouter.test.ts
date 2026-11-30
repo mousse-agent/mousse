@@ -129,10 +129,10 @@ describe('with the terminal switch on', () => {
           t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId, ...extra })
         )
       ).toMatchObject({ code: 'invalid_params' })
-    // The CLI and an agent's shell never route a terminal.
+    // A call that came here from another computer never routes on to a third.
     expect(
       await t.refused(
-        t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId }, t.connection('c', 'cli'))
+        t.dispatch('pty.create', { threadId: t.qualified(thread.id), agentId }, t.connection('c', 'bridge'))
       )
     ).toMatchObject({ code: 'forbidden' })
     await t.dispatch('pty.kill', { threadId: t.qualified(thread.id), ptyId: created.ptyId })

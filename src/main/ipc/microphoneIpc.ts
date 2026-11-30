@@ -2,7 +2,7 @@ import type { IpcMain, WebContents } from 'electron'
 import type { MicrophoneClaim, MicrophoneKind } from '../../shared/microphone'
 
 /** One claim across all windows and profiles in this instance of the GUI. */
-export function registerMicrophoneIpc(register: IpcMain['handle']): void {
+export function registerMicrophoneIpc(register: IpcMain['handle']): (sender: WebContents, kind: MicrophoneKind, token: unknown) => boolean {
   let nextToken = 0
   let claim: { owner: WebContents; kind: MicrophoneKind; token: number; release: () => void } | undefined
 
@@ -28,4 +28,6 @@ export function registerMicrophoneIpc(register: IpcMain['handle']): void {
   register('speech:releaseMicrophone', ({ sender }, token: unknown): void => {
     if (claim?.owner === sender && claim.token === token) claim.release()
   })
+
+  return (sender, kind, token) => claim?.owner === sender && claim.kind === kind && claim.token === token
 }

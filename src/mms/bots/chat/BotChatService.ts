@@ -240,6 +240,16 @@ export function replyLine(quoted: QuotedMessage): string {
   return quoted.author === 'bot' ? `(Replying to your message: "${cut}")` : `(About their earlier message: "${cut}")`
 }
 
+interface BotChatSendInput {
+  botId: string
+  text: string
+  attachments?: BotChatAttachment[]
+  clientRequestId: string
+  replyTo?: string
+  spoken?: true
+  from?: { limit: PermissionMode; node?: string }
+}
+
 export class BotChatService {
   constructor(private readonly engine: BotEngine, private readonly options: {
     store: BotStore
@@ -489,7 +499,7 @@ export class BotChatService {
    * answered together. Sending the same request again answers a wall the first one never reached.
    * Answers once the turn has started or the message joined one; `chatAccept` answers as soon as it is saved.
    */
-  async chatSend(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage }> {
+  async chatSend(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     await started
     return { message }
@@ -509,7 +519,7 @@ export class BotChatService {
     return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
   }
 
-  async chatAccept(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage }> {
+  async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {
       const said = error instanceof Error ? error.message : String(error)
@@ -691,7 +701,7 @@ export class BotChatService {
    * does synchronously (the wall's answer, the queued turn taking the lane) runs before this returns, so messages keep
    * their order however the caller waits.
    */
-  private async send(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
+  private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
     turnTimingBegin(input.botId)
     const definition = this.engine.definitionOf(input.botId)
     // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
@@ -776,7 +786,7 @@ export class BotChatService {
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
-        else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner)
+        else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the
         // device's limit, written with the message: a restart before the turn continues (`admitWallMessage`) keeps it.
         else if (owner.limit) this.store.narrowOwnerLimit(target.activationId, owner.limit)

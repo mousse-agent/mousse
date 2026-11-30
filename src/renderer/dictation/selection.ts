@@ -1,7 +1,20 @@
-import { findLocalSttModel, isSttModelId, providerSupportsStt, type DictationSelection } from '../../shared/dictation'
+import { findLocalSttModel, isSttModelId, providerSupportsStt, type DictationSelection, type LocalSttModel, type ProviderSttModel } from '../../shared/dictation'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 
 const PREFERENCE_NAME = 'dictationModel'
+
+export function providerSelection(model: ProviderSttModel): DictationSelection {
+  return {
+    source: 'provider',
+    providerId: model.providerId,
+    modelId: model.modelId,
+    label: `${model.providerLabel} · ${model.label}`
+  }
+}
+
+export function localSelection(model: LocalSttModel): DictationSelection {
+  return { source: 'local', modelId: model.id, label: model.label }
+}
 
 /** Returns a clean selection, or null for unknown local models and malformed values. */
 export function parseDictationSelection(value: unknown): DictationSelection | null {

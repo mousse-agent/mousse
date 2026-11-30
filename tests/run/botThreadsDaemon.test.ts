@@ -508,7 +508,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'q1')
     expect(queued).toMatchObject({ queued: true })
     const queues = vi.spyOn(w.d.orch as unknown as { mutateQueue: (threadId: string, change: unknown) => unknown }, 'mutateQueue')
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(1)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(1)
     expect(queues.mock.calls.map(([threadId]) => threadId)).toEqual([target.id])
     queues.mockRestore()
     // Shown in the thread as Mousse's own line (a `warning` row is drawn; Mousse's other system rows are not).
@@ -521,7 +521,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // Only the owner's turn ran there; nothing more is withdrawn.
     await new Promise((resolve) => setTimeout(resolve, 200))
     expect(w.pi.turns.filter((turn) => turn.threadId === target.id)).toHaveLength(1)
-    expect(w.d.orch.withdrawBotThreadMessages({ homeThreadId: w.chat.id, name: 'alpha' })).toBe(0)
+    expect(w.d.orch.withdrawBotThreadMessages({ threadIds: [w.chat.id], name: 'alpha' })).toBe(0)
   })
 
   it('a thread it starts is what it manages while its run works, waits on the owner while it asks, and is listed as done once it ends; each change tells its chat thread', async () => {

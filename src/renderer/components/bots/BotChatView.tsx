@@ -15,7 +15,8 @@ import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
-import { BotFace } from './face/BotFace'
+import { BotFace, type BotFaceState } from './face/BotFace'
+import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
 import { BOT_IMAGES, BotFilesProvider, BotMarkdown, BotPathChip, fileActions } from './BotFiles'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
@@ -923,6 +924,13 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
  * thread composer without a thread's run settings: text, emoji, attach (also by dropping or pasting), dictation (also
  * while it works), and send or Stop.
  */
+/** The face's pose while voice chat runs; null keeps the bot's own state (starting, muted). */
+function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
+  if (state === 'listening' || state === 'hearing') return 'listening'
+  if (state === 'thinking' || state === 'speaking') return state
+  return null
+}
+
 export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
   const load = useBotsStore((s) => s.chatLoad[bot.id])
@@ -1241,6 +1249,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const ownBots = useBotsStore((s) => s.bots)
   const mentionBots = useMemo<TaggableBot[]>(() => ownBots.filter((other) => other.id !== bot.id && !other.lives)
     .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id])
+  // Voice chat talks to the bot through its chat's own send. While it runs, the face in the header listens, thinks and
+  // speaks with it.
+  const voiceChat = useMemo(() => ({
+    key: `bot:${bot.id}`,
+    target: async () => (await import('../../voice/botVoiceTarget')).createBotVoiceTarget(bot.id)
+  }), [bot.id])
+  const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
+  const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
   return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
@@ -1253,11 +1269,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {/* A bot of another computer has About here only with Full bot access there, while that computer is reached. */}
         {!canSetup
           ? <span className="bot-header-about">
-            <BotFace look={bot.look} state={botFaceState(bot, happy)} away={unreachable} size={32} view="head" />
+            <BotFace look={bot.look} state={faceState} away={unreachable} size={32} view="head" />
             {!unreachable && <BotActivitySticker bot={bot} typing={typing} offline={offline} />}
           </span>
           : <button type="button" className="bot-header-about" aria-label={`About ${bot.name}`} onClick={toggleAbout}>
-            <BotFace look={bot.look} state={botFaceState(bot, happy)} size={32} view="head" />
+            <BotFace look={bot.look} state={faceState} size={32} view="head" />
             <BotActivitySticker bot={bot} typing={typing} offline={offline} />
           </button>}
         <div className="bot-header-who">
@@ -1396,6 +1412,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onSend={() => { if (remote || pasted.beforeSend()) void submitBotChat(bot.id) }}
             onStop={() => void store().stop(bot.id)}
             lastPrompt={lastPrompt}
+            voiceChat={voiceChat}
+            onVoiceChatStateChange={setVoiceState}
           />
         </ComposerNoticeProvider>}
       </div>

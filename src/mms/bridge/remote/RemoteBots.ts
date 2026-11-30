@@ -641,8 +641,9 @@ export function remoteBotMethods(options: {
   /**
    * Opens a bot stream for the calling device alone (`bridge.bots.open`, `bridge.bot.open`), after this gate: the
    * device's bot level (any but Off) and, for one bot's chat, that bot in its reach. Absent: neither is offered.
+   * `caller`: who opened it, as the gate checked it (what the bots feed's `grant` is checked for).
    */
-  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }): Promise<RemoteBotStreamOpened>
+  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }, caller: RpcContext['caller']): Promise<RemoteBotStreamOpened>
   /**
    * Files another device sends ahead of a message (`bots.stage`), each bound to the bot and the device that sent it.
    * Absent: `bots.stage` refuses, and a message names no staged file.
@@ -958,7 +959,7 @@ export function remoteBotMethods(options: {
       handle: async (value, context) => {
         check(value, context)
         const id = botOf(value)
-        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id })
+        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id }, context.caller)
       }
     }
   }

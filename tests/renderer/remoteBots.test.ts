@@ -181,6 +181,12 @@ describe('one Bots list', () => {
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
   })
 
+  it('when its bot access there could not be read, its setup shows greyed, saying why', async () => {
+    await show([local, remote({ lives: { ...LAPTOP, levelProblem: 'no_answer' } })])
+    const items = await rowMenu()
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, "Can't check bot access on Laptop: it didn't answer"]))
+  })
+
   it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {
     await show([local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })])
     const items = await rowMenu()
@@ -228,6 +234,21 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
     expect(transcript().querySelector('.bot-reaction')?.textContent).toBe('👍')
+  })
+
+  const openAsk = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
+
+  it('answers its ask from here, by its qualified id', async () => {
+    await open(remote(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Not now', transcript())).toBeDefined()
+    await click(button('Allow', transcript()))
+    expect(fake.calls).toContainEqual(['answer', 'n_laptop:b_inbox', 'k1', 'allow'])
+  })
+
+  it('offers no answers to its ask while its computer is offline', async () => {
+    await open(away(), [message(1, { id: 'a1', text: 'I need one thing.', ask: openAsk })])
+    expect(button('Allow', transcript())).toBeUndefined()
+    expect(button('Not now', transcript())).toBeUndefined()
   })
 
   it('with Full bot access there, About, Resume and every setup item work from here, by its qualified id', async () => {

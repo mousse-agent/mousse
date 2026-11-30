@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MeetingStore } from '../../src/mms/meetings/MeetingStore'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { keepsResponseForReplay } from '../../src/mms/protocol/replayCache'
 import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
 import { validateRequest } from '../../src/mms/protocol/validators'
 import { classifyRoutedMethod, routedNetMethod } from '../../src/shared/bridge/routed'
@@ -52,12 +53,23 @@ describe('the local meeting record', () => {
     await call('meetings.append', { id, segment: second })
     expect(readFileSync(transcript, 'utf8').startsWith(firstBytes)).toBe(true)
     expect(await call('meetings.get', { id })).toMatchObject({ state: 'paused', segments: [first, second] })
-    const finished = await call('meetings.finish', { id })
+    const finished = store.finish(id)
     expect(finished).toMatchObject({ state: 'done', finishedAt: expect.any(String) })
-    expect(await call('meetings.finish', { id })).toEqual(finished)
+    expect(store.finish(id)).toEqual(finished)
     await expect(call('meetings.append', { id, segment: first })).rejects.toMatchObject({ code: 'invalid_state' })
     expect(await call('meetings.list', {})).toEqual([finished])
     expect(readdirSync(join(profileHome, 'meetings')).sort()).toEqual([id + '.json', id + '.jsonl'])
+  })
+
+  it('resumes a paused recording and accepts the last transcript segment while stopping', async () => {
+    const { id } = store.start(['microphone'])
+    await call('meetings.pause', { id })
+    await expect(call('meetings.resume', { id })).resolves.toMatchObject({ state: 'recording' })
+    await expect(call('meetings.transcribe', { id })).resolves.toMatchObject({ state: 'transcribing' })
+    await expect(call('meetings.resume', { id })).rejects.toMatchObject({ code: 'invalid_state' })
+    await call('meetings.append', { id, segment: first })
+    await expect(call('meetings.interrupt', { id })).resolves.toMatchObject({ state: 'interrupted' })
+    await expect(call('meetings.get', { id })).resolves.toMatchObject({ segments: [first] })
   })
 
   it('recovers recording and paused meetings and preserves acknowledged text when the last append was torn', async () => {
@@ -74,9 +86,9 @@ describe('the local meeting record', () => {
       { ...recording, state: 'interrupted' }, { ...paused, state: 'interrupted' }, done
     ]))
     await expect(call('meetings.append', { id: recording.id, segment: first })).rejects.toMatchObject({ code: 'invalid_state' })
-    const finished = await call('meetings.finish', { id: recording.id }) as MeetingRecord
+    const finished = store.finish(recording.id)
     expect(finished).toMatchObject({ state: 'done' })
-    expect(await call('meetings.finish', { id: recording.id })).toEqual(finished)
+    expect(store.finish(recording.id)).toEqual(finished)
     expect(await call('meetings.get', { id: recording.id })).toEqual({ ...finished, segments: [first] })
   })
 
@@ -128,7 +140,7 @@ describe('the local meeting record', () => {
       { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
       { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
     ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
-    expect(methods).toHaveLength(6)
+    expect(methods).toHaveLength(12)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
@@ -139,5 +151,10 @@ describe('the local meeting record', () => {
         await expect(call(method, {}, caller)).rejects.toMatchObject({ code: 'forbidden' })
     }
     await expect(call('meetings.list', {}, { ...localOwner, connection: { ...gui, clientType: 'cli' } })).resolves.toEqual([])
+  })
+
+  it('does not retain raw audio in the daemon response replay cache', () => {
+    expect(keepsResponseForReplay('meetings.audio.read')).toBe(false)
+    expect(keepsResponseForReplay('meetings.append')).toBe(true)
   })
 })

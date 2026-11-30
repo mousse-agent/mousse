@@ -241,11 +241,13 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → Codex → Use my Codex CLI, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. (A managed entry, which downloads its
-  own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
-  added entry may also be put on the user's own home; it then runs as the built-in does, with the
-  terminal sign-in.
+- Add provider → Codex → Configure manually offers one Codex setup with two choices: **Use my
+  existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
+  its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
+  on the computer the page shows, as that computer answers `providers.instances.addPreview`.
+- Use my existing Codex setup always reads the user's own `config.toml`, never a folder of its own.
+  Once an entry on the computer reads that file, the computer says so (`addedAs`) and the choice
+  shows as added, greyed and naming that entry; another account is a separate Codex in Mousse.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
@@ -311,6 +313,15 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Notes
 
+- Where an agent's CLI is found: Mousse's own PATH, `~/.local/bin`, then the PATH a terminal would have (the
+  login shell's; on Windows the PATH stored in the registry). On Windows Mousse also looks where npm and
+  the Node version managers put programs, since their folders are on PATH only in shells that ran
+  their setup: `%APPDATA%
+pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
+  `NVM_SYMLINK`, Volta, pnpm, Yarn, Bun and Scoop's shims. Check again reads the stored PATH and those
+  variables again (at most every 30 seconds), so a CLI installed or moved after Mousse started is found
+  without a restart. Update checks where the CLI is first and refuses when it is gone or another copy
+  replaced it, rather than running the old install tool's command.
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`
   shim counts only once it resolves to the program it runs.
 - In `initialize`, Mousse advertises `auth.terminal` (only where `node-pty` loads) and

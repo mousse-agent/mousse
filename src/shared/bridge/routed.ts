@@ -143,6 +143,7 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.search': ['perThread'],
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
+  'threads.delete': ['discard'],
   // An owner from before it starts the terminal in the thread's folder.
   'pty.create': ['cwd'],
   'git.status': GIT_READ,
@@ -648,7 +649,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.settle': write('thread', ['threadId', 'settled']),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId']),
-  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
+  // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
+  // owner from before it refuses every delete from another computer, so the call is sent without it there.
+  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { version: 2, since: { discard: 2 } }),
   'threads.regenerateTitle': write('thread', ['threadId']),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
@@ -826,7 +829,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
   // Mousse runs them. That is as much as a terminal there, so the owner also needs terminal access for the caller (`OwnerRoutes`).
   'projects.trustGitSettings': write('project', ['projectId']),
-  // The one call that names a path of the owner; the backend refuses what a device may not open.
+  // The project's icon as the owner reads it (a checked image), and the icon choice: the folder's own or none. A file of
+  // the owner is picked as the icon only there, so `custom` and its path are not taken.
+  'projects.icon': read('project', ['projectId']),
+  'projects.setIcon': write('project', ['projectId', 'mode'], { required: ['mode'] }),
+  // The project's folder, picked by browsing the owner's folders (`folders.browse`); the backend refuses what
+  // `projects.open` refuses.
+  'projects.setPath': write('project', ['projectId', 'path'], { via: 'backend', required: ['path'], absolutePath: true }),
+  // A call that names a path of the owner; the backend refuses what a device may not open.
   'projects.open': write('computer', ['path'], {
     via: 'backend',
     required: ['path'],
@@ -848,7 +858,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // there. A key or a pasted sign-in answer travels in this call only and is saved on the owner; the caller keeps
   // nothing of it. The caller's page reads with `providers.events` what happened to the operations it started
   // (progress, sign-in prompts) and whether the entries changed: answered from memory, never written to disk on either
-  // computer. A provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
+  // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
   // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
   // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
   'providers.events': read('computer', ['after']),
@@ -863,13 +873,21 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.install': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.removeInstall': write('computer', ['instanceId', 'force'], { required: ['instanceId'] }),
   'providers.instances.cancelInstall': write('computer', ['operationId'], { required: ['operationId'] }),
-  'providers.instances.update': write('computer', ['instanceId'], { required: ['instanceId'] }),
+  // `version` (2): go back to that earlier version instead of updating.
+  'providers.instances.update': write('computer', ['instanceId', 'version'], { required: ['instanceId'], version: 2, since: { version: 2 } }),
   'providers.instances.signIn': write('computer', ['instanceId', 'method'], { required: ['instanceId'] }),
   'providers.instances.respondSignIn': write('computer', ['operationId', 'response'], { required: ['operationId', 'response'] }),
   'providers.instances.signOut': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.refreshModels': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.refreshAllModels': write('computer', []),
   'providers.instances.setModelPrefs': write('computer', ['instanceId', 'patch'], { required: ['instanceId', 'patch'] }),
+  // A Codex entry's model provider, read from that computer's own config.toml: the owner answers a summary (the table,
+  // its name and host) and never the key, not even masked. Agreeing names the offer exactly as that computer read it
+  // (its table and base URL), or `null` for ChatGPT; the key stays in that computer's file.
+  'providers.instances.modelRoute': read('computer', ['instanceId'], { required: ['instanceId'] }),
+  'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], { required: ['instanceId'] }),
+  // The settings file a new entry would read there, before Add: the Codex setup choice names it.
+  'providers.instances.addPreview': read('computer', ['driver', 'config'], { required: ['driver'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', []),
   'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext'], { required: ['address'] }),
@@ -1266,14 +1284,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Repository identity is about a local folder; other computers match projects through projects.match.'
   },
   {
-    methods: ['projects.icon', 'projects.setIcon'],
-    reason: 'A project icon is an image file on the computer itself; a project of another computer shows the folder glyph.'
-  },
-  {
-    methods: ['projects.setPath'],
-    reason: "A project's folder is chosen in the folder picker of the computer itself; another computer opens a folder there with projects.open."
-  },
-  {
     methods: ['appearance.wallpaperImport', 'appearance.wallpaperImportBytes', 'appearance.wallpaperRead', 'appearance.wallpaperSaveCopy'],
     reason: 'A theme wallpaper is an image kept in the profile of the computer itself; a window of another computer shows the theme without it.'
   },
@@ -1349,7 +1359,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
-    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.move'],
+    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],
     reason:
       "A provider's own settings file is read and changed from a window of its computer only, and so is moving an entry, which can copy a saved key."
   },

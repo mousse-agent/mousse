@@ -10,7 +10,7 @@ import { useCommand } from '../commands/commandRegistry'
 import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
 import { isQualifiedId } from '../../shared/threadRef'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
-import { ipcErrorLine } from '../lib/errorText'
+import { ipcErrorLine, errorText } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
@@ -103,7 +103,7 @@ function logicalFilePath(target: FileTabTarget): string {
 
 /** A failure's own words, without the IPC prefix ("Mac mini is offline.", the size limit of a save). */
 function message(error: unknown): string {
-  return ipcErrorLine(error) || (error instanceof Error ? error.message : String(error))
+  return ipcErrorLine(error) || errorText(error)
 }
 
 /** A refresh read the file again after one failed: its error goes, unless a failed save shows its own. */

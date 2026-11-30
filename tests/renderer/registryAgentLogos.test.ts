@@ -28,6 +28,8 @@ const agent = (id: string, name: string, patch: Partial<RegistryAgentView> = {})
   license: 'MIT',
   distribution: 'npx',
   checksum: 'none',
+  args: [],
+  env: {},
   ...patch
 })
 
@@ -54,13 +56,13 @@ afterEach(() => {
 
 /** The Add dialog's agent list, and (when given) an added entry's logo elsewhere in the app. */
 function mount(entryId?: string) {
-  const list = createElement(RegistryAgentList, { query: '', onQuery: () => undefined, selectedId: null, disabled: false, onSelect: () => undefined })
+  const list = createElement(RegistryAgentList, { query: '', onQuery: () => undefined, busyId: null, disabled: false, error: null, onAdd: () => undefined })
   const entry = entryId ? createElement('span', { id: 'entry' }, createElement(ProviderIcon, { providerId: entryId, size: 16 })) : null
   act(() => root.render(createElement(Fragment, null, list, entry)))
 }
 
 const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
-const row = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => item.querySelector('.prov-choice-label')?.textContent === name)
+const row = (name: string) => [...document.querySelectorAll<HTMLElement>('[role="listitem"]')].find((item) => item.querySelector('.prov-choice-label')?.textContent === name)
 /** The logo an element draws: a brand Mousse ships, `agent:<registry id>` for a registry icon, or `generic`. */
 const logoOf = (element: Element | null | undefined) => element?.querySelector('[data-provider-icon]')?.getAttribute('data-provider-icon') ?? null
 

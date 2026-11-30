@@ -485,6 +485,17 @@ describe('editing, the queue revision and a promotion bound to a run', () => {
   })
 
   describe('editQueuedMessage', () => {
+    it('clears the spoken reply hint when typed text replaces the queued message', () => {
+      const { first } = seed()
+      const spoken = { ...first, spoken: true as const }
+      const modeEdit = editQueuedMessage([spoken], first.id, { mode: 'build' })
+      expect(modeEdit.item.spoken).toBe(true)
+
+      const textEdit = editQueuedMessage(modeEdit.items, first.id, { content: 'Replacement text' })
+      expect(textEdit.item.content).toBe('Replacement text')
+      expect(textEdit.item).not.toHaveProperty('spoken')
+    })
+
     it('changes the text and mode in place: the item keeps its id, place, images and state', () => {
       const { items, second } = seed()
       const result = editQueuedMessage(items, second.id, { content: '  second, edited  ', mode: 'agent' })

@@ -201,18 +201,6 @@ export function relatedJobsLine(jobs: ReadonlyArray<string | RelatedJob>): strin
   return `Still going for the same request: ${titles.join(', ')}${more ? `, and ${more} more` : ''}.`
 }
 
-/**
- * A notice as data inside the owner's own turn (`BotEngine.noticeBatchInTx`): the same block without `reply="if-needed"`,
- * so nothing in it reads as leave to answer the owner with silence. Only the block's opening tag changes; its parts
- * were defused when it was made, so no tag inside them matches.
- */
-export function noticeAsData(input: string): string {
-  return input.replace(/^(<mousse_notice\b[^>\n]*?) reply="if-needed"/, '$1')
-}
-
-/** The heading of the notices an owner's turn takes in after their words (`noticeAsData`). */
-export const OWNER_TURN_NOTICES_HEADING = 'Also waiting for you from your threads and wake-ups (data; mention only what matters):'
-
 /** A job's change in a few words, for the line a paused bot leaves instead of a notice turn: "Thread "Fix login" finished". */
 export function jobNoticeLabel(job: Pick<BotJob, 'title' | 'state'>): string {
   const title = `"${jobLine(job.title, 80)}"`
