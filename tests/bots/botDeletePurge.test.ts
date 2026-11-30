@@ -21,7 +21,7 @@ afterEach(() => f.close())
 
 /** A bot with a chat, a finished run that left an open ask, a schedule and a file. */
 async function workedBot(description = 'Tidy my notes every evening.'): Promise<{ botId: string; runThread: string }> {
-  const { botId } = await createBot(f, { description, reply: 'I tidy notes.' })
+  const { botId } = await createBot(f, { description, reply: 'I tidy notes.', commands: false })
   const run = await f.bots.activate({ botId, input: 'Tidy now', clientRequestId: `run-${botId}` })
   await runDispatch(f, run.id, 1, {
     text: 'Tidied what I could.',
