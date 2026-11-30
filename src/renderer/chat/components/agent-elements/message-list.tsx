@@ -3446,7 +3446,7 @@ const AssistantParts = memo(function AssistantParts({
   const retryTitle =
     retryPromptId && turnActions ? turnActions.retryTitle(retryPromptId) : null;
   const retry = retryPromptId && turnActions ? turnActions.retry : undefined;
-  // Rolling back to the version Mousse kept: on the last turn's error only, like Retry.
+  // Rolling back to the version before the last update: on the last turn's error only, like Retry.
   const rollback = retryPromptId ? turnActions?.rollback : undefined;
 
   const { elements } = useMemo(() => {

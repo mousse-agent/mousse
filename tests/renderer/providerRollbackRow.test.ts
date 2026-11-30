@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
  * Roll back in the provider editor's Setup: the version now and the one to go back to, rolling back, and failed with
- * the reason and Retry. Mousse's own install rolls back with one click; a copy the user installed gets the steps,
- * never a button.
+ * the reason and Retry. One click rolls back Mousse's own install, or runs the command for a copy the user installed,
+ * whose command shows to copy only once that failed. One Mousse cannot run gets the steps instead of a button.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -76,9 +76,24 @@ describe('Roll back in Setup', () => {
     expect(button('Roll back')).toBeUndefined()
   })
 
-  it("a copy the user installed gets the steps in plain words, and no button", () => {
+  it('a copy the user installed rolls back with one click; its command shows to copy only once that failed', async () => {
+    const binary: InstanceSnapshot['binary'] = { path: '/u/.local/bin/claude', version: '2.1.4', source: 'path', owner: 'standalone' }
+    mount(snapshot({ binary, rollback: { version: '2.1.0', command: 'claude install 2.1.0' } }))
+    expect(state()).toBe('v2.1.4 now · v2.1.0 before')
+    expect(host.querySelector('.prov-command-text')).toBeNull()
+    rollback.mockRejectedValueOnce(new Error('Still 2.1.4 after claude install 2.1.0.'))
+    await act(async () => button('Roll back')!.click())
+    expect(rollback).toHaveBeenCalledWith('2.1.0')
+    expect(state()).toBe("Couldn't roll back: Still 2.1.4 after claude install 2.1.0.")
+    expect(button('Retry')).toBeDefined()
+    expect(host.textContent).toContain('Or run this in a terminal:')
+    // In the page's own type: not a code element, which the font sheet forces to monospace.
+    expect(host.querySelector('.prov-command-text')?.tagName).toBe('SPAN')
+    expect(host.querySelector('.prov-command-text')?.textContent).toBe('claude install 2.1.0')
+  })
+
+  it('one Mousse cannot run gets the steps in plain words, and no button', () => {
     const rows: Array<[RollbackOffer, InstanceSnapshot['binary'], string, string | undefined]> = [
-      [{ version: '2.1.0', command: 'claude install 2.1.0' }, { path: '/u/.local/bin/claude', version: '2.1.4', source: 'path', owner: 'standalone' }, 'To roll back, run this in a terminal:', 'claude install 2.1.0'],
       [{ version: '2.1.0', command: 'sudo npm i -g @anthropic-ai/claude-code@2.1.0', manual: true }, { path: '/usr/lib/node_modules/x/claude', version: '2.1.4', source: 'path', owner: 'npm' }, 'To roll back, run this in a terminal with administrator rights:', 'sudo npm i -g @anthropic-ai/claude-code@2.1.0'],
       [{ version: '2.1.0' }, { path: 'C:\\winget\\claude.exe', version: '2.1.4', source: 'path', owner: 'winget' }, 'To roll back, install v2.1.0 with WinGet.', undefined],
       [{ version: '2.1.0' }, { path: '/x/claude', version: '2.1.4', source: 'path', owner: 'unknown' }, 'To roll back, install v2.1.0 the way you installed it.', undefined]

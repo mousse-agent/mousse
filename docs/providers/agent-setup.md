@@ -330,9 +330,10 @@ pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
   Codex and Antigravity, that it starts as that version). Update returns to the newer one without a download, and
   Antigravity's update on its own waits for Update after a roll back. For a CLI the user installed, Mousse remembers
   the last version a turn finished on, else the one the update replaced (checks note each version they read, in
-  `<profile>/harness/worked-versions.json`), and says how to roll back: the command for how it was installed, or
-  where to install that version. It never changes that CLI itself. Only an earlier version than the installed one is
-  offered.
+  `<profile>/harness/worked-versions.json`). Roll back runs the command for how it was installed, as Update does, and
+  succeeds only when the CLI then reads that version; when it fails, the command shows to copy. A command that needs
+  administrator rights, or an install method with none (Homebrew, WinGet), gets the steps instead. Only an earlier
+  version than the installed one is offered.
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`
   shim counts only once it resolves to the program it runs.
 - In `initialize`, Mousse advertises `auth.terminal` (only where `node-pty` loads) and

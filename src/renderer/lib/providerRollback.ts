@@ -8,9 +8,10 @@ import { readableError } from './errorText'
 type Finished = Extract<ProviderOperationEvent, { phase: 'completed' | 'failed' | 'cancelled' }>
 
 /**
- * "Roll back to <version>" for a failed turn's error: the thread's provider entry on this computer, while Mousse's
- * own install of it kept an earlier version. Undefined otherwise (no offer, a copy the user installed, or no entry).
- * `run` starts it (`providers.instances.update` with the version), waits for it to end, and says how it went.
+ * "Roll back to <version>" for a failed turn's error: the thread's provider entry on this computer, while it offers
+ * an earlier version Mousse can roll back to itself (a version its own install kept, or a command it can run).
+ * Undefined otherwise (no offer, a command to run by hand, or no entry). `run` starts it (`providers.instances.update`
+ * with the version), waits for it to end, and says how it went.
  */
 export function providerRollbackAction(
   snapshot: InstanceSnapshot | undefined,
@@ -26,7 +27,7 @@ export function providerRollbackAction(
   const name = snapshot.displayName
   return {
     label: `Roll back to ${shown}`,
-    title: `Run ${name} ${shown} again, the version before its last update`,
+    title: `Roll ${name} back to ${shown}, the version before its last update`,
     run: async () => {
       try {
         const end = await calls.outcome(await calls.start(snapshot.instanceId, offer.version))

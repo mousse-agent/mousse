@@ -34,8 +34,8 @@ export type TurnActions = {
    */
   editPrompt?: (promptId: string, turnId: string, text: string) => Promise<void>;
   /**
-   * "Roll back to <version>" beside a failed turn's error: present while Mousse's own install of the thread's
-   * provider kept the version its last update replaced.
+   * "Roll back to <version>" beside a failed turn's error: present while the thread's provider offers an earlier
+   * version Mousse can roll back to itself.
    */
   rollback?: RollbackAction;
 };

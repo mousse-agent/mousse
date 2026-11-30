@@ -269,12 +269,12 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
 }
 
 /**
- * How to roll back a copy the user installed, said plainly: Mousse never changes it. With a command, the line
- * above it; without one, the whole sentence.
+ * How to roll back a copy the user installed by hand, said plainly: with a command, the line above it (Mousse ran it
+ * and it failed, or it needs administrator rights); without one, the whole sentence.
  */
 export function rollbackHowTo(offer: RollbackOffer, owner: InstallOwner | undefined): string {
   const version = formatVersion(offer.version) ?? offer.version
-  if (offer.command) return offer.manual ? 'To roll back, run this in a terminal with administrator rights:' : 'To roll back, run this in a terminal:'
+  if (offer.command) return offer.manual ? 'To roll back, run this in a terminal with administrator rights:' : 'Or run this in a terminal:'
   if (owner === 'nix') return `To roll back, set ${version} in your Nix configuration.`
   if (owner === 'mise') return `To roll back, set ${version} in your mise config.`
   const label = owner && owner !== 'unknown' && owner !== 'managed' ? INSTALL_OWNER_LABELS[owner] : undefined
@@ -283,8 +283,9 @@ export function rollbackHowTo(offer: RollbackOffer, owner: InstallOwner | undefi
 
 /**
  * Roll back, in Setup while there is an earlier version to go back to. Its states are spelled out: the version now
- * and the one kept, rolling back (with the step it is on), and failed with the reason and Retry. Mousse's own install
- * rolls back in place with one click; a copy the user installed gets the steps to do it, never a button.
+ * and the one kept, rolling back (with the step it is on), and failed with the reason and Retry. One click rolls back
+ * Mousse's own install in place, or runs the command for a copy the user installed; that command shows to copy only
+ * once it failed. One Mousse cannot run (administrator rights, no command) gets the steps instead of a button.
  */
 export function RollbackRow({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
   const { busy, error, run } = useAsyncAction()
@@ -315,8 +316,8 @@ export function RollbackRow({ snapshot, operation, actions }: { snapshot: Instan
     </button>
   ) : null
 
-  // A copy the user installed: the steps, in plain words.
-  const howTo = offer && !offer.kept && !rolling && (
+  // A copy the user installed: the steps, in plain words, when Mousse cannot run them or running them failed.
+  const howTo = offer && !offer.kept && !rolling && (!canRun || error) && (
     <>
       <span className="prov-command-hint">{rollbackHowTo(offer, snapshot.binary?.owner)}</span>
       {offer.command && <CommandBox command={offer.command} label="Copy roll back command" plain />}

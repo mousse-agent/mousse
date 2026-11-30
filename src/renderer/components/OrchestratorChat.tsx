@@ -1474,8 +1474,8 @@ export function OrchestratorChat() {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop())
 
-  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while Mousse's
-  // own install of it kept an earlier version.
+  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while it offers
+  // an earlier version Mousse can roll back to itself.
   const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
   const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
   const rollback = useMemo(

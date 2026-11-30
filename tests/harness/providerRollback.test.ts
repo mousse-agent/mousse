@@ -1,8 +1,9 @@
 /**
  * Roll back, through the real gateway:
  * - The user's own CLI: any update a check sees (Mousse's Update, npm or WinGet in a terminal, the CLI's own updater,
- *   another computer) keeps the version it replaced; the offer is the last version that worked, else that one. Mousse
- *   only says how to roll back: it runs nothing. The "CLI" is Node printing the version in a file (`hand-authored`).
+ *   another computer) keeps the version it replaced; the offer is the last version that worked, else that one. Roll
+ *   back runs the command for how it was installed and succeeds only when the CLI then reads that version. The "CLI"
+ *   is Node printing the version in a file; its install command is a Node script writing that file (`hand-authored`).
  * - Mousse's own install: the version its last update replaced is kept on disk, and Roll back restores it in place
  *   through the runtime (`restoreInstall`), with explicit failure. The runtime here is scripted; the installers' own
  *   keep-and-restore is covered by their tests (agentInstall, codexInstallation, antigravityNativeInstall).
@@ -37,9 +38,11 @@ const noop = () => {}
  * A Claude entry whose version is the one in `version.txt` (else 2.1.0). `own`: the user's own CLI, Node set as its
  * executable and printing that file for `--version`. Otherwise Mousse's own install, whose runtime is given.
  */
-function fixture(options: { own: true } | { own: false; runtime: (versionFile: string) => Partial<DriverRuntime> }) {
+function fixture(options: { own: true; installs?: string } | { own: false; runtime: (versionFile: string) => Partial<DriverRuntime> }) {
   const dir = home()
   const versionFile = join(dir, 'version.txt')
+  // The command that installs a version, run as the entry's own executable (Node): it writes the version, or not.
+  writeFileSync(join(dir, 'install.js'), (options.own ? options.installs : undefined) ?? `require('node:fs').writeFileSync(${JSON.stringify(versionFile)}, process.argv[2])`)
   const version = () => (existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : '2.1.0')
   const turn = { fails: false }
   const adapter: ProviderAdapter = {
@@ -59,7 +62,7 @@ function fixture(options: { own: true } | { own: false; runtime: (versionFile: s
   const driver: HarnessDriver = {
     ...base,
     ...(options.own ? { versionArgs: () => ['-e', `process.stdout.write(require('node:fs').existsSync(${JSON.stringify(versionFile)}) ? require('node:fs').readFileSync(${JSON.stringify(versionFile)}, 'utf8') : '2.1.0')`] } : {}),
-    installVersionCommand: (_owner, target) => `claude install ${target}`
+    installVersionCommand: (_owner, target) => `node ${join(dir, 'install.js')} ${target}`
   }
   let stored: unknown
   let seedVersion: number | undefined
@@ -91,22 +94,22 @@ function fixture(options: { own: true } | { own: false; runtime: (versionFile: s
   return { dir, harness, turn, runTurn, claude, versionFile, ended, updatedElsewhere, workedFile: join(dir, 'harness', 'worked-versions.json') }
 }
 
-async function ownCli() {
-  const setup = fixture({ own: true })
+async function ownCli(installs?: string) {
+  const setup = fixture({ own: true, ...(installs ? { installs } : {}) })
   await setup.harness.instances.configure('claude', { binaryPath: process.execPath })
   await setup.harness.instances.recheck('claude')
   return setup
 }
 
 describe("the user's own CLI", () => {
-  it('an update a check sees keeps the version it replaced, with no turn needed; the offer says how and is earlier only', async () => {
+  it('an update a check sees keeps the version it replaced, with no turn needed; only an earlier version is offered', async () => {
     const { harness, claude, updatedElsewhere, workedFile } = await ownCli()
     expect((await claude()).binary).toMatchObject({ version: '2.1.0', owner: expect.not.stringMatching(/^managed$/) })
     expect((await claude()).rollback).toBeUndefined()
 
     // npm in a terminal, the CLI's own updater, or another computer's Settings: Mousse learns of it by checking.
     await updatedElsewhere('2.2.0')
-    expect((await claude()).rollback).toEqual({ version: '2.1.0', command: 'claude install 2.1.0' })
+    expect((await claude()).rollback).toEqual({ version: '2.1.0', command: expect.stringMatching(/install\.js 2\.1\.0$/) })
     // Kept for after a restart.
     expect(Object.values(JSON.parse(readFileSync(workedFile, 'utf8')).replaced)).toEqual(['2.1.0'])
     const again = new WorkedVersions(join(workedFile, '..', '..'))
@@ -135,18 +138,36 @@ describe("the user's own CLI", () => {
     harness.stop()
   })
 
-  it('Roll back runs nothing on a copy the user installed: it says how', async () => {
-    const { harness, claude, updatedElsewhere, versionFile } = await ownCli()
+  it('Roll back runs the command for that version, as an update runs, and succeeds when the CLI reads it', async () => {
+    const { harness, claude, updatedElsewhere, versionFile, ended } = await ownCli()
     await updatedElsewhere('2.2.0')
     const spawned: string[][] = []
     const stops = observeHarnessSpawns((entry) => {
       if (entry.purpose === 'update') spawned.push(entry.args)
     })
-    await expect(harness.instances.update('claude', '2.1.0')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('run this in a terminal: claude install 2.1.0') })
-    expect(spawned).toEqual([])
-    expect(readFileSync(versionFile, 'utf8')).toBe('2.2.0')
-    expect((await claude()).rollback?.version).toBe('2.1.0')
+    // Only the version on offer.
+    await expect(harness.instances.update('claude', '2.0.0')).rejects.toMatchObject({ code: 'unsupported' })
+    const started = await harness.instances.update('claude', '2.1.0')
+    expect(started).toMatchObject({ instanceId: 'claude', kind: 'rollback' })
+    await vi.waitFor(() => expect(ended(started.operationId)).toMatchObject({ data: { phase: 'completed' } }), { timeout: 10_000 })
+    expect(spawned).toEqual([[expect.stringMatching(/install\.js$/), '2.1.0']])
+    expect(readFileSync(versionFile, 'utf8')).toBe('2.1.0')
+    const after = await claude()
+    expect(after.binary?.version).toBe('2.1.0')
+    expect(after.rollback).toBeUndefined()
     stops()
+    harness.stop()
+  })
+
+  it('fails, with the command still offered, when it succeeds but the CLI then reads another version', async () => {
+    // Exits 0 without changing anything, as npm does after installing under another prefix.
+    const { harness, claude, updatedElsewhere, ended } = await ownCli('process.exit(0)')
+    await updatedElsewhere('2.2.0')
+    const started = await harness.instances.update('claude', '2.1.0')
+    await vi.waitFor(() => expect(ended(started.operationId)).toBeDefined(), { timeout: 10_000 })
+    const event = ended(started.operationId)
+    expect(event?.type === 'operation' && event.data.phase === 'failed' && event.data.error.message).toMatch(/^Still 2\.2\.0 after /)
+    expect((await claude()).rollback).toMatchObject({ version: '2.1.0', command: expect.stringMatching(/install\.js 2\.1\.0$/) })
     harness.stop()
   })
 })

@@ -326,14 +326,14 @@ describe('going back to the CLI version that worked, from a failed turn', () => 
     }
   })
 
-  it("is offered only for a version Mousse's own install kept, never a copy the user installed, and says how it went", async () => {
+  it('is offered only while Mousse can roll back itself (a kept version or a command it runs), and says how it went', async () => {
     const entry = snapshotWith({ version: '2.1.0', kept: true })
     const say = vi.fn()
     const start = vi.fn(async (instanceId: string) => ({ operationId: 'op', instanceId, kind: 'rollback' as const }))
     const outcome = vi.fn(async () => ({ operationId: 'op', instanceId: 'claude', kind: 'rollback' as const, phase: 'completed' as const }))
     expect(providerRollbackAction(snapshotWith(undefined), { start, outcome, say })).toBeUndefined()
     expect(providerRollbackAction(snapshotWith({ version: '2.1.0' }), { start, outcome, say })).toBeUndefined()
-    expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'claude install 2.1.0' }), { start, outcome, say })).toBeUndefined()
+    expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'claude install 2.1.0' }), { start, outcome, say })?.label).toBe('Roll back to v2.1.0')
     expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'sudo npm i -g x@2.1.0', manual: true }), { start, outcome, say })).toBeUndefined()
     const action = providerRollbackAction(entry, { start, outcome, say })!
     expect(action.label).toBe('Roll back to v2.1.0')

@@ -479,7 +479,8 @@ export interface HarnessInstances {
   cancelInstall(operationId: string): Promise<boolean>
   /**
    * Updates the CLI; with `version`, rolls back to that earlier version instead (the snapshot's `rollback`): Mousse's
-   * own install restores the files it kept. A copy the user installed is refused with the steps to do it.
+   * own install restores the files it kept; a copy the user installed runs its owner's command for that version and
+   * succeeds only when the CLI then reads it.
    */
   update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
   /** `method` picks one of the driver's sign-in methods; absent = its default. */
@@ -4351,14 +4352,15 @@ export class Harness implements HarnessGateway {
   /**
    * Installs or updates through the runtime's own install, or, given `ownerCommand`, updates a CLI
    * Mousse did not install by running its owner's update command (`claude update`, npm, brew). A
-   * `rollback` restores the version Mousse's own install kept.
+   * `rollback` restores the version Mousse's own install kept, or runs the owner's command that installs
+   * `target`, an earlier version.
    */
-  private async install(instanceId: string, kind: 'install' | 'update' | 'rollback', ownerCommand?: string): Promise<ProviderOperationStarted> {
+  private async install(instanceId: string, kind: 'install' | 'update' | 'rollback', ownerCommand?: string, target?: string): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     const abort = new AbortController()
     const work: DriverRuntime['install'] = ownerCommand
-      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, (message) => onProgress({ message }))
+      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, (message) => onProgress({ message }), target)
       : kind === 'rollback'
         ? runtime.restoreInstall?.bind(runtime)
         : runtime.install?.bind(runtime)
@@ -4431,9 +4433,10 @@ export class Harness implements HarnessGateway {
    * executable, and anything else still running from the package's folder is closed when Mousse
    * started or orphaned it; otherwise the update stops before it starts and names what to close.
    * Afterwards the CLI is checked again: an update that left the version as it was failed, whatever
-   * the command said (it updated another copy).
+   * the command said (it updated another copy). Rolling back to `target` succeeds only when the CLI then
+   * reads that very version.
    */
-  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void): Promise<void> {
+  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void, target?: string): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
     const sharing = binary?.path ? this.recordsRunning(binary.path) : [record]
     if (sharing.some((other) => other.active > 0)) {
@@ -4470,6 +4473,11 @@ export class Harness implements HarnessGateway {
     await this.probeState(record.instanceId).probing
     await this.probe(record.instanceId, true)
     const after = this.probes.get(record.instanceId)?.result?.binary?.version
+    if (target) {
+      if (after !== target)
+        throw new Error(after ? `Still ${after} after ${command}. It may have installed another copy of ${record.driver.label}.` : `Mousse could not read the ${record.driver.label} version after ${command}.`)
+      return
+    }
     if (after && compareVersions(after, binary.version) <= 0)
       // The newest version is read from npm: another owner's package can trail it by hours.
       throw new Error(
@@ -4544,21 +4552,18 @@ export class Harness implements HarnessGateway {
 
   /**
    * Roll back to the version the snapshot offers. Mousse's own install restores the files it kept, in place, with no
-   * download: running chats keep the files they started from. A copy the user installed is theirs: Mousse says how,
-   * and changes nothing.
+   * download: running chats keep the files they started from. A copy the user installed runs its owner's command for
+   * that version, like an owner's update: running chats finish first, the executable is held, and the CLI is checked
+   * again for that version. A command that needs administrator rights, or none, is refused with the steps.
    */
   private async rollback(instanceId: string, version: string): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const offer = this.rollbackFor(record)
     if (!offer || offer.version !== version) return harnessFail('unsupported', `Version ${version} is not the one to roll back to.`, instanceId)
     if (offer.kept) return this.install(instanceId, 'rollback')
-    return harnessFail(
-      'unsupported',
-      offer.command
-        ? `Mousse doesn't change a ${record.driver.label} you installed. To roll back, run this in a terminal: ${offer.command}`
-        : `Mousse doesn't change a ${record.driver.label} you installed. To roll back, install ${version} the way you installed it.`,
-      instanceId
-    )
+    if (!offer.command) return harnessFail('unsupported', `Mousse has no command to install ${version} of this copy. Install it the way you installed ${record.driver.label}.`, instanceId)
+    if (offer.manual) return harnessFail('unsupported', `Rolling back needs administrator rights. Run this in a terminal: ${offer.command}`, instanceId)
+    return this.install(instanceId, 'rollback', offer.command, version)
   }
 
   private async signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted> {
