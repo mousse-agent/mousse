@@ -7,6 +7,8 @@ import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 /** APIs used by the current task shell. Add required APIs when the shell adopts them. */
 export const GUI_REQUIRED_METHODS = [
   'profiles.bind', 'profiles.status', 'thread.snapshot', 'queue.list',
+  // Hiding the pill depends on the daemon's recording state and settings guard.
+  'meetings.active',
   'workspace.getStatus', 'workspace.restore', 'actions.list', 'actions.undoLatest', 'actions.redo',
   'actions.revertCode', 'actions.fork', 'actions.activateBranch', 'actions.getAffectedFiles',
   'actions.sweepRetention', 'actions.configureRetention', 'actions.pin',
