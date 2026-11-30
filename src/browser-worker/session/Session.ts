@@ -1753,10 +1753,12 @@ export class ManagedSession {
     const cdp = this.requireChrome().cdp
     const maxWidth = typeof params.maxWidth === 'number' && params.maxWidth >= 160 ? Math.min(params.maxWidth, WATCHED_BROWSER_PANE.maxWidth) : 960
     const viewers = this.viewerCaptures()
+    const { url, page } = this.viewerTab(tab)
+    const navigation = { url, page }
     const { picture: painted, viewport } = await viewers.latest(this.viewerTab(tab), maxWidth)
     const cursor = this.liveCursor(tab)
-    const picture = { tabId: tab.publicId, url: tab.url, title: this.viewerTab(tab).title, mimeType: 'image/jpeg' as const, viewport, ...(cursor ? { cursor } : {}) }
-    if (painted) return { ...picture, data: painted.data, width: painted.width, height: painted.height, capturedAt: new Date(painted.at).toISOString(), ...(painted.spot ? { spot: painted.spot } : {}) }
+    const picture = { tabId: tab.publicId, url: tab.url, page: tab.documentId, title: this.viewerTab(tab).title, mimeType: 'image/jpeg' as const, viewport, ...(cursor ? { cursor } : {}) }
+    if (painted) return { ...picture, data: painted.data, width: painted.width, height: painted.height, capturedAt: new Date(painted.at).toISOString(), navigation: painted.navigation ?? navigation, ...(painted.spot ? { spot: painted.spot } : {}) }
     const sizedAt = this.sizeSeq
     const metrics = await cdp.send<{ cssVisualViewport?: { pageX?: number; pageY?: number } }>('Page.getLayoutMetrics', {}, { sessionId: tab.cdpSessionId, timeoutMs: 5_000 })
     // The clip's scale is of CSS pixels: the page's pixel ratio multiplies it.
@@ -1769,9 +1771,9 @@ export class ManagedSession {
     }, { sessionId: tab.cdpSessionId, timeoutMs: 10_000 })
     const hits = await this.readHits(tab.cdpSessionId)
     const spot = { documentId: tab.page, scrollX: metrics.cssVisualViewport?.pageX ?? 0, scrollY: metrics.cssVisualViewport?.pageY ?? 0, ...(hits ? { hits } : {}), sizeSeq: sizedAt === this.sizeSeq ? sizedAt : -1 }
-    const taken = { data: shot.data, width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale), viewport: { ...viewport }, at: this.clock().getTime(), sharp: false, spot }
+    const taken = { data: shot.data, navigation, width: Math.round(viewport.width * scale), height: Math.round(viewport.height * scale), viewport: { ...viewport }, at: this.clock().getTime(), sharp: false, spot }
     viewers.keep(tab.cdpSessionId, taken)
-    return { ...picture, data: taken.data, width: taken.width, height: taken.height, capturedAt: nowIso(this.clock), spot }
+    return { ...picture, data: taken.data, width: taken.width, height: taken.height, capturedAt: nowIso(this.clock), navigation, spot }
   }
 
   /**

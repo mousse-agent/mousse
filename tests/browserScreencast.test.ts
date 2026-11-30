@@ -458,6 +458,8 @@ describe('the pictures of a watched tab', () => {
     captures.committed('cdp-a', 'https://a.example/next')
     const committed = await after(commit)
     expect(committed).toMatchObject({ url: 'https://a.example/next' })
+    const cached = await after(captures.latest({ ...TAB_A, url: 'https://a.example/next' }, 960))
+    expect(cached.picture).toMatchObject({ data: 'P1', navigation: { url: TAB_A.url } })
     expect(count('Page.startScreencast', 'cdp-a')).toBe(starts + 1)
     // The session knows the new address from then on.
     const titled = ask(captures, { ...TAB_A, url: 'https://a.example/next' }, 'w1', committed)

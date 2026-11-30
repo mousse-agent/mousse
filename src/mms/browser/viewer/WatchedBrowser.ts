@@ -1348,10 +1348,10 @@ export class WatchedBrowser {
     this.frameAt = this.now()
     const id = ++this.pictureSerial
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
-    const key = pageKey(frame.tabId, frame.url, frame.spot?.documentId)
+    const key = frame.navigation ? pageKey(frame.tabId, frame.navigation.url, frame.navigation.page) : pageKey(frame.tabId, frame.url, frame.page)
     this.picture = { pageKey: key, data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
     this.pictureTab = frame.tabId
-    this.tab = { url: frame.url, title: frame.title, pageKey: key }
+    this.tab = { url: frame.url, title: frame.title, pageKey: pageKey(frame.tabId, frame.url, frame.page) }
     this.cursor = frame.cursor
   }
 
@@ -1568,10 +1568,11 @@ export class WatchedBrowser {
     const key = pageKey(update.tabId, update.url, update.page)
     if (update.picture) {
       // Each picture has a number, and what it showed is kept a while: input made on it lands on that.
-      const { spot, viewport: shows, ...picture } = update.picture
+      const { spot, navigation, viewport: shows, ...picture } = update.picture
       const id = ++this.pictureSerial
       this.rememberPicture({ id, tabId: update.tabId, ...(spot ? { spot } : {}), at: now })
-      this.picture = { ...picture, viewport: shows ?? update.viewport, id, pageKey: key }
+      this.picture = { ...picture, viewport: shows ?? update.viewport, id,
+        pageKey: navigation ? pageKey(update.tabId, navigation.url, navigation.page) : key }
     }
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
