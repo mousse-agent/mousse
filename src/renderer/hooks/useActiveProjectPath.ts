@@ -5,6 +5,7 @@ import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
 import { useComputer } from '../lib/computers'
+import { errorText } from '../lib/errorText'
 
 interface ResolvedWorkspace {
   path: string | null
@@ -58,7 +59,7 @@ async function resolveRoutedWorkspace(threadId: string, fresh: boolean): Promise
   }
 }
 
-const failureText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const failureText = (error: unknown): string => errorText(error)
 
 /**
  * The folder the thread works in, from Mousse's record and Git's files (`git.heads`): no Git process, and nothing set up

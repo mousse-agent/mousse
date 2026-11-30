@@ -20,6 +20,7 @@ import { shortPath } from './newThreadPickerLogic'
 import { shortenPathMiddle } from '../lib/projectTooltip'
 import { branchSearchAria, localBranchNames } from './sideCard/gitSectionLogic'
 import '../styles/composer-workspace.css'
+import { errorText } from '../lib/errorText'
 
 /** What the settings row needs to offer other computers. Without it, or with no other computer, it reads "This computer". */
 export interface ComposerDeviceProps {
@@ -196,7 +197,7 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
                   return
                 }
                 setOpening(true)
-                void onOpenProject().catch((error) => onError(error instanceof Error ? error.message : String(error)))
+                void onOpenProject().catch((error) => onError(errorText(error)))
                   .finally(() => setOpening(false))
               }}
             >

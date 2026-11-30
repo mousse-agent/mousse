@@ -5,6 +5,7 @@ import { Cloud, Cpu, Gauge, MessageSquare } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { MemoryRows } from './MemoryRows'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
+import { errorMessage } from '../../lib/errorText'
 
 /** What a heap snapshot holds, said before one is written. */
 export const HEAP_SNAPSHOT_WARNING = 'Holds thread text, prompts, paths and tokens. Stays on this computer; never share it.'
@@ -198,7 +199,7 @@ function HeapSnapshotRow() {
       const written = await window.mousse.diagnostics.heapSnapshot()
       showToast({ key: 'heap-snapshot', message: `Heap snapshot written (${Math.round(written.mb)} MB)`, detail: `<Mousse home>/${written.file}` })
     } catch (error) {
-      showToast({ key: 'heap-snapshot', tone: 'error', message: "Couldn't write the heap snapshot.", detail: error instanceof Error ? error.message : undefined })
+      showToast({ key: 'heap-snapshot', tone: 'error', message: "Couldn't write the heap snapshot.", detail: errorMessage(error) })
     } finally {
       setBusy(false)
     }

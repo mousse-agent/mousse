@@ -3,6 +3,7 @@ import { ArrowUp, Folder } from '../lib/icons'
 import type { BrowsedFolders } from '../lib/sourceControl'
 import { Modal } from './ui/Modal'
 import '../styles/composer-workspace.css'
+import { errorText } from '../lib/errorText'
 
 /**
  * Adds a folder of another computer as a project there: picked by browsing that computer's folders, or by its path.
@@ -47,7 +48,7 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
       }
     } catch (cause) {
       if (ask !== asked.current) return
-      setBrowseError(cause instanceof Error ? cause.message : String(cause))
+      setBrowseError(errorText(cause))
     } finally {
       if (ask === asked.current) setLoading(false)
     }
@@ -70,7 +71,7 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
       if (refusal) setError(refusal)
       else onClose()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setBusy(false)
     }

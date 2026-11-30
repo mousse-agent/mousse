@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { Project } from '../../shared/types'
 import type { ProjectIconImage } from '../../shared/projectIcon'
+import { errorText } from './errorText'
 
 /** How long a window keeps a project's icon before asking the daemon again (the daemon answers from its own cache). */
 export const PROJECT_ICON_REFRESH_MS = 15 * 60 * 1000
@@ -121,7 +122,7 @@ export function ensureProjectIcon(project: IconProject, now = Date.now()): void 
       (error: unknown) => {
         next.icon = null
         // A daemon from before icons does not know the method: stop asking.
-        if (/unknown method|unhandled method|method not found|not supported/i.test(error instanceof Error ? error.message : String(error))) unsupported = true
+        if (/unknown method|unhandled method|method not found|not supported/i.test(errorText(error))) unsupported = true
       }
     )
     .finally(() => {

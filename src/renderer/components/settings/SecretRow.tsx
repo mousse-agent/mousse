@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Check, Loader2, Pencil, X } from '../../lib/icons'
 import { ipcErrorMessage } from '../../utils/voiceErrors'
 import { SettingsRow } from './SettingsRow'
+import { errorText } from '../../lib/errorText'
 
 /** How long "Saved" stays in the row after a key is saved. */
 export const SAVED_NOTICE_MS = 2500
 
 function failureText(error: unknown): string {
-  return ipcErrorMessage(error) || (error instanceof Error ? error.message : String(error))
+  return ipcErrorMessage(error) || errorText(error)
 }
 
 /**

@@ -2584,7 +2584,7 @@ export function OrchestratorChat() {
         {emptyThread && newChat && offersAddProject(projects.length) && (
           <EmptyThreadAddProject onAdd={() => workspace.node
             ? setAddingRemoteProject(true)
-            : void openProjectForDraft().catch((error) => setSendError(error instanceof Error ? error.message : String(error)))} />
+            : void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />
         )}
         {addingRemoteProject && workspace.node && (
           <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />
