@@ -483,6 +483,32 @@ it('forwards settings and bots, plus messages, turns and requests of the pill’
   ])
 })
 
+it('forwards the followed bot’s chat rows and home-thread reply to the pill, and stops when it is let go', async () => {
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'before-follow' } })
+  await invoke('pill:followBot', pill, { botId: 'bot1', homeThreadId: 'home1' })
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'row' } })
+  deliver([pill], 'bots.message', { botId: 'bot2', message: { id: 'other-bot' } })
+  deliver([pill], 'thread.message', { message: { id: 'reply' } }, 'home1')
+  deliver([pill], 'thread.message-updated', { message: { id: 'reply' } }, 'home1')
+  deliver([pill], 'thread.message', { message: { id: 'elsewhere' } }, 't9')
+  await invoke('pill:followBot', pill, null)
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'after-follow' } })
+  deliver([pill], 'thread.message', { message: { id: 'after-follow' } }, 'home1')
+
+  expect(pill.webContents.send.mock.calls).toEqual([
+    ['bots:message', { botId: 'bot1', message: { id: 'row' } }],
+    ['orchestrator:thread-message', { threadId: 'home1', message: { id: 'reply' } }],
+    ['orchestrator:thread-message-updated', { threadId: 'home1', message: { id: 'reply' } }]
+  ])
+  await expect(invoke('pill:followBot', main, { botId: 'bot1' })).rejects.toThrow('only available in the pill')
+})
+
+it('opens the pill’s bot in the main window', async () => {
+  await invoke('pill:openBot', pill, 'bot1')
+  expect(openMousse).toHaveBeenCalledOnce()
+  expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'bot1')
+})
+
 it('sends the pill’s thread to the main window returned by Open Mousse', async () => {
   main.destroyed = true
   electron.windows.splice(0, electron.windows.length, pill as unknown as BrowserWindow)
