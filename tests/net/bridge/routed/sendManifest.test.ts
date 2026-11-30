@@ -11,6 +11,8 @@
  * - a restart of the owner mid-send; an accepted send kept as long as the ledger keeps its result, then swept
  */
 import { createHash } from 'node:crypto'
+import { closeSync, openSync, statSync, writeSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateSendOpen } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import {
@@ -44,14 +46,11 @@ const opened = (reply: unknown): Opened => {
 const openOver = (f: Awaited<ReturnType<typeof routedOwner>>['f'], manifest: unknown) =>
   f.caller().rpc(routedNetMethod('send.open'), manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })
 /** Writes `bytes` from `offset` to the end, as the bulk lane would, in chunks of `chunk`; answers each `held` said. */
-function writeAll(staging: RoutedStaging, caller: NodeId, stage: string, bytes: Buffer, offset = 0, chunk = 16 * 1024): number[] {
-  const write = staging.beginWrite(caller, stage, offset, bytes.length - offset)
+async function writeAll(staging: RoutedStaging, caller: NodeId, stage: string, bytes: Buffer, offset = 0, chunk = 16 * 1024): Promise<number[]> {
   const held: number[] = []
-  for (let at = offset; at < bytes.length; at += chunk) {
-    const said = write.write(bytes.subarray(at, Math.min(bytes.length, at + chunk)))
-    if (said !== undefined) held.push(said)
-  }
-  write.commit()
+  const write = staging.beginWrite(caller, stage, offset, bytes.length - offset, undefined, { held: (received) => held.push(received) })
+  for (let at = offset; at < bytes.length; at += chunk) write.write(bytes.subarray(at, Math.min(bytes.length, at + chunk)))
+  await write.commit()
   return held
 }
 
@@ -115,11 +114,11 @@ describe('routed.send.open', () => {
     const message = { threadId: t.id, stagedValues: { content: contentId, images: imagesId } }
 
     // Before every value is in, the message is refused and nothing runs.
-    writeAll(staging!, f.callerNode, contentId, values[0]!)
+    await writeAll(staging!, f.callerNode, contentId, values[0]!)
     expect(await call('orchestrator.send', message, 'early')).toMatchObject({ ok: false, error: { code: 'send_incomplete' } })
     expect(send).not.toHaveBeenCalled()
 
-    writeAll(staging!, f.callerNode, imagesId, values[1]!)
+    await writeAll(staging!, f.callerNode, imagesId, values[1]!)
     expect(opened(await openOver(f, manifest)).state).toBe('complete')
     // A call that names only some of its values, or is another method, is refused too.
     expect(await call('orchestrator.send', { threadId: t.id, content: 'short', stagedValues: { images: imagesId } }, 'some')).toMatchObject({ ok: false, error: { code: 'send_incomplete' } })
@@ -177,12 +176,11 @@ describe('routed.send.open', () => {
     const manifest = { send: id, method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }
     const { stage } = opened(staging!.openSend(manifest, f.callerNode)).items[0]!
     // Bytes up to 9 parts and a bit arrive, saved every 4 parts; then the link goes.
-    const write = staging!.beginWrite(f.callerNode, stage, 0, bytes.length, undefined)
     const said: number[] = []
-    for (let at = 0; at < 9 * P + 100; at += 1000) {
-      const held = write.write(bytes.subarray(at, Math.min(at + 1000, 9 * P + 100)))
-      if (held !== undefined) said.push(held)
-    }
+    const write = staging!.beginWrite(f.callerNode, stage, 0, bytes.length, undefined, { held: (received) => said.push(received) })
+    for (let at = 0; at < 9 * P + 100; at += 1000) write.write(bytes.subarray(at, Math.min(at + 1000, 9 * P + 100)))
+    // Every byte sent is on disk before the link goes.
+    await vi.waitFor(() => expect(statSync(join(stagingFolder!, stage)).size).toBe(9 * P + 100))
     write.abort()
     expect(said).toEqual([8 * P])
 
@@ -200,9 +198,11 @@ describe('routed.send.open', () => {
     expect(again.items).toEqual([{ stage, received: 8 * P }])
     // From another offset is refused; from what is held it goes on to the end.
     expect(() => restarted.beginWrite(f.callerNode, stage, 0, bytes.length)).toThrow(expect.objectContaining({ code: 'conflict', details: { reason: 'stage_offset' } }))
-    writeAll(restarted, f.callerNode, stage, bytes, 8 * P)
+    await writeAll(restarted, f.callerNode, stage, bytes, 8 * P)
     expect(opened(restarted.openSend(manifest, f.callerNode)).state).toBe('complete')
-    expect(restarted.resolve(f.callerNode, [stage], 'orchestrator.send').get(stage)!.equals(bytes)).toBe(true)
+    // The digest of the saved start was built from the file once, after the restart; nothing read it again at the end.
+    expect(restarted.prefixReads).toBe(1)
+    expect((await restarted.resolve(f.callerNode, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
   }, 120_000)
 
   it('drops a value that arrived damaged, starts it again on the next open, and lets a newer write end an older one', async () => {
@@ -212,7 +212,7 @@ describe('routed.send.open', () => {
     const { stage } = opened(staging!.openSend(manifest, f.callerNode)).items[0]!
     const damaged = Buffer.from(bytes)
     damaged[5] = 1
-    expect(() => writeAll(staging!, f.callerNode, stage, damaged)).toThrow(expect.objectContaining({ details: { reason: 'stage_corrupt' } }))
+    await expect(writeAll(staging!, f.callerNode, stage, damaged)).rejects.toMatchObject({ details: { reason: 'stage_corrupt' } })
     expect(opened(staging!.openSend(manifest, f.callerNode)).items).toEqual([{ stage, received: 0 }])
 
     const old = staging!.beginWrite(f.callerNode, stage, 0, bytes.length)
@@ -221,9 +221,31 @@ describe('routed.send.open', () => {
     const newer = staging!.beginWrite(f.callerNode, stage, 0, bytes.length)
     expect(() => old.write(bytes.subarray(1000, 2000))).toThrow(expect.objectContaining({ details: { reason: 'stage_offset' } }))
     newer.write(bytes)
-    expect(newer.commit()).toBe(bytes.length)
+    expect(await newer.commit()).toBe(bytes.length)
     old.abort()
     expect(opened(staging!.openSend(manifest, f.callerNode)).state).toBe('complete')
+  }, 120_000)
+
+  it('checks the last byte from the bytes as they came, never by reading the file again, and checks the file again for the call', async () => {
+    const { f, staging, stagingFolder } = await routedOwner({ staging: {} })
+    const bytes = Buffer.from(Array.from({ length: 10 * P + 77 }, (_, i) => (i * 31) % 251))
+    const manifest = { send: sendId(), method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }
+    const { stage } = opened(staging!.openSend(manifest, f.callerNode)).items[0]!
+    const path = join(stagingFolder!, stage)
+    const write = staging!.beginWrite(f.callerNode, stage, 0, bytes.length)
+    write.write(bytes.subarray(0, 10 * P))
+    await vi.waitFor(() => expect(statSync(path).size).toBe(10 * P))
+    // The file is changed on disk under the write: a check that read it back would find it damaged.
+    const changed = Buffer.from([bytes[0]! ^ 0xff])
+    const handle = openSync(path, 'r+')
+    writeSync(handle, changed, 0, 1, 0)
+    closeSync(handle)
+    write.write(bytes.subarray(10 * P))
+    await expect(write.commit()).resolves.toBe(bytes.length)
+    expect(opened(staging!.openSend(manifest, f.callerNode)).state).toBe('complete')
+    expect(staging!.prefixReads).toBe(0)
+    // The call that uses it reads it, checked again: the change is caught there.
+    await expect(staging!.resolve(f.callerNode, [stage], 'orchestrator.send')).rejects.toMatchObject({ code: 'conflict' })
   }, 120_000)
 
   it("never lets one computer write or use another's send, and never writes a value that is not a send's", async () => {
@@ -253,7 +275,7 @@ describe('routed.send.open', () => {
     const bytes = json('x'.repeat(60_000))
     const manifest = { send: sendId(), method: 'orchestrator.send', items: [{ size: bytes.length, blob: digest(bytes) }] }
     const { stage } = opened(staging!.openSend(manifest, f.callerNode)).items[0]!
-    writeAll(staging!, f.callerNode, stage, bytes)
+    await writeAll(staging!, f.callerNode, stage, bytes)
     expect(await call('orchestrator.send', { threadId: t.id, stagedValues: { content: stage } })).toMatchObject({ ok: true })
     const idle = { send: sendId(), method: 'orchestrator.send', items: [{ size: 10, blob: digest(Buffer.alloc(10)) }] }
     opened(staging!.openSend(idle, f.callerNode))

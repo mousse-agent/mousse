@@ -46,9 +46,13 @@ export interface EngineHostPort {
   /**
    * The bytes of a value the caller sends with a message (`stage.put` on `mousse.put`), written from `offset` through
    * the value's end. Throws when the caller may not write it (not its own, not open, another offset); without this port
-   * `stage.put` is refused.
+   * `stage.put` is refused. `events` hears each save (`held`) and why the write ended early (`failed`).
    */
-  stagedWrite?(caller: EngineCaller, request: { stage: string; offset: number; bytes: number }): StagedWrite
+  stagedWrite?(
+    caller: EngineCaller,
+    request: { stage: string; offset: number; bytes: number },
+    events: { held(received: number): void; failed(error: unknown): void }
+  ): StagedWrite
   /**
    * The joiner asks for the other direction (§5.1 step 5): this computer records its addresses and connects back.
    * Resolves once its own `hello` there was answered; the reply is `pairback.done`.
@@ -79,12 +83,15 @@ export interface EngineHostPort {
   }
 }
 
-/** One `stage.put` under way on the computer taking it (`EngineHostPort.stagedWrite`). */
+/**
+ * One `stage.put` under way on the computer taking it (`EngineHostPort.stagedWrite`). Its disk work runs in order off the
+ * service's own turn; what it saves is told through the events it was opened with.
+ */
 export interface StagedWrite {
-  /** Writes the next bytes; answers what is now saved as held when that moved, so the caller is told. */
-  write(bytes: Uint8Array): number | undefined
-  /** Every byte is in: answers what is held, the whole value. */
-  commit(): number
+  /** Takes the next bytes, in order. Throws at once when they are refused (access, size, an earlier failure). */
+  write(bytes: Uint8Array): void
+  /** Every byte was sent: resolves with what is held, the whole value, once it is all written and checked. */
+  commit(): Promise<number>
   /** The write ended before its last byte (the stream went): what was saved stays. */
   abort(): void
 }
@@ -365,7 +372,21 @@ export class EngineHost {
         bytes = Number(h.bytes)
       if (!this.port.stagedWrite || typeof h.stage !== 'string' || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(bytes) || bytes < 0)
         throw new NetError('bad_request')
-      const write = this.port.stagedWrite(caller, { stage: h.stage, offset, bytes })
+      // Ends the exchange with `error`, once, while this write is still the channel's.
+      const refuse = (error: unknown): void => {
+        if (this.stagedWrites.get(channel) !== write) return
+        this.stagedWrites.delete(channel)
+        write.abort()
+        if (!channel.isOpen()) return
+        channel.send({ t: 'error', error: toWireError(error) })
+        channel.end()
+      }
+      const write: StagedWrite = this.port.stagedWrite(caller, { stage: h.stage, offset, bytes }, {
+        held: (received) => {
+          if (channel.isOpen()) channel.send({ t: 'held', received })
+        },
+        failed: (error) => refuse(error)
+      })
       this.stagedWrites.set(channel, write)
       // Ended before its commit, either way (a reset, or a FIN with bytes missing): what was saved stays.
       channel.onEnd(() => {
@@ -383,13 +404,14 @@ export class EngineHost {
           const part = message.parts[0]
           if (!part) throw new NetError('bad_request')
           // The write checks the caller again each time, as a blob upload is checked for every message.
-          const held = staged.write(part)
-          if (held !== undefined) channel.send({ t: 'held', received: held })
+          staged.write(part)
           return
         }
         if (h.t !== 'commit') throw new NetError('bad_request')
-        const received = staged.commit()
+        const received = await staged.commit()
+        if (this.stagedWrites.get(channel) !== staged) return
         this.stagedWrites.delete(channel)
+        if (!channel.isOpen()) return
         channel.send({ t: 'stored', received })
         channel.end()
       } catch (error) {

@@ -740,7 +740,7 @@ export class OwnerRoutes {
         savingLarge = true
       }
       if (params[ROUTED_STAGED_KEY] !== undefined) {
-        const unstaged = this.unstage(params, node, method)
+        const unstaged = await this.unstage(params, node, method)
         params = unstaged.params
         stagedIds = unstaged.ids
       }
@@ -987,17 +987,17 @@ export class OwnerRoutes {
    * inline call would have carried, and the handler checks it the same way. The row's checks do not look
    * at a value's content, so a check of that kind added to a row later has to look at staged values too.
    */
-  private unstage(
+  private async unstage(
     params: Record<string, unknown>,
     node: NodeId,
     method: string
-  ): { params: Record<string, unknown>; ids: string[] } {
+  ): Promise<{ params: Record<string, unknown>; ids: string[] }> {
     const { staging } = this.options
     if (!staging)
       throw new DomainRpcError('stage_unavailable', 'This computer does not take staged values.')
     const named = params[ROUTED_STAGED_KEY] as Record<string, string>
     const ids = Object.values(named)
-    const bytes = staging.resolve(node, ids, method)
+    const bytes = await staging.resolve(node, ids, method)
     const { [ROUTED_STAGED_KEY]: _staged, ...rest } = params
     const filled: Record<string, unknown> = { ...rest }
     for (const [key, id] of Object.entries(named)) {

@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs'
-import { readdir, rm } from 'node:fs/promises'
+import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, rmSync } from 'node:fs'
+import { open, readdir, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BLOB_CHUNK_BYTES,
@@ -160,11 +160,8 @@ interface SendRow {
  * the same parameters each time and a retry is answered from the ledger with the first result.
  */
 export function sendItemId(caller: string, send: string, index: number, item: SendItem): string {
-  return `stg_${createHash('sha256').update(`${caller}
-${send}
-${index}
-${item.size}
-${item.blob}`).digest('hex').slice(0, 32)}`
+  const key = [caller, send, index, item.size, item.blob].join('\n')
+  return `stg_${createHash('sha256').update(key).digest('hex').slice(0, 32)}`
 }
 
 const manifestOf = (method: string, items: readonly SendItem[]): string =>
@@ -175,6 +172,55 @@ const manifestOf = (method: string, items: readonly SendItem[]): string =>
 /** A refusal of a bulk write: the reason crosses the wire, so the caller knows to ask again where the send stands. */
 const writeRefused = (reason: 'stage_not_found' | 'stage_offset' | 'stage_corrupt' | 'stage_unavailable'): NetError =>
   new NetError('conflict', undefined, { details: { reason } })
+
+/** What a running digest says once fed every byte of a value: its digest as the value names it. */
+const digestOf = (hash: Hash): string => `blb_${hash.copy().digest('hex')}`
+
+/** How much of a file one read takes, when a value is read back (its saved start after a restart, or for its call). */
+const READ_CHUNK_BYTES = 1024 * 1024
+
+/** Writes all of `data` at `position` through `handle`. */
+async function writeAll(handle: FileHandle, data: Uint8Array, position: number): Promise<void> {
+  for (let written = 0; written < data.byteLength; ) {
+    const { bytesWritten } = await handle.write(data, written, data.byteLength - written, position + written)
+    written += bytesWritten
+  }
+}
+
+/** Takes the first `bytes` bytes off `chunks` (which hold at least that many), leaving the rest. */
+function takeBytes(chunks: Buffer[], bytes: number): Buffer[] {
+  const taken: Buffer[] = []
+  for (let left = bytes; left > 0; ) {
+    const first = chunks[0]!
+    if (first.length <= left) {
+      taken.push(chunks.shift()!)
+      left -= first.length
+    } else {
+      taken.push(first.subarray(0, left))
+      chunks[0] = first.subarray(left)
+      left = 0
+    }
+  }
+  return taken
+}
+
+/**
+ * What this run keeps in memory for a value whose bytes are arriving, beside its saved state. Never saved: after a
+ * restart it is built again from the file and the saved state.
+ */
+interface Live {
+  /**
+   * The running SHA-256 of the first `at` bytes, fed from memory as they are held in order, so the last byte is
+   * checked without reading the file again. After a restart it is built once from the bytes the saved state holds.
+   */
+  hash?: { at: number; hash: Hash }
+  /** The value's disk work (writes, its digest), one step after another and never on the service's own turn. */
+  queue: Promise<void>
+  /** Parts written ahead of the bytes held in order (the part path), kept until the gap before them fills. */
+  ahead: Map<number, Buffer>
+  /** Parts being written now (the part path), so one sent twice meanwhile is not written twice. */
+  writing: Set<number>
+}
 
 /**
  * A value sent a part at a time: a file, its saved state, and `opens`, the sends it was opened for. Each send may have
@@ -247,10 +293,14 @@ export class RoutedStaging {
   /** Calls using each value right now. In memory only: a restart ends every call. */
   private readonly claimed = new Map<string, number>()
   /**
-   * Parts that came in ahead of the bytes held in order, by value and offset. Not part of a value's state: after a
-   * restart the file is cut back to what the state holds and the caller sends them again.
+   * What this run holds in memory for each value whose bytes are arriving (`Live`): its running digest, its disk work
+   * in order, and parts that came ahead of the bytes held in order. Not part of a value's state: after a restart the
+   * file is cut back to what the state holds, the caller sends the parts that came ahead again, and the digest of the
+   * bytes held is built once from the file.
    */
-  private readonly ahead = new Map<string, Set<number>>()
+  private readonly live = new Map<string, Live>()
+  /** How many times this run read a value's saved bytes back to build its digest (after a restart). */
+  prefixReads = 0
   /** Values sent a part at a time whose file this run has looked at (`look`). */
   private readonly looked = new Set<string>()
   /** The bulk write of each value of a send under way, by generation: a newer one ends an older one (`beginWrite`). */
@@ -362,74 +412,123 @@ export class RoutedStaging {
 
   /**
    * The bytes of one value of a send, written from `offset` through its end as the bulk lane brings them
-   * (`stage.put`). `offset` must be what is held of it; what is written is saved every `saveBytes` and at the end, after
-   * the bytes are on disk, and the last byte checks the value against its digest. A newer write to the same value ends
-   * this one. `allowed` is asked before each write, so a caller that lost its access writes nothing more.
+   * (`stage.put`). `offset` must be what is held of it. The bytes are written in order, off the service's own turn, and
+   * fed into the value's running digest as they are saved (every `saveBytes`, after they are on disk, and at the end), so
+   * the last byte is checked against the digest without reading the file again. `events.held` hears each save;
+   * `events.failed` hears why the write ended early (the value arrived damaged, the disk refused, a newer write took
+   * over). A newer write to the same value ends this one. `allowed` is asked before each chunk, so a caller that lost
+   * its access writes nothing more.
    */
-  beginWrite(caller: NodeId, stage: string, offset: number, bytes: number, allowed: () => void = () => undefined): StagedWrite {
+  beginWrite(
+    caller: NodeId,
+    stage: string,
+    offset: number,
+    bytes: number,
+    allowed: () => void = () => undefined,
+    events: { held?(received: number): void; failed?(error: unknown): void } = {}
+  ): StagedWrite {
     allowed()
     const row = isStageId(stage) ? this.getParted(stage) : undefined
     const entry = row && row.caller === caller && this.sendOf(stage) ? this.look(row) : undefined
     // A value that failed is opened again (`routed.send.open`) before it takes bytes.
     if (!entry || entry.state.kind === 'failed') throw writeRefused('stage_not_found')
     const end = offset + bytes
-    if (offset !== heldOf(entry) || end !== entry.size) throw writeRefused('stage_offset')
+    const { size, blob } = entry
+    if (offset !== heldOf(entry) || end !== size) throw writeRefused('stage_offset')
     const generation = (this.writers.get(stage) ?? 0) + 1
     this.writers.set(stage, generation)
-    let fd: number | undefined
-    try {
-      fd = openSync(this.pathOf(stage), 'r+')
-    } catch {
-      throw writeRefused('stage_unavailable')
-    }
-    let at = offset
+    const live = this.liveOf(stage)
+    let queued = offset
+    let written = offset
     let saved = offset
-    const close = (): void => {
-      if (fd !== undefined)
-        try {
-          closeSync(fd)
-        } catch {
-          // Closing is best effort; nothing more is written through it.
-        }
-      fd = undefined
+    // Bytes on disk and not yet in the digest: they go in at the next save.
+    const pending: Buffer[] = []
+    let handle: FileHandle | undefined
+    let ended = false
+    let broken: unknown
+    const closeHandle = async (): Promise<void> => {
+      const open = handle
+      handle = undefined
+      await open?.close().catch(() => undefined)
     }
-    const finish = (): void => {
-      close()
-      if (this.writers.get(stage) === generation) this.writers.delete(stage)
+    const fail = (error: unknown): void => {
+      if (broken !== undefined || ended) return
+      broken = error
+      events.failed?.(error)
     }
     // A newer write to the same value (the caller came back after a lost link) ends this one.
     const current = (): void => {
       if (this.writers.get(stage) !== generation) throw writeRefused('stage_offset')
     }
+    const step = (work: () => Promise<void>): Promise<void> => {
+      const done = live.queue.then(async () => {
+        if (ended || broken !== undefined) return
+        await work()
+      })
+      live.queue = done.catch(fail)
+      return live.queue
+    }
+    const save = async (received: number): Promise<void> => {
+      // What is saved is what this write saw last: another hand moving it means this write is no longer the one.
+      const fresh = this.getParted(stage)
+      if (!fresh || fresh.state.kind !== 'receiving' || heldOf(fresh) !== saved) throw writeRefused('stage_offset')
+      const hash = await this.prefix(fresh)
+      for (const chunk of takeBytes(pending, received - saved)) hash.update(chunk)
+      live.hash = { at: received, hash }
+      let matches: boolean | undefined
+      if (received === size) {
+        await closeHandle()
+        matches = digestOf(hash) === blob
+      }
+      this.advance(fresh, { kind: 'held', received, ...(matches === undefined ? {} : { matches }) })
+      saved = received
+      if ((fresh.state as PartedState).kind === 'failed') throw writeRefused('stage_corrupt')
+      events.held?.(received)
+    }
     return {
       write: (data) => {
+        if (broken !== undefined) throw broken
         current()
         allowed()
-        if (fd === undefined || at + data.byteLength > end) throw new NetError('bad_request')
-        try {
-          for (let written = 0; written < data.byteLength; )
-            written += writeSync(fd, data, written, data.byteLength - written, at + written)
-        } catch {
-          throw writeRefused('stage_unavailable')
-        }
-        at += data.byteLength
-        // The last byte is in: the file is closed before it is checked, so a damaged one can go at once.
-        if (at === entry.size) close()
-        // Saved in whole parts, so a file cut back after a restart lands where the state says.
-        const received = at === entry.size ? at : at - (at % ROUTED_STAGE_PART_BYTES)
-        if (received <= saved || (received < entry.size && received - saved < this.saveBytes)) return undefined
-        saved = received
-        this.advance(entry, { kind: 'held', received, ...(received === entry.size ? { matches: this.matches(entry) } : {}) })
-        if (entry.state.kind === 'failed') throw writeRefused('stage_corrupt')
-        return received
+        if (queued + data.byteLength > end) throw new NetError('bad_request')
+        queued += data.byteLength
+        // A copy: the chunk waits in the queue, and the bytes it came in are not this write's to keep.
+        const chunk = Buffer.from(data)
+        void step(async () => {
+          current()
+          try {
+            handle ??= await open(this.pathOf(stage), 'r+')
+            await writeAll(handle, chunk, written)
+          } catch {
+            throw writeRefused('stage_unavailable')
+          }
+          written += chunk.length
+          pending.push(chunk)
+          // Saved in whole parts, so a file cut back after a restart lands where the state says.
+          const received = written === size ? written : written - (written % ROUTED_STAGE_PART_BYTES)
+          if (received > saved && (received === size || received - saved >= this.saveBytes)) await save(received)
+        })
       },
-      commit: () => {
+      commit: async () => {
+        if (broken !== undefined) throw broken
         current()
-        if (at !== end || entry.state.kind !== 'complete') throw new NetError('bad_request')
-        finish()
-        return entry.size
+        if (queued !== end) throw new NetError('bad_request')
+        await step(async () => undefined)
+        if (broken !== undefined) throw broken
+        const fresh = this.getParted(stage)
+        if (fresh?.state.kind !== 'complete') throw new NetError('bad_request')
+        ended = true
+        await closeHandle()
+        if (this.writers.get(stage) === generation) this.writers.delete(stage)
+        return size
       },
-      abort: finish
+      abort: () => {
+        if (ended) return
+        ended = true
+        // Its writes still queued are dropped; the file is closed once the one under way is done.
+        live.queue = live.queue.then(closeHandle)
+        if (this.writers.get(stage) === generation) this.writers.delete(stage)
+      }
     }
   }
 
@@ -492,11 +591,12 @@ export class RoutedStaging {
   /**
    * One part of a value sent a part at a time, written at its offset. Parts may arrive out of order up to
    * `ROUTED_STAGE_WINDOW_PARTS` ahead of the bytes held in order; a part already held (sent again after a lost answer,
-   * or by a second send of the same value) is answered again, not written twice. Once the last byte is in, the bytes
-   * are checked against the digest the value was opened with. The first part from a caller from before
-   * `routed.stage.open` names the size and digest instead of an id, and starts a new value. A refusal is a result.
+   * or by a second send of the same value) is answered again, not written twice. Writes go in order, off the service's
+   * own turn, and each part is fed into the value's running digest once the bytes before it are held, so the last byte
+   * is checked without reading the file again. The first part from a caller from before `routed.stage.open` names the
+   * size and digest instead of an id, and starts a new value. A refusal is a result.
    */
-  stagePart(part: StagePart, caller: NodeId): RoutedReply {
+  async stagePart(part: StagePart, caller: NodeId): Promise<RoutedReply> {
     this.sweep()
     let entry: Parted | undefined
     if (part.stage === undefined) {
@@ -527,28 +627,54 @@ export class RoutedStaging {
       offset >= state.received + ROUTED_STAGE_WINDOW_PARTS * ROUTED_STAGE_PART_BYTES
     )
       return refusal('stage_bad_part', 'That part does not fit the value it names. Send the value again.')
-    const ahead = this.ahead.get(entry.id) ?? new Set<number>()
-    if (offset < state.received || ahead.has(offset)) return this.progress(entry)
-    try {
-      const fd = openSync(this.pathOf(entry.id), 'r+')
+    const id = entry.id
+    const live = this.liveOf(id)
+    if (offset < state.received || live.ahead.has(offset) || live.writing.has(offset)) return this.progress(entry)
+    live.writing.add(offset)
+    let reply: RoutedReply = this.unavailable()
+    const done = live.queue.then(async () => {
       try {
-        for (let written = 0; written < length; )
-          written += writeSync(fd, part.data, written, length - written, offset + written)
+        const handle = await open(this.pathOf(id), 'r+')
+        try {
+          await writeAll(handle, part.data, offset)
+        } finally {
+          await handle.close()
+        }
+      } catch {
+        return
       } finally {
-        closeSync(fd)
+        live.writing.delete(offset)
       }
-    } catch {
-      return this.unavailable()
-    }
-    ahead.add(offset)
-    let received = state.received
-    while (ahead.delete(received)) received = Math.min(entry.size, received + ROUTED_STAGE_PART_BYTES)
-    if (ahead.size) this.ahead.set(entry.id, ahead)
-    else this.ahead.delete(entry.id)
-    if (received === state.received) return this.progress(entry)
-    // Saved only once the bytes are written, so a restart never finds more held than the file has.
-    this.advance(entry, { kind: 'held', received, ...(received === entry.size ? { matches: this.matches(entry) } : {}) })
-    return this.progress(entry)
+      const fresh = this.getParted(id)
+      if (!fresh) {
+        reply = refusal('stage_not_found', 'That staged value is no longer held. Send it again.')
+        return
+      }
+      if (fresh.state.kind !== 'receiving' || offset < fresh.state.received) {
+        reply = this.progress(fresh)
+        return
+      }
+      live.ahead.set(offset, part.data)
+      const fed: Buffer[] = []
+      let received = fresh.state.received
+      for (let next = live.ahead.get(received); next; next = live.ahead.get(received)) {
+        live.ahead.delete(received)
+        fed.push(next)
+        received += next.length
+      }
+      if (fed.length) {
+        const hash = await this.prefix(fresh)
+        for (const chunk of fed) hash.update(chunk)
+        live.hash = { at: received, hash }
+        // Saved only once the bytes are written, so a restart never finds more held than the file has.
+        this.advance(fresh, { kind: 'held', received, ...(received === fresh.size ? { matches: digestOf(hash) === fresh.blob } : {}) })
+      }
+      reply = this.progress(fresh)
+    })
+    const mine = done.catch(() => undefined)
+    live.queue = mine
+    await mine
+    return reply
   }
 
   /**
@@ -557,13 +683,13 @@ export class RoutedStaging {
    * (`stage_in_use`). Nothing is used up here. The call gives the claims back with `release` when it is
    * refused, and `consume` uses the values up once it has gone through.
    */
-  resolve(caller: NodeId, ids: readonly string[], method?: string): Map<string, Buffer> {
+  async resolve(caller: NodeId, ids: readonly string[], method?: string): Promise<Map<string, Buffer>> {
     this.sweep()
     this.assertWholeSends(caller, ids, method)
-    const rows: Array<{ id: string; read: () => Buffer }> = []
+    const rows: Array<{ id: string; read: () => Buffer | Promise<Buffer> }> = []
     const wanted = new Map<string, number>()
     for (const id of ids) {
-      let held: { id: string; caller: string; uses: number; read: () => Buffer } | undefined
+      let held: { id: string; caller: string; uses: number; read: () => Buffer | Promise<Buffer> } | undefined
       if (isStageId(id)) {
         const row = this.getParted(id)
         const parted = row && row.caller === caller ? this.look(row) : undefined
@@ -590,7 +716,9 @@ export class RoutedStaging {
     // Claimed together, before any bytes are read, so concurrent calls never hold one send's value in memory twice.
     for (const row of rows) this.claimed.set(row.id, (this.claimed.get(row.id) ?? 0) + 1)
     try {
-      return new Map(rows.map((row) => [row.id, row.read()]))
+      const read = new Map<string, Buffer>()
+      for (const row of rows) read.set(row.id, await row.read())
+      return read
     } catch (error) {
       this.release(ids)
       throw error
@@ -881,7 +1009,9 @@ export class RoutedStaging {
     if (next === entry.state) return
     entry.state = next
     entry.touched_at = this.options.clock.now()
-    if (next.kind !== 'receiving') this.ahead.delete(entry.id)
+    // Its bytes are all in, or it failed: what this run held in memory for it goes (a failed one's digest is wrong).
+    if (next.kind !== 'receiving') this.live.get(entry.id)?.ahead.clear()
+    if (next.kind === 'failed') delete this.live.get(entry.id)?.hash
     if (next.kind === 'failed') {
       this.claimed.delete(entry.id)
       this.removeFile(entry.id)
@@ -967,27 +1097,67 @@ export class RoutedStaging {
     })
   }
 
-  /** Whether the value's file holds exactly the bytes its digest names. */
-  private matches(entry: Parted): boolean {
-    try {
-      const bytes = readFileSync(this.pathOf(entry.id))
-      return bytes.length === entry.size && `blb_${createHash('sha256').update(bytes).digest('hex')}` === entry.blob
-    } catch {
-      return false
-    }
+  /** What this run holds in memory for a value whose bytes are arriving (`Live`), made the first time it is asked for. */
+  private liveOf(id: string): Live {
+    let live = this.live.get(id)
+    if (!live) this.live.set(id, (live = { queue: Promise.resolve(), ahead: new Map(), writing: new Set() }))
+    return live
   }
 
-  /** The bytes of a complete value, checked again against its digest. */
-  private readParted(row: Parted): Buffer {
-    let bytes: Buffer
+  /**
+   * The running digest of the bytes `entry` holds in order. This run has it already unless the service restarted since
+   * those bytes arrived: it is then built once from the file, a megabyte at a time, off the service's own turn.
+   */
+  private async prefix(entry: Parted): Promise<Hash> {
+    const live = this.liveOf(entry.id)
+    const held = heldOf(entry)
+    if (live.hash?.at === held) return live.hash.hash
+    const hash = createHash('sha256')
+    if (held > 0) {
+      this.prefixReads += 1
+      const handle = await open(this.pathOf(entry.id), 'r')
+      try {
+        const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, held))
+        for (let at = 0; at < held; ) {
+          const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, held - at), at)
+          if (!bytesRead) throw writeRefused('stage_unavailable')
+          hash.update(chunk.subarray(0, bytesRead))
+          at += bytesRead
+        }
+      } finally {
+        await handle.close()
+      }
+    }
+    live.hash = { at: held, hash }
+    return hash
+  }
+
+  /**
+   * The bytes of a complete value for the call that uses them, read a megabyte at a time off the service's own turn and
+   * checked again against its digest as they come (the file may have been changed on disk since it was complete).
+   */
+  private async readParted(row: Parted): Promise<Buffer> {
+    let handle: FileHandle
     try {
-      bytes = readFileSync(this.pathOf(row.id))
+      handle = await open(this.pathOf(row.id), 'r')
     } catch {
       throw notHeld(row.id)
     }
-    if (bytes.length !== row.size || `blb_${createHash('sha256').update(bytes).digest('hex')}` !== row.blob)
-      throw new NetError('conflict')
-    return bytes
+    try {
+      if ((await handle.stat()).size !== row.size) throw new NetError('conflict')
+      const bytes = Buffer.allocUnsafe(row.size)
+      const hash = createHash('sha256')
+      for (let at = 0; at < row.size; ) {
+        const { bytesRead } = await handle.read(bytes, at, Math.min(READ_CHUNK_BYTES, row.size - at), at)
+        if (!bytesRead) throw new NetError('conflict')
+        hash.update(bytes.subarray(at, at + bytesRead))
+        at += bytesRead
+      }
+      if (`blb_${hash.digest('hex')}` !== row.blob) throw new NetError('conflict')
+      return bytes
+    } finally {
+      await handle.close()
+    }
   }
 
   private removeParted(rows: readonly Parted[]): void {
@@ -1000,7 +1170,7 @@ export class RoutedStaging {
     })
     for (const row of rows) {
       this.claimed.delete(row.id)
-      this.ahead.delete(row.id)
+      this.live.delete(row.id)
       this.looked.delete(row.id)
       this.removeFile(row.id)
     }

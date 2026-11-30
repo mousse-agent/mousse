@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
 import { NetDatabase } from '../../src/mms/net/store/database'
@@ -58,8 +58,8 @@ function pair(wrap?: (write: StagedWrite) => StagedWrite, options: { stagedWrite
     ...(options.stagedWrite === false
       ? {}
       : {
-          stagedWrite: (who, request) => {
-            const write = staging.beginWrite(who.node, request.stage, request.offset, request.bytes)
+          stagedWrite: (who, request, events) => {
+            const write = staging.beginWrite(who.node, request.stage, request.offset, request.bytes, undefined, events)
             return wrap ? wrap(write) : write
           }
         })
@@ -103,7 +103,7 @@ describe('a value sent with a message, on the bulk lane', () => {
     const held: number[] = []
     await expect(client.putStaged(stage, 0, bytes, { onHeld: (received) => held.push(received) })).resolves.toBe(bytes.length)
     expect(held).toEqual([2 * P, 4 * P, 6 * P, bytes.length])
-    expect(staging.resolve(caller, [stage], 'orchestrator.send').get(stage)!.equals(bytes)).toBe(true)
+    expect((await staging.resolve(caller, [stage], 'orchestrator.send')).get(stage)!.equals(bytes)).toBe(true)
     // It rode the bulk lane alone: no routed call carried any of it.
     expect(new Set(crossed.map((message) => message.label))).toEqual(new Set(['mousse.put']))
   })
@@ -112,8 +112,10 @@ describe('a value sent with a message, on the bulk lane', () => {
     const { client, staging, caller, open } = pair()
     const bytes = Buffer.alloc(5 * P, 3)
     const { stage } = open(bytes)
-    const write = staging.beginWrite(caller, stage, 0, bytes.length)
+    const held: number[] = []
+    const write = staging.beginWrite(caller, stage, 0, bytes.length, undefined, { held: (received) => held.push(received) })
     for (const at of [0, P, 2 * P]) write.write(bytes.subarray(at, at + P))
+    await vi.waitFor(() => expect(held).toEqual([2 * P]))
     write.abort()
     const error = await client.putStaged(stage, 0, bytes).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(NetError)

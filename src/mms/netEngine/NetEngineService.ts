@@ -1922,7 +1922,7 @@ export class NetEngineService implements EngineDirectoryPort {
           append: (...args) => bridge().artifacts.append(...args)
         },
         name: () => this.selfName(),
-        stagedWrite: (caller, request) => bridge().stagedWrite(caller, request),
+        stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot streams and bot calls ride on the bot labels alone (`mousse.botsub`, `mousse.botrpc`), and a bot's

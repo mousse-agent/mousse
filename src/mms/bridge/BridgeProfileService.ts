@@ -1166,10 +1166,14 @@ export class BridgeProfileService {
    * The bytes of a value another computer sends with a message (`stage.put` on the bulk lane), checked like its
    * `routed.send.open`: refused before the first byte and before each one after, once that computer may not make it.
    */
-  stagedWrite(caller: RpcCaller, request: { stage: string; offset: number; bytes: number }): StagedWrite {
+  stagedWrite(
+    caller: RpcCaller,
+    request: { stage: string; offset: number; bytes: number },
+    events: { held(received: number): void; failed(error: unknown): void }
+  ): StagedWrite {
     if (this.stopped) throw new NetError('cancelled')
     const allowed = (): void => void this.options.runtime.rpc.authorizedMethod(routedNetMethod('send.open'), caller)
-    return this.staging.beginWrite(caller.node, request.stage, request.offset, request.bytes, allowed)
+    return this.staging.beginWrite(caller.node, request.stage, request.offset, request.bytes, allowed, events)
   }
 
   /** Everything held here for one computer ends: its private streams, pages, staged values and terminals. */
