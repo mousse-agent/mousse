@@ -417,6 +417,25 @@ describe('a spoken turn', () => {
     expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Rain all day.')
   })
 
+  it('ends a queued turn on a lone idle, but not on the earlier turn told ending twice', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
+    await bridge.turn('t1', 'thinking', 'turn-1')
+    mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
+    await bridge.turn('t1', 'completed', 'turn-1')
+    await bridge.turn('t1', 'idle', 'turn-1')
+    expect(toast()?.querySelector('.bot-typing-row')).not.toBeNull()
+
+    // The queued message's turn shows no running phase (taken out of the queue in Mousse, say): its idle ends the reply.
+    await bridge.turn('t1', 'idle', null as never)
+    expect(toast()?.querySelector('.bot-typing-row')).toBeNull()
+    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).not.toContain('working')
+  })
+
   it('shows the words as they are heard', async () => {
     await mount()
     await startVoice()
