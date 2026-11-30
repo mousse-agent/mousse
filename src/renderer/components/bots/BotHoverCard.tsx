@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { botActiveThreads, botCardStatus } from './botChatShape'
 import { BotThreadLine } from './BotPresence'
+import { hasTooltipTarget } from '../AppTooltip'
 
 /** How long the pointer rests on a bot's row before its card opens, and how long the card stays once it leaves. */
 const OPEN_DELAY_MS = 350
@@ -46,7 +47,11 @@ export function BotHoverCard({ bot, children }: { bot: BotSummary; children: Rea
     return () => { document.removeEventListener('keydown', escape); window.removeEventListener('scroll', scroll, true); window.removeEventListener('blur', close) }
   }, [at, close])
   useEffect(() => () => window.clearTimeout(timer.current), [])
-  return <div ref={anchor} className="bot-hover-anchor" data-open={at ? true : undefined} onPointerEnter={enter} onPointerLeave={leave} onClickCapture={(event) => { if (anchor.current?.contains(event.target as Node)) close() }}>
+  return <div ref={anchor} className="bot-hover-anchor" data-open={at ? true : undefined} onPointerOver={(event) => {
+    if (!event.currentTarget.contains(event.target as Node)) return
+    if (hasTooltipTarget(event.target)) close()
+    else if (!event.currentTarget.contains(event.relatedTarget as Node) || hasTooltipTarget(event.relatedTarget)) enter()
+  }} onPointerLeave={leave} onClickCapture={(event) => { if (anchor.current?.contains(event.target as Node)) close() }}>
     {children}
     {at && threads.length > 0 && createPortal(
       <div className="bot-work bot-hover-card" role="dialog" aria-label={`What ${bot.name} is working on`} style={{ top: at.top, left: at.left }}

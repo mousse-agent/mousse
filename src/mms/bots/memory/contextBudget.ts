@@ -46,6 +46,8 @@ export interface BotChatEpoch {
   model: string
   /** The journal rows up to here reached the conversation (in the base, a delta or a turn of the epoch). */
   deliveredSeq: number
+  /** Where its recent chat started (`window_start_seq`) when its base was built. Absent: kept before this was noted. */
+  windowStart?: number
   /** The chat activations whose turns ran in the epoch: their own rows are in the conversation. Newest last, bounded. */
   ran: string[]
   /** Which saved entries written outside the chat the conversation holds (ids and versions). */

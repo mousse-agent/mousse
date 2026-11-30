@@ -153,7 +153,7 @@ describe('the built-ins a bot\'s turn offers', () => {
     expect(existsSync(join(scratch, 'x.md'))).toBe(false)
   }, 120_000)
 
-  it('offer bash with "run commands": any command runs, from the bot\'s files folder, with no ask', async () => {
+  it('offer bash with "run commands": an ordinary command runs, from the bot\'s files folder, with no ask', async () => {
     const { engine, recorder, project } = await setup(cleanups, supervised)
     const root = realpathSync(project)
     const scratch = join(root, '..', 'scratch')

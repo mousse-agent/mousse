@@ -826,14 +826,17 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 7: `readOnly`, read only with `agent` and `subagent`: the subagent is held read-only there, in the project's
   // own folder with the read-only tools (`MmsRemoteBackend.createThread`). Never droppable: a caller checks the owner's
   // version first and refuses the task (`update_needed`) rather than start it without being held read-only.
+  // Version 8: `prepare`, a window's: the chat is made while its person types the first message, and its worktree is
+  // made at once (`MmsRemoteBackend.createThread`). Never droppable: an owner from before it makes nothing early, and the
+  // chat is made at Send as before.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch', 'readOnly', 'prepare'],
     {
       via: 'backend',
       required: ['name'],
-      version: 7,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7 }
+      version: 8,
+      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6, readOnly: 7, prepare: 8 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
@@ -1015,6 +1018,16 @@ export const ROUTED_STAGE_PARTS_IN_FLIGHT = 4
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>
   typeof value === 'string' && /^stg_[0-9a-f]{32}$/.test(value)
+/**
+ * The id of one send (`routed.send.open`): a message and the large values it carries. The caller derives it from the
+ * call's method and request id, so every attempt of the same request has the same one.
+ */
+export const isSendId = (value: unknown): value is string => typeof value === 'string' && /^snd_[0-9a-f]{32}$/.test(value)
+/**
+ * How long a send the owner accepted is still answered as accepted, so a retry sends no bytes again: as long as the
+ * owner's request ledger keeps the result that retry is answered with (`LEDGER_RETENTION_MS`, 7 days).
+ */
+export const ROUTED_SEND_ACCEPTED_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
  * Reads whose result can be megabytes, and so are built in several copies before they are paged. A
@@ -1217,7 +1230,16 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
       version: 1,
       keys: ['offset', 'dataB64', 'size', 'blob', 'stage'],
       required: ['offset', 'dataB64']
-    }
+    },
+    /**
+     * Starts or resumes a send: a message's large values, named by one id (`send`, `snd_…`) the caller keeps for every
+     * attempt of the same request, the method of the call that will name them, and each value's size and digest in
+     * order (`items`). The owner checks the whole send against its limits and holds room for it, and answers its state
+     * (`receiving`, `complete`, or `accepted` once that call went through) and, for each value, the id the call names in
+     * `stagedValues` and how many bytes it holds (`received`). The bytes go on the bulk lane (`stage.put` on
+     * `mousse.put`) from what it holds. The same id with other content is refused (`send_changed`).
+     */
+    'send.open': { capability: 'chat', version: 1, keys: ['send', 'method', 'items'], required: ['send', 'method', 'items'] }
   }
 )
 

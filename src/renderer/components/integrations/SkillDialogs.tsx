@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { FileText, Folder, Plus, RotateCcw, Upload, type IconComponent } from '../../lib/icons'
+import { SettingsRow, Switch } from '../settings/SettingsRow'
 import type { IntegrationPlatformClient } from '../../../shared/integrationPlatform'
 import type { SkillDescriptor } from '../../../shared/integrations'
 import type { SkillEditorDto } from '../../../shared/integrations/lifecycle'
@@ -18,12 +19,12 @@ export function AddSkillDialog({ client, profileId, projectId, scope, initialMod
   const [name, setName] = useState(''), [description, setDescription] = useState('')
   const [instructions, setInstructions] = useState(STARTER)
   const [license, setLicense] = useState(''), [compatibility, setCompatibility] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [enable, setEnable] = useState(true), [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [file, setFile] = useState<File | null>(null), [folderFiles, setFolderFiles] = useState<File[]>([])
   const inputRef = useRef<HTMLInputElement>(null), folderRef = useRef<HTMLInputElement>(null)
   const boundary = useIntegrationBoundary(client, profileId, projectId)
-  const dirty = Boolean(name || description || license || compatibility || instructions !== STARTER || file || folderFiles.length)
+  const dirty = Boolean(name || description || license || compatibility || instructions !== STARTER || !enable || file || folderFiles.length)
   const mayLeave = useIntegrationDirtyGuard(dirty, 'Discard the unsaved skill draft and selected upload?')
   const close = () => { if (!busy && mayLeave()) onClose() }
   // React's DOM types do not expose this Chromium directory-picker attribute.
@@ -37,11 +38,11 @@ export function AddSkillDialog({ client, profileId, projectId, scope, initialMod
       if (mode === 'create' && (!name.trim() || !description.trim())) throw new Error('Name and description are required.')
       if (mode === 'upload' && !file && !folderFiles.length) throw new Error('Choose a SKILL.md, ZIP package, or folder.')
       if (mode === 'create') {
-        await client.createSkill({ profileId, projectId, scope, name: name.trim(), description: description.trim(), instructions, license: license || undefined, compatibility: compatibility || undefined, enable: true })
+        await client.createSkill({ profileId, projectId, scope, name: name.trim(), description: description.trim(), instructions, license: license || undefined, compatibility: compatibility || undefined, enable })
       } else {
         const pkg = folderFiles.length ? await filesToPackage(folderFiles) : await fileToPackage(file!)
         if (!boundary.current(ticket)) return
-        await client.importSkill({ profileId, projectId, scope, zipBase64: toBase64(pkg.bytes), zipName: pkg.name, enable: true })
+        await client.importSkill({ profileId, projectId, scope, zipBase64: toBase64(pkg.bytes), zipName: pkg.name, enable })
       }
       if (boundary.current(ticket)) onSaved()
     } catch (cause) { if (boundary.current(ticket)) setError(asError(cause)) }
@@ -73,12 +74,16 @@ export function AddSkillDialog({ client, profileId, projectId, scope, initialMod
           </div>
           <p className="integration-help">Scripts and assets are kept. Importing does not run them.</p>
         </>}
+        <SettingsRow title={`Turn on after ${mode === 'create' ? 'saving' : 'import'}`} htmlFor={ENABLE_SWITCH_ID}
+          control={<Switch id={ENABLE_SWITCH_ID} checked={enable} onChange={setEnable} disabled={busy} />} />
       </fieldset>
       {error ? <p className="integration-error" role="alert">{error}</p> : null}
       <div className="integration-dialog-actions"><button type="submit" className="settings-btn" disabled={busy}>{busy ? 'Saving…' : mode === 'create' ? 'Create skill' : 'Import package'}</button></div>
     </form>
   </Modal>
 }
+
+const ENABLE_SWITCH_ID = 'add-skill-enable'
 
 /** A one-row choice: icon on the title line, a short detail tight under it. */
 function OptionTile({ icon: Icon, title, detail, onClick, role, checked, disabled, action }: {

@@ -5,6 +5,7 @@
  * its own rules: skipped while it is paused or its last run of the schedule still waits, at most once a minute, missed occurrences collapse into one, and nothing runs before the bot startup pass.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
 import { botJobId, botScheduleProblem, scheduleProblem, type BotJobWhen } from '../../src/mms/scheduled/botJobs'
 import { nextOccurrenceAfter } from '../../src/mms/scheduled/computeNextRun'
@@ -344,6 +345,7 @@ describe('bot schedules in the shared scheduler', () => {
       ['[SILENT]', undefined, false],
       ['Nothing new on the site.\n[SILENT]', undefined, false],
       ['None of my threads are running, so I had nothing to merge.', 'quiet', false],
+      ['Nothing new. [SILENT]', undefined, false],
       ['Fixed two broken links.', undefined, true],
       ['Fixed two broken links.', 'fyi', true],
       ['The checkout page is down.', 'look', true],
@@ -369,7 +371,8 @@ describe('bot schedules in the shared scheduler', () => {
     await finish(f, asked.payload, 'completed', { text: 'On it.' })
     if (work.status !== 'started') throw new Error(`work did not start: ${work.status}`)
     await runDispatch(f, work.workId, 1, { text: '[SILENT]' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: '[SILENT]' })
+    // It reports, without the marker: having written nothing else, it says so.
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: NO_ANSWER_REPLY })
   })
 
   it('a model picked by hand for an owner\'s automation is its runs\' pick, on its entry; one saved by name only is matched by name (#673)', async () => {
@@ -391,11 +394,23 @@ describe('bot schedules in the shared scheduler', () => {
 
   it('the owner picks the bot\'s model by hand in About (the single picker before rows), on this computer (#673)', async () => {
     expect(await f.bots.service.modelGet(botId)).toMatchObject({ model: null, slots: { talk: null, light: null, medium: null, hard: null }, computer: 'this_computer', computers: [{ id: 'this_computer' }] })
-    // The person's other computers are listed too, never pickable: a bot runs on the computer that holds it.
-    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [{ node: 'nod_laptop', name: 'Laptop', online: true }, { node: 'nod_studio', name: 'Studio', online: false }]
+    // The person's other computers are listed too: one the bot can move to (Full bot access there) can be picked.
+    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [
+      { node: 'nod_laptop', name: 'Laptop', online: true },
+      { node: 'nod_desk', name: 'Desk', online: true, fullBotAccess: true },
+      { node: 'nod_studio', name: 'Studio', online: false }
+    ]
     expect((await f.bots.service.modelGet(botId)).computers).toEqual([
       expect.objectContaining({ id: 'this_computer' }),
+      { id: 'nod_laptop', name: 'Laptop', unavailable: 'Needs Full bot access on Laptop.' },
+      { id: 'nod_desk', name: 'Desk' },
+      { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
+    ])
+    // New bot's list: a bot is made on this computer, so none of the others can be picked.
+    expect((await f.bots.service.modelChoices()).computers).toEqual([
+      expect.objectContaining({ id: 'this_computer' }),
       { id: 'nod_laptop', name: 'Laptop', unavailable: 'A bot runs on the computer that holds it.' },
+      { id: 'nod_desk', name: 'Desk', unavailable: 'A bot runs on the computer that holds it.' },
       { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
     ])
     delete (f.bots.service as unknown as { options: { otherComputers?: unknown } }).options.otherComputers

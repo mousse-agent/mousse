@@ -107,4 +107,23 @@ describe('an open Settings page and a theme an agent changes', () => {
     expect(page().hasAttribute('data-mousse-guarded')).toBe(true)
     expect(page().hasAttribute('data-mousse-decision')).toBe(false)
   })
+
+  it('draws the active wallpaper with its dim on a guarded Settings page', async () => {
+    const { previewWallpaperDim, resetWallpapersForTests, showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+    try {
+      await act(async () => {
+        showWallpaperLayerForTests({
+          url: 'blob:wallpaper', base: 'rgb(16 20 24)', fit: 'cover', position: 'center',
+          dim: 0.4, floor: 0, scrim: 0.4, opacity: 1
+        })
+        window.dispatchEvent(new CustomEvent('mousse:settings-section', { detail: 'agents' }))
+      })
+      const backdrop = host.querySelector<HTMLElement>('[data-mousse="settings"]:not([hidden]) [data-mousse="wallpaper"]')
+      expect(backdrop?.style.backgroundImage).toContain('40%')
+      await act(async () => previewWallpaperDim(70))
+      expect(backdrop?.style.backgroundImage).toContain('70%')
+    } finally {
+      await act(async () => resetWallpapersForTests())
+    }
+  })
 })

@@ -105,6 +105,11 @@ describe('compileBotThread', () => {
     if (!compiled.ok) throw new Error(compiled.error.message)
     expect(compiled.policy.tools?.allow).toContain('bash')
     expect(compiled.permissions.tools).toEqual(['read', 'shell'])
+    // Full commands is no runtime tool: it compiles on a runtime that maps only `shell`, and the authority reads it.
+    const full = compile({ grant: manifest({ tools: ['read', 'shell', 'shell_full'] }) })
+    if (!full.ok) throw new Error(full.error.message)
+    expect(full.policy.tools?.allow).toContain('bash')
+    expect(full.permissions.tools).toEqual(['read', 'shell', 'shell_full'])
   })
 
   it('a stored workspace opens no folder: it compiles as the grant without one', () => {
@@ -269,16 +274,42 @@ describe('BotAuthority.check', () => {
   const read = (path: string) => ({ kind: 'builtin' as const, tool: 'read' as const, nativeName: 'read', args: { path } })
   const edit = (path: string) => ({ kind: 'builtin' as const, tool: 'edit' as const, nativeName: 'edit', args: { path } })
 
-  it('"run commands" is granted as a whole: any command, wherever it says it runs; without it, a wall on the tool', () => {
+  it('"run commands" runs ordinary commands and holds a destructive one for the owner; Full commands runs both; without it, a wall on the tool', () => {
     const command = (args: Record<string, unknown>) => ({ kind: 'builtin' as const, tool: 'shell' as const, nativeName: 'bash', args })
     const granted = authorityFor(manifest({ tools: ['read', 'shell'] }))
-    for (const args of [{ command: 'ls -la' }, { command: 'rm -rf build', cwd: join(base, 'elsewhere') }, { command: 'cat ~/.profile', cwd: '~' }])
+    // Ordinary, wherever it says it runs; a delete inside its files folder (where commands start) too.
+    for (const args of [{ command: 'ls -la' }, { command: 'cat ~/.profile', cwd: '~' }, { command: 'rm -rf build' }, { command: `rm -rf ${join(scratch, 'tmp')}` }])
       expect(granted.check(command(args)), JSON.stringify(args)).toEqual({ ok: true })
-    // A bot with no folder at all still runs commands once it holds them.
+    // A delete outside its folders waits for the owner, named and with why.
+    const elsewhere = join(base, 'elsewhere')
+    expect(granted.check(command({ command: 'rm -rf build', cwd: elsewhere }))).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval', tool: 'bash', command: 'rm -rf build', cwd: elsewhere, rule: 'delete_outside' } })
+    expect(granted.check(command({ command: `rm ${join(base, 'secret.txt')}` }))).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval', rule: 'delete_outside' } })
+    // A call whose command can't be read is held too.
+    expect(granted.check(command({}))).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval', rule: 'hidden' } })
+    // Full commands: every command runs.
+    const full = authorityFor(manifest({ tools: ['read', 'shell', 'shell_full'] }))
+    expect(full.check(command({ command: 'rm -rf build', cwd: elsewhere }))).toEqual({ ok: true })
+    // A bot with no folder at all still runs ordinary commands once it holds them.
     expect(authorityOf(compile({ grant: manifest({ tools: ['shell'] }), filesFolder: undefined })).check(command({ command: 'date' }))).toEqual({ ok: true })
     expect(authorityFor().check(command({ command: 'ls' }))).toEqual({ ok: false, wall: { kind: 'tool', tool: 'bash' } })
     // Waiting for the owner still stops it.
     expect(authorityFor(manifest({ tools: ['shell'] }), true).check(command({ command: 'ls' }))).toEqual({ ok: false, wall: { kind: 'waiting' } })
+  })
+
+  it('Allow once lets that exact command, in that folder, through and no other', () => {
+    const compiled = compile({ grant: manifest({ tools: ['shell'] }) })
+    if (!compiled.ok) throw new Error(compiled.error.message)
+    const elsewhere = join(base, 'elsewhere')
+    const approved = new Set([JSON.stringify(['rm -rf build', elsewhere])])
+    const bot = createBotAuthority({
+      activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+      counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null,
+      commandApproved: (text, cwd) => approved.has(JSON.stringify([text, cwd]))
+    })
+    const run = (text: string, cwd: string) => bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: text, cwd } })
+    expect(run('rm -rf build', elsewhere)).toEqual({ ok: true })
+    expect(run('rm -rf build', other)).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval' } })
+    expect(run('rm -rf dist', elsewhere)).toMatchObject({ ok: false, wall: { kind: 'command_needs_approval' } })
   })
 
   it('allows granted tools inside its files folder and inside scratch', () => {

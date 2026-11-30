@@ -17,13 +17,13 @@ const MCP_AUTH_OPTIONS: SelectOption<McpAuthMode>[] = [
 
 interface Props {
   client: IntegrationPlatformClient; profileId: string; projectId?: string; scope: 'global' | 'project'
-  /** `added`: the server Add server just made, which is on; the list checks its connection and starts an OAuth sign-in. */
+  /** `added`: the server Add server just made, when it is on; the list checks its connection and starts an OAuth sign-in. */
   server?: McpServerConfig; onClose: () => void; onSaved: (added?: ManagedMcpRecord) => void; onConnectionChanged?: () => void
 }
 interface Feedback { kind: 'success' | 'failure' | 'info'; title: string; message: string; category?: string }
 
 /** Switch ids; one MCP dialog is open at a time. */
-const SWITCH_ID = { sse: 'mcp-sse', headers: 'mcp-replace-headers', auth: 'mcp-replace-auth', env: 'mcp-replace-env' } as const
+const SWITCH_ID = { enable: 'mcp-enable', sse: 'mcp-sse', headers: 'mcp-replace-headers', auth: 'mcp-replace-auth', env: 'mcp-replace-env' } as const
 
 /** A dialog switch row: title left, the shared switch right. Off/on choices only, never a checkbox. */
 function SwitchRow({ id, title, description, checked, onChange }: { id: string; title: string; description?: string; checked: boolean; onChange: (next: boolean) => void }) {
@@ -89,9 +89,9 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
         await client.updateMcp(updateMcpPayload(draft, identity, saved.installationId, saved.revision))
         if (boundary.current(ticket)) onSaved()
       } else {
-        // A server is on once added.
-        const added = await client.createMcp(createMcpPayload({ ...draft, enabled: true }, identity, scope))
-        if (boundary.current(ticket)) onSaved(added)
+        const added = await client.createMcp(createMcpPayload(draft, identity, scope))
+        // A server added on is checked at once (and an OAuth one starts its sign-in); one added off is left alone.
+        if (boundary.current(ticket)) onSaved(draft.enabled ? added : undefined)
       }
     } catch (cause) {
       if (boundary.current(ticket)) setError(errorCode(cause) === 'revision_conflict'
@@ -172,6 +172,7 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
           </div>
           <Field label="Arguments (JSON array or one per line)"><textarea value={draft.args} onChange={(event) => set('args', event.target.value)} rows={3} placeholder={'["server.mjs", "--option", "value with spaces"]'} /></Field>
         </>}
+        {!editing ? <SwitchRow id={SWITCH_ID.enable} title="Turn on after saving" checked={draft.enabled} onChange={(next) => set('enabled', next)} /> : null}
         <Disclosure label="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <div className="integration-fields">
             {remote ? <SwitchRow id={SWITCH_ID.sse} title="Use legacy SSE transport" checked={draft.transport === 'sse'} onChange={(next) => set('transport', next ? 'sse' : 'http')} /> : null}

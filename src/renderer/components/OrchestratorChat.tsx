@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { useVoiceChat } from '../voice/useVoiceChat'
+import type { VoiceSendOptions } from '../voice/voiceTarget'
 import { stopThreadNow } from '../lib/stopThread'
 import type { UIMessage } from 'ai'
 import { expiryPresetMs } from '../../shared/threadExpiry'
@@ -95,11 +97,13 @@ import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
+import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
-import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
+import { useRunOnDevices } from '../hooks/useRunOnDevices'
+import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
@@ -180,6 +184,9 @@ const NO_VOICE_MESSAGES: VoiceMessage[] = []
 /** Composer media (files/voice) cannot go in the persisted workspace store — File/Blob + object URLs. */
 type ComposerMediaDraft = { files: AttachedFile[]; voice: VoiceMessage[] }
 const EMPTY_COMPOSER_MEDIA: ComposerMediaDraft = { files: [], voice: [] }
+
+/** Counts visits to chats, to tell voice chat's conversations apart (`chatVisit`). */
+let chatVisits = 0
 
 /** A saved model pick reaches the thread's row as it is now: only the model and the settings revision change (`withSavedModel`). */
 function storeSavedModel(threadId: string, saved: Thread): void {
@@ -381,12 +388,18 @@ export function OrchestratorChat() {
   // A chat that runs on another computer (a new one for it, or one of its threads) offers that
   // computer's models, not this one's.
   const remoteDraft = newChat && Boolean(workspace.node)
+  // A new chat there is made as soon as its first message has text, so that computer makes its worktree while it is typed.
+  const typing = input.trim().length > 0
+  useEffect(() => {
+    if (!remoteDraft || !typing) return
+    prepareRemoteChat(activeThreadId ?? '__blank__', workspace, (projectId, opts) => window.mousse.threads.create(undefined, projectId, opts))
+  }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
   // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
   // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
   // are not offered for a thread that will not have them.
   const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
-  const remoteOptions = useRemoteComposerOptions(remoteNode, remoteThreadId)
+  const remoteOptions = useComputerComposerOptions(remoteNode, remoteThreadId)
   const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
@@ -1387,7 +1400,7 @@ export function OrchestratorChat() {
         if ((refusedCode === 'thread_settings_changed' || refusedCode === 'first_send_unbound') && targetThreadId) {
           void window.mousse.threads.get(targetThreadId).then((thread) => { if (thread && stillVisible()) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
           const node = useAppStore.getState().threads.find((thread) => thread.id === targetThreadId)?.node
-          if (node) void refreshRemoteComposerOptions(node as NodeId).catch(() => undefined)
+          if (node) void readComputerModels(node as NodeId).catch(() => undefined)
         }
         const changes = pendingChangesDetails(error)
         setSendChanges(changes ? { line: sendErrorLine(error), message: errorText(error), details: changes } : null)
@@ -1469,8 +1482,8 @@ export function OrchestratorChat() {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop())
 
-  // "Go back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while its CLI
-  // changed since a turn last finished on it.
+  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while it offers
+  // an earlier version Mousse can roll back to itself.
   const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
   const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
   const rollback = useMemo(
@@ -1622,9 +1635,10 @@ export function OrchestratorChat() {
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
-   * questions or a composer command was taken; anything else was refused or stopped and said so.
+   * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
+   * thread a new chat's send made, just before the chat moves to it.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }) => {
     if (!useAppStore.getState().workspaceReady) return
     const spokenText = options?.text
     const draft = spokenText ?? input
@@ -1943,15 +1957,19 @@ export function OrchestratorChat() {
         // The message shown since the click moves with the chat to its thread.
         const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
         if (carried) firstPromptIn.add(thread.id)
+        options?.onThread?.(thread.id)
         store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
       }
+      // A chat there made while this message was typed is the one it is sent to (`remoteChatPreparation.ts`).
+      const early = remoteDraft ? takeRemoteChat(activeThreadId ?? '__blank__', workspace, (id) => useAppStore.getState().threads.find((thread) => thread.id === id)) : undefined
+      const create = async (...args: Parameters<typeof actions.create>) => (await early) ?? actions.create(...args)
       const id = await prepareComposerThread({
         thread: activeThread ?? reuse,
         workspace,
         started: true,
         ...actions,
         // The pending row becomes the made thread's row, whatever the composer shows by the time it is made.
-        ...(row ? { create: async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await actions.create(...args), listIfMissing) } : {}),
+        create: row ? async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await create(...args), listIfMissing) : create,
         update: (thread) => {
           if (thread.id === reuse?.id) prepared = thread
           actions.update(thread)
@@ -2353,27 +2371,53 @@ export function OrchestratorChat() {
 
   handleSendRef.current = handleSend
 
-  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat has no
-  // thread to follow until its first message, so it offers none.
+  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat offers it
+  // too: its first spoken message makes the thread, and voice chat goes on there. The session is held here, not in the
+  // composer, which is mounted again when the chat moves to the thread made.
+  const voiceFollowRef = useRef<{ key: string; startedOn: string | null; threadId: string | null } | null>(null)
+  // Each visit to a chat is its own conversation for voice chat, so going to another new chat ends one going on.
+  const chatVisit = useMemo(() => ++chatVisits, [profileId, activeThreadId])
+  const followed = voiceFollowRef.current
+  // Where a new chat's voice chat is: the chat it started on until its first message made a thread, then that thread.
+  const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
-  const voiceChat = useMemo(() => voiceThreadId ? {
-    key: `thread:${voiceThreadId}`,
+  const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const voiceChatSource = useMemo(() => {
+    if (!voiceKey) return undefined
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once, queued as typed (voiceTarget.ts).
-    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, (text, options) => new Promise<void>((resolve, reject) => {
+    const send = (text: string, options?: VoiceSendOptions, onThread?: (threadId: string) => void) => new Promise<void>((resolve, reject) => {
       let admitted = false
       const admit = () => {
         admitted = true
         resolve()
       }
-      const send = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit })
-      void Promise.resolve(send).then((taken) => {
+      const sent = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit, ...(onThread ? { onThread } : {}) })
+      void Promise.resolve(sent).then((taken) => {
         if (taken) admit()
         else if (!admitted) reject(new Error('The spoken message was not sent.'))
       }, (error: unknown) => { if (!admitted) reject(error) })
-    }))
-  } : undefined, [voiceThreadId])
+    })
+    const threadId = voiceThreadId
+    if (threadId && voiceKey === `thread:${threadId}`) {
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+    }
+    return {
+      key: voiceKey,
+      target: async () => {
+        const { createNewChatVoiceTarget } = await import('../voice/threadVoiceTarget')
+        // Started again on the thread a new chat's voice chat made: it follows that thread, under the same key.
+        const held = voiceFollowRef.current
+        const active = useAppStore.getState().activeThreadId
+        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: null }
+        voiceFollowRef.current = follow
+        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+          send(text, options, follow.threadId === null ? (made) => { follow.threadId = made } : undefined))
+      }
+    }
+  }, [voiceKey, voiceThreadId])
+  const voiceChat = useVoiceChat(voiceChatSource)
 
   return (
     <div data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -2561,7 +2605,7 @@ export function OrchestratorChat() {
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}
-              {...(voiceChat ? { voiceChat } : {})}
+              {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />

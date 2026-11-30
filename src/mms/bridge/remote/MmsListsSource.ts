@@ -9,6 +9,7 @@ import { withHiddenBots } from './botReach'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { copyLimits } from '../copyLimits'
 import { TurnMarks, type ListsMarks, type TurnMarksServices } from './turnMarks'
+import type { ModelListRevisionPort } from './modelListRevision'
 
 /**
  * The reserved display "thread" that carries a computer's sidebar lists. Real thread ids never
@@ -139,6 +140,11 @@ export interface ListsSnapshot {
   chats: ListsChat[]
   /** Oldest first; empty when the profile's bots are unavailable or this computer does not share them. */
   bots: ListsBot[]
+  /**
+   * Only in a private lists stream: this computer's model-list revision (`ModelListRevisionPort`), which moves when its
+   * providers or their models change, so the reader reads its models again then. Absent from an older computer.
+   */
+  models?: string
 }
 
 /** What the lists read and watch of the profile's personal bots (`BotEngine`). */
@@ -274,6 +280,8 @@ export class MmsListsSource {
        * reaches. Absent, lists any device may read (the phones' shared stream): only the bots every device reaches.
        */
       reader?: string
+      /** The model-list revision a private snapshot carries, and the signal that it may have moved. */
+      models?: ModelListRevisionPort
     } = {}
   ) {}
 
@@ -399,6 +407,7 @@ export class MmsListsSource {
       const entry = statusOf(rolledUp[thread.id] ?? activity[thread.id], turns[thread.id], own)
       if (entry) status[thread.id] = entry
     }
+    const models = own ? this.options.models?.revision() : undefined
     return mmsJson(
       {
         kind: 'mousse.lists',
@@ -463,7 +472,8 @@ export class MmsListsSource {
         })), s.botReach?.hiddenFor(this.options.reader), !s.botReach || !this.options.reader),
         status,
         chats,
-        bots
+        bots,
+        ...(own && models ? { models } : {})
       }
     ) as ListsSnapshot
   }
@@ -561,6 +571,9 @@ export class MmsListsSource {
     // A bot's Devices choice, a device's switch for bots, or the devices on the account changed.
     const reach = s.botReach
     if (reach) disposers.push(reach.onChange(botsChanged))
+    // A provider or its models changed: the snapshot's model-list revision may have moved.
+    const models = this.options.models
+    if (models) disposers.push(models.onChange(poke))
     const reconcile = this.timers.setInterval(() => {
       this.botsStale = true
       chatsChanged()

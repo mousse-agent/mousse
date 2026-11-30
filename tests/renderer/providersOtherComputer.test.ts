@@ -170,12 +170,17 @@ describe('Settings → Providers of another computer', () => {
     expect(local.respondSignIn).not.toHaveBeenCalled()
   })
 
-  it('goes back to the version that worked there, on that computer', async () => {
-    macEntries = [snapshot({ ...macEntries[0], rollback: { version: '2.1.0', command: 'claude install 2.1.0' } })]
+  it('rolls back on that computer, and shows why it failed there with Retry', async () => {
+    macEntries = [snapshot({ ...macEntries[0], binary: { path: '/m/claude', version: '2.1.4', source: 'managed', owner: 'managed' }, rollback: { version: '2.1.0', kept: true } })]
     await mount()
     await chooseComputer('Mac mini')
-    await click(button('Go back to v2.1.0'))
+    await click(button('Roll back'))
     expect(remoteCalls('providers.instances.update')).toEqual([[MAC, 'providers.instances.update', { instanceId: 'claude:work', version: '2.1.0' }]])
+    macEmits({ operationId: 'op-mac-2', instanceId: 'claude:work', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'The earlier files changed since install.' } })
+    await vi.waitFor(() => expect(text()).toContain("Couldn't roll back: The earlier files changed since install."), { timeout: 4_000 })
+    // Said once, on the row: not again above the page.
+    expect(text().split('The earlier files changed since install.').length - 1).toBe(1)
+    expect(button('Retry')).toBeDefined()
   })
 
   it('opens on this computer again for every link into the page, whichever computer it showed', async () => {

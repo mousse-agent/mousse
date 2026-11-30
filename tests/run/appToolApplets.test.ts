@@ -171,6 +171,67 @@ describe('publish_applet from a vendor turn', () => {
     const reply = d.orch.getMessages(d.thread.id).filter((message) => message.role === 'assistant').at(-1)!
     expect(fences(reply.content)).toBe(0)
   }, 30_000)
+
+  it('preview_applet checks a draft as publishing would, stages nothing, and says when this service cannot render', async () => {
+    const results: Record<string, ToolCallResult> = {}
+    const vendor = new VendorAdapter(async ({ mcp }) => {
+      results.viewport = await callTool(mcp!, 'preview_applet', { ...applet('Viewport'), css: 'main { min-height: 100dvh }' })
+      results.publishViewport = await callTool(mcp!, 'publish_applet', { ...applet('Viewport'), css: 'main { min-height: 100dvh }' })
+      results.frames = await callTool(mcp!, 'preview_applet', { ...applet('Frames'), frames: ['phone'] })
+      results.draft = await callTool(mcp!, 'preview_applet', applet('Draft'))
+      return 'Checked.'
+    })
+    d = await vendorDaemon([vendor])
+    d.orch.setAppletStore(new AppletStore(d.home, (threadId) => join(d!.home, 'applet-threads', threadId)))
+    await d.send('Chart it')
+
+    expect(refusalOf(results.viewport)?.message).toBe(refusalOf(results.publishViewport)?.message)
+    expect(refusalOf(results.frames)?.message).toMatch(/frames must name one to three of chat, panel, narrow/)
+    // The test runs the service on plain Node: no Electron to render with, so the agent is told to publish without it.
+    expect(results.draft.isError).toBeFalsy()
+    expect(results.draft.text).toMatch(/^Preview is not available here: .*Publish without it\.$/)
+    const reply = d.orch.getMessages(d.thread.id).filter((message) => message.role === 'assistant').at(-1)!
+    expect(fences(reply.content)).toBe(0)
+    expect(reply.presentationParts ?? []).toEqual([])
+  }, 30_000)
+})
+
+describe('preview_applet renders what publishing would stage', () => {
+  const page = applet('Costs')
+  const report = { frames: [{ name: 'chat', width: 736, heights: [{ ms: 50, height: 120 }], ready: true, unsettled: false, errors: ['x is not defined'], console: [] }], image: { png: 'iVBORw0KGgo=', width: 736, height: 120, cropped: false }, ms: 1500 }
+  const setup = (toolImages: boolean) => {
+    const requests: unknown[] = []
+    const prepared: Array<Record<string, unknown>> = []
+    const tools = appletTools({
+      appletPreview: () => ({ preview: async (request) => (requests.push(request), { result: report as never }) }),
+      appearance: () => ({ get: () => ({ theme: 'light', accentColor: '#ff8800' }) as never })
+    })
+    const tool = tools.find((candidate) => candidate.name === 'preview_applet')!
+    const onPrepareApplet = (args: Record<string, unknown>) => (prepared.push(args), { ...page, ...args, html: `${String(args.html)}<p>edited</p>`, stateVersion: 1 })
+    const ctx = { signal: new AbortController().signal, turn: { toolImages, onPrepareApplet } } as unknown as Parameters<typeof tool.handler>[1]
+    return { tool, ctx, requests, prepared }
+  }
+
+  it('sends the prepared source, not the arguments, and returns the report with a screenshot only when asked', async () => {
+    const { tool, ctx, requests, prepared } = setup(true)
+    const plain = await tool.handler({ ...page, frames: ['chat'] }, ctx)
+    expect(prepared[0]).not.toHaveProperty('frames')
+    expect(requests[0]).toMatchObject({ source: { html: '<h1>Costs</h1><p>edited</p>' }, frames: ['chat'], appearance: { colorScheme: 'light', tokens: { '--accent': '#ff8800' } } })
+    expect(requests[0]).not.toHaveProperty('screenshot')
+    expect(plain.text).toMatch(/^preview "Costs" · theme light · 1\.5 s\nchat 736: height 120\nflags: 1\n! error: x is not defined/)
+    expect(plain.images).toBeUndefined()
+    const shot = await tool.handler({ ...page, frames: ['chat'], screenshot: 'panel' }, ctx)
+    expect(requests[1]).toMatchObject({ frames: ['chat', 'panel'], screenshot: 'panel' })
+    expect(shot.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
+  })
+
+  it('takes no screenshot a model cannot read, and still gives it the report', async () => {
+    const { tool, ctx, requests } = setup(false)
+    const result = await tool.handler({ ...page, screenshot: 'chat' }, ctx)
+    expect(requests[0]).not.toHaveProperty('screenshot')
+    expect(result.text).toMatch(/^preview "Costs"[\s\S]*\nscreenshot: none, this model cannot read images in tool results$/)
+    expect(result.images).toBeUndefined()
+  })
 })
 
 describe('an applet\'s parts from files (#761)', () => {

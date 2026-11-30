@@ -188,7 +188,8 @@ export class NetEngineService implements EngineDirectoryPort {
   private aliasedComputers?: string
   /** The pairings an editor can open a folder on: every serving one, by its name. */
   private editorComputers(): Array<{ node: NodeId; name: string }> {
-    return (this.started?.peers.all() ?? [])
+    const rows = this.started?.peers.all().filter((row) => !row.phoneBots) ?? []
+    return rows
       .filter((row) => row.state !== 'removing' && row.state !== 'removed')
       .map((row) => ({ node: row.localId, name: row.name }))
   }
@@ -243,6 +244,7 @@ export class NetEngineService implements EngineDirectoryPort {
       profileId: string
       net: NetService
       bridge(): BridgeProfileService | undefined
+      setPhoneBotAccess?(node: NodeId, enabled: boolean): void
       /** The name this computer gives itself in `hello` and when it bootstraps an identity. */
       name?: () => string
       /** Something a window shows changed: the switch, the helper, a device's row or whether it is online. */
@@ -1463,6 +1465,21 @@ export class NetEngineService implements EngineDirectoryPort {
     return this.require().access
   }
 
+  setPhoneBots(node: NodeId, enabled: boolean): void {
+    const { peers } = this.require()
+    const row = peers.serving(node)
+    if (row?.phoneBots !== 'pending' || !this.options.setPhoneBotAccess)
+      throw new NetError('bad_request', 'This phone has no bot access choice waiting.')
+    this.options.setPhoneBotAccess(node, enabled)
+    peers.update(node, { phoneBots: 'saved' })
+    this.options.bridge()?.peers.changed()
+    this.changed()
+  }
+
+  phoneBotChoice(node: NodeId): EnginePeerRow['phoneBots'] {
+    return this.started?.peers.serving(node)?.phoneBots
+  }
+
   /**
    * The routes checks' `route-leak` control (1b §14): a second loopback address of this helper, a forwarder to its
    * listener on a port the checks' class map leaves out, so a route other than the one under test answers. Pairback
@@ -1562,7 +1579,7 @@ export class NetEngineService implements EngineDirectoryPort {
     if (row.state !== 'connected' && row.state !== 'awaiting_pairback')
       await started.pairing.advance(node)
     // A computer only let in is dialled by nothing here: it connects when it uses this one.
-    if (row.ways === 'in') return
+    if (row.phoneBots || row.ways === 'in') return
     // Check again on a pairing cut off for its version: the helper's own dial, at once, even while a session from
     // before the refusal is still up (and with no connection the other computer dialled standing in for it).
     if (this.cutOff(node) && this.helper && row.state !== 'consented') {
@@ -1603,7 +1620,7 @@ export class NetEngineService implements EngineDirectoryPort {
         // A's client here.
         // A pairing made one way has the direction its row keeps.
         const ssh = row.source === 'ssh'
-        const direction = ssh ? (row.ssh?.routeId ? 'out' : 'in') : row.ways
+        const direction = row.phoneBots ? 'in' : ssh ? (row.ssh?.routeId ? 'out' : 'in') : row.ways
         const up = direction === 'out' ? online : direction === 'in' ? serving : online && serving
         // Connected only with both directions up: this computer's client to it, and its client here.
         const state =
@@ -1654,13 +1671,17 @@ export class NetEngineService implements EngineDirectoryPort {
           ...(direction ? { direction } : {}),
           // Its app does not know one-way pairing. Used one way: its own row waits to be let in here. Only let in:
           // its pairback adds nothing, so this computer uses it once it is added from here.
-          ...(!ssh &&
+          ...(!row.phoneBots && !ssh &&
           ((row.ways === 'out' && started.sessions.says(node, 'one-way') === false) ||
             (row.ways === 'in' && started.pairing.callerSays(node, 'one-way') === false))
             ? { olderApp: true }
             : {}),
           state,
           online,
+          ...(row.phoneBots
+            ? { deviceKind: 'phone' as const, ...(row.invitation ? { phoneInvitation: row.invitation } : {}) }
+            : {}),
+          ...(row.phoneBots === 'pending' ? { phoneBotsPending: true as const } : {}),
           ...(stuck ? { stuck: true } : {}),
           ...(unreachable ? { unreachable } : {}),
           ...(started.pairing.certificateWindow(node) ? { certificateWindow: true } : {}),
@@ -1756,7 +1777,7 @@ export class NetEngineService implements EngineDirectoryPort {
           facts: {
             // A computer only let in is not used from here, nor is A by B on a row added over SSH (1b §3.6): the
             // direction the Devices row reads.
-            calls: (row.source === 'ssh' ? (row.ssh?.routeId ? 'out' : 'in') : row.ways) !== 'in',
+            calls: !row.phoneBots && (row.source === 'ssh' ? (row.ssh?.routeId ? 'out' : 'in') : row.ways) !== 'in',
             accepted: started.pairing.accepted(node) && !row.ssh?.removed,
             ...(cutOff ? { cutOff } : {})
           }
@@ -1922,6 +1943,7 @@ export class NetEngineService implements EngineDirectoryPort {
           append: (...args) => bridge().artifacts.append(...args)
         },
         name: () => this.selfName(),
+        stagedWrite: (caller, request, events) => bridge().stagedWrite(caller, request, events),
         pairback: (caller, request) => pairing.pairback(caller, request),
         tunnel: (connection, stream) => editor.accept(connection, stream),
         // Bot streams and bot calls ride on the bot labels alone (`mousse.botsub`, `mousse.botrpc`), and a bot's
@@ -1933,10 +1955,13 @@ export class NetEngineService implements EngineDirectoryPort {
           if (!views) return stream.reset('not_supported')
           views.accept(this.callerOf(connection).node, stream)
         },
-        calledBy: (caller, name, features) => {
-          pairing.heard(caller.node, features)
+        calledBy: (caller, name, features, deviceKind) => {
+          const knownPhone = this.phoneBotChoice(caller.node)
+          pairing.heard(caller.node, features, deviceKind)
           pairing.named(caller.node, name)
+          if (deviceKind === 'phone' && !knownPhone) this.options.bridge()?.peers.changed()
         },
+        isPhone: (caller) => this.phoneBotChoice(caller.node) !== undefined,
         features: () => access.features(),
         access: {
           open: (caller, connection, channel) => access.opened(caller.node, connection, channel),
@@ -2393,7 +2418,7 @@ export class NetEngineService implements EngineDirectoryPort {
             node: row.localId,
             grant: row.grant,
             endpoint: row.endpoint,
-            ...(row.ways === 'in' ? { uses: false } : {})
+            ...(row.phoneBots || row.ways === 'in' ? { uses: false } : {})
           }
         }
       },
@@ -2472,14 +2497,15 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */
   async dial(node: NodeId): Promise<void> {
     const row = this.require().peers.serving(node)
-    if (!row || !this.helper) throw new NetError('peer_offline')
+    if (!row || row.phoneBots || !this.helper) throw new NetError('peer_offline')
     await this.helper.dial(row.endpoint)
   }
 
   /** A connection the helper reports up for one of this profile's pairings. */
   attach(connection: EngineConnection): Promise<void> {
     const started = this.require()
-    if (!started.peers.serving(connection.peer)) {
+    const row = started.peers.serving(connection.peer)
+    if (!row || (row.phoneBots && connection.direction === 'outbound')) {
       connection.close('unknown_peer')
       return Promise.reject(new NetError('forbidden'))
     }
@@ -2547,7 +2573,7 @@ export class NetEngineService implements EngineDirectoryPort {
       .map((row) => {
         // Online and last seen are the computer's one status (`docs/plans/online-status.md`).
         const status = this.computerStatus(row.localId)
-        const online = status?.kind === 'online'
+        const online = row.phoneBots ? started.sessions.serving(row.localId) : status?.kind === 'online'
         let seen: ReturnType<PeerPresence['get']>
         try {
           seen = this.presence(started).get(row.localId)
@@ -2560,7 +2586,7 @@ export class NetEngineService implements EngineDirectoryPort {
           node: row.localId,
           name: row.name,
           caps: ['read', 'chat', 'write', 'terminal', 'settings'],
-          kind: 'computer',
+          kind: row.phoneBots ? 'phone' : 'computer',
           policy: policyView(started.rt.policy.get(row.localId)),
           self: false,
           keeper: false,
@@ -2682,13 +2708,13 @@ export class NetEngineService implements EngineDirectoryPort {
   }
   openBotView(node: NodeId): EngineStream {
     const started = this.started
-    if (!started || !started.peers.serving(node)) throw new NetError('peer_offline')
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
     return started.sessions.client(node).connection.open('mousse.botview')
   }
   client(node: NodeId): BridgeClient {
     const started = this.started
-    if (!started || !started.peers.serving(node)) throw new NetError('peer_offline')
+    if (!started || !started.peers.serving(node) || this.phoneBotChoice(node)) throw new NetError('peer_offline')
     if (this.cutOff(node)) throw new NetError('incompatible_peer')
     this.renewIfDue()
     return started.sessions.client(node)

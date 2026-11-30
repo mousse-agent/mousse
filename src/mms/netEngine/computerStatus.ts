@@ -36,15 +36,16 @@ export function unknownComputerStatus(now: number, lastSeenAt?: number): Compute
 }
 
 /**
- * The kind the links and facts make (rules 3–6 of the plan): a version refusal wins over everything, a ready
- * connection of this computer's over an older "not accepted", and a computer this one never calls is never online or
- * connecting here.
+ * The kind the links and facts make (rules 3–6 of the plan): a version refusal wins over everything, a computer this
+ * one never calls is `not_used` whatever its links, and a ready connection of this computer's wins over an older
+ * "not accepted".
  */
 function kindOf(links: ComputerLinks, facts: ComputerStatusFacts): ComputerStatusKind {
   if (facts.cutOff) return 'update'
-  if (facts.calls && links.out === 'ready') return 'online'
+  if (!facts.calls) return 'not_used'
+  if (links.out === 'ready') return 'online'
   if (!facts.accepted) return 'denied'
-  if (facts.calls && (links.out === 'opening' || links.in)) return 'connecting'
+  if (links.out === 'opening' || links.in) return 'connecting'
   return 'offline'
 }
 

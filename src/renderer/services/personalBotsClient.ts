@@ -2,7 +2,8 @@ import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../share
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
-import type { BotChatAttachment, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
@@ -17,7 +18,9 @@ export interface PersonalBotsClient {
    * The bots of the owner's other computers, as this computer lists them (`bots.remote.list`): qualified ids, each with
    * the computer it lives on (`lives`). Read from what this computer keeps; never waits on another one.
    */
-  remoteList(): Promise<{ bots: BotSummary[]; computers?: BotElsewhereComputer[] }>
+  remoteList(): Promise<{ bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] }>
+  /** Moves a personal bot from its current computer to `targetNode` (`'this_computer'` or another computer's node id). */
+  transfer(botId: string, targetNode: string): Promise<BotTransferResult>
   /** This window shows (or no longer shows) the chat of a bot of another computer: its chat streams here while it does. */
   focus(botId: string, focused: boolean): Promise<void>
   /**
@@ -52,7 +55,7 @@ export interface PersonalBotsClient {
   markRead(botId: string, seq: number): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<BotsPersonalV2Result<'bots.reminders.snooze'>>
   /**
    * The owner taps one of a question's answers: their reply, and the question's bubble as it is now. An older service
@@ -115,6 +118,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
   return {
     list: async () => (await call('bots.personal.list', {})).bots,
     remoteList: () => elsewhere('bots.remote.list', {}),
+    transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
     remoteFile: (botId, path) => elsewhere('bots.remote.file', { botId, path }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,

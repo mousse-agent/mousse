@@ -67,7 +67,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-id', keywords: ['sign in', 'login'] },
-  { title: 'Add a phone', section: 'connections', anchor: 'account-phones', keywords: ['phones', 'mobile', 'pair'] },
+  { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
@@ -75,6 +75,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'ttl', 'one hour', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'] },
   { title: 'Sign in', section: 'providers', anchor: 'providers-status', keywords: ['status', 'login', 'log in', 'account', 'sign out'] },
   { title: 'Update', section: 'providers', anchor: 'providers-update', keywords: ['cli update', 'upgrade', 'new version', 'update now'], needs: { anchor: 'providers-status', reason: 'Update appears when a newer version is available.' } },
+  { title: 'Roll back', section: 'providers', anchor: 'providers-rollback', keywords: ['rollback', 'downgrade', 'previous version', 'older version', 'undo update'], needs: { anchor: 'providers-status', reason: 'Roll back appears after an update replaced a version.' } },
   { title: 'Models', section: 'providers', anchor: 'providers-models', keywords: ['favorites', 'favourites', 'hidden', 'hide', 'custom model', 'model list'] },
   { title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings', keywords: ['settings.json', 'claude code settings'], needs: { anchor: 'providers-status', reason: 'Claude settings appear on a Claude Code provider.' } },
   { title: 'Codex settings', section: 'providers', anchor: 'providers-codex-settings', keywords: ['config.toml', 'codex settings'], needs: { anchor: 'providers-status', reason: 'Codex settings appear on a Codex provider.' } },
@@ -178,7 +179,7 @@ function builtInToolEntries(): SettingsSearchEntry[] {
 }
 
 /** Settings that exist only when this build has the Mousse ID service. */
-export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id', 'account-phones']
+export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id']
 
 /**
  * Every shortcut, built from the command table: found by its row name, its command's title and words,

@@ -26,6 +26,8 @@ import {
 } from './ipc/registerGuiIpc'
 import { isAppletWebviewSource } from './applets/AppletRuntimeManager'
 import { adoptAppletWebview, attachAppletWebview } from './applets/registerAppletIpc'
+import { runAppletPreviewHost } from './applets/preview/host'
+import { APPLET_PREVIEW_HOST_SWITCH } from '../shared/appletPreview'
 import { MOUSSE_MEDIA_SCHEME_PRIVILEGES } from './ipc/mediaStream'
 import { registerFontIpc } from './fonts/registerFontIpc'
 import { appearanceUsesAcrylic, normalizeAppearance } from '../shared/settings'
@@ -36,7 +38,7 @@ import { homeFolderArgument } from '../shared/homeFolderArgument'
 import { REMOTE_UPDATE_APP_METHODS } from '../shared/remoteUpdates'
 import { readStartupAppearance } from './startupAppearance'
 import { refreshWindowChrome } from './windowsChrome'
-import { MAC_VIBRANCY } from './windowMaterial'
+import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import {
@@ -115,7 +117,9 @@ function electronCliArgv(): string[] {
   return stripCliModeArgs(raw)
 }
 
-const isCliMode = detectCliMode(process.argv)
+// The daemon starts the app's binary as an applet preview host (`preview_applet`): one render, no app, no CLI.
+const isAppletPreviewHost = process.argv.includes(APPLET_PREVIEW_HOST_SWITCH)
+const isCliMode = !isAppletPreviewHost && detectCliMode(process.argv)
 // Codex runs the ChatGPT token command for every token it needs: it answers before Electron is
 // ready, without the CLI's module graph, a vault context or a dock icon.
 const isChatgptTokenCommand = isCliMode && isChatgptTokenArgv(electronCliArgv())
@@ -123,11 +127,13 @@ const isChatgptTokenCommand = isCliMode && isChatgptTokenArgv(electronCliArgv())
 // The launchers run it as a script of its own when they can (`out/cli/ssh-proxy.js`); this is the way in when
 // they cannot.
 const isSshProxyCommand = isCliMode && isSshProxyArgv(electronCliArgv())
-if (!isChatgptTokenCommand && !isSshProxyCommand) configureElectronContext(app, isCliMode ? electronCliArgv() : [])
+if (!isChatgptTokenCommand && !isSshProxyCommand && !isAppletPreviewHost) configureElectronContext(app, isCliMode ? electronCliArgv() : [])
 // A CLI command or the daemon opens no window: no GPU or network service process, and no Dock icon, for it.
 if (isCliMode) configureWindowlessElectron(app)
 
-if (isChatgptTokenCommand) {
+if (isAppletPreviewHost) {
+  runAppletPreviewHost()
+} else if (isChatgptTokenCommand) {
   void import('../cli/fastpath/chatgptToken')
     .then(({ runChatgptToken }) => runChatgptToken(electronCliArgv()))
     .then((code) => app.exit(code), () => app.exit(1))
@@ -431,7 +437,7 @@ function startGuiApp(): void {
         useAcrylic || process.platform === 'linux' ? 0 : 1
       ),
       ...(isWindows
-        ? { backgroundMaterial: useAcrylic ? ('acrylic' as const) : ('none' as const) }
+        ? { backgroundMaterial: windowsBackgroundMaterial(useAcrylic) }
         : {}),
       ...(isMac
         ? {

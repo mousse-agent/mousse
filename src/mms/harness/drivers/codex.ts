@@ -17,7 +17,7 @@ import { telemetryOf } from '../telemetry'
 import { reportedUsageWindows, snapshotPlan, snapshotResets, usageWindows } from '../vendors/codex/rateLimits'
 import { decodeInstanceConfig, packageVersionCommand, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
 import { createManagedCodexRuntime } from '../vendors/codex/managedRuntime'
-import { codexModelRouteView, ROUTE_METHOD_LABEL, ROUTE_USAGE, routeAuthReading } from '../vendors/codex/routeRuntime'
+import { codexModelRouteView, ROUTE_METHOD_LABEL, routeAuthReading, routeLimitReset, routeProxyKey, routeUsage, type UsageProxyKeys } from '../vendors/codex/routeRuntime'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
@@ -180,10 +180,11 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
 
 /**
  * The plan's limits as Codex reports them to the user's own sign-in (the same numbers the CLI
- * shows). When Codex cannot be asked now, the last snapshot it sent stands in and says so.
+ * shows). When Codex cannot be asked now, the last snapshot it sent stands in and says so. An
+ * entry on a route reads them through the route's CLIProxyAPI, when it is one (`routeUsage`).
  */
-async function readUsage(service: CodexProviderService, signal: AbortSignal): Promise<RuntimeUsage> {
-  if (service.customRoute()) return ROUTE_USAGE
+async function readUsage(service: CodexProviderService, signal: AbortSignal, proxyKeys?: UsageProxyKeys): Promise<RuntimeUsage> {
+  if (service.customRoute()) return routeUsage(service.agreedRoute()?.baseUrl, proxyKeys, signal)
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -289,6 +290,8 @@ export interface CodexDriverOptions {
   launch?: (launch: CodexLaunch) => CodexProcess
   /** Test seam: the platform the sign-in command is written for (default `process.platform`). */
   platform?: NodeJS.Platform
+  /** The proxy management keys saved in Mousse (shared with Claude's usage), for an entry whose route is a CLIProxyAPI. */
+  proxyKeys?: () => UsageProxyKeys | undefined
 }
 
 /** The service of each added instance and the runtimes using it (`codexDriver`). */
@@ -342,7 +345,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   function managedRuntime(context: DriverContext): DriverRuntime {
     let reader: CodexProviderService | undefined
     const userCodex = () => (reader ??= userCodexLimitsReader(context, () => options.builtIn().programPath()))
-    const runtime = createManagedCodexRuntime(context, { userCodex })
+    const runtime = createManagedCodexRuntime(context, { userCodex, ...(options.proxyKeys ? { proxyKeys: options.proxyKeys } : {}) })
     return {
       ...runtime,
       stop: async () => {
@@ -427,7 +430,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -435,9 +438,10 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       llmProvider: () => service.llmProvider(),
       models: () => service.models(),
       modelsRefreshedAt: () => service.modelsRefreshedAt(),
-      usage: (signal) => readUsage(service, signal),
-      // The user's own Codex: its reset credits are its own account's.
-      useLimitReset: (creditId, signal) => service.consumeResetCredit(creditId, signal),
+      usage: (signal) => readUsage(service, signal, options.proxyKeys?.()),
+      usageProxyKey: routeProxyKey(() => service.agreedRoute()?.baseUrl, () => options.proxyKeys?.()),
+      // The user's own Codex: its reset credits are its own account's; on a route to a CLIProxyAPI, the proxy's ChatGPT sign-in's.
+      useLimitReset: (creditId, signal) => (service.customRoute() ? routeLimitReset(service.agreedRoute()?.baseUrl, options.proxyKeys?.(), creditId, signal) : service.consumeResetCredit(creditId, signal)),
       permissionLimits: () => CODEX_PERMISSION_LIMITS,
       refreshModels: async () => {
         await service.status()

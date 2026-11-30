@@ -207,20 +207,29 @@ describe('the command that goes back to a version, per install method', () => {
   })
 })
 
-describe('going back offered', () => {
+describe('the roll back offered', () => {
   const at = (version: string, owner: InstallOwner, extra: Partial<InstanceBinary> = {}): InstanceBinary => ({ path: '/x/claude', version, source: 'path', owner, ...extra })
-
-  it('only while the installed version differs from the one that worked', () => {
-    expect(rollbackOffer(claude, at('2.1.320', 'standalone'), '2.1.300')).toEqual({ version: '2.1.300', command: 'claude install 2.1.300' })
-    expect(rollbackOffer(claude, at('2.1.300', 'standalone'), '2.1.300')).toBeUndefined()
-    expect(rollbackOffer(claude, at('2.1.320', 'standalone'), undefined)).toBeUndefined()
-    expect(rollbackOffer(claude, { source: 'path', owner: 'npm', path: '/x/claude' }, '2.1.300')).toBeUndefined()
+  type Earlier = Parameters<typeof rollbackOffer>[2]
+  // Installed version, owner, what Mousse knows of earlier versions, and the offer.
+  const ROWS: Array<[string, InstanceBinary, Earlier, ReturnType<typeof rollbackOffer>]> = [
+    ['the last version that worked', at('2.1.320', 'standalone'), { worked: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
+    ['the installed one worked: the one its update replaced', at('2.1.320', 'standalone'), { worked: '2.1.320', replaced: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
+    ['no turn yet: the one its update replaced', at('2.1.320', 'standalone'), { replaced: '2.1.300' }, { version: '2.1.300', command: 'claude install 2.1.300' }],
+    ['the one that worked before the replaced one', at('2.1.320', 'standalone'), { worked: '2.1.280', replaced: '2.1.300' }, { version: '2.1.280', command: 'claude install 2.1.280' }],
+    ['nothing earlier known', at('2.1.320', 'standalone'), {}, undefined],
+    ['only newer versions known (after a roll back): Update has them', at('2.1.300', 'standalone'), { worked: '2.1.320', replaced: '2.1.320' }, undefined],
+    ['no version read', { source: 'path', owner: 'npm', path: '/x/claude' }, { worked: '2.1.300' }, undefined],
+    ["Mousse's own install: the version it kept", at('0.165.0', 'managed'), { kept: '0.160.0', worked: '0.150.0' }, { version: '0.160.0', kept: true }],
+    ["Mousse's own install with nothing kept: never a worked one", at('0.165.0', 'managed'), { worked: '0.160.0' }, undefined],
+    ["Mousse's own install kept a newer one (after a roll back)", at('0.160.0', 'managed'), { kept: '0.165.0' }, undefined]
+  ]
+  it.each(ROWS)('%s', (_name, binary, earlier, offer) => {
+    expect(rollbackOffer(claude, binary, earlier)).toEqual(offer)
   })
 
-  it('shows the command to copy when it needs administrator rights, and the version alone without a command', () => {
-    expect(rollbackOffer(codex, at('0.165.0', 'npm', { needsElevation: true }), '0.160.0')).toEqual({ version: '0.160.0', command: 'npm install -g @openai/codex@0.160.0', manual: true })
-    expect(rollbackOffer(codex, at('0.165.0', 'brew'), '0.160.0')).toEqual({ version: '0.160.0' })
-    expect(rollbackOffer(codex, at('0.165.0', 'managed'), '0.160.0')).toEqual({ version: '0.160.0' })
+  it('shows the command with administrator rights noted, and the version alone without a command', () => {
+    expect(rollbackOffer(codex, at('0.165.0', 'npm', { needsElevation: true }), { worked: '0.160.0' })).toEqual({ version: '0.160.0', command: 'npm install -g @openai/codex@0.160.0', manual: true })
+    expect(rollbackOffer(codex, at('0.165.0', 'brew'), { worked: '0.160.0' })).toEqual({ version: '0.160.0' })
   })
 })
 

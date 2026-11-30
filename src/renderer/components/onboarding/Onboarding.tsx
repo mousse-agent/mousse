@@ -10,7 +10,6 @@ import welcomeArt from '../../assets/onboarding/welcome.jpg'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
 import { Check, ChevronLeft, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
-import { phonesBlocked } from '../../lib/plusEnrollment'
 import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn } from '../../lib/providerSnapshots'
@@ -19,7 +18,6 @@ import { openAddProvider, openSettingsSection } from '../../lib/settingsNavigati
 import { listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
 import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
-import { AddPhoneDialog } from '../MousseIdSection'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { CommandBox } from '../providers/parts'
 import { formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
@@ -362,16 +360,12 @@ function ProjectSection({ project }: { project: Project | undefined }) {
 }
 
 /**
- * Optional: Mousse ID on this computer, and a phone on the same account. A phone signed in
- * to the same Mousse ID joins this computer's devices without an approval.
+ * The optional Mousse ID sign-in and the shortcut to device pairing in Settings.
  */
 function PhoneSection() {
   const state = useMousseId()
-  const { plus, net, pending, busy, error } = state
+  const { plus, pending, busy, error } = state
   const signedIn = mousseIdSignedIn(plus)
-  // Only the computer that owns the devices list makes a phone code; a phone still joins by signing in.
-  const canAddPhone = !phonesBlocked(net, plus)
-  const [addingPhone, setAddingPhone] = useState(false)
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     if (!pending) return
@@ -387,7 +381,7 @@ function PhoneSection() {
   return (
     <section className="onb-section" aria-label="Use Mousse on your phone">
       <SectionHead title="Use Mousse on your phone">
-        Optional. Check on your chats and reply from anywhere. Mousse ID links your phone to this computer.
+        Optional. Check on your chats and reply from anywhere. Pair your phone to reach this computer.
       </SectionHead>
       <SettingsGroup className="onb-group">
         <SettingsRow
@@ -420,23 +414,20 @@ function PhoneSection() {
         <SettingsRow
           leading={<span className="onb-lead-icon"><Smartphone size={16} /></span>}
           title="Phone"
-          description="In the Mousse app on your phone, sign in with the same Mousse ID"
-          control={(canAddPhone || !signedIn) && (
+          description="Scan the pairing code in the Mousse app on your phone."
+          control={
             <button
               type="button"
               className="settings-btn onb-btn"
-              disabled={!canAddPhone}
-              title={canAddPhone ? 'Show a code to scan with the Mousse app' : 'Sign in this computer first'}
-              onClick={() => setAddingPhone(true)}
+              onClick={() => openSettingsSection('connections', 'let-device-in')}
             >
-              Add phone
+              Let a device in
             </button>
-          )}
+          }
         />
       </SettingsGroup>
       {error && <p className="onb-error" role="alert">{error}</p>}
       {/* Optional: Start chatting does not wait for it; a sign-in still in progress completes on its own. */}
-      {addingPhone && <AddPhoneDialog onClose={() => setAddingPhone(false)} />}
     </section>
   )
 }

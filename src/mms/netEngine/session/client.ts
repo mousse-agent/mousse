@@ -40,7 +40,10 @@ export type BridgeClient = Pick<
   | 'state'
   | 'onClosed'
   | 'onEphemeral'
->
+> & {
+  /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
+  putStaged?(stage: string, offset: number, bytes: Uint8Array, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+}
 
 export interface EngineClientPort {
   store: StreamStore
@@ -280,6 +283,47 @@ export class EngineClient implements BridgeClient {
     )
   }
 
+  /**
+   * Sends the bytes of a value the other computer holds for a message (`routed.send.open`) on the bulk lane, from
+   * `offset`, which must be what it holds: `bytes` is the rest of the value. It saves as it goes and says how much it
+   * holds (`onHeld`); the wait ends only when it has said nothing for `uploadIdleMs`, so a slow link that keeps moving
+   * gets there. Answers what it holds at the end: the whole value.
+   */
+  async putStaged(
+    stage: string,
+    offset: number,
+    bytes: Uint8Array,
+    options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {}
+  ): Promise<number> {
+    const reply = await this.exchange(
+      'mousse.put',
+      { t: 'stage.put', stage, offset, bytes: bytes.byteLength },
+      [],
+      {
+        deadlineMs: engineLimits().uploadIdleMs,
+        idle: true,
+        signal: options.signal,
+        until: 'stored',
+        onMessage: (message) => {
+          if (message.header.t === 'held') options.onHeld?.(Number(message.header.received))
+        },
+        after: async (channel) => {
+          const chunk = engineLimits().blobChunkBytes
+          for (let at = 0; at < bytes.byteLength; at += chunk) {
+            channel.send({ t: 'bytes' }, [bytes.subarray(at, at + chunk)])
+            // A slow link holds the next chunk back here, not in memory.
+            await channel.drained()
+            if (!channel.isOpen()) return
+          }
+          channel.send({ t: 'commit' })
+        }
+      }
+    )
+    const received = Number(reply.header.received)
+    if (!Number.isSafeInteger(received)) throw new NetError('bad_request')
+    return received
+  }
+
   subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
     if (this.state() !== 'open') throw new NetError('peer_offline')
     const subscription = new LiveSubscription(this, stream, handlers, () =>
@@ -401,6 +445,8 @@ export class EngineClient implements BridgeClient {
       until?: string
       keepOpen?: boolean
       after?: (channel: Channel) => void | Promise<void>
+      /** The deadline counts from the last message the other computer sent, not from the start. */
+      idle?: boolean
     }
   ): Promise<EngineMessage> {
     if (this.state() !== 'open') return Promise.reject(new NetError('peer_offline'))
@@ -437,7 +483,8 @@ export class EngineClient implements BridgeClient {
       }
       const abort = (): void => finish(new NetError('cancelled'))
       // Still refused when the time runs out: the other computer is busy, not offline, and nothing ran there.
-      const timer = setTimeout(() => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded')), options.deadlineMs)
+      const expire = (): void => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded'))
+      let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
       const failed = (error: unknown): void =>
         finish(error instanceof NetError ? error : new NetError('internal'))
@@ -467,6 +514,10 @@ export class EngineClient implements BridgeClient {
         })
         opened.onMessage((message) => {
           answered = true
+          if (options.idle && !settled) {
+            clearTimeout(timer)
+            timer = setTimeout(expire, options.deadlineMs)
+          }
           const t = message.header.t
           if (t === 'error') return finish(fromWireError(message.header.error))
           if (t === 'progress') {

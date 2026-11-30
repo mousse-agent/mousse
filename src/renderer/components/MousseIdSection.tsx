@@ -1,37 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PlusEnrollmentOffer, PlusEnrollmentRequestView } from '../../shared/net'
-import type { PlatformRequestMethod } from '../../shared/platform'
-import { qrSvgPath } from '../lib/plusQr'
-import { formatCountdown, secondsLeft } from '../lib/plusSignIn'
+import { useEffect, useRef, useState } from 'react'
+import type { PlusEnrollmentRequestView } from '../../shared/net'
 import { decideEnrollmentRequest, formatMatchCode, listEnrollmentRequests } from '../lib/plusEnrollment'
 import { SettingsRow } from './settings/SettingsRow'
-import { Modal } from './ui/Modal'
 import { Check, Smartphone, X } from '../lib/icons'
 
-const request = <T,>(method: PlatformRequestMethod, params: unknown = {}) =>
-  window.mousse.platformRequest.request<T>(method, params)
 const message = (cause: unknown) => String((cause as Error | null)?.message ?? cause)
-
-function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    if (!active) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [active])
-  return now
-}
-
-function QrCode({ text }: { text: string }) {
-  const { size, path } = useMemo(() => qrSvgPath(text), [text])
-  // Always dark on white with a quiet zone so phone cameras read it in either theme.
-  return (
-    <svg className="net-plus-qr" viewBox={`0 0 ${size} ${size}`} width={192} height={192} role="img" aria-label="Phone sign-in QR code" shapeRendering="crispEdges">
-      <rect width={size} height={size} fill="#fff" />
-      <path d={path} fill="#000" />
-    </svg>
-  )
-}
 
 /**
  * Phones waiting to join through Mousse ID (issue #98), read while `enabled`. The daemon polls the
@@ -99,42 +72,5 @@ export function EnrollmentRequestRow({ row, busy, onDecide }: {
         </>
       }
     />
-  )
-}
-
-/** Let a device in → Add a phone: a one-time code to scan with the Mousse app, made when the dialog opens. */
-export function AddPhoneDialog({ onClose }: { onClose: () => void }) {
-  const [offer, setOffer] = useState<PlusEnrollmentOffer>()
-  const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  const now = useNow(!!offer)
-  useEffect(() => {
-    let active = true
-    setError('')
-    request<PlusEnrollmentOffer>('net.plus.enrollment.offer', { name: 'Phone' })
-      .then((value) => { if (active) setOffer(value) })
-      .catch((cause) => { if (active) setError(message(cause)) })
-    return () => { active = false }
-  }, [attempt])
-  const expired = !!offer && offer.expiresAt <= now
-  return (
-    <Modal
-      open
-      title="Add a phone"
-      onClose={onClose}
-      footer={(expired || error) && (
-        <button type="button" className="settings-btn devices-dialog-btn primary" onClick={() => { setOffer(undefined); setAttempt((n) => n + 1) }}>New code</button>
-      )}
-    >
-      <div className="devices-dialog">
-        {offer && !expired && <>
-          <p className="settings-muted">Scan with the Mousse app on your phone. Works once · expires in {formatCountdown(secondsLeft(offer.expiresAt, now))}</p>
-          <QrCode text={offer.url} />
-        </>}
-        {expired && <p className="settings-muted">This code expired.</p>}
-        {!offer && !error && <p className="settings-muted">Making a code…</p>}
-        {error && <p role="alert" className="chat-error">{error}</p>}
-      </div>
-    </Modal>
   )
 }

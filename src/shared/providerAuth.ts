@@ -136,6 +136,8 @@ export interface ProviderUsage {
   accounts?: UsageAccount[]
   /** A prepaid credit balance, for a provider billed by credits rather than limit windows. */
   credit?: UsageCredit
+  /** Credits the plan has beside its limit windows (ChatGPT credits), counted in credits, not money. */
+  planCredits?: UsagePlanCredits
   /** Limit resets the account has available, when the provider reports them. */
   resets?: UsageResets
   /** The usage page can use those resets (`providers.useLimitReset`). */
@@ -177,6 +179,15 @@ export interface UsageCredit {
   limitUsd?: number
 }
 
+/**
+ * Credits a plan has beside its limits, in the provider's own unit: unlimited, a balance in whole
+ * credits, or neither when the provider says only that there are some.
+ */
+export interface UsagePlanCredits {
+  balance?: number
+  unlimited?: true
+}
+
 /** One account of a provider that reads several: its label, its windows, or why it has none. */
 export interface UsageAccount {
   id: string
@@ -187,6 +198,10 @@ export interface UsageAccount {
   problem?: string
   /** Limit resets this account has available, when the provider reports them. */
   resets?: UsageResets
+  /** The plan its limits belong to, as the provider names it ("Plus", "Pro"), when it says. */
+  plan?: string
+  /** Credits it has beside its limits, when the provider says. */
+  planCredits?: UsagePlanCredits
   /** Listed, its usage not read yet (a page filling sign-ins in one by one). */
   pending?: true
 }

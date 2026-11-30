@@ -272,18 +272,29 @@ function setDraftCheckout(directory: string, choice: DraftCheckoutChoice, apply:
 
 /** Prepares the selected checkout while a window shows an empty local project thread. */
 function prepareShownNewThread(ctx: HandlerContext, threadId: string): void {
-  const thread = ctx.mms.threads.getThread(threadId)
-  if (!thread?.projectId || isThreadStarted(thread) || thread.archivedAt || thread.lineage || thread.runsOn || thread.native || thread.hidden || thread.scheduledJobId) return
-  const project = ctx.mms.projects.getProject(thread.projectId)
-  const worktree = thread.worktreeEnabled ?? project?.newThread?.worktreeEnabled ?? ctx.mms.settings.get().runs.newThreadWorktree
-  if (!project?.path || !worktree || ctx.mms.orchestrator.isActiveTurnRunning(threadId)) return
+  prepareNewThreadCheckout(ctx.mms, threadId)
+}
+
+/**
+ * Starts making the worktree of an empty project thread whose new worktree is chosen, before its first message
+ * (`prepareThreadWorkspace`): for a window of this computer showing it, or for another computer's person typing its
+ * first message (`MmsRemoteBackend.createThread`, `prepare`). Whether it started.
+ */
+export function prepareNewThreadCheckout(mms: HandlerContext['mms'], threadId: string): boolean {
+  const thread = mms.threads.getThread(threadId)
+  if (!thread?.projectId || isThreadStarted(thread) || thread.archivedAt || thread.lineage || thread.runsOn || thread.native || thread.hidden || thread.scheduledJobId) return false
+  const project = mms.projects.getProject(thread.projectId)
+  const worktree = thread.worktreeEnabled ?? project?.newThread?.worktreeEnabled ?? mms.settings.get().runs.newThreadWorktree
+  if (!project?.path || !worktree || mms.orchestrator.isActiveTurnRunning(threadId)) return false
   try {
-    ctx.mms.orchestrator.prepareNewThreadWorkspace({
-      threadId, threadDirectory: ctx.mms.threads.getThreadDir(threadId), projectPath: project.path,
+    mms.orchestrator.prepareNewThreadWorkspace({
+      threadId, threadDirectory: mms.threads.getThreadDir(threadId), projectPath: project.path,
       startNote: () => uncommittedLeftBehindNote(project.path)
     })
+    return true
   } catch (error) {
     console.warn('[worktree-prep] not started', { threadId, error: error instanceof Error ? error.message : String(error) })
+    return false
   }
 }
 
@@ -2566,7 +2577,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The other computers' bots a window lists beside this computer's own; none without Bridge.
       rejectUnknownKeys(isObject(params) ? params : {}, ['profileId'])
       const router = ctx.mms.botRouter
-      return { bots: router?.list(ctx) ?? [], computers: router?.computers?.(ctx) ?? [] }
+      return {
+        bots: router?.list(ctx) ?? [],
+        computers: router?.computers?.(ctx) ?? [],
+        allComputers: ctx.connection?.clientType === 'gui' ? router?.allComputers?.(ctx) ?? [] : []
+      }
+    }
+    case 'bots.transfer': {
+      // Moves a personal bot from its current computer (this computer or another paired computer) to targetNode.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'targetNode'])
+      const botId = asString(p.botId, 'botId', 256)
+      const targetNode = asString(p.targetNode, 'targetNode', 128)
+      const router = ctx.mms.botRouter
+      if (!router?.transfer) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return router.transfer(ctx, botId, targetNode)
     }
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
@@ -4665,20 +4690,25 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
       return ctx.mms.harness.instances.useLimitReset({ kind: 'device' }, providerId, creditId)
     }
-    // The management key of the local CLI-to-API proxy Claude's usage is read through: saved
-    // encrypted for that proxy's origin after it accepts the key, and never sent back. Only a window
-    // or the CLI on this computer may set or clear it (`providers.*` is never routed either).
+    // The management key of the local CLI-to-API proxy a provider's usage is read through (Claude's, or
+    // a Codex entry's that runs on one): saved encrypted for that proxy's origin after it accepts the
+    // key, and never sent back. Only a window or the CLI on this computer may set or clear it
+    // (`providers.*` is never routed either).
     case 'providers.setUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is set on its own computer')
       const p = isObject(params) ? params : {}
-      if (asString(p.providerId, 'providerId', 128) !== CLAUDE_USAGE_ID) throw new Error('Only Claude usage reads through a proxy')
-      return ctx.mms.claudeSubscription.setUsageProxyKey(asString(p.key, 'key', 1024))
+      const providerId = asString(p.providerId, 'providerId', 128)
+      const key = asString(p.key, 'key', 1024)
+      if (providerId === CLAUDE_USAGE_ID) return ctx.mms.claudeSubscription.setUsageProxyKey(key)
+      if (!ctx.mms.harness) throw new Error('Providers are not ready yet')
+      return ctx.mms.harness.instances.setUsageProxyKey({ kind: 'device' }, providerId, key)
     }
     case 'providers.clearUsageProxyKey': {
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A usage proxy key is cleared on its own computer')
       const p = isObject(params) ? params : {}
-      if (asString(p.providerId, 'providerId', 128) !== CLAUDE_USAGE_ID) throw new Error('Only Claude usage reads through a proxy')
-      ctx.mms.claudeSubscription.clearUsageProxyKey()
+      const providerId = asString(p.providerId, 'providerId', 128)
+      if (providerId === CLAUDE_USAGE_ID) ctx.mms.claudeSubscription.clearUsageProxyKey()
+      else ctx.mms.harness?.instances.clearUsageProxyKey({ kind: 'device' }, providerId)
       return { ok: true }
     }
     case 'providers.getSubscriptionUsage': {

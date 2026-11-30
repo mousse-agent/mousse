@@ -55,7 +55,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     mkdirSync(scratch, { recursive: true })
     mkdirSync(files, { recursive: true })
     const starter = botStarterManifest()
-    const grant = { ...starter, tools: [...starter.tools, ...(options.tools ?? [])], appTools: [...starter.appTools, ...(options.grant ?? ALL)] }
+    const grant = { ...starter, tools: [...starter.tools.filter((tool) => tool !== 'shell'), ...(options.tools ?? [])], appTools: [...starter.appTools, ...(options.grant ?? ALL)] }
     const compiled = compileBotThread({
       grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: profile, filesFolder: files,
       nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 },
@@ -271,7 +271,7 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(createRemoteThread.mock.calls.length).toBe(calls)
       expect(await call('thread_create', { computer: 'Mac mini', fromProjectId: 'p1', title: 'Build', firstMessage: 'Build it.' })).toMatchObject({ error: false })
       expect(createRemoteThread).toHaveBeenCalledWith(expect.objectContaining({ computer: 'Mac mini', fromProjectId: 'p1' }), expect.objectContaining({ clientRequestId: expect.stringMatching(/^thread_create:work:/) }))
-      // Its request names no hidden: the thread shows there, and a key it stored before hidden existed keeps its
+      // Its request names no hidden, so a key it stored before hidden existed keeps its
       // fingerprint, so its retry is the same launch.
       const [request] = createRemoteThread.mock.calls.at(-1)! as unknown as [Record<string, unknown>]
       expect(request).not.toHaveProperty('hidden')

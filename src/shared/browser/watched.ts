@@ -21,6 +21,8 @@ export interface WatchedBrowserFrame {
   at: number
   /** The picture's number (rising): input made on it names it, so it lands on what the person saw. */
   id?: number
+  /** The tab and navigation pictured in this frame. */
+  pageKey?: string
 }
 
 /** A page's open alert, confirm, prompt or leave-page question; its words are the page's own. */
@@ -141,7 +143,7 @@ export interface WatchedBrowserView {
   /** Who uses it: its agent, or the person after Take over. */
   control: 'bot' | 'owner'
   /** The tab the views follow: the tab the person took while they hold the browser, else the one its user follows. */
-  tab?: { url: string; title: string }
+  tab?: { url: string; title: string; pageKey?: string }
   /** The followed tab's id, among `tabs`. */
   tabId?: string
   /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
@@ -182,7 +184,7 @@ export interface WatchedBrowserView {
 export interface WatchedBrowserUpdate {
   watchId: string
   /** A new picture (`sharp`: taken at full quality once the page was still; `id`: its number, for input on it). */
-  frame?: { data: string; mimeType: 'image/jpeg'; width: number; height: number; at: number; sharp?: boolean; id?: number }
+  frame?: { data: string; mimeType: 'image/jpeg'; width: number; height: number; at: number; sharp?: boolean; id?: number; pageKey?: string }
   /** Who holds the browser now, as this view sees it (sent when it changes). */
   control?: 'bot' | 'owner'
   holder?: WatchedBrowserHolder
@@ -194,7 +196,7 @@ export interface WatchedBrowserUpdate {
   chooser?: WatchedBrowserChooser | null
   /** The page's size in CSS pixels, when it changed (and with the first picture). */
   viewport?: { width: number; height: number }
-  tab?: { url: string; title: string }
+  tab?: { url: string; title: string; pageKey?: string }
   /** The followed tab's id, when it changed. */
   tabId?: string
   /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */

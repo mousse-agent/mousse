@@ -16,6 +16,7 @@ import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } fro
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
 import { join } from 'path'
+import { UsageProxyKeyStore } from './providers/usageProxyKeys'
 import { EventEmitter } from 'node:events'
 import { homedir, hostname } from 'os'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -56,7 +57,7 @@ import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
-import { ThreadDataStore, type ThreadDataPatch } from './data/ThreadDataStore'
+import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
@@ -313,6 +314,8 @@ export class MmsProfileServices {
   readonly providerAuth: ProviderAuthService
   readonly antigravity: AntigravityProviderService
   readonly claudeSubscription: ClaudeSubscriptionProviderService
+  /** The CLI-to-API proxy keys saved in Mousse (`UsageProxyKeyStore`), shared by Claude's and Codex's usage. */
+  readonly usageProxyKeys: UsageProxyKeyStore
   /** Codex through `codex app-server`, reusing the terminal `codex login` (never logged out). */
   readonly codex: CodexProviderService
   /** Provider instances of this profile: the agents callers pick by `{ instanceId, model }`. */
@@ -605,7 +608,12 @@ export class MmsProfileServices {
       this.events.emit({ channel: 'providers:install', data: { instanceId: 'antigravity', type: 'progress', message } })
     // Every profile uses the terminal Claude sign-in, like Codex. Both find their CLI through the
     // gateway (the inherited PATH first, then the login shell's) and start through its spawn path.
+    // The CLI-to-API proxy keys saved in Mousse, one per proxy origin: Claude's usage and a Codex entry on
+    // the same proxy read the same key. Kept where Claude's usage first saved them.
+    const usageProxyKeys = new UsageProxyKeyStore(join(homeDir, 'providers', 'claude-subscription', 'usage-proxy-keys.json'))
+    this.usageProxyKeys = usageProxyKeys
     this.claudeSubscription = new ClaudeSubscriptionProviderService(homeDir, this.questions, {
+      proxyKeys: usageProxyKeys,
       findBinary: () => this.harnessImpl?.findBinaryFor(CLAUDE_INSTANCE_ID),
       runAuth: harnessAuthRunner(CLAUDE_INSTANCE_ID),
       launchConfig: launchOf(CLAUDE_INSTANCE_ID),
@@ -780,7 +788,7 @@ export class MmsProfileServices {
           }),
           onLockedProcess: superviseBotProcess
         }),
-        codexDriver({ builtIn: () => this.codex }),
+        codexDriver({ builtIn: () => this.codex, proxyKeys: () => this.usageProxyKeys }),
         antigravityDriver({ builtIn: () => this.antigravity }),
         acpDriver({ agents: agentInstalls }),
         cursorDriver(),
@@ -884,6 +892,13 @@ export class MmsProfileServices {
         ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
+        // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
+        restoreArchived: (key) => {
+          const id = executionThreadId(key)
+          if (!this.threads.getThread(id)?.archivedAt) return false
+          this.threads.setThreadArchived(id, false)
+          return true
+        },
         threadState: (threadId) => {
           const record = this.threads.lifecycleStore.get(threadId)
           if (record && record.state !== 'active') return 'trashed'
@@ -958,6 +973,8 @@ export class MmsProfileServices {
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
+        exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
+        importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) },
         labelOf: (when) => botScheduleLabel(when)
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).
@@ -1008,7 +1025,21 @@ export class MmsProfileServices {
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),
-      otherComputers: () => this.remoteAutomations?.computers() ?? [],
+      otherComputers: () => {
+        const byNode = new Map<string, { node: string; name: string; online: boolean; fullBotAccess?: boolean }>()
+        for (const computer of this.remoteAutomations?.computers() ?? []) {
+          byNode.set(computer.node, {
+            ...computer,
+            fullBotAccess: this.botRouter?.hasFullBotAccess?.(computer.node) ?? false
+          })
+        }
+        for (const computer of this.botRouter?.otherComputers?.() ?? []) {
+          const existing = byNode.get(computer.node)
+          if (!existing) byNode.set(computer.node, computer)
+          else byNode.set(computer.node, { ...existing, online: existing.online || computer.online, fullBotAccess: computer.fullBotAccess })
+        }
+        return [...byNode.values()]
+      },
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
@@ -1614,6 +1645,13 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
+      setPhoneBotAccess: (node, enabled) => {
+        const bots = this.personalBots
+        if (!bots) throw new Error('Bots are unavailable on this computer.')
+        const ids = bots.botIds()
+        this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
+        for (const id of ids) bots.reachChanged(id)
+      },
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()

@@ -24,7 +24,7 @@ export type ErrorMessageProps = {
 const TEXT_BUTTON =
   "ml-1 -my-1 inline-flex h-6 items-center rounded-md px-2 align-middle text-an-foreground hover:bg-an-foreground/10 focus-visible:outline-none focus-visible:bg-an-foreground/10 disabled:opacity-60 disabled:hover:bg-transparent";
 
-/** "Go back to <version>": reads "Going back…" until it ends (`run` says how it went). */
+/** "Roll back to <version>": reads "Rolling back…" until it ends (`run` says how it went). */
 function RollbackButton({ rollback }: { rollback: RollbackAction }) {
   const [running, setRunning] = useState(false);
   const go = () => {
@@ -33,7 +33,7 @@ function RollbackButton({ rollback }: { rollback: RollbackAction }) {
   };
   return (
     <button type="button" onClick={go} disabled={running} aria-label={rollback.title} title={rollback.title} className={TEXT_BUTTON}>
-      {running ? "Going back…" : rollback.label}
+      {running ? "Rolling back…" : rollback.label}
     </button>
   );
 }

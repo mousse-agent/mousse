@@ -163,7 +163,7 @@ describe('the Bots section', () => {
     expect(z('Busy')).toBeUndefined()
   })
 
-  it('lists each bot once, in the Bots row with its state on hover; Recent has the direct chats only', async () => {
+  it('lists each bot once, in the Bots row with its state; Recent has the direct chats only', async () => {
     await show([
       summary('a', { name: 'Inbox helper', state: 'needs_you', stateText: 'Wants to use files on this computer', last: { text: 'Hi', at: '2026-11-07T08:00:00.000Z', author: 'bot' } }),
       summary('b', { name: 'Flight deals', state: 'paused', stateText: 'Paused', last: { text: 'Found one', at: '2026-11-07T10:00:00.000Z', author: 'bot' } })
@@ -172,8 +172,9 @@ describe('the Bots section', () => {
     const rows = [...host.querySelectorAll('.chat-recent-section .chat-list-row')]
     expect(rows.map((element) => element.querySelector('.chat-list-name')?.textContent)).toEqual(['Reviewer'])
     expect(host.querySelectorAll('.chats-sidebar-content .bot-face')).toHaveLength(2)
-    expect(button('Message Inbox helper')?.title).toBe('Inbox helper: Wants to use files on this computer')
-    expect(button('Message Flight deals')?.title).toBe('Flight deals: Paused')
+    expect(stateLine('Inbox helper').textContent).toBe('Wants to use files on this computer')
+    expect(stateLine('Flight deals').textContent).toBe('Paused')
+    expect(button('Message Inbox helper')?.hasAttribute('title')).toBe(false)
   })
 
   it('a right-click on a built-in bot opens its menu without Delete bot', async () => {
@@ -402,7 +403,7 @@ it('keeps an open MCP review in needs-you words when its chat opens beside backg
   expect(card.querySelector('[aria-label="Action summary"]')?.textContent).toBe('Send email · Mail')
   expect([...card.querySelectorAll('button')].map(element => element.textContent)).toEqual(['Send', 'Not now'])
   expect(stateLine(bot.name).textContent).toBe(stateText)
-  expect(button(`Message ${bot.name}`)?.title).toBe(`${bot.name}: ${stateText}`)
+  expect(button(`Message ${bot.name}`)?.hasAttribute('title')).toBe(false)
   expect(button(`Message ${bot.name}`)?.textContent).not.toContain('Typing')
   expect(button(`Message ${bot.name}`)?.textContent).not.toContain('send_email')
   expect(card.textContent).not.toContain('send_email')

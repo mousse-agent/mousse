@@ -17,7 +17,7 @@ import { CODEX_MANAGED_VERSION } from './release'
 import { codexOneShotRunsOn } from './oneShot'
 import { telemetryOf } from '../../telemetry'
 import { ownedLaunchEnv } from '../../env'
-import { codexModelRouteView, ROUTE_USAGE, routeAuthReading } from './routeRuntime'
+import { codexModelRouteView, routeAuthReading, routeLimitReset, routeProxyKey, routeUsage, type UsageProxyKeys } from './routeRuntime'
 
 /**
  * A Codex entry Mousse manages: its own pinned download, a private `CODEX_HOME` and Sign in with
@@ -220,6 +220,8 @@ export interface ManagedCodexDependencies {
   baseUrl?: string
   /** The user's own Codex CLI, to read the plan's limits when it is signed in to the same account. */
   userCodex?: () => UserCodexLimits
+  /** The proxy management keys saved in Mousse, for a route that is a CLIProxyAPI (`routeUsage`). */
+  proxyKeys?: () => UsageProxyKeys | undefined
 }
 
 export function createManagedCodexRuntime(context: DriverContext, deps: ManagedCodexDependencies = {}): DriverRuntime {
@@ -387,9 +389,9 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     identity: async () => (route() ? codex.account()?.subject : auth.identity()),
     // Mousse calls no ChatGPT backend itself: the limits are the ones Codex reported on the plan's
     // last turn while fresh, else read now by the user's own Codex CLI for the same account, else
-    // the last snapshot, dated.
+    // the last snapshot, dated. A route reads them through its CLIProxyAPI when it is one (`routeUsage`).
     usage: async (signal) => {
-      if (route()) return ROUTE_USAGE
+      if (route()) return routeUsage(route()?.baseUrl, deps.proxyKeys?.(), signal)
       const status = auth.status()
       if (status.state !== 'signed_in') return managedCodexUsage(false, undefined, Date.now())
       const identity = auth.identity()
@@ -400,9 +402,12 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       codex.keepRateLimits(live.snapshot, identity)
       return managedCodexUsage(true, live, Date.now(), { live: true })
     },
-    // A reset is used through the user's own Codex CLI for the same account, then the limits are kept.
+    // The key of the CLIProxyAPI a route points at, which its usage is read through.
+    usageProxyKey: routeProxyKey(() => route()?.baseUrl, () => deps.proxyKeys?.()),
+    // A reset is used through the user's own Codex CLI for the same account, then the limits are kept;
+    // on a route to a CLIProxyAPI, through the proxy's ChatGPT sign-in.
     useLimitReset: async (creditId, signal) => {
-      if (route()) throw new Error('This entry bills an API key, which has no plan resets.')
+      if (route()) return routeLimitReset(route()?.baseUrl, deps.proxyKeys?.(), creditId, signal)
       const status = auth.status()
       if (status.state !== 'signed_in') throw new Error('Sign in with ChatGPT first.')
       const userCodex = deps.userCodex?.()
@@ -427,6 +432,15 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       installAbort = new AbortController()
       try {
         await installation.install(onProgress, installAbort.signal)
+      } finally {
+        installAbort = undefined
+      }
+    },
+    keptInstall: () => installation.kept(),
+    restoreInstall: async (onProgress) => {
+      installAbort = new AbortController()
+      try {
+        await installation.restore(onProgress, installAbort.signal)
       } finally {
         installAbort = undefined
       }

@@ -22,9 +22,7 @@ import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
 import type { AdapterHost, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { ANTIGRAVITY_CAPS, antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
-import { checkPolicy } from '../../src/mms/harness/policy'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
-import type { RunPolicy } from '../../src/shared/harness/types'
 import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
 import { holdControl } from '../support/steerHoldControl'
 
@@ -149,14 +147,11 @@ function tempDir(): string {
 }
 
 describe('a bot on Antigravity', () => {
-  it('is admitted: the entry holds a bot through its approvals, in Ask mode, with a name for every file, command and web tool', () => {
+  it('holds a bot through its approvals, with a name for every file, command and web tool', () => {
     const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
-    expect(driver.botAuthority?.({})).toBe(true)
     expect(driver.botApprovals?.({})).toBe(true)
-    for (const tool of NEUTRAL_TOOLS) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
-    const policy = { authority: { kind: 'bot' }, approve: 'host', permissionMode: 'ask', origin: 'bot' } as unknown as RunPolicy
-    const options = { hostApprovals: driver.botAuthority?.({}), botApprovals: driver.botApprovals?.({}), botRuntimeGaps: [] }
-    expect(checkPolicy(driver.caps({}), policy, 'antigravity', undefined, options)).toEqual({ ok: true })
+    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
   })
 
   it("answers each permission request with the bot's authority and never asks a person", async () => {

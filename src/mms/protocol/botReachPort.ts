@@ -13,6 +13,7 @@ export interface BotReachPort {
   canReach(botId: string, node: string): boolean
   /** The device's bot level here (Settings, Devices); `off` when it can't be read. */
   level(node: string): BotLevel
+  isPhone?(node: string): boolean
   /**
    * The level the gate here lets the device through now: its bot level, lowered where its grant lacks read (Off) or
    * write (Use), as `bridge.access.mine` answers it. Checked for the caller that last opened the device's bots feed;

@@ -992,6 +992,12 @@ export interface RpcMethod {
    */
   sequenced?: boolean
   /**
+   * The handler never stops for a cancel (it does not read `signal`), so a result it returns is its whole outcome: it is
+   * recorded as done even when the caller left while it ran, and a retry under the same key gets it. Without this, a
+   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way.
+   */
+  finishesOnCancel?: boolean
+  /**
    * A durable result larger than this is kept in the ledger as its hash and size only; the waiting
    * caller still gets it whole, and a later retry is told the outcome may have happened. Absent,
    * the whole result is kept, as long as it fits an RPC reply.

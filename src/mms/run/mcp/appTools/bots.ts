@@ -21,6 +21,7 @@ import type { BotImageMaker } from '../../../bots/images/BotImageMaker'
 import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
+import { checkMessage } from '../../../../shared/bots/personal/walls'
 
 /**
  * The personal-bot app tools (PR 6 §5, Bot Phase 1 §5.5, §5.6, §5.10). They exist only on bot
@@ -316,7 +317,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'watch_start',
-    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands". You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
+    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
     parameters: Type.Object({
       command: Type.String({ description: 'The command line.' }),
       brief: Type.String({ description: 'What you will do when it ends, standing on its own, as a note to yourself.' }),
@@ -638,7 +639,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
   if (options?.fromOwner === false) {
-    const quiet = `Reply to the owner only if they need to know something now; otherwise end your turn with ${SILENT_REPLY}.`
+    const quiet = `Passing this on is no reason to write to the owner: end your turn with ${SILENT_REPLY} unless the reply="if-needed" rule gives you one.`
     const Job = `${job.charAt(0).toUpperCase()}${job.slice(1)}`
     const notAdded = `The owner did not ask for it, so don't tell them they did, and don't offer to do the job again on its account. ${quiet}`
     switch (outcome) {
@@ -1206,6 +1207,14 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (typeof args.brief !== 'string' || !args.brief.trim()) return error('watch_start needs a brief: what you will do when it ends.')
         if (args.match !== undefined && typeof args.match !== 'string') return error('match is a regular expression, as text.')
         if (args.minutes !== undefined && typeof args.minutes !== 'number') return error('minutes is a number.')
+        // A background command is a command: a destructive one waits for the owner's OK. Work asks for it as for its
+        // other commands; the chat, which runs none itself, hands it to work.
+        const bot = ctx.turn.bot!
+        if (bot.tools.has('shell')) {
+          const decided = bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'watch_start', args: { command: args.command } })
+          if (!decided.ok) return error(checkMessage(decided))
+        }
+        // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now.
         try {
           const started = watchers.start(call.botId, call.activationId, {
             command: args.command,

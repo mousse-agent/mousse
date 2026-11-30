@@ -56,7 +56,8 @@ export interface BotThreads {
  * output, `claudeOwnFolders`), checked by the runtime's gate; such a file call needs no file access.
  */
 export type NormalisedCall =
-  | { kind: 'builtin'; tool: NeutralTool; nativeName: string; args: Record<string, unknown>; own?: true }
+  /** `callId`: the runtime's id of this one call (Claude Code's tool-use id), the same at each of its checks. */
+  | { kind: 'builtin'; tool: NeutralTool; nativeName: string; args: Record<string, unknown>; own?: true; callId?: string }
   | { kind: 'app'; tool: string; args: Record<string, unknown> }
   /** One of the owner's MCP tools: `server` is the grant's server id (its installation), `serverName` its name for chips. */
   | { kind: 'mcp'; server: string; tool: string; args: Record<string, unknown>; serverName?: string }
@@ -112,6 +113,11 @@ export type WallReason =
   | { kind: 'escalated'; permission: string }
   /** The activation paused: earlier tool calls need the owner's check first (6c-2). */
   | { kind: 'paused' }
+  /**
+   * A destructive command under "Run commands" (`commandRisk`'s `rule`, in words `reason`): it waits for the owner's OK
+   * for this command in this folder, or for "Full commands".
+   */
+  | { kind: 'command_needs_approval'; tool: string; command: string; cwd?: string; rule: string; reason: string }
 
 /**
  * What the authority decides for one call (Bot Phase 1 §5.1.1). `wall` ends the dispatch: a chat

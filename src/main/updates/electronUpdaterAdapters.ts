@@ -25,6 +25,63 @@ export function reportInstallerLaunch(autoUpdater: object): void {
   }
 }
 
+/** How long Squirrel.Mac may take to unpack and check a macOS update once the install starts. */
+export const MAC_STAGE_TIMEOUT_MS = 10 * 60_000
+
+interface SquirrelMac {
+  once(event: 'update-downloaded', listener: () => void): unknown
+  once(event: 'error', listener: (error: Error) => void): unknown
+  removeListener(event: 'update-downloaded' | 'error', listener: (...args: never[]) => void): unknown
+}
+
+/**
+ * electron-updater on macOS hands the downloaded zip to Squirrel.Mac when the install starts, and Mousse quits only
+ * once Squirrel has unpacked the new app and checked its signature. That can outlast the install's quit deadline, and
+ * a refusal (another signer, Mousse running from a read-only disk image) arrives after `quitAndInstall` returned.
+ * This makes `quitAndInstall` resolve once Squirrel has the update, so the deadline starts only then, and resolve
+ * false on a refusal, which electron-updater also reports as an 'error' event that fails the install.
+ *
+ * Squirrel is not given the update before the install: it would then install it on any quit, without the
+ * confirmation or the service stopping first.
+ */
+export function waitForSquirrelOnInstall(autoUpdater: object, timeoutMs = MAC_STAGE_TIMEOUT_MS): void {
+  const updater = autoUpdater as unknown as {
+    quitAndInstall?: () => void
+    nativeUpdater?: SquirrelMac
+    squirrelDownloadedUpdate?: boolean
+  }
+  const native = updater.nativeUpdater
+  if (!native || typeof updater.quitAndInstall !== 'function') return
+  const quitAndInstall = updater.quitAndInstall.bind(autoUpdater)
+  ;(updater as unknown as { quitAndInstall: () => boolean | Promise<boolean> }).quitAndInstall = () => {
+    // Squirrel already has it: electron-updater quits at once.
+    if (updater.squirrelDownloadedUpdate) {
+      quitAndInstall()
+      return true
+    }
+    return new Promise<boolean>((resolve, reject) => {
+      const settle = (outcome: boolean | Error): void => {
+        clearTimeout(timer)
+        native.removeListener('update-downloaded', staged)
+        native.removeListener('error', refused)
+        if (outcome instanceof Error) reject(outcome)
+        else resolve(outcome)
+      }
+      const staged = (): void => settle(true)
+      const refused = (): void => settle(false)
+      const timer = setTimeout(() => settle(new Error('macOS did not finish preparing the update. Try again.')), timeoutMs)
+      timer.unref?.()
+      native.once('update-downloaded', staged)
+      native.once('error', refused)
+      try {
+        quitAndInstall()
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+}
+
 /**
  * Whether electron-updater's download folder still holds the installer of `version` (every installer's name carries
  * its version, such as `Mousse.Setup.<version>.exe`). Downloading it again then only checks its hash.

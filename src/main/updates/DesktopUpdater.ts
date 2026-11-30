@@ -13,8 +13,11 @@ export interface UpdaterBackend {
   channel: string | null
   checkForUpdates(): Promise<{ isUpdateAvailable: boolean; updateInfo: { version: string; releaseName?: string | null; releaseNotes?: RawReleaseNotes } } | null>
   downloadUpdate(): Promise<unknown>
-  /** False when this call did not launch the installer (electron-updater ignores a second call). */
-  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): boolean | void
+  /**
+   * False when this call did not launch the installer (electron-updater ignores a second call). A promise when the
+   * installer needs time before Mousse quits (macOS): it settles once the install is under way or has failed.
+   */
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): boolean | void | Promise<boolean | void>
   /** Whether the installer of `version` is already downloaded and intact, so downloading it again only checks it. */
   isDownloadCached?(version: string): Promise<boolean>
   on(event: 'download-progress', listener: (progress: { percent: number }) => void): unknown
@@ -287,7 +290,9 @@ export class DesktopUpdater {
       // Silent install, then start the new version. A failure here arrives as an 'error' event:
       // during this call when nothing could start, or just after it while Mousse is quitting.
       this.installStep = 'starting'
-      const launched = backend.quitAndInstall(true, true)
+      const result = backend.quitAndInstall(true, true)
+      // Awaited only when it is a promise: a failure reported just after a synchronous call comes while Mousse quits.
+      const launched = result instanceof Promise ? await result : result
       // Still 'starting' unless the call itself reported a failure.
       if (this.installStep === 'starting') {
         // electron-updater ignores a call while an earlier one is marked as running (after its installer failed

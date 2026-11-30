@@ -109,3 +109,21 @@ it.each([
   expect(memory.store.getState<number>(botId, WISH_OVER_CAP_KEY)).toBe(expectedCount)
   expect(memory.store.active(botId)).toHaveLength(6)
 })
+
+// A chat turn's reply is read for promises once it is posted (docs/bot-memory.md, "Open items"); a run's report is not.
+it.each([['chat:message', 1], ['wake:event', 1]])('%s has its posted reply read for promises', async (key, reads) => {
+  f = botFixture()
+  const { botId } = await createBot(f, { reply: 'Hello' })
+  const memory = memoryFixture()
+  const journal = createBotJournal({ store: memory.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
+  const context = createBotContextProvider({ store: memory.store, journal })
+  const read: Array<{ botId: string; activationId: string }> = []
+  f.host.context = { ...context, afterReply: (e) => read.push(e) }
+  const activation = await f.bots.enqueueChat(botId, key, 'Continue')
+  await flush()
+  const { payload } = await start(f, activation.id)
+  await finish(f, payload, 'completed', { text: "I'll add the rollback next." })
+  await flush()
+  expect(f.store.message(`bm_${activation.id}_d1`)?.text).toBe("I'll add the rollback next.")
+  expect(read).toEqual(Array.from({ length: reads }, () => ({ botId, activationId: activation.id })))
+})

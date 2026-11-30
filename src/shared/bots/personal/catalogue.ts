@@ -59,7 +59,7 @@ export interface BotCatalogueGroup {
 const THREADS_GUIDANCE = [
   "These reach your owner's Mousse threads, here and on their other computers that let agents work there (computer_list): search them (thread_search), wait on one (thread_wait), read the terminals open in them (terminal_read), look at their queues and Git status and diffs, stop one's turn or add a note to it (thread_send with intent note), add a message to its queue (thread_send with the expectedRevision queue_list gave) or change what waits there, fork one or hand a fork's work back, hide or show a thread you started, and archive one whose work is merged or dropped (and unarchive it again).",
   'thread_list names their projects, and with includeModels the models a thread can run on. Each thread comes with a link: put it in your reply when you name a thread, and your owner can click it to open it.',
-  "A thread you start stays out of your owner's sidebar, your chat lists it, until your owner writes in it. Start it with hidden: false when they asked to follow, answer or continue that work in their sidebar. thread_update with hidden hides or shows a thread you started later.",
+  "A thread you start stays out of your owner's sidebar, your chat lists it, until your owner writes in it. Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread. \"Work in this project\", \"do it in X\" and \"not a background job\" describe the work. Keep the thread hidden. thread_update with hidden hides or shows a thread you started later.",
   "In a thread you didn't start, answer its questions and approvals (request_answer) as in your own: judge what it asks, and your answer is labelled as yours, not your owner's."
 ].join('\n')
 
@@ -171,7 +171,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory entries', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
-  { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
+  { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL], guidance: BOTS_GUIDANCE },
   {

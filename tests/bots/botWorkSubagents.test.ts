@@ -129,7 +129,7 @@ describe('a bot\'s work and its subagents', () => {
     // Each entry names its built-ins its own way, so a subagent's turn shows which runtime it was compiled for.
     f.host.harness.nativeToolNames = (instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])].map((name) => (instanceId === CHEAP.instanceId ? `cheap_${name}` : name))) })
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 

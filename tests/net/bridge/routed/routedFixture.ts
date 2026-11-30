@@ -46,6 +46,8 @@ import {
 } from '../../../../src/shared/net'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
+import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
+import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 
 export const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
 
@@ -150,6 +152,11 @@ export interface RoutedOwnerOptions {
         isSubscribed?: (stream: StreamId, holder?: string) => boolean
       }
   clock?: Clock
+  /**
+   * Offers the owner's personal bots to the other computer (`remoteBotMethods`), one bot made, with a message's files
+   * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
+   */
+  bots?: { reaches?: () => boolean }
   /** What the owner's terminals are told about the devices: whether one is connected, its name, a first terminal. */
   terminals?: {
     connected?: (node: NodeId) => boolean
@@ -244,6 +251,19 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
       : {})
   })
   routes.register()
+  let bots: { f: BotFixture; botId: string } | undefined
+  if (options.bots) {
+    const owned = botFixture()
+    resources.push(() => owned.close())
+    const reaches = options.bots.reaches ?? (() => true)
+    for (const method of remoteBotMethods({
+      bots: () => owned.bots.service,
+      ...(staging ? { sends: staging } : {}),
+      reach: { level: () => 'use', canReach: () => reaches() }
+    }))
+      f.targetRpc.register(method)
+    bots = { f: owned, botId: (await createBot(owned, { name: 'Penny', reply: 'Hello.' })).botId }
+  }
   await f.connect()
 
   const raw = async (
@@ -346,6 +366,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     thread,
     stage,
     upload,
-    fetchPage
+    fetchPage,
+    bots
   }
 }
