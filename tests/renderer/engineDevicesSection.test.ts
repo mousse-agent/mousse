@@ -97,6 +97,12 @@ describe('a direction of a pairing', () => {
     expect(engineSideRow(cut, 'in')).toMatchObject({ line: 'Needs update', warn: true, actions: ['remove'] })
   })
 
+  it('says Pair again on both directions of a pairing made with the old network key, with only Remove', () => {
+    const old = device({ node: 'n1', keyReplaced: true, state: 'offline', online: false })
+    expect(engineSideRow(old, 'out')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
+    expect(engineSideRow(old, 'in')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
+  })
+
   it('says on Can use when a level change is not applied yet, keeping Access and Remove', () => {
     const pending = device({ node: 'n1', accessPending: true })
     expect(engineSideRow(pending, 'in')).toMatchObject({
@@ -520,6 +526,29 @@ describe('Settings → Devices, new networking', () => {
     expect(await menuItems('Studio')).toEqual(['Check again', 'Remove…'])
     await click(button('Check again whether Studio was updated'))
     expect(d.called('netEngine.retry')).toEqual([{ node: 'n1' }])
+  })
+
+  it('leaves only Remove on a pairing made with the old network key: Pair again, no routes, no access, no offers', async () => {
+    const d = daemon({
+      devices: [
+        device({
+          node: 'n1',
+          state: 'offline',
+          online: false,
+          keyReplaced: true,
+          offered: ['tcp://10.0.0.9:47100'],
+          other: { offer: 'let' }
+        })
+      ]
+    })
+    await mount()
+    expect(rowText('n1')).toContain('Pair again')
+    expect(detailText()).toContain("This computer has a new network key, so Studio can't connect with the old pairing.")
+    expect(host.querySelector('[aria-label="Routes to Studio"]')).toBeNull()
+    expect(detailText()).not.toContain('Access from this device')
+    expect(detailText()).not.toContain('offered new ways')
+    expect(await menuItems('Studio')).toEqual(['Remove…'])
+    expect(d.called('netEngine.retry')).toEqual([])
   })
 
   it('closes the Limits dialog of a device when it is found cut off for its version', async () => {

@@ -262,7 +262,8 @@ export const DIRECTION_WORDS: Readonly<Record<EngineDirection, { label: string; 
 export function engineSideRow(device: NetEngineDevice, side: EngineSide): EngineRowView {
   const whole = engineRow(device)
   const name = device.name
-  // Cut off for its version: neither direction connects.
+  // Paired with the old key, or cut off for its version: neither direction connects.
+  if (device.keyReplaced) return whole
   if (device.needsUpdate && device.state !== 'removing') return { ...whole, actions: cutOffActions(device, side) }
   // A problem of the other direction leaves this one working.
   if (device.unreachable && device.unreachable !== side) return sideActions({ line: 'Connected', actions: [] }, side)
