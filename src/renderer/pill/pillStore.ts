@@ -47,6 +47,13 @@ export interface PillPanel {
   cardHeight: number
 }
 
+/**
+ * How long the pointer rests on the bead before its buttons open, and how long it stays off the pill before they close,
+ * in ms. A pass across the pill or a brief slip off its edge then changes nothing: the window does not resize or flicker.
+ */
+export const HOVER_OPEN_DELAY = 130
+export const HOVER_CLOSE_DELAY = 280
+
 /** The hover buttons before More: Quick chat, Voice chat and Dictate. */
 export const MODE_BUTTONS = 3
 
@@ -67,6 +74,10 @@ export interface PillState {
   setPanel(panel: Partial<PillPanel>): void
   setSigns(signs: Partial<PillSigns>): void
   setHovered(hovered: boolean): void
+  /** The pointer came onto the bead: its buttons open after `HOVER_OPEN_DELAY`, or at once for keyboard focus. */
+  hoverIn(now?: boolean): void
+  /** The pointer left the pill: the buttons and any menu close after `HOVER_CLOSE_DELAY`, unless it comes back. */
+  hoverOut(): void
   /** Opens a menu, or closes it with null or when it is already open. */
   toggleMenu(menu: PillMenu | null): void
   applySettings(settings: MousseSettings): void
@@ -101,12 +112,35 @@ function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' |
   }
 }
 
+let hoverTimer: ReturnType<typeof setTimeout> | undefined
+function cancelHover(): void {
+  clearTimeout(hoverTimer)
+  hoverTimer = undefined
+}
+
 export const usePillStore = create<PillState>()((set, get) => ({
   ...initialState(),
-  setMode: (mode) => set({ mode, hovered: false, menu: null }),
+  setMode: (mode) => {
+    cancelHover()
+    set({ mode, hovered: false, menu: null })
+  },
   setPanel: (panel) => set((state) => ({ panel: { ...state.panel, ...panel } })),
   setSigns: (signs) => set((state) => ({ signs: { ...state.signs, ...signs } })),
-  setHovered: (hovered) => set({ hovered }),
+  setHovered: (hovered) => {
+    cancelHover()
+    set({ hovered })
+  },
+  hoverIn(now = false) {
+    cancelHover()
+    if (get().hovered) return
+    if (now) set({ hovered: true })
+    else hoverTimer = setTimeout(() => { hoverTimer = undefined; set({ hovered: true }) }, HOVER_OPEN_DELAY)
+  },
+  hoverOut() {
+    cancelHover()
+    if (!get().hovered && get().menu === null) return
+    hoverTimer = setTimeout(() => { hoverTimer = undefined; set({ hovered: false, menu: null }) }, HOVER_CLOSE_DELAY)
+  },
   toggleMenu: (menu) => set((state) => ({ menu: menu === null || state.menu === menu ? null : menu })),
   applySettings: (settings) => set({ look: pillLookOf(settings) }),
   setBots: (bots) => set({ bots }),
@@ -126,6 +160,7 @@ export const usePillStore = create<PillState>()((set, get) => ({
 
 /** Resets the store, for tests. */
 export function resetPillStore(): void {
+  cancelHover()
   usePillStore.setState(initialState())
 }
 
