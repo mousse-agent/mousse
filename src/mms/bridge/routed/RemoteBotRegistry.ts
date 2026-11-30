@@ -21,6 +21,8 @@ const isRecord = (value: unknown): value is Json => !!value && typeof value === 
 
 /** How often the computers whose bots are listed are looked at again. */
 const RECONCILE_MS = 5_000
+/** A model-list revision is a short digest (16 characters); anything longer is not one. */
+const MODELS_REVISION_CHARS = 64
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 5 * 60_000
 /** A changed feed is written to disk at most this often; a feed that lost a bot is written at once. */
@@ -209,6 +211,8 @@ interface Computer {
   caught?: boolean
   /** This computer's bot level there; changed only through `moveGrant`. */
   grant: GrantState
+  /** Its model-list revision, as its last feed snapshot this run carried it (only at Full; none from an older one). */
+  models?: string
 }
 
 /** What is still to be dropped of a computer's bots, after a drop that did not go through. */
@@ -388,7 +392,7 @@ export class RemoteBotRegistry {
    * The other computers this one reaches bots on, with this computer's bot level there when known (`full` lets it set
    * bots up there and make new ones, New bot's "Lives on"). One whose feed has not opened in this run is offline.
    */
-  computers(): Array<{ node: NodeId; name: string; level?: BotLevel; offline?: true }> {
+  computers(): Array<{ node: NodeId; name: string; level?: BotLevel; offline?: true; models?: string }> {
     this.load()
     return [...this.computersByNode.values()].map((c) => {
       const level = shownGrant(c.grant).level
@@ -396,6 +400,7 @@ export class RemoteBotRegistry {
         node: c.node,
         name: c.name,
         ...(level ? { level } : {}),
+        ...(level === 'full' && c.models ? { models: c.models } : {}),
         ...(c.feed.kind === 'live' ? {} : { offline: true as const })
       }
     })
@@ -886,7 +891,8 @@ export class RemoteBotRegistry {
       .slice(0, this.options.store.limits.feedRows)
     const level = value.level === 'use' || value.level === 'full' ? value.level : undefined
     const grant = isBotLevel(value.grant) ? value.grant : undefined
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}) }
+    const models = typeof value.models === 'string' && value.models && value.models.length <= MODELS_REVISION_CHARS ? value.models : undefined
+    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}), ...(models ? { models } : {}) }
   }
 
   /**
@@ -955,6 +961,7 @@ export class RemoteBotRegistry {
     c.bots = new Map(feed.bots.map((bot) => [bot.id, bot]))
     this.move(c, { type: 'snapshot' })
     c.copyDropped = false
+    c.models = feed.models
     this.learnLevel(c, feed)
     this.relisted(c)
     c.unsaved = JSON.stringify(feed)

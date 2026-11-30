@@ -258,6 +258,27 @@ it('a bot of this computer still leaves out what this computer hides, and stars 
   expect(document.querySelector('.composer-model-picker-shell .model-picker-star')).not.toBeNull()
 })
 
+it('with no project list from that computer (threads not shared), reads a bot of another computer\'s models again when its bots feed says its models changed', async () => {
+  const laptop = { node: 'n_laptop', name: 'Laptop', models: 'feed-1' }
+  await open(pooled(72), remotePip('full'))
+  fake.remoteComputers = [laptop]
+  await act(async () => fake.emit.remote())
+  await settle()
+  const reads = () => (fake.client.model as ReturnType<typeof vi.fn>).mock.calls.filter(([botId]) => botId === 'n_laptop:b_pip').length
+  const before = reads()
+  // Listed again with the same revision: nothing is read.
+  await act(async () => fake.emit.remote())
+  await settle()
+  expect(reads()).toBe(before)
+  // The laptop's models change: its feed carries a new revision, and the picker lists the new model.
+  offer = laptopOffer
+  fake.remoteComputers = [{ ...laptop, models: 'feed-2' }]
+  await act(async () => fake.emit.remote())
+  await settle()
+  expect(reads()).toBe(before + 1)
+  expect((await talkOptions()).some((name) => name.includes('Mythos 1'))).toBe(true)
+})
+
 it('reads a bot of another computer\'s models again when that computer\'s model list changes or it comes online again, and only then', async () => {
   useComputerProjectsStore.setState({ lists: { n_laptop: { node: 'n_laptop', kind: 'ready', revision: 1, live: true, models: 'rev-1' } } })
   await open(pooled(72), remotePip('full'))

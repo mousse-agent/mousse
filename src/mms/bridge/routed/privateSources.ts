@@ -155,7 +155,8 @@ export class PrivateSources {
       case 'terminal':
         return terminalSource(this.services, spec)
       case 'bots':
-        return botsFeedSource(this.services, spec.reader)
+        // The same model-list revision the lists carry, for a reader at Full: it is read with "Work on threads" off too.
+        return botsFeedSource(this.services, spec.reader, this.models)
       case 'bot':
         return botStreamSource(this.services, spec.reader, spec.subject, botTalkUsages(this.services))
     }

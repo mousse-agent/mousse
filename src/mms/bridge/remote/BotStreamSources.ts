@@ -1,6 +1,7 @@
 import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import type { BotTalkUsages } from './botTalkUsage'
+import type { ModelListRevisionPort } from './modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
@@ -53,6 +54,13 @@ export interface BotsFeedSnapshot {
    * asks `bridge.access.mine`.
    */
   grant?: BotLevel
+  /**
+   * This computer's model-list revision (#2412) for a reader the gate lets through at Full, which reads and sets its bots'
+   * models (`bots.model.get`): it moves when a provider here or its models change, and the feed is sent again then, so
+   * the reader reads a bot's models again whatever "Work on threads" says. Absent at Use, while the grant can't be
+   * checked, and from an older computer.
+   */
+  models?: string
 }
 
 /** One bot's chat: its row and its newest messages, as `bots.chat.list` answers another device. */
@@ -151,8 +159,11 @@ type Source = {
   watch(listener: (event: ThreadSourceEvent) => void, onError?: (error: unknown) => void): () => void
 }
 
-/** The bots feed of `reader`: the bots it reaches, with their rows, live chips, read state and telling metadata. */
-export function botsFeedSource(services: BotStreamsServices, reader: string): Source {
+/**
+ * The bots feed of `reader`: the bots it reaches, with their rows, live chips, read state and telling metadata, and with
+ * `models` this computer's model-list revision for a reader at Full.
+ */
+export function botsFeedSource(services: BotStreamsServices, reader: string, models?: ModelListRevisionPort): Source {
   const read = (): BotsFeedSnapshot => {
     const port = services.personalBots
     let bots: BotFeedRow[] = []
@@ -179,10 +190,13 @@ export function botsFeedSource(services: BotStreamsServices, reader: string): So
     } catch {
       // Not checkable now: the reader asks `bridge.access.mine`.
     }
+    // Only a reader the gate lets through at Full reads its bots' models; the revision says nothing more than that.
+    const revision = grant === 'full' ? models?.revision() : undefined
     return {
       kind: 'mousse.bots', version: 1, bots,
       ...(level ? { level } : {}),
       ...(grant ? { grant } : {}),
+      ...(revision ? { models: revision } : {}),
       ...(!bots.length && services.botReach?.isPhone?.(reader) ? { emptyReason: 'no_bots_shared' } : {})
     }
   }
@@ -220,6 +234,8 @@ export function botsFeedSource(services: BotStreamsServices, reader: string): So
         }
       // A bot's Devices, the reader's bot level, or the devices on the account changed: a bot it no longer reaches leaves.
       if (services.botReach) disposers.push(services.botReach.onChange(poke))
+      // A provider here or its models changed: a reader at Full reads its bots' models again.
+      if (models) disposers.push(models.onChange(poke))
       return () => {
         stopped = true
         if (pending !== undefined) clearTimeout(pending)

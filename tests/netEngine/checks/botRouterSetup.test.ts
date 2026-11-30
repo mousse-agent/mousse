@@ -137,7 +137,7 @@ describe('setting up a bot of another computer from a window', () => {
     const from = fabric.crossed.length
     await level({ bots: 'full' })
     // The viewer learns its level there from its bots feed, and Lives on offers that computer.
-    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String) }]), { timeout: 30_000 })
+    await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([{ node: ownerOnViewer, name: expect.any(String), models: expect.any(String) }]), { timeout: 30_000 })
     const listed = await viewer.dispatch('bots.remote.list', {})
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives).toMatchObject({ level: 'full' })
     expect(listed.bots.find((bot: { id: string }) => bot.id === q)?.lives.levelProblem).toBeUndefined()
@@ -182,6 +182,32 @@ describe('setting up a bot of another computer from a window', () => {
     expect(() => service().get(local)).toThrow()
   }, 180_000)
 
+  it('at Full with "Work on threads" off there, a change of that computer’s models reaches the window on its bots feed, and nothing of it at Use', async () => {
+    await atFull()
+    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    const revision = async (): Promise<string | undefined> =>
+      (await viewer.dispatch('bots.remote.list', {})).computers.find((computer: { node: string }) => computer.node === ownerOnViewer)?.models
+    const listedThere = vi.spyOn(owner.mms.harness!, 'listedLlmProviders')
+    try {
+      await vi.waitFor(async () => expect(await revision()).toEqual(expect.any(String)), { timeout: 30_000 })
+      const before = await revision()
+      const events = viewer.events.length
+      // An entry there gains a model with its levels (no projects list comes from there: threads are not shared).
+      listedThere.mockReturnValue([{ id: 'openrouter', instanceId: 'entry-new', label: 'New entry', models: [{ id: 'model-new', label: 'New', efforts: ['low', 'high'] }] }] as never)
+      owner.mms.settings.set({})
+      await vi.waitFor(async () => expect(await revision()).not.toBe(before), { timeout: 30_000 })
+      // The windows were told to read the list again, which carries it.
+      expect(viewer.events.slice(events).some((event) => event.type === 'bots.changed' && (event.data as { remote?: boolean }).remote === true)).toBe(true)
+      // At Use the feed says nothing of that computer's models.
+      await level({ bots: 'use' })
+      await vi.waitFor(async () => expect((await viewer.dispatch('bots.remote.list', {})).computers).toEqual([]), { timeout: 30_000 })
+      expect(viewer.mms.bridge.remoteBots.computers().find((computer) => computer.node === ownerOnViewer)?.models).toBeUndefined()
+    } finally {
+      listedThere.mockRestore()
+      owner.mms.settings.set({})
+      await owner.dispatch('netEngine.workOnThreads', { enabled: true }, true)
+    }
+  }, 180_000)
   it('Full bot access with a thread ceiling below Full access sets the bot up, but cannot turn on Allow everything', async () => {
     await level({ ...accessPreset('work').fields, bots: 'full' })
     await reconnect()
