@@ -21,9 +21,23 @@ export function isBuiltInBot(definition: BotDefinition): boolean {
   return definition.builtIn !== undefined
 }
 
+/** The pill's default bot's name before it was Voice bot. */
+const OLD_DEFAULT_NAME = 'Mousse'
+
 /** Enabling the pill needs Voice bot. Meeting notes is made on the first Finish. */
 export function ensureBuiltInBots(engine: BotEngine, deviceAccess: BotDeviceAccessStore): void {
   ensureBuiltInBot(engine, deviceAccess, 'mousse')
+}
+
+/**
+ * The pill's default bot made under its old name, Mousse, is named Voice bot. One the owner renamed keeps its name, and
+ * its chat, memory, look and settings stay as they are. Returns whether it was renamed.
+ */
+export function renameOldDefaultBot(engine: BotEngine): boolean {
+  const id = engine.botIds().find(botId => engine.definitionOf(botId).builtIn === 'mousse')
+  if (!id || engine.definitionOf(id).name !== OLD_DEFAULT_NAME) return false
+  engine.setProfile(id, { name: BUILT_IN_BOTS.mousse.name })
+  return true
 }
 
 /** Names and looks can change, so match by the stored kind. */
