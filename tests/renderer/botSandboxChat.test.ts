@@ -1,0 +1,197 @@
+// @vitest-environment jsdom
+/**
+ * The card Mousse posts in a bot's chat when its command sandbox can't start (docs/plans/bot-sandbox-setting.md): why,
+ * that the work waits, what the sandbox printed, Turn off sandbox for this bot, and Install what's missing, which opens
+ * the owner's terminal on the bot's computer with the command typed but not run, and checks again when it ends.
+ */
+import { act, createElement, Fragment } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
+import { botSandboxCard, type BotSandboxView } from '../../src/shared/bots/personal/sandbox'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
+// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    rows = 24
+    options = {}
+    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
+    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
+    onData() { return { dispose() {} } }
+    focus() {}
+    refresh() {}
+    reset() {}
+    write() {}
+    dispose() {}
+  }
+}))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
+vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
+vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
+vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
+vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
+const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
+const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { useBotTerminals } = await import('../../src/renderer/stores/botTerminalsStore')
+const { useBotSandbox } = await import('../../src/renderer/components/bots/BotSandboxRows')
+const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
+const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+
+type Ref = { botId: string; node?: string }
+const COMMAND = 'sudo apt-get install -y socat'
+const MAC = 'n_ubuntu'
+
+let root: Root
+let host: HTMLElement
+let fake: FakeBots
+let created: Ref[]
+let written: Array<{ ref: Ref; ptyId: string; text: string }>
+let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+let exited: ((payload: { ptyId: string }) => void) | undefined
+const chatsInitial = useChatsStore.getInitialState()
+const botsInitial = useBotsStore.getInitialState()
+
+const inbox = summary('inbox', { name: 'Inbox helper' })
+const unavailable: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = {
+  kind: 'unavailable', revision: 3, reason: 'missing_packages', provider: 'Claude Code', missing: ['socat'], repair: 'install', detail: 'bwrap: setting up uid map: Permission denied'
+}
+const waiting: BotSandboxView = { setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 3 }, computer: 'Ubuntu box', provider: 'Claude Code', policy: unavailable }
+const started: BotSandboxView = { ...waiting, policy: { kind: 'held', revision: 3, network: { kind: 'blocked' } } }
+
+const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+const button = (label: string, scope: ParentNode = host) => [...scope.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
+const click = async (element: Element | undefined | null) => { await act(async () => { (element as HTMLElement).click() }); await settle() }
+const card = () => host.querySelector<HTMLElement>('[data-testid="bot-sandbox-card"]')
+const lines = () => [...card()!.querySelectorAll('p')].map((element) => element.textContent)
+const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('aside.bot-side .main-view-tab-select')].map((element) => element.textContent)
+
+/** The bot's chat with the card Mousse posted for `policy` on `computer`. */
+async function open(bot = inbox, policy = unavailable) {
+  fake.bots = [bot]
+  fake.chats[bot.id] = [{ seq: 1, id: 'bm_sandbox_1', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(policy, 'Ubuntu box')] }]
+  await act(async () => useChatsStore.getState().activate('p1'))
+  if (bot.lives) useBotsStore.setState({ bots: [bot] })
+  await act(async () => root.render(createElement(ChatWorkspace)))
+  await act(async () => useChatsStore.getState().openBot(bot.id))
+  await settle()
+}
+
+beforeEach(() => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  fake = fakeBots()
+  created = []
+  written = []
+  let next = 0
+  installPreload(fake, {
+    pty: {
+      onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
+      onExit: (cb: typeof exited) => { exited = cb; return () => { exited = undefined } },
+      bot: {
+        create: vi.fn(async (ref: Ref) => { created.push(ref); return { ptyId: `pty-${++next}`, folder: '/home/me/bots/files/inbox' } }),
+        write: vi.fn(async (ref: Ref, ptyId: string, text: string) => { written.push({ ref, ptyId, text }) }),
+        kill: vi.fn(async () => undefined),
+        resize: vi.fn(async () => undefined)
+      }
+    }
+  })
+  setBotsClient(fake.client)
+  // The bot's other computer, online.
+  useComputersStore.setState({
+    loaded: true,
+    routed: true,
+    devices: [{ node: MAC, name: 'Ubuntu box', kind: 'computer', self: false, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' } as never],
+    byNode: { [MAC]: { node: MAC, name: 'Ubuntu box', online: true } as never }
+  })
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  for (const id of Object.keys(useBotTerminals.getState().terminals)) useBotTerminals.getState().close(id)
+  vi.restoreAllMocks()
+  setBotsClient(null)
+  clearBotLiveReplies()
+  useChatsStore.setState(chatsInitial)
+  useBotsStore.setState(botsInitial)
+  useBotSandbox.setState(useBotSandbox.getInitialState(), true)
+  useComputersStore.setState(NO_COMPUTERS)
+})
+
+describe("the chat's sandbox card", () => {
+  it('says why, that the work waits, and what the sandbox printed; Turn off turns it off and the card says what holds now', async () => {
+    fake.sandboxes.inbox = waiting
+    await open()
+    expect(lines()).toEqual([
+      'Command sandbox unavailable on Ubuntu box',
+      'Claude Code needs socat to start sandboxed commands.',
+      "This bot's work is waiting. Mousse checks again on the next turn."
+    ])
+    expect(card()!.querySelector('details pre')?.textContent).toBe('bwrap: setting up uid map: Permission denied')
+    expect(button("Install what's missing", card()!)).toBeTruthy()
+    await click(button('Turn off sandbox for this bot', card()!))
+    expect(fake.calls.filter(([name]) => name === 'setSandbox')).toEqual([['setSandbox', 'inbox', { sandbox: 'off' }]])
+    expect(lines().at(-1)).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
+    expect(button('Turn off sandbox for this bot', card()!)).toBeUndefined()
+  })
+
+  it("offers Turn off alone where no package fixes it", async () => {
+    const wsl1 = { ...unavailable, reason: 'wsl1' as const, missing: undefined, detail: undefined, repair: 'none' as const }
+    fake.sandboxes.inbox = { ...waiting, policy: wsl1 }
+    await open(inbox, wsl1)
+    expect(lines()[1]).toBe('This computer uses WSL 1. The sandbox needs WSL 2.')
+    expect(card()!.querySelector('details')).toBeNull()
+    expect(button('Turn off sandbox for this bot', card()!)).toBeTruthy()
+    expect(button("Install what's missing", card()!)).toBeUndefined()
+  })
+
+  it("Install what's missing opens a terminal on the bot's computer with the command typed but not run, and checks again when it ends", async () => {
+    const there = summary('n_ubuntu:inbox', { name: 'Inbox helper', lives: { node: MAC, name: 'Ubuntu box', level: 'full' } })
+    fake.sandboxes[there.id] = waiting
+    fake.installCommand = COMMAND
+    await open(there)
+    await click(button("Install what's missing", card()!))
+    expect(fake.calls).toContainEqual(['sandboxInstall', there.id])
+    expect(created).toEqual([{ botId: there.id, node: MAC }])
+    // Its tab comes to the front of the side panel.
+    expect(tabs()).toEqual(['Terminal · Ubuntu box'])
+    expect(button("Install what's missing", card()!)!.disabled).toBe(true)
+    // Typed once the shell shows its prompt, without Enter: the owner runs it and signs in to sudo there.
+    expect(written).toEqual([])
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'me@ubuntu:~$ ' }))
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'more' }))
+    expect(written).toEqual([{ ref: { botId: there.id, node: MAC }, ptyId: 'pty-1', text: COMMAND }])
+    expect(fake.calls.filter(([name]) => name === 'sandbox')).toEqual([['sandbox', there.id]])
+
+    // The install ran and the shell ended: the sandbox is checked again, and the card says it starts now.
+    fake.sandboxes[there.id] = started
+    await act(async () => exited?.({ ptyId: 'pty-1' }))
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'sandbox').at(-1)).toEqual(['sandbox', there.id, true])
+    expect(lines().at(-1)).toBe('Commands can change files only in allowed folders.')
+    expect(button("Install what's missing", card()!)).toBeUndefined()
+  })
+
+  it('closing the install terminal before it ends checks again too', async () => {
+    fake.sandboxes.inbox = waiting
+    fake.installCommand = COMMAND
+    await open()
+    await click(button("Install what's missing", card()!))
+    expect(created).toEqual([{ botId: 'inbox' }])
+    expect(tabs()).toEqual(['Terminal'])
+    await click(button('Close Terminal'))
+    expect(fake.calls.filter(([name]) => name === 'sandbox').at(-1)).toEqual(['sandbox', 'inbox', true])
+    // Still missing: the card offers it again.
+    expect(button("Install what's missing", card()!)!.disabled).toBe(false)
+  })
+})

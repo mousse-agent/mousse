@@ -180,6 +180,21 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     apply({ open: true, tabs: [...state.tabs, { id, view: 'terminal', terminal }], active: id })
   }, [apply, botId])
 
+  // A terminal of this bot opened from elsewhere (Install what's missing) comes to the front as a tab of its own.
+  const front = useBotTerminals((s) => (s.front && s.terminals[s.front]?.botId === botId ? s.front : null))
+  useEffect(() => {
+    if (!front) return
+    useBotTerminals.setState({ front: null })
+    const state = current.current
+    const found = state.tabs.find((tab) => tab.terminal === front)
+    if (found) return apply({ ...state, open: true, active: found.id })
+    // The picker in front becomes it, as picking Terminal there does.
+    if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
+      return apply({ ...state, open: true, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view: 'terminal', terminal: front } : tab)) })
+    const id = nextId.current++
+    apply({ open: true, tabs: [...state.tabs, { id, view: 'terminal', terminal: front }], active: id })
+  }, [front, apply])
+
   const close = useCallback(() => {
     if (current.current.open) apply({ ...current.current, open: false })
   }, [apply])

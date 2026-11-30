@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import {
   Activity, Automations, Bell, BookOpen, BrainMemory, BrowserTab, ChevronRight, CircleGauge, Clock, Coins, Cpu, ExternalLink, FileText, Folder,
   FolderSearch, GitPullRequest, Globe, Lock, MessagesSquare, Monitor, Palette, Pause, Pencil, Play, Plug, Search, ShieldCheck, Sparkles, Terminal, Trash2, X, Zap
@@ -18,6 +18,7 @@ import { BotFace } from './face/BotFace'
 import { BotDevicesRow } from './BotDevices'
 import { memorySplitText } from './BotMemoryDialog'
 import { BotSystemInstructions } from './BotSystemInstructions'
+import { BotSandboxRows } from './BotSandboxRows'
 import { BotPrompt } from './BotPrompt'
 import { promptCacheState, shortDuration, useMinuteClock } from '../../lib/promptCache'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
@@ -444,6 +445,9 @@ function doingText(bot: BotSummary, now: number): string {
 /** What "Allow everything" gives and what still holds, for its tooltip. */
 const FULL_TRUST_TIP = 'Every tool and permission a bot can be given, without asking. What you switch off here, Settings and Labs still apply, and tools that ask first still ask.'
 
+/** The permission rows the sandbox rows go under: Run commands, and Run full commands beside it. */
+const COMMANDS_ROW = /^run (full )?commands$/i
+
 function permissionsSummary(detail: BotDetail | undefined): string | undefined {
   if (!detail) return undefined
   const off = detail.permissions.filter((item) => item.enabled === false || (item.mark && !item.asksFirst) || item.gone).length
@@ -497,6 +501,10 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
   const model = talkModelText(runsOn.choices) ?? (context?.model ? shortModelName(modelNameFromId(context.model)) : null)
   const runs = detail?.runs ?? []
   const reminders = detail?.reminders ?? []
+  const permissionsOpen = open.includes('permissions')
+  // Sandbox commands and its network switch, under the commands rows (at the end without one).
+  const sandbox = (surface = false) => <BotSandboxRows bot={bot} open={permissionsOpen} refresh={detail} Row={Row} surface={surface} />
+  const commandsAt = (detail?.permissions ?? []).reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
 
   // What the bot may use and which devices reach it are changed here: while the panel is open a theme's CSS is off
   // (its colors stay), so it cannot relabel them.
@@ -529,7 +537,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
         <BotSystemInstructions bot={bot} />
       </Fold>
 
-      <Fold id="permissions" icon={ShieldCheck} title="Can use" open={open.includes('permissions')} onToggle={toggle} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)}>
+      <Fold id="permissions" icon={ShieldCheck} title="Can use" open={permissionsOpen} onToggle={toggle} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)}>
         {detail?.permissions.length || detail?.fullTrust !== undefined
           ? <div className="settings-group-rows bot-about-surface">
             {/* Allow everything: on asks first in a dialog, as any grant is approved; off narrows at once. */}
@@ -539,18 +547,19 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
                 else void store().setPermission(bot.id, BOT_FULL_TRUST_PERMISSION, false)
               }} /></span>
             </Row>}
-            {detail.permissions.map((item) => {
+            {detail.permissions.map((item, index) => {
               const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
-              return <Row key={item.id} icon={permissionIcon(item)} className={`bot-about-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' indent' : ''}`}
+              return <Fragment key={item.id}><Row icon={permissionIcon(item)} className={`bot-about-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' indent' : ''}`}
                 title={capital(item.title)} titleTip={item.note || undefined}
                 {...(item.note ? { desc: item.note } : {})}
                 {...(off ? { status: { text: off, tone: 'warn' as const } } : {})}>
                 {item.enabled !== undefined && <span title={item.note}><Switch label={item.title} checked={item.enabled} onChange={(enabled) => void store().setPermission(bot.id, item.id, enabled)} /></span>}
                 {item.builtIn || item.fromFullTrust ? null : <RemoveButton label={`Remove ${item.title}`} onRemove={() => void store().revokePermission(bot.id, item.id)} />}
-              </Row>
+              </Row>{index === commandsAt ? sandbox() : null}</Fragment>
             })}
+            {commandsAt < 0 ? sandbox() : null}
           </div>
-          : <p className="bot-about-empty">{detail ? 'Nothing yet. It asks in the chat the first time it needs something.' : 'Loading…'}</p>}
+          : <><p className="bot-about-empty">{detail ? 'Nothing yet. It asks in the chat the first time it needs something.' : 'Loading…'}</p>{sandbox(true)}</>}
       </Fold>
 
       <Fold id="automations" icon={Automations} title="Automations" open={open.includes('automations')} onToggle={toggle} summary={detail ? automationsSummary(runs) : undefined}>

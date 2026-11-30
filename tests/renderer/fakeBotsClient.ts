@@ -9,6 +9,7 @@ import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess
 import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
 import type { BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
+import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 
@@ -44,6 +45,10 @@ export interface FakeBots {
   allComputers?: BotComputerChoice[]
   /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
   systemText: Record<string, string>
+  /** Each bot's command sandbox (`bots.sandbox.get`); absent: the service has no sandbox switch (an older one). */
+  sandboxes: Record<string, BotSandboxView>
+  /** What Install what's missing answers (`bots.sandbox.install`). */
+  installCommand?: string
   calls: Array<[string, ...unknown[]]>
   emit: {
     changed(botId: string): void
@@ -75,6 +80,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
     systemText: {},
+    sandboxes: {},
     calls: [],
     client: undefined as unknown as PersonalBotsClient,
     events: {
@@ -271,6 +277,20 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       delivered: {}
     }))),
     systemInstructions: vi.fn((botId) => record('systemInstructions', [botId], () => systemOf(botId))),
+    sandbox: vi.fn((botId, recheck) => record('sandbox', [botId, ...(recheck ? [recheck] : [])], () => structuredClone(sandboxOf(botId)))),
+    // A change as the bot's computer keeps it: the revision goes up; turned off, commands run on the owner's path.
+    setSandbox: vi.fn((botId, change) => record('setSandbox', [botId, change], () => {
+      const before = sandboxOf(botId)
+      if (change.expectedRevision !== undefined && change.expectedRevision !== before.setting.revision)
+        throw Object.assign(new Error('This setting changed. Showing it as it is now.'), { code: 'stale' })
+      const setting = { ...before.setting, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), revision: before.setting.revision + 1 }
+      const policy: BotSandboxView['policy'] = setting.sandbox === 'off' ? { kind: 'open', revision: setting.revision }
+        : before.policy.kind === 'unavailable' ? { ...before.policy, revision: setting.revision }
+          : { kind: 'held', revision: setting.revision, network: setting.network }
+      fake.sandboxes[botId] = { ...before, setting, policy }
+      return structuredClone(fake.sandboxes[botId]!)
+    })),
+    sandboxInstall: vi.fn((botId) => record('sandboxInstall', [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
       else fake.systemText[botId] = text
@@ -279,6 +299,12 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       if (fake.details[botId]) fake.details[botId] = { ...fake.details[botId]!, summary: next }
       return systemOf(botId)
     }))
+  }
+  // A bot without one answers as a service from before the sandbox switch.
+  const sandboxOf = (botId: string): BotSandboxView => {
+    const view = fake.sandboxes[botId]
+    if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
+    return view
   }
   const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000 })
   return fake

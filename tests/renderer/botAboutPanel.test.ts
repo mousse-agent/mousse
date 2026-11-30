@@ -12,12 +12,14 @@ import { useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapsh
 import { useComputerProjectsStore } from '../../src/renderer/lib/computerProjects'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { model, snapshot } from '../providerSnapshotFixture'
+import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { BotAboutPanel, nextRunText, reminderWhenText } = await import('../../src/renderer/components/bots/BotAboutPanel')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { BotDialogs } = await import('../../src/renderer/components/bots/BotDialogs')
+const { useBotSandbox } = await import('../../src/renderer/components/bots/BotSandboxRows')
 
 let root: Root
 let host: HTMLElement
@@ -723,5 +725,109 @@ describe("the bot's system instructions in About", () => {
     expect(line()!.disabled).toBe(true)
     expect(line()!.getAttribute('aria-label')).toBe('System instructions: Studio Mac is offline')
     expect(fake.calls.some(([name]) => name === 'systemInstructions')).toBe(false)
+  })
+})
+
+describe('the command sandbox in About → Can use', () => {
+  afterEach(() => useBotSandbox.setState(useBotSandbox.getInitialState(), true))
+
+  const held = (network: 'open' | 'blocked', revision = 1): BotSandboxView => ({
+    setting: { sandbox: 'on', network: { kind: network }, revision }, computer: 'Desk', provider: 'Claude Code', policy: { kind: 'held', revision, network: { kind: network } }
+  })
+  const unavailable = (over: Partial<Extract<BotSandboxView['policy'], { kind: 'unavailable' }>>): BotSandboxView => ({
+    setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 3 }, computer: 'Ubuntu box', provider: 'Claude Code',
+    policy: { kind: 'unavailable', revision: 3, reason: 'missing_packages', provider: 'Claude Code', missing: ['socat'], repair: 'install', ...over }
+  })
+  const row = (testId: string) => host.querySelector<HTMLElement>(`[data-testid="${testId}"]`)!
+  const line = (testId: string) => row(testId).querySelector('.settings-item-desc > span')?.textContent
+  const toggle = (label: string) => host.querySelector<HTMLButtonElement>(`[role="switch"][aria-label="${label}"]`)!
+  const sets = () => fake.calls.filter(([name]) => name === 'setSandbox')
+  /** About shown afresh, as when another bot's About opens: nothing read before is kept. */
+  async function again(current = bot) {
+    act(() => root.unmount())
+    root = createRoot(host)
+    useBotSandbox.setState(useBotSandbox.getInitialState(), true)
+    await show(current)
+  }
+
+  it('sits under Run commands; each switch saves its own change, and the network switch keeps its value while the sandbox is off', async () => {
+    fake.details.b1!.permissions.splice(1, 0, { id: 'sh', enabled: true, title: 'run commands', note: '', grantedAt: AT })
+    fake.sandboxes.b1 = held('blocked')
+    await show()
+    expect(rows('Can use')).toEqual(['Use files on this computer', 'Run commands', 'Sandbox commands', 'Allow network for sandboxed commands', 'Use the pdf skill'])
+    expect(line('bot-sandbox')).toBe('Commands can change files only in allowed folders.')
+    expect(line('bot-sandbox-network')).toBe("Sandboxed commands can't use the network.")
+
+    await click(toggle('Allow network for sandboxed commands'))
+    expect(sets()).toEqual([['setSandbox', 'b1', { network: { kind: 'open' }, expectedRevision: 1 }]])
+    expect(line('bot-sandbox-network')).toBe('Sandboxed commands can use the network.')
+
+    await click(toggle('Sandbox commands'))
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { sandbox: 'off', expectedRevision: 2 }])
+    expect(toggle('Sandbox commands').getAttribute('aria-checked')).toBe('false')
+    expect(line('bot-sandbox')).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
+    expect(line('bot-sandbox-network')).toBe('Applies when the sandbox is on.')
+    expect(toggle('Allow network for sandboxed commands').disabled).toBe(true)
+    expect(toggle('Allow network for sandboxed commands').getAttribute('aria-checked')).toBe('true')
+
+    await click(toggle('Sandbox commands'))
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { sandbox: 'on', expectedRevision: 3 }])
+    expect(toggle('Allow network for sandboxed commands').disabled).toBe(false)
+  })
+
+  it('a bot without a commands row has them at the end; a service without the switch shows none', async () => {
+    fake.sandboxes.b1 = held('open')
+    await show()
+    expect(rows('Can use')).toEqual(['Use files on this computer', 'Use the pdf skill', 'Sandbox commands', 'Allow network for sandboxed commands'])
+    delete fake.sandboxes.b1
+    await again()
+    expect(rows('Can use')).toEqual(['Use files on this computer', 'Use the pdf skill'])
+  })
+
+  it("can't start: the reason in the line, Turn off and Install what's missing; without a package that fixes it, Turn off alone", async () => {
+    fake.sandboxes.b1 = unavailable({})
+    await show()
+    expect(line('bot-sandbox')).toBe("On, but commands can't start on Ubuntu box. Claude Code needs socat to start sandboxed commands.")
+    expect(button("Install what's missing")).toBeTruthy()
+    await click(button('Turn off sandbox for this bot'))
+    expect(sets()).toEqual([['setSandbox', 'b1', { sandbox: 'off' }]])
+    expect(button('Turn off sandbox for this bot')).toBeUndefined()
+    expect(line('bot-sandbox')).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
+
+    fake.sandboxes.b1 = unavailable({ reason: 'wsl1', missing: undefined, repair: 'none' })
+    await again()
+    expect(line('bot-sandbox')).toBe("On, but commands can't start on Ubuntu box. This computer uses WSL 1. The sandbox needs WSL 2.")
+    expect(button('Turn off sandbox for this bot')).toBeTruthy()
+    expect(button("Install what's missing")).toBeUndefined()
+  })
+
+  it("Install what's missing with no command from the bot's computer opens nothing and stops offering it", async () => {
+    fake.sandboxes.b1 = unavailable({})
+    await show()
+    await click(button("Install what's missing"))
+    expect(fake.calls).toContainEqual(['sandboxInstall', 'b1'])
+    expect(button("Install what's missing")).toBeUndefined()
+    expect(button('Turn off sandbox for this bot')).toBeTruthy()
+  })
+
+  it('a change another window made meanwhile is shown as it is now, not as an error', async () => {
+    fake.sandboxes.b1 = held('blocked')
+    await show()
+    fake.sandboxes.b1 = { ...held('blocked', 2), setting: { sandbox: 'off', network: { kind: 'blocked' }, revision: 2 }, policy: { kind: 'open', revision: 2 } }
+    await click(toggle('Allow network for sandboxed commands'))
+    await act(async () => {})
+    expect(toggle('Sandbox commands').getAttribute('aria-checked')).toBe('false')
+    expect(toggle('Allow network for sandboxed commands').getAttribute('aria-checked')).toBe('false')
+    expect(row('bot-sandbox').querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("is greyed with why for a bot this window can't set up", async () => {
+    const there = { ...bot, id: 'n_studio:b1', lives: { node: 'n_studio', name: 'Studio Mac', level: 'use' as const } }
+    fake.sandboxes[there.id] = unavailable({})
+    fake.details[there.id] = { ...fake.details.b1!, summary: there }
+    await show(there)
+    expect(toggle('Sandbox commands').disabled).toBe(true)
+    expect(toggle('Sandbox commands').parentElement!.getAttribute('title')).toBe('Needs Full bot access on Studio Mac')
+    expect(button('Turn off sandbox for this bot')!.disabled).toBe(true)
   })
 })

@@ -7,6 +7,7 @@ import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
 import { BotAutomationRow, BotWatcherRow } from './BotStartedCards'
 import { BotOfferRow } from './BotOfferCard'
+import { BotSandboxCardRow } from './BotSandboxRows'
 
 /**
  * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components: the bot sends text
@@ -92,6 +93,7 @@ export function BotCards({ cards, botId, messageId, seq, remote = false }: { car
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
       if (card.type === 'gallery') return <GalleryCard key={index} card={card} />
+      if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} /> : null
       if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} /> : null
       return null
     })}
