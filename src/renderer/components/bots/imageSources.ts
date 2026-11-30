@@ -52,7 +52,13 @@ export const isImageAttachment = (file: BotFile): boolean => isImageFile(file.pa
  * image is in the set once it has been read (`fileUrl`); the same image twice is in it once, where it first shows.
  * An image's id is its path, or its `data:` URL, as its tile opens it.
  */
-export function botChatImages(messages: readonly BotChatMessage[], fileUrl: (path: string) => string | undefined, remote = false): LightboxImage[] {
+export function botChatImages(
+  messages: readonly BotChatMessage[],
+  fileUrl: (path: string) => string | undefined,
+  remote = false,
+  /** A bot of another computer: a picture its words name there, once read from there, as its tile opens it. */
+  remoteImage?: (path: string) => { id: string; url: string } | undefined
+): LightboxImage[] {
   const images: LightboxImage[] = []
   const fromFiles = (message: BotChatMessage) => {
     for (const file of message.attachments ?? []) {
@@ -65,8 +71,11 @@ export function botChatImages(messages: readonly BotChatMessage[], fileUrl: (pat
     for (const { src, alt } of markdownImages(message.text)) {
       const source = botImageSource(src)
       if (source.kind === 'data') images.push({ id: source.url, url: source.url, filename: alt })
-      // A bot of another computer names files there, never here.
-      else if (source.kind === 'file' && !remote) {
+      // A bot of another computer names files there, never here: they show as read from there.
+      else if (source.kind === 'file' && remote) {
+        const shown = remoteImage?.(source.path)
+        if (shown) images.push({ ...shown, filename: alt ?? fileNameOf(source.path) })
+      } else if (source.kind === 'file') {
         const url = fileUrl(source.path)
         if (url) images.push({ id: source.path, url, filename: alt ?? fileNameOf(source.path) })
       }

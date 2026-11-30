@@ -1,3 +1,4 @@
+import { isBotId } from '../../../shared/bots/personal/remoteFiles'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
@@ -37,12 +38,10 @@ export class BotDefinitionError extends Error {
   }
 }
 
-const BOT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const HASH = /^[a-f0-9]{64}$/
 
-export function isBotId(value: unknown): value is string {
-  return typeof value === 'string' && BOT_ID.test(value)
-}
+/** A bot's id, as its files folder is named too (shared with the windows of other devices). */
+export { isBotId }
 
 const isModelChoice = (value: unknown): value is BotModelChoice => {
   const choice = value as Partial<{ mode: unknown; depth: unknown; model: unknown }> | null
