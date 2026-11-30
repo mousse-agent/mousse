@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEv
 import { ArrowUp, Square } from '../lib/icons'
 import type { BotLook } from '../../shared/bots/personal/look'
 import { PillBead } from './PillBead'
-import type { PillSigns } from './pillStore'
-import { closeQuickChat, recallQuickChatToast, sendQuickChat, stopQuickChat, useQuickChatStore } from './quickChatStore'
+import { usePillStore, type PillSigns } from './pillStore'
+import { closeQuickChat, quickChatBotChanged, recallQuickChatToast, sendQuickChat, stopQuickChat, useQuickChatStore } from './quickChatStore'
 
 /**
  * Quick chat's composer: the bot composer with the bot's face in its left slot, the field, and Send (Stop while the
@@ -31,8 +31,11 @@ export function PillComposer({ name, look, builtIn, signs, diameter, height, mir
   const setDraft = useQuickChatStore((state) => state.setDraft)
   const toast = useQuickChatStore((state) => state.toast)
   const creating = useQuickChatStore((state) => state.creating)
+  const botId = useQuickChatStore((state) => state.botId)
+  // A reply still running for a bot the pill no longer shows is not this Quick chat's: Send starts the new bot's.
+  const botChanged = usePillStore((pill) => quickChatBotChanged(botId, pill))
   const field = useRef<HTMLTextAreaElement>(null)
-  const running = toast?.status === 'working'
+  const running = toast?.status === 'working' && !botChanged
   const ready = draft.trim().length > 0 && !running && !creating
 
   useEffect(() => {
