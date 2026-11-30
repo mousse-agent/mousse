@@ -422,7 +422,9 @@ export const ENGINE_FEATURES = [
   'grant-add-connected',
   'managed-tunnel',
   'version-refusals',
-  'pair-with-ip'
+  'pair-with-ip',
+  // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
+  'confirmed-link'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -457,6 +459,10 @@ export interface NetEngineJoinCheck {
   /** 1: shown in person (QR); 2: sent as a link with a code. */
   kind: number
   name?: string
+  /** The short device id of the computer in the link (16 hex digits), to compare with its screen. */
+  device?: string
+  /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
+  needsConfirm?: boolean
   hints: NetEngineJoinHint[]
 }
 
@@ -559,6 +565,8 @@ export interface NetEngineReach {
 export interface NetEngineJoinPreview {
   /** The name the link gives the other computer, if any. */
   name?: string
+  /** The short device id of the computer in the link (16 hex digits), as its own screen shows it. */
+  device?: string
   /** 1: shown in person (QR); 2: sent as a link. */
   kind: number
   /** The invitation id (hex): a Send link join's code requests and status name it. */
@@ -597,6 +605,8 @@ export interface NetEngineStatus {
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
+  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]

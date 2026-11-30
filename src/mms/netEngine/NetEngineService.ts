@@ -86,7 +86,7 @@ import {
 import { ManagedCloudflare } from './cloudflare/service'
 import { EnginePlus } from './plus'
 import type { LoginStartQuestion } from './loginStart'
-import { EnginePairing, fingerprintOf, type PairingStep } from './pairing'
+import { EnginePairing, fingerprintOf, shortDeviceId, type PairingStep } from './pairing'
 import { EngineAccess } from './access'
 import { DEFAULT_LEVEL, EngineRoles, levelAfter, roleForLevel, ROLES_UNSUPPORTED } from './roles'
 import { EngineEditor, engineEditorRefusal, type EngineEditorRights, type EngineEditorTestOptions } from './editor'
@@ -388,7 +388,11 @@ export class NetEngineService implements EngineDirectoryPort {
       },
       ...(this.helper?.paused ? { paused: this.helper.paused } : {}),
       ...(typeof this.helper?.info.identity === 'string'
-        ? { identity: this.helper.info.identity }
+        ? {
+            identity: this.helper.info.identity,
+            // What Let a device in shows as "This computer", for a person to compare on the other screen.
+            me: { name: this.ownName(), device: shortDeviceId(this.helper.info.identity) }
+          }
         : {}),
       devices: this.devices(),
       approvals: this.started?.pairing.pendingApprovals() ?? [],
@@ -889,7 +893,8 @@ export class NetEngineService implements EngineDirectoryPort {
     ticket: string,
     share: readonly string[] = [],
     arrival?: 'link',
-    back = true
+    back = true,
+    confirmed?: string
   ): Promise<EnginePeerRow> {
     const started = this.require()
     const allowed = this.shareable()
@@ -905,6 +910,7 @@ export class NetEngineService implements EngineDirectoryPort {
     return started.pairing.join(ticket, {
       share: shared,
       ...(arrival ? { arrival } : {}),
+      ...(confirmed ? { confirmed } : {}),
       ...(back ? {} : { back: false })
     })
   }
@@ -935,10 +941,14 @@ export class NetEngineService implements EngineDirectoryPort {
    * A pasted or scanned link, read without a byte on the network (`join.check`): which computer, and which of its
    * routes this computer could use.
    */
-  async joinCheck(ticket: string, arrival: 'scan' | 'link'): Promise<NetEngineJoinCheck> {
+  async joinCheck(ticket: string, arrival: 'scan' | 'link', confirmed?: string): Promise<NetEngineJoinCheck> {
     const facts = readTicket(ticket)
     const helper = this.featured('route-readiness')
-    const answer = await helper.request('join.check', { ticket: facts.fragment, arrival })
+    const answer = await helper.request('join.check', {
+      ticket: facts.fragment,
+      arrival,
+      ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {})
+    })
     const hints = (Array.isArray(answer.hints) ? answer.hints : []).flatMap(
       (entry: unknown): NetEngineJoinHint[] => {
         if (!entry || typeof entry !== 'object') return []
@@ -966,6 +976,9 @@ export class NetEngineService implements EngineDirectoryPort {
     return {
       kind: typeof answer.kind === 'number' ? answer.kind : (facts.kind ?? 1),
       ...(facts.name ? { name: facts.name } : {}),
+      // The helper's reading of the ticket's host, else the same derivation here.
+      device: typeof answer.host_device === 'string' ? answer.host_device : shortDeviceId(facts.host),
+      ...(answer.needs_confirm === true ? { needsConfirm: true } : {}),
       hints
     }
   }
@@ -980,7 +993,8 @@ export class NetEngineService implements EngineDirectoryPort {
   async joinProbe(
     ticket: string,
     arrival: 'scan' | 'link',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    confirmed?: string
   ): Promise<NetEngineJoinProbe> {
     const facts = readTicket(ticket)
     const helper = this.featured('join-probe')
@@ -996,7 +1010,7 @@ export class NetEngineService implements EngineDirectoryPort {
       const answer = await helper.requestWithId(
         'join.probe',
         // Nothing approved yet: Connect approves the ticket's destinations, so a check dials private ones only.
-        { ticket: facts.fragment, arrival },
+        { ticket: facts.fragment, arrival, ...(confirmed && helper.has('confirmed-link') ? { confirmed } : {}) },
         engineLimits().joinProbeDeadlineMs,
         (sent) => {
           id = sent
@@ -1277,6 +1291,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const loopback = !packagedBuild()
     return {
       ...(facts.name ? { name: facts.name } : {}),
+      device: shortDeviceId(facts.host),
       kind: facts.kind ?? 1,
       invitation: facts.invitation,
       ...(facts.expiresAt !== undefined && facts.expiresAt * 1000 <= Date.now()

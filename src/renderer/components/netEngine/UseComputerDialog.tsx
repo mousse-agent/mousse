@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ChevronRight } from '../../lib/icons'
 import {
   DEFAULT_SCAN_INTERVAL_MS,
+  groupedId,
   type NetEngineJoinCheck,
   type NetEngineJoinPreview,
   type NetEngineJoinProbe,
@@ -23,7 +24,7 @@ type Tab = 'link' | 'scan' | 'ip' | 'ssh'
 
 type Step =
   | { kind: 'choose' }
-  | { kind: 'check'; ticket: string; host?: string }
+  | { kind: 'check'; ticket: string; host?: string; arrival: 'scan' | 'link' }
   | { kind: 'enter'; link?: string }
 
 /** The other computer, before it says its own name. */
@@ -57,13 +58,15 @@ export function UseComputerDialog({
   )
   const [notRead, setNotRead] = useState('')
 
-  // One reader for pasted and scanned links: a sent link (kind 2) goes on to its code, a shown one to the check.
+  // One reader for pasted and scanned links: a sent link (kind 2) goes on to its code, a shown one to the check. Only
+  // the in-app scanner reads as a scan; a pasted or opened link stays a link, whose host's id the person confirms.
   const read = useCallback(
-    (text: string): boolean => {
+    (text: string, arrival: 'scan' | 'link' = 'link'): boolean => {
       const link = readPairingLink(text)
       if (!link) return false
       setNotRead('')
-      const check = () => setStep({ kind: 'check', ticket: link.ticket, ...(link.host ? { host: link.host } : {}) })
+      const check = () =>
+        setStep({ kind: 'check', ticket: link.ticket, arrival, ...(link.host ? { host: link.host } : {}) })
       if (!status?.sendLink) {
         check()
         return true
@@ -126,10 +129,14 @@ export function UseComputerDialog({
             {!aside && tabs.length > 1 && (
               <Segmented ariaLabel="How to connect" value={tab} options={tabs} onChange={pick} />
             )}
-            {tab === 'link' && <LinkForm onText={read} hint={OTHER_SIDE} />}
+            {tab === 'link' && <LinkForm onText={(text) => read(text, 'link')} hint={OTHER_SIDE} />}
             {tab === 'scan' && (
               <>
-                <Scanner camera={camera} everyMs={status?.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS} onText={read} />
+                <Scanner
+                  camera={camera}
+                  everyMs={status?.scanIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS}
+                  onText={(text) => read(text, 'scan')}
+                />
                 <p className="engine-hint">{OTHER_SIDE}</p>
               </>
             )}
@@ -170,7 +177,14 @@ export function UseComputerDialog({
           <EnterLinkPanel status={status} initialLink={step.link} onJoined={onClose} />
         )}
         {step.kind === 'check' && (
-          <CheckStep status={status} ticket={step.ticket} host={step.host} onJoined={onClose} />
+          <CheckStep
+            status={status}
+            ticket={step.ticket}
+            host={step.host}
+            arrival={step.arrival}
+            onJoined={onClose}
+            onCancel={() => setStep({ kind: 'choose' })}
+          />
         )}
         {notRead && (
           <p role="alert" className="chat-error">
@@ -185,17 +199,26 @@ export function UseComputerDialog({
 /**
  * "Use <name> from here": the ways its link names and whether it answered from here, or why it can't work and what
  * to do (with Check again) before anything is sent. "Also let <name> use this computer", unticked, then Connect.
+ *
+ * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks first:
+ * "<name> · <device id> — same as on the other screen?". Connect is the yes: the join goes as a link with that id
+ * confirmed, and the helper pairs only if it is the ticket's host's. Cancel goes back.
  */
 export function CheckStep({
   status,
   ticket,
   host,
-  onJoined
+  arrival = 'link',
+  onJoined,
+  onCancel
 }: {
   status: NetEngineStatus | undefined
   ticket: string
   host?: string
+  /** `scan`: read by this computer's own scanner from the other screen. Anything else is a link. */
+  arrival?: 'scan' | 'link'
   onJoined: () => void
+  onCancel?: () => void
 }) {
   // Checking and connecting each have their own call, so a slow check never holds the checkbox.
   const checker = useDaemonCall()
@@ -238,12 +261,14 @@ export function CheckStep({
     setCheck(undefined)
     setProbe(undefined)
     void (async () => {
-      const read = await checkCall<NetEngineJoinCheck>('netEngine.join.check', { ticket })
+      const read = await checkCall<NetEngineJoinCheck>('netEngine.join.check', { ticket, arrival })
       if (!live || !read) return
       setCheck(read.value)
+      // Nothing is dialled for a link whose host the person has not confirmed yet.
+      if (read.value.needsConfirm) return
       if (!probes || cannotUse(UNNAMED_HOST, read.value, undefined)) return
       setProbing(true)
-      const tried = await checkCall<NetEngineJoinProbe>('netEngine.join.probe', { ticket })
+      const tried = await checkCall<NetEngineJoinProbe>('netEngine.join.probe', { ticket, arrival })
       if (!live) return
       setProbing(false)
       if (tried) setProbe(tried.value)
@@ -255,10 +280,18 @@ export function CheckStep({
         .request('netEngine.join.probe.cancel', { ticket })
         .catch(() => undefined)
     }
-  }, [ticket, checks, probes, round, checkCall])
+  }, [ticket, arrival, checks, probes, round, checkCall])
 
   const name = preview?.name || check?.name || host || UNNAMED_HOST
-  const blocked = check ? cannotUse(name, check, probe) : undefined
+  // A pasted in-person link: its host's id is compared with the other screen before anything is sent.
+  const confirming = arrival === 'link' && (preview?.kind ?? check?.kind) === 1
+  const device = check?.device ?? preview?.device
+  const unsupported = confirming && !!status && !hasFeatures(status, 'confirmed-link')
+  const blocked = unsupported
+    ? { why: 'This link works only when scanned.', todo: 'Scan its QR code, or update networking here.' }
+    : check
+      ? cannotUse(name, check, probe)
+      : undefined
   const ways = check ? linkWays(check) : []
 
   const connect = async () => {
@@ -266,6 +299,8 @@ export function CheckStep({
     const answer = await call('netEngine.join', {
       ticket,
       back,
+      ...(arrival === 'link' ? { arrival } : {}),
+      ...(confirming && device ? { confirmed: device } : {}),
       ...(back && share.length ? { share } : {})
     })
     setJoining(false)
@@ -286,7 +321,16 @@ export function CheckStep({
     )
   return (
     <div className="engine-check">
-      <p className="engine-check-title">Use {name} from here</p>
+      {confirming && device ? (
+        <p
+          className="engine-check-title"
+          title="On that computer, Let a device in shows its name and id. If they differ, the link was changed on its way: Cancel."
+        >
+          {name} · <span className="engine-device-id">{groupedId(device)}</span> — same as on the other screen?
+        </p>
+      ) : (
+        <p className="engine-check-title">Use {name} from here</p>
+      )}
       {ways.length > 0 && (
         <p className="settings-muted" title={probe?.reachable === true ? probe.route : undefined}>
           Connects over {waysText(ways)}
@@ -304,14 +348,16 @@ export function CheckStep({
             <span className="chat-error">{blocked.why}</span>
           </p>
           <p className="settings-muted engine-check-todo">{blocked.todo}</p>
-          <button
-            type="button"
-            className="settings-btn"
-            disabled={checker.busy}
-            onClick={() => setRound(round + 1)}
-          >
-            Check again
-          </button>
+          {!unsupported && (
+            <button
+              type="button"
+              className="settings-btn"
+              disabled={checker.busy}
+              onClick={() => setRound(round + 1)}
+            >
+              Check again
+            </button>
+          )}
         </div>
       ) : probing ? (
         <DelayedLoader label={`Checking ${name} from here`} />
@@ -357,10 +403,15 @@ export function CheckStep({
         </p>
       )}
       <div className="devices-dialog-actions">
+        {confirming && onCancel && (
+          <button type="button" className="settings-btn" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+        )}
         <button
           type="button"
           className="settings-btn ui-btn-primary"
-          disabled={busy || !!blocked || !!preview?.expired}
+          disabled={busy || !!blocked || !!preview?.expired || (confirming && !device)}
           onClick={() => void connect()}
         >
           Connect

@@ -103,6 +103,11 @@ export interface PairingPort {
 /** How Connect joins: the arrival the ticket came by and, for a Send link, what the owner approved and shares. */
 export interface JoinOptions {
   arrival?: 'scan' | 'link'
+  /**
+   * An in-person ticket that came as a link (pasted, or opened from another app): the host's short device id the
+   * person confirmed against the host's screen. The helper pairs it only when that id is the ticket's host's.
+   */
+  confirmed?: string
   /** This computer's tailnet and public routes the owner ticked under "Also share". */
   share?: string[]
   /**
@@ -150,6 +155,12 @@ export const fingerprintOf = (identity: string): string =>
   `sha256:${createHash('sha256')
     .update(/^[0-9a-f]+$/i.test(identity) ? Buffer.from(identity, 'hex') : Buffer.from(identity))
     .digest('hex')}`
+
+/**
+ * A computer's short device id: the first 8 bytes of its identity key's fingerprint, as 16 hex digits. Both computers
+ * show it so a person can compare them (Pair with IP, and a pasted in-person link); the helper derives the same one.
+ */
+export const shortDeviceId = (identity: string): string => fingerprintOf(identity).slice('sha256:'.length).slice(0, 16)
 
 /** What a pairing row is called before the other computer said its name. */
 const shortName = (identity: string): string => `Computer ${identity.slice(0, 8)}`
@@ -701,12 +712,28 @@ export class EnginePairing {
    */
   async join(link: string, options: JoinOptions = {}): Promise<EnginePeerRow> {
     const facts = readTicket(link)
-    // A Send link, or any ticket that came by a link: the helper refuses a kind-1 ticket there, so the app does not
-    // decide that first (§5.5).
-    if (facts.kind === LINK_KIND || options.arrival === 'link') return this.joinLink(facts, options)
+    // A Send link goes through its code (§5.5).
+    if (facts.kind === LINK_KIND) return this.joinLink(facts, options)
     // The helper and the journal take the ticket alone, without the link around it.
     const ticket = facts.fragment
     const helper = this.helper()
+    // An in-person ticket that came as a link pairs only with its host's device id confirmed, and the helper checks
+    // that id against the ticket. It is never passed off as a scan.
+    const came =
+      options.arrival === 'link'
+        ? { arrival: 'link' as const, ...(options.confirmed ? { confirmed: options.confirmed } : {}) }
+        : undefined
+    if (came && !helper.has('confirmed-link'))
+      throw new NetError('bad_request', 'Update networking to pair from a pasted link, or scan its QR code.', {
+        details: { reason: 'not_supported' }
+      })
+    // Checked here first too, so a link that would be refused writes nothing; the helper checks it again.
+    if (came && came.confirmed?.replace(/[\s-]/g, '').toLowerCase() !== shortDeviceId(facts.host))
+      throw new NetError(
+        'bad_request',
+        came.confirmed ? 'That isn’t the id of the computer in this link.' : 'Confirm the other computer’s id first.',
+        { details: { reason: 'pairing_failed' } }
+      )
     const { peers } = this.port
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
@@ -733,7 +760,7 @@ export class EnginePairing {
     this.port.changed()
     this.at('consented')
     const joined = await helper
-      .request('join', joinFields(helper, ticket, approved), engineLimits().joinDeadlineMs)
+      .request('join', joinFields(helper, ticket, approved, came), engineLimits().joinDeadlineMs)
       .catch((error) => {
         throw isForgotten(error) ? removedWhileJoining() : error
       })
@@ -903,10 +930,15 @@ export class EnginePairing {
     if (!row.ticket) return
     const facts = readTicket(row.ticket)
     let joined: Record<string, unknown>
+    // The person consented to this host before the journal was written (a scan, or its device id confirmed), so a
+    // repeat names that host's id: a ticket that came pasted is never repeated as a scan.
+    const came = this.helper().has('confirmed-link')
+      ? { arrival: 'link' as const, confirmed: shortDeviceId(facts.host) }
+      : undefined
     try {
       joined = await this.helper().request(
         'join',
-        joinFields(this.helper(), row.ticket, row.approved ?? []),
+        joinFields(this.helper(), row.ticket, row.approved ?? [], came),
         engineLimits().joinDeadlineMs
       )
     } catch (error) {
@@ -2299,11 +2331,13 @@ function isRefusal(error: unknown): boolean {
 function joinFields(
   helper: EngineHelper,
   ticket: string,
-  approved: readonly string[]
+  approved: readonly string[],
+  came?: { arrival: 'link'; confirmed?: string }
 ): Record<string, unknown> {
   return {
     ticket,
     pinned: true,
+    ...(came ?? {}),
     ...(helper.speaks(1) && approved.length ? { approved: [...approved] } : {})
   }
 }

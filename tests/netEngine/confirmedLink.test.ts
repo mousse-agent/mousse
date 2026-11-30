@@ -1,0 +1,142 @@
+/**
+ * A pasted in-person link (kind 1) through the daemon and the fake helper. The joiner sends it as a link with the
+ * host's short device id the person confirmed, never as a scan; the helper pairs it only when that id is the ticket's
+ * host's. Without the confirmation, with another id, or on a helper that does not list `confirmed-link`, nothing
+ * pairs. Inputs, by row: confirmed with the right id (grouped and in capitals, as read off a screen); none; another
+ * device's id; a helper without the feature; a scan; the check before Connect; the repeat of a consented join at a
+ * start.
+ */
+import { afterAll, describe, expect, it } from 'vitest'
+import { shortDeviceId } from '../../src/mms/netEngine/pairing'
+import { groupedId } from '../../src/shared/netEngine/local'
+import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+
+let made = 0
+
+function computer(fabric: Fabric, name: string): Promise<Computer> {
+  const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+  fabric.network.routes.set(identity, [`tcp://192.168.73.${++made}:47100`])
+  fabric.network.ports.set(identity, 47100)
+  return fabric.computer(name)
+}
+
+const sent = (on: Computer, op: string) => (on.fake?.requests ?? []).filter((message) => message.op === op)
+type Link = { invitation: string; uri: string }
+const link = (owner: Computer) => owner.dispatch('netEngine.invite', { way: 'lan' }, true) as Promise<Link>
+
+/** The owner allows the request on `invitation` once it shows. */
+async function allow(owner: Computer, invitation: string): Promise<void> {
+  let request = ''
+  await eventually(() => {
+    request = owner.mms.netEngine.status().approvals.find((item) => item.invitation === invitation)?.request ?? ''
+    expect(request).not.toBe('')
+  })
+  await owner.dispatch('netEngine.approve', { request, yes: true }, true)
+}
+
+describe('a pasted in-person link', { timeout: 120_000 }, () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  fabric.network.features = ['invite-way', 'route-readiness', 'join-probe', 'grant-roles', 'confirmed-link']
+  afterAll(() => fabric.close(), 60_000)
+
+  it('pairs as a link with its host’s device id confirmed, and the status shows each computer’s own id', async () => {
+    const owner = await computer(fabric, 'cl-owner'),
+      caller = await computer(fabric, 'cl-caller')
+    const shown = await link(owner)
+    const device = shortDeviceId(owner.endpoint)
+    // What Let a device in shows as "This computer", and what the caller reads off the link: the same id.
+    expect(owner.mms.netEngine.status().me).toEqual({ name: expect.any(String), device })
+    const preview = await caller.dispatch('netEngine.join.preview', { ticket: shown.uri }, true)
+    expect(preview.device).toBe(device)
+    const check = await caller.dispatch('netEngine.join.check', { ticket: shown.uri, arrival: 'link' }, true)
+    expect(check).toMatchObject({ kind: 1, device, needsConfirm: true })
+    // Nothing is dialled before the person confirms.
+    expect(sent(caller, 'join')).toEqual([])
+
+    const joined = caller.dispatch(
+      'netEngine.join',
+      { ticket: shown.uri, arrival: 'link', confirmed: groupedId(device).toUpperCase() },
+      true
+    )
+    await allow(owner, shown.invitation)
+    await joined
+    await eventually(() => expect(rowFor(caller, owner)).toBeDefined())
+    // Sent as what it is: a link with the id confirmed, never as a scan.
+    expect(sent(caller, 'join')).toEqual([
+      expect.objectContaining({ arrival: 'link', confirmed: groupedId(device).toUpperCase() })
+    ])
+  })
+
+  it('pairs nothing without the confirmation or with another device’s id', async () => {
+    const owner = await computer(fabric, 'cl-no-owner'),
+      caller = await computer(fabric, 'cl-no-caller'),
+      other = await computer(fabric, 'cl-no-other')
+    const shown = await link(owner)
+    for (const confirmed of [undefined, shortDeviceId(other.endpoint)])
+      await expect(
+        caller.dispatch(
+          'netEngine.join',
+          { ticket: shown.uri, arrival: 'link', ...(confirmed ? { confirmed } : {}) },
+          true
+        )
+      ).rejects.toThrow()
+    expect(owner.mms.netEngine.status().approvals).toEqual([])
+    expect(rowFor(caller, owner)).toBeUndefined()
+    // A confirmation goes only with a link, and is a device id.
+    await expect(
+      caller.dispatch('netEngine.join', { ticket: shown.uri, arrival: 'scan', confirmed: shortDeviceId(owner.endpoint) }, true)
+    ).rejects.toThrow(/confirmed/)
+    await expect(
+      caller.dispatch('netEngine.join', { ticket: shown.uri, arrival: 'link', confirmed: 'not an id' }, true)
+    ).rejects.toThrow(/confirmed/)
+  })
+
+  it('repeats a consented join at a start as a link with its host’s id, never as a scan', async () => {
+    const owner = await computer(fabric, 'cl-again-owner'),
+      caller = await computer(fabric, 'cl-again-caller')
+    const shown = await link(owner)
+    const device = shortDeviceId(owner.endpoint)
+    // The join's reply is held, as by a crash after the consent journal was written.
+    const release = caller.fake!.hold('join')
+    // It ends when the engine stops under it; the start's repeat is what this checks.
+    const joined = caller
+      .dispatch('netEngine.join', { ticket: shown.uri, arrival: 'link', confirmed: device }, true)
+      .catch(() => undefined)
+    await eventually(() => expect(caller.fake!.held('join')).toBe(1))
+    await fabric.restartEngine(caller)
+    release()
+    await joined
+    // The start repeats the join from the consent journal; the owner allows it.
+    await allow(owner, shown.invitation)
+    await eventually(() => expect(rowFor(caller, owner)?.state).toBe('connected'))
+    expect(sent(caller, 'join').length).toBeGreaterThan(0)
+    for (const request of sent(caller, 'join')) expect(request).toMatchObject({ arrival: 'link', confirmed: device })
+  })
+})
+
+describe('a pasted in-person link on a helper without confirmed-link', { timeout: 120_000 }, () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  fabric.network.features = ['invite-way', 'route-readiness', 'join-probe', 'grant-roles']
+  afterAll(() => fabric.close(), 60_000)
+
+  it('is refused before anything is sent, and a scan still pairs', async () => {
+    const owner = await computer(fabric, 'cl-old-owner'),
+      caller = await computer(fabric, 'cl-old-caller')
+    const shown = await link(owner)
+    await expect(
+      caller.dispatch(
+        'netEngine.join',
+        { ticket: shown.uri, arrival: 'link', confirmed: shortDeviceId(owner.endpoint) },
+        true
+      )
+    ).rejects.toThrow(/Update networking/)
+    expect(sent(caller, 'join')).toEqual([])
+    // Scanned from the owner's screen: as before.
+    const joined = caller.dispatch('netEngine.join', { ticket: shown.uri }, true)
+    await allow(owner, shown.invitation)
+    await joined
+    expect(sent(caller, 'join')).toEqual([expect.not.objectContaining({ arrival: 'link' })])
+  })
+})

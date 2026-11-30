@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
-import type {
-  NetEngineApproval,
-  NetEngineInvite,
-  NetEngineStatus,
-  NetEngineWay,
-  NetEngineWayReadiness
+import {
+  groupedId,
+  type NetEngineApproval,
+  type NetEngineInvite,
+  type NetEngineStatus,
+  type NetEngineWay,
+  type NetEngineWayReadiness
 } from '../../../shared/netEngine/local'
 import { Modal } from '../ui/Modal'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -539,6 +540,14 @@ function LinkStep({
     <div className="engine-code">
       {invite ? (
         <div className="engine-link">
+          {status.me && (
+            <p
+              className="settings-muted engine-link-self"
+              title="A computer that opens this link shows this name and id. If its screen shows another, the link was changed on its way."
+            >
+              This computer · {status.me.name} · <span className="engine-device-id">{groupedId(status.me.device)}</span>
+            </p>
+          )}
           <div className="engine-paste">
             <input className="settings-input" readOnly value={invite.uri} aria-label="Link" />
             <CopyButton text={invite.uri} label="Copy link" />

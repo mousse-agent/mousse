@@ -166,6 +166,14 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     fields.arrival !== 'link'
   )
     throw new DomainRpcError('bad_request', `${method} takes arrival "scan" or "link"`)
+  if (
+    (method === 'netEngine.join' ||
+      method === 'netEngine.join.check' ||
+      method === 'netEngine.join.probe') &&
+    fields.confirmed !== undefined &&
+    (fields.arrival !== 'link' || typeof fields.confirmed !== 'string' || !/^[0-9a-f]{16}$/i.test(fields.confirmed.replace(/[\s-]/g, '')))
+  )
+    throw new DomainRpcError('bad_request', `${method} takes confirmed as a short device id, with arrival "link"`)
   if (method === 'netEngine.routes.config') reach(fields)
   if (method === 'netEngine.relay.rotate' && fields.cancel !== undefined && typeof fields.cancel !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} takes cancel as true or false`)
@@ -242,20 +250,22 @@ export function registerNetEngineMethods(
                 p.ticket,
                 p.share ?? [],
                 p.arrival === 'link' ? 'link' : undefined,
-                p.back !== false
+                p.back !== false,
+                p.confirmed
               )
               return { node: row.localId, status: engine.status() }
             }
             case 'netEngine.routes.available':
               return { ways: await engine.waysAvailable() }
             case 'netEngine.join.check':
-              return await engine.joinCheck(p.ticket, p.arrival === 'link' ? 'link' : 'scan')
+              return await engine.joinCheck(p.ticket, p.arrival === 'link' ? 'link' : 'scan', p.confirmed)
             case 'netEngine.join.probe':
               // A window that closes, or a newer check of the same link, cancels this one.
               return await engine.joinProbe(
                 p.ticket,
                 p.arrival === 'link' ? 'link' : 'scan',
-                context.connection?.lifetime
+                context.connection?.lifetime,
+                p.confirmed
               )
             case 'netEngine.join.probe.cancel':
               return { cancelled: await engine.cancelProbe(p.ticket) }

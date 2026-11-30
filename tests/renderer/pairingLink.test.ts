@@ -26,6 +26,8 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
 const ADDRESS = '192.168.1.20:47100'
 const uriOf = (invitation: string) => `mousse://pair?n=Office#${invitation.toUpperCase()}AAAAAAAAAAAA`
+/** The short device id of the computer that made the link, as the daemon reads it from the ticket. */
+const DEVICE = '0a1b2c3d4e5f6071'
 
 /**
  * The daemon: the status the test reads (its open invitations kept as the main process keeps them), each link's
@@ -41,7 +43,8 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
       approvals: [],
       sendLink: true,
       reach: { lan: true, tailnet: true, public: [], tunnels: [] } as unknown as NetEngineStatus['reach'],
-      features: ['invite-way', 'route-readiness', 'pair-with-ip'],
+      features: ['invite-way', 'route-readiness', 'pair-with-ip', 'join-probe', 'confirmed-link'],
+      me: { name: 'Studio PC', device: DEVICE },
       ...initial
     }
   }
@@ -86,11 +89,18 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
         for (const listener of listeners) listener({})
         return state.status
       case 'netEngine.join.preview':
-        return { invitation: 'inv-k1', kind: 1, name: 'Office', destinations: [], shareable: [] }
+        return { invitation: 'inv-k1', kind: 1, name: 'Office', device: DEVICE, destinations: [], shareable: [] }
       case 'netEngine.join':
         return { node: 'n-office', status: state.status }
       case 'netEngine.join.check':
-        return { kind: 1, name: 'Office', hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }] }
+        // As the helper: a link not confirmed yet is read, and says so.
+        return {
+          kind: 1,
+          name: 'Office',
+          device: DEVICE,
+          needsConfirm: params?.arrival === 'link' && !params?.confirmed,
+          hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
+        }
       case 'netEngine.join.probe':
         return { reachable: true, route: `tcp://${ADDRESS}` }
       case 'net.status':
@@ -188,6 +198,10 @@ describe('Let a device in → Link', () => {
     await letIn(d)
     expect(linkCalls(d)).toEqual([{ way: 'lan' }])
     expect(field('Link')?.value).toBe(uriOf('link1'))
+    // This computer's name and id, which the other computer shows to compare; why in the tooltip.
+    const self = document.querySelector<HTMLElement>('.engine-link-self')
+    expect(self?.textContent).toBe('This computer · Studio PC · 0a1b 2c3d 4e5f 6071')
+    expect(self?.title).toMatch(/changed on its way/)
     expect(text()).toMatch(/Used once · expires in (9|10):\d\d/)
     // No code: nothing to read out, nothing to type.
     expect(document.querySelector('[aria-label="Code"]')).toBeNull()
@@ -310,17 +324,44 @@ describe('Use another computer → Link', () => {
     await act(async () => input.form!.requestSubmit())
     await flush()
   }
-  it('opens on the link, and a pasted code-free link goes to Connect with no code field, which joins with it', async () => {
-    const d = daemon()
+  async function useIt(d: ReturnType<typeof daemon>) {
     await act(async () => {
       root.render(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
     })
     await flush()
+  }
+  const title = () => document.querySelector<HTMLElement>('.engine-check-title')
+
+  it('asks whether a pasted code-free link’s name and id are the other screen’s; Connect joins it as a link with that id', async () => {
+    const d = daemon()
+    await useIt(d)
     await paste(uriOf('link1'))
     expect(document.querySelector('[aria-label^="Digit "]')).toBeNull()
     expect(document.querySelector('[aria-label="Code"]')).toBeNull()
+    expect(title()?.textContent).toBe('Office · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
+    expect(title()?.title).toMatch(/Let a device in shows its name and id/)
+    // Read as a link; nothing is dialled before the person says yes.
+    expect(d.called('netEngine.join.check')).toEqual([{ ticket: uriOf('link1'), arrival: 'link' }])
+    expect(d.called('netEngine.join.probe')).toEqual([])
+    // Cancel goes back to the link, sending nothing.
+    await click(button('Cancel'))
+    expect(field('Pairing link')).toBeTruthy()
+    expect(d.called('netEngine.join')).toEqual([])
+    await paste(uriOf('link1'))
     await click(button('Connect'))
-    expect(d.called('netEngine.join')).toEqual([expect.objectContaining({ ticket: uriOf('link1') })])
+    expect(d.called('netEngine.join')).toEqual([{ ticket: uriOf('link1'), back: false, arrival: 'link', confirmed: DEVICE }])
+  })
+
+  it('says a pasted code-free link works only when scanned where networking can’t take its id, and sends nothing', async () => {
+    const d = daemon({ features: ['invite-way', 'route-readiness', 'pair-with-ip', 'join-probe'] })
+    await useIt(d)
+    await paste(uriOf('link1'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('This link works only when scanned.')
+    expect(text()).toContain('Scan its QR code, or update networking here.')
+    expect(button('Connect')!.disabled).toBe(true)
+    // Checking again can't change it.
+    expect(button('Check again')).toBeUndefined()
+    expect(d.called('netEngine.join')).toEqual([])
   })
 })
 

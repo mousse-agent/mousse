@@ -15,7 +15,7 @@ import { accessPreset } from '../../src/shared/net/accessPresets'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
-const { UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
+const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { NO_COMPUTERS, useComputersStore } = await import('../../src/renderer/lib/computers')
 const { engineRow, engineSideRow, engineSides, clockMessage, SHARED_ACCOUNT_LINE } = await import(
@@ -148,7 +148,7 @@ function daemon(
           ]
         }
       case 'netEngine.join.preview':
-        return { kind: 1, destinations: [], shareable: [] }
+        return { kind: 1, device: DEVICE, destinations: [], shareable: [] }
       case 'net.status':
         return { enabled: false }
       case 'bridge.activity':
@@ -621,12 +621,19 @@ describe('Settings → Devices, new networking', () => {
   })
 })
 
-/** A Use another computer dialog, on its Scan step. */
+/** The short device id of the computer a link names, as the daemon reads it from the ticket. */
+const DEVICE = '0a1b2c3d4e5f6071'
+/** Networking that pairs from a pasted in-person link once its host's id is confirmed. */
+const CONFIRMS = 'confirmed-link'
 /** Use another computer, on its Link tab. */
 const useDialog = async (status: NetEngineStatus, camera: () => Promise<MediaStream | undefined> = async () => undefined) => {
   const onClose = vi.fn()
   await mount(createElement(UseComputerDialog, { status, onClose, camera }))
   return onClose
+}
+/** The step after this computer's scanner read a link from the other screen. */
+const scanned = async (status: NetEngineStatus, ticket = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA') => {
+  await mount(createElement(CheckStep, { status, ticket, host: 'Studio', arrival: 'scan', onJoined: () => undefined }))
 }
 const pasteLink = async (link = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA') => {
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Pairing link"]')!, link)
@@ -881,7 +888,7 @@ describe('Use another computer', () => {
   })
 
   it('opens on the link, with Scan QR code and SSH under More options, and joins one way unless "Also let" is on', async () => {
-    const d = daemon({ reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
+    const d = daemon({ features: [CONFIRMS], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
     expect(tabs()).toEqual([])
@@ -895,7 +902,7 @@ describe('Use another computer', () => {
     expect(button('Continue')!.disabled).toBe(true)
     const link = 'mousse://pair?n=Studio%20Mac#AAAAAAAAAAAAAAAAAAAAAAAA'
     await pasteLink(link)
-    expect(document.body.textContent).toContain('Use Studio Mac from here')
+    expect(document.body.textContent).toContain('Studio Mac · 0a1b 2c3d 4e5f 6071 — same as on the other screen?')
     expect(ALSO_LET('Studio Mac')!.getAttribute('aria-checked')).toBe('false')
     expect(d.called('netEngine.join')).toEqual([])
     // Back returns to the link to paste again.
@@ -903,7 +910,7 @@ describe('Use another computer', () => {
     expect(document.querySelector('input[aria-label="Pairing link"]')).toBeTruthy()
     await pasteLink(link)
     await click(button('Connect'))
-    expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false }])
+    expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false, arrival: 'link', confirmed: DEVICE }])
     expect(onClose).toHaveBeenCalled()
   })
 
@@ -917,8 +924,7 @@ describe('Use another computer', () => {
 
   it('says it can be reached only when the check from here answered, and which way it connects', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: true, route: 'tcp://192.168.1.20:47100' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(d.called('netEngine.join.check')).toHaveLength(1)
     expect(d.called('netEngine.join.probe')).toHaveLength(1)
     expect(document.body.textContent).toContain('Connects over Same Wi-Fi')
@@ -934,12 +940,14 @@ describe('Use another computer', () => {
     expect(over?.getAttribute('title')).toBe('tcp://192.168.1.20:47100')
     expect(button('Connect')!.disabled).toBe(false)
     expect(button('Connect')!.classList.contains('ui-btn-primary')).toBe(true)
+    // A scan joins as the scan it is.
+    await click(button('Connect'))
+    expect(d.called('netEngine.join')).toEqual([{ ticket: 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA', back: false }])
   })
 
   it('says a neutral line when the check couldn’t tell', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: null, reason: 'timeout' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.body.textContent).not.toContain('can be reached')
     expect(document.body.textContent).toContain('Couldn’t check from here. Connect still tries.')
     expect(button('Connect')!.disabled).toBe(false)
@@ -947,8 +955,7 @@ describe('Use another computer', () => {
 
   it('says why it can’t work and what to do, with Check again, before anything is sent', async () => {
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: false, reason: 'refused' }))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('Studio didn’t answer over Same Wi-Fi.')
     // A warning icon before the failure.
     expect(document.querySelector('[role="alert"] > .engine-check-icon.warn')).toBeTruthy()
@@ -962,8 +969,7 @@ describe('Use another computer', () => {
   it('doesn’t try a link this computer has no way to use', async () => {
     const tailnetOnly = { route: 'tcp://100.101.7.2:47100', way: 'tailnet', eligibility: 'skip', local: 'no_matching_interface' }
     const d = daemon({ features: ['route-readiness', 'join-probe'] }, checked({ reachable: true, route: 'x' }, [tailnetOnly]))
-    await useDialog(d.state.status)
-    await pasteLink()
+    await scanned(d.state.status)
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('This computer isn’t on Tailscale.')
     expect(d.called('netEngine.join.probe')).toEqual([])
     expect(button('Connect')!.disabled).toBe(true)
@@ -1000,9 +1006,10 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('lists the ticket destinations, says how it reaches this computer once "Also let" is ticked, and offers other ways unticked', async () => {
     const publicRoute = { route: 'tcp://203.0.113.7:7443', label: '203.0.113.7:7443', cls: 'public' as const }
-    const d = daemon({}, {
+    const d = daemon({ features: [CONFIRMS] }, {
       'netEngine.join.preview': () => ({
         kind: 1,
+        device: DEVICE,
         destinations: [{ ...tailnet('100.101.7.2'), automatic: false }],
         sameWay: [tailnet('100.101.7.9')],
         shareable: [publicRoute]
@@ -1024,12 +1031,12 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(box.checked).toBe(false)
 
     await click(button('Connect'))
-    expect(d.called('netEngine.join').at(-1)).toEqual({ ticket: link, back: true })
+    expect(d.called('netEngine.join').at(-1)).toEqual({ ticket: link, back: true, arrival: 'link', confirmed: DEVICE })
   })
 
   it('sends a ticked route in the join', async () => {
-    const d = daemon({}, {
-      'netEngine.join.preview': () => ({ kind: 1, destinations: [], shareable: [tailnet('100.101.7.9')] }),
+    const d = daemon({ features: [CONFIRMS] }, {
+      'netEngine.join.preview': () => ({ kind: 1, device: DEVICE, destinations: [], shareable: [tailnet('100.101.7.9')] }),
       'netEngine.join': () => {
         throw new Error('stop here')
       }
