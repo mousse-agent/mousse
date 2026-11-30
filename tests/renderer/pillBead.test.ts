@@ -320,13 +320,19 @@ describe('More', () => {
 
 describe('dragging the bot\'s face', () => {
   const face = () => host.querySelector('.pill-face-hit')!
-  /** The person presses the face, moves the pointer by each step in turn (page pixels from the press), and lets go. */
-  const press = async (steps: Array<[number, number]>) => {
-    const at = (type: string, x: number, y: number) =>
-      face().dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, clientX: 20 + x, clientY: 20 + y }))
+  /**
+   * The person presses the face at screen point (500, 300), moves the pointer by each step in turn (page pixels from
+   * the press), and lets go. The window does not move here, so the page's own coordinates move with the pointer.
+   * `renumberAt` is the step from which Chromium gives the held mouse a new pointer id, as it does under Xwayland.
+   */
+  const press = async (steps: Array<[number, number]>, renumberAt = Infinity) => {
+    const at = (type: string, x: number, y: number, pointerId = 1) =>
+      face().dispatchEvent(new PointerEvent(type, {
+        bubbles: true, pointerId, isPrimary: true, button: 0, clientX: 20 + x, clientY: 20 + y, screenX: 500 + x, screenY: 300 + y
+      }))
     await act(async () => {
       at('pointerdown', 0, 0)
-      for (const [x, y] of steps) at('pointermove', x, y)
+      steps.forEach(([x, y], step) => at('pointermove', x, y, step >= renumberAt ? 2 : 1))
       at('pointerup', ...(steps.at(-1) ?? [0, 0]))
       // The browser clicks the face after a release on it.
       ;(face() as HTMLElement).click()
@@ -339,12 +345,22 @@ describe('dragging the bot\'s face', () => {
     await hover()
     await press([[1, 1], [2, 2], [6, 3], [40, 30], [80, 60]])
 
+    // Main holds the bead where it was pressed, and follows the pointer's screen point from each move past the threshold.
     expect(daemon.pill.dragStart).toHaveBeenCalledOnce()
-    // Each move past the threshold asks main to follow the cursor; the moves under it do not.
-    expect(daemon.pill.dragMove).toHaveBeenCalledTimes(3)
+    expect(daemon.pill.dragStart).toHaveBeenCalledWith({ x: 500, y: 300 })
+    expect(daemon.pill.dragMove.mock.calls).toEqual([[{ x: 506, y: 303 }], [{ x: 540, y: 330 }], [{ x: 580, y: 360 }]])
     expect(daemon.pill.dragEnd).toHaveBeenCalledOnce()
     expect(usePillStore.getState().mode).toBe('rest')
     expect(daemon.pill.focusForTyping).not.toHaveBeenCalled()
+  })
+
+  it('keeps following the held mouse when Chromium gives it a new pointer id', async () => {
+    await mount()
+    await press([[10, 0], [40, 20], [90, 50]], 1)
+
+    expect(daemon.pill.dragMove).toHaveBeenLastCalledWith({ x: 590, y: 350 })
+    expect(daemon.pill.dragEnd).toHaveBeenCalledOnce()
+    expect(usePillStore.getState().mode).toBe('rest')
   })
 
   it('keeps a press that barely moves as a click on the face', async () => {
