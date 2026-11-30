@@ -394,6 +394,29 @@ describe('a spoken turn', () => {
     expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).toContain('reply ready')
   })
 
+  it('answers a turn spoken while the last reply is still thinking with its own reply only', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
+    await bridge.turn('t1', 'thinking', 'turn-1')
+
+    // Spoken before the first reply has a word: none of that reply is in the thread yet.
+    mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
+    await bridge.reply('t1', 'The dentist at nine.', 'turn-1')
+    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('The dentist at nine.')
+    await bridge.turn('t1', 'completed', 'turn-1')
+
+    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
+    expect(toast()?.querySelector('.pill-toast-reply')).toBeNull()
+    await bridge.turn('t1', 'streaming', 'turn-2')
+    await bridge.reply('t1', 'Rain all day.', 'turn-2')
+    await bridge.turn('t1', 'completed', 'turn-2')
+    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Rain all day.')
+  })
+
   it('shows the words as they are heard', async () => {
     await mount()
     await startVoice()
