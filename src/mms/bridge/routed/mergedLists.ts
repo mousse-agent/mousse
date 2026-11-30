@@ -150,8 +150,10 @@ interface Computer {
   matched: boolean
   /** Where this computer is with its project list (`projectListOf`), as the windows were last told. */
   list?: ProjectListState
-  /** The revision of `list`: moved on by each change of it or of the computer's project rows. */
+  /** The revision of `list`: moved on by each change of it, of the computer's project rows or of `models`. */
   listRevision: number
+  /** Its model-list revision, as its lists last carried it live (`ListsSnapshot.models`); none from an older computer. */
+  models?: string
 }
 
 export interface MergedListsOptions {
@@ -358,7 +360,7 @@ export class MergedLists implements RemoteListsPort {
   /** The state of `c` as the windows get it. */
   private listOf(c: Computer): ComputerProjectList {
     const list = c.list ?? projectListOf(this.factsOf(c))
-    return { node: c.node, revision: c.listRevision, ...list }
+    return { node: c.node, revision: c.listRevision, ...list, ...(c.models ? { models: c.models } : {}) }
   }
 
   private factsOf(c: Computer): ProjectListFacts {
@@ -934,7 +936,12 @@ export class MergedLists implements RemoteListsPort {
     const projectsChanged = !sameMap(c.projects, projects)
     c.projects = projects
     c.listed = true
-    if (projectsChanged) c.listRevision = ++this.revision
+    // Its model-list revision goes to the windows with its project list state, so they read its models again. Only a
+    // live answer says what its models are now; a kept copy says nothing of them.
+    const models = live ? (typeof snapshot.models === 'string' && snapshot.models ? snapshot.models : undefined) : c.models
+    const modelsChanged = models !== c.models
+    c.models = models
+    if (projectsChanged || modelsChanged) c.listRevision = ++this.revision
 
     // Where each row sits.
     const owner = snapshot.threads as unknown as Json[]
@@ -1042,7 +1049,7 @@ export class MergedLists implements RemoteListsPort {
     if (live) this.scheduleCache(c)
     this.pushLists(
       threadsChanged,
-      projectsChanged,
+      projectsChanged || modelsChanged,
       transitions.length > 0,
       asEvents ? transitions : []
     )

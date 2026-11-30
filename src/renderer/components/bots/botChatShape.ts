@@ -229,6 +229,9 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
       continue
     }
     if (message.systemLine) {
+      // The same quiet line twice in a row ("Older messages summarised" from two folds with nothing between) shows once.
+      const previous = rows.at(-1)
+      if (previous?.kind === 'system' && previous.text === message.text && previous.title === message.systemTitle && message.systemTitle) continue
       rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}) })
       continue
     }

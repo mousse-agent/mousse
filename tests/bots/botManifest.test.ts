@@ -235,6 +235,14 @@ describe('a stored workspace (an older build\'s file access) grants nothing', ()
     expect(foldersOf(after.workspace)).toEqual([['/a', 'read'], ['/b', 'write']])
     expect(describeManifest(after).map((line) => line.text)).toContain('Run commands')
   })
+
+  it('an Allow of Full commands brings Run commands with it', () => {
+    const after = withPermission(two(null), { tool: 'shell_full' })
+    expect(after.tools).toEqual(expect.arrayContaining(['shell', 'shell_full']))
+    expect(manifestProblem(after)).toBeUndefined()
+    // Full commands alone is no valid grant.
+    expect(manifestProblem({ ...after, tools: ['read', 'shell_full'] })).toBe('Full commands needs Run commands.')
+  })
 })
 
 describe('round 2: the locked Claude sandbox writes only to folders granted for writing', () => {
@@ -271,10 +279,11 @@ describe('default app tools (Bot Phase 1 §5.10)', () => {
     for (const tool of ['web_search', 'web_fetch', 'consult']) expect(isOwnBotAppTool(tool), tool).toBe(false)
   })
 
-  it('the starter grant is file tools without a folder, the default app tools and no limits', () => {
+  it('the starter grant is file tools without a folder, Run commands, the default app tools and no limits', () => {
     const starter = botStarterManifest()
     expect(manifestProblem(starter)).toBeUndefined()
-    expect(starter).toMatchObject({ tools: ['read', 'list', 'search', 'edit', 'write'], workspace: null, mcp: [], skills: [], budget: {} })
+    expect(starter).toMatchObject({ tools: ['read', 'list', 'search', 'edit', 'write', 'shell'], workspace: null, mcp: [], skills: [], budget: {} })
+    expect(starter.tools).not.toContain('shell_full')
     expect(starter.appTools).toEqual([...BOT_DEFAULT_APP_TOOLS])
   })
 })

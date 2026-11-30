@@ -1,12 +1,11 @@
 import { isComputerErrorCode } from '../../shared/bridge/computerErrors'
-import { describePermissionMode, isPermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { describePermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isNetErrorCode, NET_ERRORS, type NodeId } from '../../shared/net'
-import { normalizeContextSettings, type ContextSettings, type LlmProviderOption } from '../../shared/settings'
+import type { ContextSettings, LlmProviderOption } from '../../shared/settings'
 import type { ComposerSkill } from '../../shared/composerCommands'
 import type { Project } from '../../shared/types'
 import type { ChatReference } from '../../shared/chatReferences'
 import { parseQualifiedId } from '../../shared/threadRef'
-import { useAppStore } from '../stores/appStore'
 import { localProjectIdOf, workspaceOnOtherComputer, workspaceOnThisComputer, type ComposerWorkspace } from './newThread'
 
 const request = <T>(method: Parameters<typeof window.mousse.platformRequest.request>[0], params: unknown) =>
@@ -106,28 +105,6 @@ export interface RemoteComposerOptions {
   context?: ContextSettings
 }
 
-const SKILL_SCOPES = new Set<unknown>(['global', 'project', 'generated'])
-
-/** The skills another computer listed, each with an id and a name; what it says of their origin when it says it. */
-function remoteSkills(value: unknown): ComposerSkill[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const skills: ComposerSkill[] = []
-  for (const entry of value) {
-    if (!entry || typeof entry !== 'object') continue
-    const { id, name, description, scope, source, managed } = entry as Record<string, unknown>
-    if (typeof id !== 'string' || !id || typeof name !== 'string' || !name) continue
-    skills.push({
-      id,
-      name,
-      description: typeof description === 'string' ? description : '',
-      ...(SKILL_SCOPES.has(scope) ? { scope: scope as ComposerSkill['scope'] } : {}),
-      ...(typeof source === 'string' && source ? { source: source as ComposerSkill['source'] } : {}),
-      ...(managed === true ? { managed: true } : {})
-    })
-  }
-  return skills
-}
-
 /**
  * The permission mode a thread of another computer will run its next turn in, and the most this device may pick
  * there. A thread with a mode of its own has it; one without follows that computer's default, not this one's. The
@@ -149,72 +126,6 @@ export function remotePermissionCeiling(lineage: PermissionMode | undefined, lim
   if (limit === undefined) return lineage === undefined ? {} : { ceiling: lineage }
   if (lineage !== undefined && isStricter(lineage, limit)) return { ceiling: lineage }
   return { ceiling: limit, reason: `${computer} lets this device use ${describePermissionMode(limit)} at most. Raise the limit for this device on ${computer}, in Settings, Devices.` }
-}
-
-/** The last answer of each computer, per profile, so picking it again shows its models at once. */
-const composerOptionsCache = new Map<string, Omit<RemoteComposerOptions, 'skills'>>()
-/** The skills each computer last listed, per profile: for a new chat there, and for each of its threads read. */
-const composerSkillsCache = new Map<string, ComposerSkill[]>()
-/** The read in flight per computer, thread and profile: a second caller shares it instead of racing it. */
-const composerOptionsReads = new Map<string, Promise<RemoteComposerOptions>>()
-const composerOptionsKey = (node: NodeId, threadId?: string) => `${useAppStore.getState().profileId}\u0000${node}\u0000${threadId ?? ''}`
-
-/**
- * What `node` last answered to `readRemoteComposerOptions` for this profile, while this window is open. For one of its
- * threads (`threadId`, its id there), the skills last read for that thread, else a new chat's there until it is read.
- */
-export function cachedRemoteComposerOptions(node: NodeId, threadId?: string): RemoteComposerOptions | undefined {
-  const options = composerOptionsCache.get(composerOptionsKey(node))
-  if (!options) return undefined
-  const skills = (threadId ? composerSkillsCache.get(composerOptionsKey(node, threadId)) : undefined) ?? composerSkillsCache.get(composerOptionsKey(node))
-  return skills ? { ...options, skills } : options
-}
-
-/** Composers showing a computer's options hear when they are read again (`refreshRemoteComposerOptions`). */
-const composerOptionsListeners = new Set<(node: NodeId, options: RemoteComposerOptions) => void>()
-
-/** Calls `listener` with a computer's options each time they are read again on purpose; returns the unsubscribe. */
-export function onRemoteComposerOptionsRead(listener: (node: NodeId, options: RemoteComposerOptions) => void): () => void {
-  composerOptionsListeners.add(listener)
-  return () => { composerOptionsListeners.delete(listener) }
-}
-
-/**
- * Reads a computer's composer options again now (its default permission mode and this device's limit, among others)
- * and hands them to every composer showing them: after a send there was refused because they changed.
- */
-export async function refreshRemoteComposerOptions(node: NodeId): Promise<void> {
-  const options = await readRemoteComposerOptions(node)
-  for (const listener of composerOptionsListeners) listener(node, options)
-}
-
-/**
- * Asks `node` what its composer offers. With `threadId` (one of its threads, by its id there) the skills are that
- * thread's, its project's included; the rest is the same for every chat there.
- */
-export function readRemoteComposerOptions(node: NodeId, threadId?: string): Promise<RemoteComposerOptions> {
-  const key = composerOptionsKey(node, threadId)
-  const pending = composerOptionsReads.get(key)
-  if (pending) return pending
-  const read = (async () => {
-    const value = await request<Partial<Record<keyof RemoteComposerOptions, unknown>> | undefined>('bridge.hub.composerOptions', { target: node, ...(threadId ? { threadId } : {}) })
-    const permission = value?.permission as Partial<RemotePermission> | undefined
-    const context = value?.context
-    composerOptionsCache.set(composerOptionsKey(node), {
-      providers: Array.isArray(value?.providers) ? value.providers : [],
-      defaultModel: (value?.defaultModel as RemoteDefaultModel | null | undefined) ?? null,
-      ...(permission && isPermissionMode(permission.defaultMode)
-        ? { permission: { defaultMode: permission.defaultMode, ...(isPermissionMode(permission.limit) ? { limit: permission.limit } : {}) } }
-        : {}),
-      ...(context && typeof context === 'object' ? { context: normalizeContextSettings(context) } : {})
-    })
-    const skills = remoteSkills(value?.skills)
-    if (skills) composerSkillsCache.set(key, skills)
-    else composerSkillsCache.delete(key)
-    return cachedRemoteComposerOptions(node, threadId)!
-  })().finally(() => composerOptionsReads.delete(key))
-  composerOptionsReads.set(key, read)
-  return read
 }
 
 /**

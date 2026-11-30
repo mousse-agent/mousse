@@ -54,7 +54,7 @@ describe('a subagent on another entry is never held less tightly than its work',
     const prefix: Record<string, string> = { [PIONLY.instanceId]: 'cheap_', [SECOND.instanceId]: 'second_' }
     f.host.harness.nativeToolNames = (instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])].map((name) => `${prefix[instanceId] ?? ''}${name}`)) })
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 

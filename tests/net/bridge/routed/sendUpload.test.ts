@@ -1,0 +1,383 @@
+/**
+ * A message with images to a thread on another computer is one send (`routed.send.open`, the bulk lane, then the call
+ * that names the values): no separate upload step, a lost link goes on from the bytes the other computer saved, a retry
+ * of the same request finds the original receipt, messages to one thread keep their order, and an older computer keeps
+ * the upload path it knows.
+ *
+ * Inputs the rules are held to (the rows below):
+ * - sender state: reserving, sending, complete, accepted, failed × reserved (receiving, complete, accepted), held, lost,
+ *   damaged, refused, answered
+ * - a send that keeps moving past the stall time; one that stops
+ * - the link dropping mid-send; the sender giving up mid-send and the same request sent again; the same request sent
+ *   again after it was accepted
+ * - a short message sent while a long one to the same thread uploads; one to another thread meanwhile
+ * - an owner from before `send.open`; a session without the bulk lane; a value damaged once, twice; an owner out of room
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { sendTransition, sendWithValues, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
+import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
+import { routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
+import { NetError, type NodeId } from '../../../../src/shared/net'
+import { cleanup } from '../hub/fixture'
+import { routedOwner } from './routedFixture'
+
+afterEach(async () => {
+  vi.restoreAllMocks()
+  await cleanup()
+})
+
+const OK: RoutedReply = { ok: true, result: { receiptId: 'r1' } }
+
+describe('the state of a send on the sending computer', () => {
+  const sizes = [10, 20]
+  const reserving: SendState = { kind: 'reserving', damaged: 0 }
+  const sending: SendState = { kind: 'sending', held: [10, 5], damaged: 0 }
+  const complete: SendState = { kind: 'complete' }
+  const accepted: SendState = { kind: 'accepted', reply: OK }
+  const failed: SendState = { kind: 'failed', error: new Error('x') }
+  const refusal = new Error('refused')
+  const events: Record<string, SendEvent> = {
+    'reserved receiving': { kind: 'reserved', state: 'receiving', held: [10, 5] },
+    'reserved all held': { kind: 'reserved', state: 'receiving', held: [10, 20] },
+    'reserved accepted': { kind: 'reserved', state: 'accepted', held: [10, 20] },
+    'reserved unreadable': { kind: 'reserved', state: 'receiving', held: [10] },
+    held: { kind: 'held', item: 1, received: 12 },
+    'held last': { kind: 'held', item: 1, received: 20 },
+    'held older': { kind: 'held', item: 1, received: 3 },
+    lost: { kind: 'lost' },
+    damaged: { kind: 'damaged' },
+    refused: { kind: 'refused', error: refusal },
+    answered: { kind: 'answered', reply: OK }
+  }
+  // state → event → what it moves to (`=` stays as it is).
+  const table: Record<string, [SendState, Record<string, string>]> = {
+    reserving: [
+      reserving,
+      {
+        'reserved receiving': 'sending',
+        'reserved all held': 'complete',
+        'reserved accepted': 'complete',
+        'reserved unreadable': 'failed',
+        held: '=',
+        'held last': '=',
+        'held older': '=',
+        lost: '=',
+        damaged: '=',
+        refused: 'failed',
+        answered: '='
+      }
+    ],
+    sending: [
+      sending,
+      {
+        'reserved receiving': '=',
+        'reserved all held': '=',
+        'reserved accepted': '=',
+        'reserved unreadable': '=',
+        held: 'sending',
+        'held last': 'complete',
+        'held older': '=',
+        lost: 'reserving',
+        damaged: 'reserving',
+        refused: 'failed',
+        answered: '='
+      }
+    ],
+    complete: [
+      complete,
+      Object.fromEntries(Object.keys(events).map((name) => [name, name === 'answered' ? 'accepted' : name === 'refused' ? 'failed' : '=']))
+    ],
+    accepted: [accepted, Object.fromEntries(Object.keys(events).map((name) => [name, '=']))],
+    failed: [failed, Object.fromEntries(Object.keys(events).map((name) => [name, '=']))]
+  }
+  for (const [name, [state, row]] of Object.entries(table))
+    for (const [eventName, want] of Object.entries(row))
+      it(`${name} on ${eventName} → ${want === '=' ? name : want}`, () => {
+        const next = sendTransition(state, events[eventName]!, sizes)
+        if (want === '=') expect(next).toBe(state)
+        else expect(next.kind).toBe(want)
+      })
+
+  it('takes one damaged value again, and ends at the second', () => {
+    const once = sendTransition({ kind: 'sending', held: [0, 0], damaged: 0 }, { kind: 'damaged' }, sizes)
+    expect(once).toEqual({ kind: 'reserving', damaged: 1 })
+    const again = sendTransition({ kind: 'sending', held: [0, 0], damaged: 1 }, { kind: 'damaged' }, sizes)
+    expect(again).toMatchObject({ kind: 'failed', error: expect.objectContaining({ code: 'stage_corrupt' }) })
+    // Held more than before carries what it held, and the count of damaged values, on.
+    expect(sendTransition({ kind: 'sending', held: [10, 5], damaged: 1 }, events.held!, sizes)).toEqual({ kind: 'sending', held: [10, 12], damaged: 1 })
+  })
+})
+
+/** Fake deps for `sendWithValues`: the owner holds what `put` writes, saying so every `step` bytes after `delayMs`. */
+function deps(options: { delayMs: number; stallMs: number; saysHeld?: boolean }): SendDeps & { calls: string[] } {
+  const calls: string[] = []
+  return {
+    calls,
+    open: async () => {
+      calls.push('open')
+      return { ok: true, result: { state: 'receiving', items: [{ stage: `stg_${'1'.repeat(32)}`, received: 0 }] } }
+    },
+    put: async (_stage, offset, bytes, onHeld, signal) => {
+      calls.push('put')
+      for (let at = offset; at < offset + bytes.length; at += 100) {
+        await new Promise((resolve) => setTimeout(resolve, options.delayMs))
+        if (signal.aborted) throw new NetError('cancelled')
+        if (options.saysHeld !== false) onHeld(Math.min(offset + bytes.length, at + 100))
+      }
+      if (options.saysHeld === false) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new NetError('cancelled'))))
+      return offset + bytes.length
+    },
+    reconnected: async () => undefined,
+    call: async (staged) => {
+      calls.push(`call ${JSON.stringify(staged)}`)
+      return OK
+    },
+    stallMs: options.stallMs,
+    stalled: () => new DomainRpcError('deadline_exceeded', 'ANIMATRIX did not answer in time.'),
+    explain: (error) => error
+  }
+}
+
+describe('a send that takes a long time', () => {
+  it('goes on as long as the other computer keeps holding more, however long it takes in all', async () => {
+    const d = deps({ delayMs: 30, stallMs: 100 })
+    const started = Date.now()
+    // 1 KB in 100-byte steps of 30 ms: about three times the stall time in all.
+    await expect(sendWithValues([{ key: 'images', value: 'x'.repeat(998) }], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).resolves.toEqual(OK)
+    expect(Date.now() - started).toBeGreaterThan(250)
+    expect(d.calls).toEqual(['open', 'put', `call {"images":"stg_${'1'.repeat(32)}"}`])
+  })
+
+  it('ends as not answered when the other computer stops holding more for the stall time, and the message never goes', async () => {
+    const d = deps({ delayMs: 1, stallMs: 100, saysHeld: false })
+    await expect(sendWithValues([{ key: 'images', value: 'x'.repeat(998) }], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).rejects.toMatchObject({
+      code: 'deadline_exceeded'
+    })
+    expect(d.calls.some((call) => call.startsWith('call'))).toBe(false)
+  })
+})
+
+/**
+ * A `RoutedClient` that reaches a real owner: routed calls go to its dispatcher, and the bulk lane (`putStaged`) writes
+ * into its staging as the engine's host does, a chunk at a time. The link can be cut and brought back.
+ */
+async function routedPair(options: { versions?: Record<string, number>; bulk?: boolean; staging?: Record<string, number> } = {}) {
+  const owner = await routedOwner({ staging: options.staging ?? {} })
+  const { f, staging } = owner
+  const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
+  let up = true
+  let waiters: Array<() => void> = []
+  const methods: string[] = []
+  const bulk = { bytes: 0, writes: 0 }
+  /** Hooks a test sets: before each chunk is written (it may throw), and a gate before a write starts. */
+  const hooks: { chunk?: (written: number) => void; started?: () => void; gate?: Promise<void>; corrupt?: number } = {}
+  const bringBack = () => {
+    up = true
+    for (const wake of waiters.splice(0)) wake()
+  }
+  const session = {
+    state: () => (up ? 'open' : 'closed'),
+    rpc: async (method: string, params: unknown, opts: { id: string; idem?: string; deadlineMs: number; signal?: AbortSignal }) => {
+      if (!up) throw new NetError('peer_offline')
+      if (method === 'net.info') return { routed: options.versions ?? routedVersions(), bots: {} }
+      methods.push(method)
+      return f.caller().rpc(method, params, opts as never)
+    },
+    rpcResult: (id: string, opts: { deadlineMs: number; signal?: AbortSignal }) => f.caller().rpcResult(id as never, opts),
+    ...(options.bulk === false
+      ? {}
+      : {
+          putStaged: async (stage: string, offset: number, bytes: Uint8Array, opts: { signal?: AbortSignal; onHeld?: (received: number) => void } = {}) => {
+            if (!up) throw new NetError('peer_offline')
+            hooks.started?.()
+            if (hooks.gate) await hooks.gate
+            bulk.writes += 1
+            let held = offset
+            const write = staging!.beginWrite(f.callerNode, stage, offset, bytes.length, undefined, {
+              held: (received) => {
+                held = received
+                opts.onHeld?.(received)
+              }
+            })
+            // The link goes, or the caller gives up, after `at` bytes were sent: the owner has written and saved what it
+            // got by then (the bytes past its last save it drops), as the bulk lane's owner would before the stream ends.
+            const ended = async (at: number, error: NetError): Promise<never> => {
+              const save = 256 * 1024
+              await vi.waitFor(() => expect(held).toBeGreaterThanOrEqual(offset + at - ((offset + at) % save)))
+              throw error
+            }
+            try {
+              for (let at = 0; at < bytes.length; at += 32 * 1024) {
+                hooks.chunk?.(at)
+                if (!up) await ended(at, new NetError('peer_offline'))
+                if (opts.signal?.aborted) await ended(at, new NetError('cancelled'))
+                const part = Buffer.from(bytes.subarray(at, at + 32 * 1024))
+                if (hooks.corrupt && at === 0) {
+                  part[0] = part[0]! ^ 1
+                  hooks.corrupt -= 1
+                }
+                bulk.bytes += part.length
+                write.write(part)
+                await new Promise((resolve) => setImmediate(resolve))
+              }
+              return await write.commit()
+            } catch (error) {
+              write.abort()
+              throw error
+            }
+          }
+        })
+  }
+  const client = new RoutedClient({
+    session: () => {
+      if (!up) throw new NetError('peer_offline')
+      return session as never
+    },
+    changed: (_node, signal) =>
+      new Promise<void>((resolve) => {
+        waiters.push(resolve)
+        signal.addEventListener('abort', () => resolve(), { once: true })
+      }),
+    computer: () => ({ node, name: 'ANIMATRIX' }),
+    signal: new AbortController().signal
+  })
+  const cut = () => {
+    up = false
+  }
+  return { ...owner, client, node, methods, bulk, hooks, cut, bringBack, waiters: () => waiters }
+}
+
+const IMAGES = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(200_000) }]
+const IMAGES_BYTES = Buffer.byteLength(JSON.stringify(IMAGES))
+
+describe('a message with images to a thread on another computer', () => {
+  it('goes as one send: its bytes on the bulk lane, no upload step, one message', async () => {
+    const { f, client, node, methods, bulk, thread } = await routedPair()
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toMatchObject({ runId: 'run-1' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]![0]).toMatchObject({ content: 'look', images: IMAGES })
+    expect(bulk.bytes).toBe(IMAGES_BYTES)
+    expect(methods).toEqual(['routed.send.open', 'routed.orchestrator.send'])
+  }, 120_000)
+
+  it('goes on from what the other computer saved when the link drops mid-send', async () => {
+    const { f, client, node, bulk, hooks, cut, bringBack, thread } = await routedPair()
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    // The link goes after 12 parts (384 KiB) are written; the owner saved every 256 KiB.
+    let cutDone = false
+    hooks.chunk = (at) => {
+      if (!cutDone && at === 12 * 32 * 1024) {
+        cutDone = true
+        cut()
+        setTimeout(bringBack, 50)
+      }
+    }
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toMatchObject({ runId: 'run-1' })
+    expect(send).toHaveBeenCalledTimes(1)
+    // Only what was written past the last save went twice.
+    expect(bulk.bytes).toBe(IMAGES_BYTES + (12 - 8) * 32 * 1024)
+  }, 120_000)
+
+  it('sent again with the same request after the sender gave up mid-send, goes on from what the other computer saved', async () => {
+    const { f, client, node, bulk, hooks, thread } = await routedPair()
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    const window = new AbortController()
+    hooks.chunk = (at) => {
+      if (at === 10 * 32 * 1024) window.abort()
+    }
+    await expect(
+      client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1', signal: window.signal })
+    ).rejects.toMatchObject({ code: 'cancelled' })
+    expect(send).not.toHaveBeenCalled()
+    hooks.chunk = undefined
+    const before = bulk.bytes
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toMatchObject({ runId: 'run-1' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(bulk.bytes - before).toBe(IMAGES_BYTES - 8 * 32 * 1024)
+  }, 120_000)
+
+  it('sent again with the same request after it was accepted, is answered with the first receipt and sends nothing', async () => {
+    const { f, client, node, bulk, methods, thread } = await routedPair()
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    const first = await client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })
+    const before = bulk.bytes
+    methods.length = 0
+    // The reply was lost: the window sends the same request again.
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toEqual(first)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(bulk.bytes).toBe(before)
+    expect(methods).toEqual(['routed.send.open', 'routed.orchestrator.send'])
+  }, 120_000)
+
+  it('keeps messages to one thread in order while another thread does not wait', async () => {
+    const { f, client, node, hooks, thread } = await routedPair()
+    const a = thread('A')
+    const b = thread('B')
+    const order: string[] = []
+    // A message without images reaches the handler as its text; one with images as `{ content, images }`.
+    vi.spyOn(f.mms.orchestrator, 'send').mockImplementation(async (input: unknown, _reuse?: boolean, opts?: { threadId?: string }) => {
+      const content = typeof input === 'string' ? input : (input as { content: string }).content
+      order.push(`${opts?.threadId === a.id ? 'A' : 'B'}:${content}`)
+      return { message: '', actions: [], runId: 'run', accepted: true } as never
+    })
+    // The long message reaches its upload, which waits.
+    let open!: () => void
+    hooks.gate = new Promise<void>((resolve) => (open = resolve))
+    const reached = new Promise<void>((resolve) => (hooks.started = resolve))
+    const long = client.call(node, 'orchestrator.send', { threadId: a.id, content: 'long', images: IMAGES }, { idem: 'long' })
+    await reached
+    const short = client.call(node, 'orchestrator.send', { threadId: a.id, content: 'short' }, { idem: 'short' })
+    // Another thread's message goes at once.
+    await client.call(node, 'orchestrator.send', { threadId: b.id, content: 'other' }, { idem: 'other' })
+    expect(order).toEqual(['B:other'])
+    open()
+    await Promise.all([long, short])
+    expect(order).toEqual(['B:other', 'A:long', 'A:short'])
+  }, 120_000)
+
+  it('to an older computer, goes up the way that computer knows', async () => {
+    const versions = Object.fromEntries(Object.entries(routedVersions()).filter(([method]) => method !== 'send.open'))
+    const older = await routedPair({ versions })
+    const t = older.thread()
+    vi.spyOn(older.f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    await older.client.call(older.node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })
+    expect(older.methods).toContain('routed.stage.open')
+    expect(older.methods).not.toContain('routed.send.open')
+    expect(older.bulk.writes).toBe(0)
+  }, 120_000)
+
+  it('over a link without the bulk lane, goes up the way it did', async () => {
+    const v1 = await routedPair({ bulk: false })
+    const t = v1.thread()
+    vi.spyOn(v1.f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    await v1.client.call(v1.node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })
+    expect(v1.methods).toContain('routed.stage.open')
+    expect(v1.methods).not.toContain('routed.send.open')
+  }, 120_000)
+
+  it('sends a value that arrived damaged once more, and fails without a message when it arrives damaged again', async () => {
+    const { f, client, node, hooks, thread } = await routedPair()
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send').mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    hooks.corrupt = 1
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).resolves.toMatchObject({ runId: 'run-1' })
+    hooks.corrupt = 2
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'again', images: IMAGES }, { idem: 'req-2' })).rejects.toMatchObject({ code: 'stage_corrupt' })
+    expect(send).toHaveBeenCalledTimes(1)
+  }, 120_000)
+
+  it('is refused at once, with nothing sent, when the other computer has no room for it', async () => {
+    const { f, client, node, bulk, thread } = await routedPair({ staging: { caller: 100 * 1024 } })
+    const t = thread()
+    const send = vi.spyOn(f.mms.orchestrator, 'send')
+    await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).rejects.toMatchObject({ code: 'stage_full' })
+    expect(bulk.bytes).toBe(0)
+    expect(send).not.toHaveBeenCalled()
+  }, 120_000)
+})

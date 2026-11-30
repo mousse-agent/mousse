@@ -4,6 +4,7 @@ import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
 import { botsFeedSource, botStreamSource } from '../remote/BotStreamSources'
 import { mmsJson } from '../remote/jsonOutput'
 import { MmsListsSource, type ListsServices } from '../remote/MmsListsSource'
+import { ModelListRevision } from '../remote/modelListRevision'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { MmsThreadSource, type SnapshotBoundary } from '../remote/MmsThreadSource'
 import { parsePrivateKey, terminalParts, type PrivateSpec } from '../remote/privateStreams'
@@ -64,12 +65,15 @@ export class PrivateSources {
    * stream whose entry was let go sends whole transcript syncs again, as before snapshots were capped.
    */
   private readonly boundaries = new Map<string, SnapshotBoundary>()
+  /** This computer's model-list revision, one for every lists stream: each reader's composer reads the same models. */
+  private readonly models: ModelListRevision
   constructor(
     private readonly services: MmsProfileServices,
     /** The device's permission limit is read each time a request is shown, so a change applies at once. */
     private readonly policy: Pick<SqliteNodePolicy, 'get'>
   ) {
     this.threads = new MmsRemoteBackend(services)
+    this.models = new ModelListRevision({ harness: services.harness, settings: services.settings })
   }
 
   snapshot(key: string): unknown {
@@ -133,7 +137,8 @@ export class PrivateSources {
         // The bots in them are the ones that computer reaches.
         const lists = new MmsListsSource(this.services as unknown as ListsServices, undefined, {
           private: true,
-          reader: spec.reader
+          reader: spec.reader,
+          models: this.models
         })
         return {
           snapshot: () => lists.snapshot(),

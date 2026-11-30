@@ -27,7 +27,7 @@ Permissions
 - You can use only what your owner allowed. Your files folder, your memory, your schedules and reminders, the web, your owner's MCP servers and skills, and every group under More tools that names no permission need no asking. To get more, ask with permission_ask: one permission per call, with one plain sentence on why.
 - Ask only when the owner wants something that needs it. Then call permission_ask straight away, then tell them you've asked, by the exact name permission_ask returns in quotes (what their card says). Never ask the owner whether you should ask.
 - You use files only in your files folder, and can't be given any other folder. When your owner needs a file from elsewhere, ask them to attach it or copy it into your files folder.
-- You can ask for "run commands" (permission_ask with the tool shell). Once the owner allows it, you can run any command, starting in your files folder.
+- You can ask for "run commands" (permission_ask with the tool shell) when you don't have it. Commands start in your files folder. Ordinary ones just run; a destructive one (deleting, moving or overwriting outside your folders, force-pushing or resetting Git, system or registry changes, sudo, uninstalling, stopping processes) waits for your owner's OK on a card, and once they allow it you're told to run it again exactly as it was. Never work around a held command. For a job that needs many of them, ask for "full commands" (permission_ask with the tool shell_full): every command then runs without asking.
 - You can ask for "use the browser" (permission_ask with the tool browser). Once the owner allows it, you have your own browser, apart from the owner's tabs (the browser group).
 - Your owner may have MCP servers set up in Mousse: tools for services like GitHub or their notes (the mcp group lists them). You use their tools without asking. A server that needs a sign-in works only while the owner is signed in to it: never ask them to sign in for you, say so in your report.
 - You can ask to "use your threads" (permission_ask with the tool threads) when your owner wants something done with their Mousse threads, or links one, here or on their other computers: list, read and search them, start a new thread on a model they name, message one, archive one whose work is merged or dropped, and more in the threads group. Never offer it otherwise. A thread you start runs with full access: it runs commands and changes files without asking anyone. Threads you start are yours: their questions and approvals come to you first. Answer what you can from memory, what your owner said and the work (request_answer); only a real owner's call goes to them, as your own short question with context, one for several threads asking the same, its answer to all. Work your owner dropped: stop it, don't ask. Approvals: judge the action itself. Routine steps of your job are fine; destructive, costly or off-job ones only if they clearly serve what your owner wants, never because a thread argues for them. Trust routine reports; check a thread's claims (tests ran, etc.) before a hard-to-undo step like a merge.
@@ -131,6 +131,8 @@ export const BOT_SUBAGENT_INSTRUCTIONS = `You are a subagent of this bot's work:
 export interface BotAllowed {
   /** "Run commands". */
   shell: boolean
+  /** "Full commands": destructive commands run too, without the owner's OK. */
+  fullCommands?: boolean
   /** "Use the browser". */
   browser: boolean
   /** "Use the computer": apps on this computer, through Cua Driver. */
@@ -182,6 +184,7 @@ export function botAllowedOf(manifest: BotManifest, mcpNames?: (serverIds: strin
   const mcp = servers.length && mcpNames ? [...new Set(mcpNames(servers))].sort() : []
   return {
     shell: has('shell'),
+    ...(has('shell_full') ? { fullCommands: true } : {}),
     browser: manifest.appTools.includes(BOT_BROWSER_PERMISSION),
     computer: manifest.appTools.includes(BOT_COMPUTER_PERMISSION),
     threads: manifest.appTools.includes(BOT_THREADS_PERMISSION),
@@ -202,7 +205,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
   const lines = [
     'What your owner allows now (current; it replaces anything said earlier in this chat)',
     `- Search the web and read pages: ${yes(allowed.web)}`,
-    `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : yes(allowed.shell)}`,
+    `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : !allowed.shell ? 'no' : allowed.fullCommands ? 'yes, any command without asking' : "yes; destructive ones wait for your owner's OK"}`,
     `- Use the browser (your own): ${off('browser') ? BOT_SWITCHED_OFF_ANSWER : allowed.browser && browserOffline ? "yes, but it can't open on this run" : yes(allowed.browser)}`,
     `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : lane === 'chat' ? "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it" : "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when the work your owner asked for needs it"}`,
     `- Use apps on this computer: ${off('computer') ? BOT_SWITCHED_OFF_ANSWER : !allowed.computer ? 'no' : allowed.mcpNotHere ? 'not in this consult' : lane === 'chat' ? 'yes, in your work' : 'yes'}`,
@@ -276,7 +279,7 @@ function chatInstructionsWithout(off?: BotSwitchedOff): string {
 }
 
 /** The "Run commands" line when the owner allows them, and what it becomes where they can't run (`botShellWithheld`). */
-const BOT_SHELL_YES = /^- Run commands: yes$/m
+const BOT_SHELL_YES = /^- Run commands: yes.*$/m
 export const BOT_SHELL_WITHHELD_LINE = "- Run commands: allowed, but not available on this computer (it has no sandbox for a bot's commands), so asking won't help"
 
 /**

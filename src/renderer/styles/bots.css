@@ -390,6 +390,12 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-path-chip:hover .bot-path-folder, .bot-path-chip:focus-within .bot-path-folder { display: grid; }
 .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
 .bot-path-folder:hover { color: var(--text-primary); }
+/* A file the owner's message names, in their tinted bubble: a filled chip on the raised grey, no border, in the bubble's
+   own sans type and size. */
+.bot-you-bubble .bot-path-chip { background: var(--ui-raised); vertical-align: baseline; }
+.bot-you-bubble .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 6%, var(--ui-raised)); }
+.bot-you-bubble .bot-path { margin: 0; vertical-align: baseline; }
+.bot-you-bubble .bot-path-open { padding: 0 7px; font: inherit; line-height: 1.45; }
 /* A reply's pictures, above its words: one at a good size in its own shape; several side by side, a carousel that
    scrolls with snap, its arrows on hover or focus and "2/4" while they don't all fit. A picture still being read keeps
    its box, so nothing moves when it shows. */

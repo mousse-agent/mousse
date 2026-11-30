@@ -344,6 +344,7 @@ describe('bot schedules in the shared scheduler', () => {
       ['[SILENT]', undefined, false],
       ['Nothing new on the site.\n[SILENT]', undefined, false],
       ['None of my threads are running, so I had nothing to merge.', 'quiet', false],
+      ['Nothing new. [SILENT]', undefined, false],
       ['Fixed two broken links.', undefined, true],
       ['Fixed two broken links.', 'fyi', true],
       ['The checkout page is down.', 'look', true],
@@ -369,7 +370,8 @@ describe('bot schedules in the shared scheduler', () => {
     await finish(f, asked.payload, 'completed', { text: 'On it.' })
     if (work.status !== 'started') throw new Error(`work did not start: ${work.status}`)
     await runDispatch(f, work.workId, 1, { text: '[SILENT]' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: '[SILENT]' })
+    // It reports, without the marker.
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'Done.' })
   })
 
   it('a model picked by hand for an owner\'s automation is its runs\' pick, on its entry; one saved by name only is matched by name (#673)', async () => {

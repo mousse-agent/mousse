@@ -35,7 +35,7 @@ beforeEach(async () => {
   f = botFixture()
   invoices = join(f.base, 'Invoices')
   mkdirSync(invoices)
-  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => f.close())
@@ -407,7 +407,7 @@ describe('"run commands": one permission, asked for once and remembered', () => 
     await finish(f, payload, 'interrupted', { text: 'May I?', outcome: { interruptedBy: 'bot_wall' } })
     await f.bots.service.answer(botId, chatOf(f, botId).at(-1)!.ask!.askId, 'allow')
     const detail = f.bots.service.get(botId)
-    expect(detail.permissions.filter((item) => !item.builtIn)).toMatchObject([{ id: shellFingerprint, title: 'run commands', note: expect.stringContaining('Any command') }])
+    expect(detail.permissions.filter((item) => !item.builtIn)).toMatchObject([{ id: shellFingerprint, title: 'run commands', note: expect.stringContaining('ask you first') }])
     expect(f.bots.service.revokePermission(botId, shellFingerprint).permissions.filter((item) => !item.builtIn)).toEqual([])
     expect(f.store.activeGrant(botId)!.manifest.tools).not.toContain('shell')
     expect(f.host.definitions.get(botId)!.published!.permissions.tools).not.toContain('shell')

@@ -250,7 +250,10 @@ export interface BotChatContext {
   epochId: string
   /** Why the epoch before it ended, when `fresh`. */
   reason?: BotChatEpochEnd
-  /** The new epoch folded a conversation that reached its fold point (`full`): the chat shows a quiet line. */
+  /**
+   * The new epoch folded a conversation that reached its fold point (`full`), and chat that conversation held word for
+   * word is now only in the summary: the chat shows a quiet line. A fold that cut no history shows none.
+   */
   folded?: { digest: boolean }
 }
 
@@ -788,6 +791,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // summary and that tail. A fold without a digest asks for one when enough chat is in none yet; the next fold uses it.
     const digest = adoptPending(botId)
     foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
+    const windowStart = store.getState<number>(botId, 'window_start_seq') ?? 0
+    // History was cut when the new conversation's recent chat starts later than the one it replaces did: chat it held
+    // word for word is now only in the summary. An epoch kept before it noted its start counts as cut.
+    const cut = current?.windowStart === undefined || windowStart > current.windowStart
     if (!digest && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
     rebuildStale(botId, input.selection)
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
@@ -800,6 +807,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       instanceId: input.selection.instanceId,
       model: input.selection.model,
       deliveredSeq: store.lastSeq(botId),
+      windowStart,
       ran: [activationId],
       outsideMemory: memorySignature(botId),
       addedTokens: 0,
@@ -811,7 +819,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       situation: situationHeld
     }
     store.write(() => store.setState(botId, epochKey, epoch))
-    const folded = reason === 'full' ? { folded: { digest } } : {}
+    const folded = reason === 'full' && cut ? { folded: { digest } } : {}
     return { ...freeze({ text, fresh: true, epochId: epoch.id, reason }), ...folded }
   }
 
