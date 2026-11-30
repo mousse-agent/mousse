@@ -498,12 +498,24 @@ describe('errors', () => {
     expect(bridge.pill.openThread).toHaveBeenCalledWith('t1')
   })
 
-  it('shows a send that failed as an error toast', async () => {
+  it('shows a send that was refused as an error toast', async () => {
     await mount()
     await openQuickChat()
     bridge.orchestrator.sendToThread.mockResolvedValueOnce({ message: '', actions: [], requestAcknowledged: false, error: { message: 'The daemon is not running.' } } as never)
     await send('Hi')
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('The daemon is not running.')
+  })
+
+  it('keeps working on a send that may have gone through, and the turn says how it went', async () => {
+    await mount()
+    await openQuickChat()
+    bridge.orchestrator.sendToThread.mockResolvedValueOnce({ message: '', actions: [], error: { message: 'The answer was lost on the way.' } } as never)
+    await send('Hi')
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    expect(toast()!.textContent).toContain('Working…')
+    await answerWith('t1', 'Hello.')
+    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('Hello.')
+    expect(button('Open in Mousse')).toBeTruthy()
   })
 })
 
