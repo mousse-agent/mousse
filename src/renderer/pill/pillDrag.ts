@@ -7,11 +7,14 @@ import { usePillStore } from './pillStore'
  */
 export const FACE_DRAG_THRESHOLD = 4
 
+// Where the pointer is on screen. Main reads it from here: under Xwayland its own cursor point stays put during a drag.
+const screenPoint = (event: PointerEvent) => ({ x: event.screenX, y: event.screenY })
+
 const report = (what: string) => (error: unknown) => console.error(`The pill could not ${what}:`, error)
 
 /**
  * Makes the bot's face both a button and a handle. Pressing it and moving past the threshold drags the pill: the page
- * holds the pointer, and main moves the window with the cursor until the button is released. A drag needs no native
+ * holds the pointer, and main moves the window with it until the button is released. A drag needs no native
  * drag region, which would take the face's clicks. A press that does not move is the face's click.
  */
 export function useFaceDrag(enabled: boolean, onClick: () => void) {
@@ -44,9 +47,9 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
         if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < FACE_DRAG_THRESHOLD) return
         held.dragging = true
         dragged.current = true
-        void window.mousse.pill.dragStart().catch(report('start moving'))
+        void window.mousse.pill.dragStart(screenPoint(event)).catch(report('start moving'))
       }
-      void window.mousse.pill.dragMove().catch(report('move'))
+      void window.mousse.pill.dragMove(screenPoint(event)).catch(report('move'))
     },
     onPointerUp: end,
     onPointerCancel: end,

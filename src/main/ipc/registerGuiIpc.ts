@@ -726,9 +726,16 @@ export function registerGuiIpc(
     }
     return pill.resize(size)
   })
-  // A drag of the bot's face: the page says when it starts, moves and ends; main follows the cursor.
-  registerHandler('pill:dragStart', (event) => requirePill(event.sender.id).dragStart())
-  registerHandler('pill:dragMove', (event) => requirePill(event.sender.id).dragMove())
+  // A drag of the bot's face: the page says when it starts, where the pointer goes on screen, and when it ends.
+  const pointerOf = (pointer: unknown): { x: number; y: number } => {
+    const { x, y } = (pointer ?? {}) as { x?: unknown; y?: unknown }
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('The pill needs the pointer\'s screen point.')
+    }
+    return { x, y }
+  }
+  registerHandler('pill:dragStart', (event, pointer: unknown) => requirePill(event.sender.id).dragStart(pointerOf(pointer)))
+  registerHandler('pill:dragMove', (event, pointer: unknown) => requirePill(event.sender.id).dragMove(pointerOf(pointer)))
   registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
   let pillDeliveriesInFlight = 0
   const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {

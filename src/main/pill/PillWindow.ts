@@ -1,4 +1,4 @@
-import { BrowserWindow, screen, type Rectangle, type WebFrameMain } from 'electron'
+import { BrowserWindow, screen, type Point, type Rectangle, type WebFrameMain } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, STOP_MEETING_RECORDING_MESSAGE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
@@ -141,23 +141,24 @@ export class PillWindow {
   }
 
   /**
-   * The person pressed the bot's face and moved past the click threshold: from here the window follows the cursor
+   * The person pressed the bot's face and moved past the click threshold: from here the window follows the pointer
    * (`dragMove`) until `dragEnd`. The page asks for this rather than using a native drag region, so the face can be both
-   * a button and a handle.
+   * a button and a handle. `pointer` is the pointer's screen point from the page's event, in the page's CSS pixels:
+   * under Xwayland, `screen.getCursorScreenPoint()` stays where it was while the button is held.
    */
-  dragStart(): void {
+  dragStart(pointer: Point): void {
     if (this.window.isDestroyed()) return
     this.saveMove()
-    const cursor = screen.getCursorScreenPoint()
+    const cursor = this.inDips(pointer)
     const { bounds, content } = this.placement
     this.grab = { x: cursor.x - bounds.x - content.beadX, y: cursor.y - bounds.y - content.beadY }
   }
 
-  dragMove(): void {
+  dragMove(pointer: Point): void {
     if (!this.grab || this.window.isDestroyed()) return
-    const cursor = screen.getCursorScreenPoint()
+    const cursor = this.inDips(pointer)
     const { bounds, content } = this.placement
-    this.movedTo = { x: cursor.x - this.grab.x, y: cursor.y - this.grab.y }
+    this.movedTo = { x: Math.round(cursor.x - this.grab.x), y: Math.round(cursor.y - this.grab.y) }
     // The placed size, not the window's: at a fractional scale the window can read back a DIP larger.
     this.window.setBounds({ x: this.movedTo.x - content.beadX, y: this.movedTo.y - content.beadY, width: bounds.width, height: bounds.height })
   }
@@ -167,6 +168,11 @@ export class PillWindow {
     this.grab = undefined
     this.saveMove()
     return contentInPage(this.placement.content, this.window.webContents.getZoomFactor())
+  }
+
+  private inDips(pointer: Point): Point {
+    const zoom = this.window.webContents.getZoomFactor()
+    return { x: pointer.x * zoom, y: pointer.y * zoom }
   }
 
   destroy(): void {
