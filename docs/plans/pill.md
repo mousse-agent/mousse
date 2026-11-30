@@ -55,7 +55,8 @@ bot at all.
    answered. The run fails → an error toast with Open in Mousse. Quick chat is closed while a run is going → the run
    carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse. Opened again while that
    thread still waits (a question, a reply on its way, a usage limit), the same Quick chat comes back; the next one
-   after it settles is new.
+   after it settles is new. After a change of bot it does not come back: its toast, with Open in Mousse, stays until
+   the next message, which starts a new thread with the new bot.
 7. Nothing typed → no thread is made.
 
 **Changing the bot**: click the arrow beside the face → pick a bot. If a Quick chat is open it ends; the next message
