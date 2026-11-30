@@ -680,4 +680,42 @@ describe('ending', () => {
     expect(bridge.threads.create).toHaveBeenLastCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t2', { content: 'Anything urgent?', await: 'ack' })
   })
+
+  it('after the bot changes while a reply is still arriving, the next message starts a new thread with the new bot', async () => {
+    await mount()
+    await openQuickChat()
+    await send('Hi')
+    await bridge.turn('t1', 'streaming')
+    await press('Escape')
+    await bridge.pushSettings({ enabled: true, botId: 'b-inbox' })
+
+    // The new bot's composer; the old thread's toast stays above it, with Open in Mousse.
+    await openQuickChat()
+    expect(field()!.placeholder).toBe('Message Inbox helper')
+    expect(toast()!.textContent).toContain('Hi')
+    expect(button('Open in Mousse')).toBeTruthy()
+    expect(button('Stop')).toBeUndefined()
+    await bridge.message('t1', bridge.reply('t1', 'Hello from Mousse.'))
+    await bridge.turn('t1', 'completed')
+
+    await send('Anything urgent?')
+    expect(bridge.threads.create).toHaveBeenCalledTimes(2)
+    expect(bridge.threads.create).toHaveBeenLastCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
+    expect(bridge.calls.slice(-4)).toEqual(['current:null', 'create', 'current:t2', 'send:t2'])
+    expect(toast()!.textContent).toContain('Anything urgent?')
+    expect(toast()!.textContent).not.toContain('Hello from Mousse.')
+  })
+
+  it('with the bot changed while an approval waits, the approval stays reachable until the next Send', async () => {
+    await mount()
+    await openQuickChat()
+    await send('Run the tests')
+    await bridge.ask({ requestId: 'r1', threadId: 't1', questions: [{ id: 'q1', prompt: 'Run npm test?', options: [{ id: 'yes', label: 'Allow once', decision: 'allow' }] }], approval: { answerPath: 'live' } })
+    await press('Escape')
+    await bridge.pushSettings({ enabled: true, botId: 'b-inbox' })
+    await openQuickChat()
+    expect(toast()!.textContent).toContain('Run npm test?')
+    await click(button('Details'))
+    expect(bridge.pill.openThread).toHaveBeenCalledWith('t1')
+  })
 })
