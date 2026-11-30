@@ -181,5 +181,23 @@ export function startPillSizing(resize: (size: PillSizeRequest) => Promise<PillC
     })
   }
   sync(usePillStore.getState())
-  return usePillStore.subscribe(sync)
+  const unsubscribe = usePillStore.subscribe(sync)
+  // Main sizes the window for the page's zoom, which can change under the same request (the main window's zoom reaches
+  // this page when both share a host), so a new pixel ratio asks again.
+  let ratio: MediaQueryList | undefined
+  const onRatio = () => {
+    watchRatio()
+    sentKey = null
+    sync(usePillStore.getState())
+  }
+  const watchRatio = () => {
+    ratio?.removeEventListener('change', onRatio)
+    ratio = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`)
+    ratio?.addEventListener('change', onRatio)
+  }
+  watchRatio()
+  return () => {
+    unsubscribe()
+    ratio?.removeEventListener('change', onRatio)
+  }
 }
