@@ -986,14 +986,9 @@ export class EnginePairing {
     else peers.update(node, { link: null })
   }
 
-  /** A row a Send link may use: one serving, or one added another way (over SSH) and not removed. */
+  /** A row a Send link may use: one serving (one added over SSH included). */
   private linkRow(node?: NodeId, endpoint?: string): EnginePeerRow | undefined {
-    const usable = (row: EnginePeerRow): boolean =>
-      isServingState(row.state) ||
-      (row.source === 'ssh' &&
-        row.state !== 'removing' &&
-        row.state !== 'removed' &&
-        row.state !== 'key_replaced')
+    const usable = (row: EnginePeerRow): boolean => isServingState(row.state)
     if (node !== undefined) {
       const row = this.port.peers.get(node)
       return row && usable(row) ? row : undefined
@@ -1272,11 +1267,13 @@ export class EnginePairing {
    * it will take (or the row it has), then the row is written or updated, so its role follows that level from the
    * start. Fails closed: when the level cannot be saved the grant is removed and no row is written. A grant with no
    * kept Allow (an enrollment from before this computer kept them) is let in at View and chat, the narrowest level.
+   * An Allow kept for another device than the one the grant is for (`identity`, when the helper names it) is not
+   * this grant's, whatever its number.
    */
-  private committed(grant: string): void {
+  private committed(grant: string, identity?: string): void {
     if (this.closing.has(grant)) return
     const { peers } = this.port
-    const choice = peers.directChoiceByGrant(grant)
+    const choice = peers.directChoiceByGrant(grant, identity)
     if (!choice) {
       void this.committedUnknown(grant).catch(() => undefined)
       return
@@ -1376,13 +1373,7 @@ export class EnginePairing {
     // A computer added over SSH that joined this one's Send link: its row converts now, at enrollment only (§3.6).
     const added = peers
       .all()
-      .find(
-        (row) =>
-          row.endpoint === identity &&
-          row.source === 'ssh' &&
-          row.state !== 'removing' &&
-          row.state !== 'removed'
-      )
+      .find((row) => row.endpoint === identity && row.source === 'ssh' && isServingState(row.state))
     if (added && !peers.holdsGrant(grant)) {
       // It uses this computer now. This computer added it over SSH (it keeps the route), so it uses that one too:
       // both ways. Added the other way round, only this one; a pairback, if it sends one, adds the other direction.
@@ -1497,13 +1488,13 @@ export class EnginePairing {
       if (this.closing.has(id)) continue
       let kept: boolean
       try {
-        kept = !!this.port.peers.directChoiceByGrant(id)
+        kept = !!this.port.peers.directChoiceByGrant(id, grant.identity)
       } catch {
         // Unreadable now: no row at a level nobody picked; the next reconciliation reads it again.
         continue
       }
       if (kept) {
-        this.committed(id)
+        this.committed(id, grant.identity)
         continue
       }
       if (typeof grant.expires_at === 'number' && grant.expires_at <= now) continue
@@ -1754,7 +1745,7 @@ export class EnginePairing {
           this.enrolled(event)
           return
         case 'grant.committed':
-          this.committed(String(event.grant))
+          this.committed(String(event.grant), typeof event.identity === 'string' ? event.identity : undefined)
           return
         case 'enrollment.undone':
           this.undone(String(event.grant), String(event.invitation))

@@ -107,7 +107,10 @@ export interface EnginePeerRow {
    * says or serves puts that direction back, until this owner asks for it again.
    */
   stoppedUsing?: boolean
-  /** On a `key_replaced` row: when and why it was retired, and the grant and ceremony state it held then. */
+  /**
+   * When this computer's key was replaced: when, the state the row had, and the old key's grant numbers it held. On
+   * a `key_replaced` row, and on a tombstone of the old key.
+   */
   retired?: EngineRetired
 }
 
@@ -118,8 +121,6 @@ export interface EngineRetired {
   state: EnginePeerState
   grant?: string
   revoking?: string
-  ticket?: string
-  link?: EngineLink
 }
 
 export type EngineWays = 'in' | 'out'
@@ -219,18 +220,6 @@ const ADDED_COLUMNS = [
 
 export const isServingState = (state: EnginePeerState): boolean =>
   state !== 'removing' && state !== 'removed' && state !== 'key_replaced'
-
-/** The states a pairing serves in: the ones a replaced key retires. */
-const SERVING_STATES: readonly EnginePeerState[] = [
-  'consented',
-  'joined',
-  'granted',
-  'awaiting_pairback',
-  'connected',
-  'ssh_requested',
-  'ssh_granting',
-  'ssh_granted'
-]
 
 /** The refusal of a subscribe to a stream another pairing (or v1) already reads. */
 export const streamBoundElsewhere = (): NetError =>
@@ -475,10 +464,16 @@ export class EnginePeerStore {
    * with the access saved for an id that never got a row.
    */
   clearPendingAccess(): void {
+    if (!this.db.database.prepare('SELECT 1 FROM net_engine_pending_access LIMIT 1').get()) return
+    this.db.transaction(() => this.dropPendingAccess())
+  }
+
+  /** `clearPendingAccess`'s work, in the caller's transaction. */
+  private dropPendingAccess(): void {
     const database = this.db.database
     const held = database.prepare('SELECT local_id FROM net_engine_pending_access').all()
     if (!held.length) return
-    this.db.transaction(() => {
+    {
       this.db.charge(1)
       const hasPolicy = !!database
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'")
@@ -489,7 +484,7 @@ export class EnginePeerStore {
         if (!used && hasPolicy) database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
       }
       database.prepare('DELETE FROM net_engine_pending_access').run()
-    })
+    }
   }
 
   // ---------------------------------------------------------------- Pair with IP: the owner's answer per request
@@ -514,10 +509,14 @@ export class EnginePeerStore {
     )
   }
 
-  /** The Allow whose enrollment made `grant`. */
-  directChoiceByGrant(grant: string): EngineDirectChoice | undefined {
+  /** The Allow whose enrollment made `grant`, for the device `identity` when the helper names it. */
+  directChoiceByGrant(grant: string, identity?: string): EngineDirectChoice | undefined {
     return directChoiceOf(
-      this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE grant=?').get(grant)
+      identity === undefined
+        ? this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE grant=?').get(grant)
+        : this.db.database
+            .prepare('SELECT * FROM net_engine_direct_choices WHERE grant=? AND identity=?')
+            .get(grant, identity)
     )
   }
 
@@ -579,35 +578,42 @@ export class EnginePeerStore {
   }
 
   /**
-   * This computer's key was replaced: every serving row becomes `key_replaced`, in one transaction. What it held for
-   * the old key (its grant, a revoke or a ceremony in progress) moves to `retired`, so nothing of the new key's (a
-   * grant numbered the same, a recovery step) ever matches it. Rows being removed finish as they were. Answers the
-   * ids retired.
+   * This computer's key was replaced, in one transaction: nothing of the old key's may match what the new key's
+   * helper does (its grant numbers start again from the first). Every serving row becomes `key_replaced`; a removal
+   * under way finishes here, as the new helper holds nothing of it; a tombstone keeps its row. Each moves the old
+   * grant numbers it held to `retired`. The Pair with IP answers and the levels reserved for invitations go with the
+   * old helper's requests. Answers the ids retired or removed.
    */
   retireForNewKey(at: number): NodeId[] {
-    const retired: NodeId[] = []
+    const changed: NodeId[] = []
+    const database = this.db.database
     this.db.transaction(() => {
       for (const row of this.all()) {
-        if (!SERVING_STATES.includes(row.state)) continue
-        this.db.charge(1)
+        if (row.state === 'key_replaced') continue
+        const removing = row.state === 'removing'
+        if (!isServingState(row.state) && !removing && !row.grant && !row.revoking) continue
+        this.db.charge(removing ? 16 : 1)
         const kept: EngineRetired = {
           reason: 'key_replaced',
           at,
           state: row.state,
           ...(row.grant ? { grant: row.grant } : {}),
-          ...(row.revoking ? { revoking: row.revoking } : {}),
-          ...(row.ticket ? { ticket: row.ticket } : {}),
-          ...(row.link ? { link: row.link } : {})
+          ...(row.revoking ? { revoking: row.revoking } : {})
         }
-        this.db.database
+        if (removing) this.dropRows(row.localId)
+        const state = isServingState(row.state) ? 'key_replaced' : 'removed'
+        database
           .prepare(
-            "UPDATE net_engine_peers SET state='key_replaced',grant='',revoking=NULL,ticket=NULL,link=NULL,retired=? WHERE local_id=?"
+            "UPDATE net_engine_peers SET state=?,grant='',revoking=NULL,ticket=NULL,link=NULL,retired=? WHERE local_id=?"
           )
-          .run(JSON.stringify(kept), row.localId)
-        retired.push(row.localId)
+          .run(state, JSON.stringify(kept), row.localId)
+        changed.push(row.localId)
       }
+      this.db.charge(1)
+      database.prepare('DELETE FROM net_engine_direct_choices').run()
+      this.dropPendingAccess()
     })
-    return retired
+    return changed
   }
 
   /** Every row in `state`, oldest first. */

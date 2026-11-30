@@ -108,6 +108,17 @@ describe('Add over SSH (A)', () => {
     expect(s.peers.get(row.localId)).toMatchObject({ state: 'connected', ssh: { everConnected: true } })
   })
 
+  it('keeps a row made with this computer\'s old key when the same computer is added again', async () => {
+    const s = a({ prepare: () => reply })
+    const old = await s.ssh.connect(choice)
+    s.ssh.connected(s.peers.get(old.localId)!)
+    s.peers.retireForNewKey(1)
+    const again = await s.ssh.connect({ ...choice, routeId: 'r2' })
+    expect(again).toMatchObject({ endpoint: B, state: 'ssh_granted' })
+    // Its history stays until the owner removes it; the list shows only the new pairing.
+    expect(s.peers.get(old.localId)).toMatchObject({ state: 'key_replaced', source: 'ssh' })
+  })
+
   it('repeats a lost reply with the same request id', async () => {
     let first = true
     const ids: unknown[] = []
