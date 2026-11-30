@@ -667,6 +667,43 @@ export const CHECKS = [
     }
   },
   {
+    id: 'own-path-lost',
+    title: "laptop's own path to pc closes while pc's path to laptop stays up: laptop dials pc again",
+    async run() {
+      await online('laptop', 'pc')
+      const address = (name) => docker(['inspect', '-f', `{{(index .NetworkSettings.Networks "${network('lan')}").IPAddress}}`, container(name)]).out
+      const listening = (name) => new Set(sh(name, 'ss -Hltn').out.split('\n').map((line) => line.trim().split(/\s+/)[3]?.split(':').pop()).filter(Boolean))
+      const [pcIp, pcPorts, laptopPorts] = [address('pc'), listening('pc'), listening('laptop')]
+      // laptop's TCP connections with pc: [laptop's port, pc's port].
+      const links = () =>
+        sh('laptop', `ss -Htn state established dst ${pcIp}`).out.split('\n').filter(Boolean)
+          .map((line) => line.trim().split(/\s+/).slice(2, 4).map((end) => end.split(':').pop()))
+      // laptop's own path dials a port pc listens on; pc's path to laptop arrives on a port laptop listens on.
+      const own = () => links().filter(([, theirs]) => pcPorts.has(theirs)).length
+      const theirs = () => links().filter(([mine]) => laptopPorts.has(mine)).length
+      const pcPort = [...pcPorts].find((port) => links().some(([, theirs]) => theirs === port))
+      if (!own()) fail("laptop has no path of its own to pc")
+      if (!theirs()) fail("pc has no path of its own to laptop")
+      const rule = `OUTPUT -p tcp -d ${pcIp} --dport ${pcPort} -j REJECT --reject-with tcp-reset`
+      sh('laptop', `iptables -I ${rule}`)
+      let closed
+      try {
+        // A call makes laptop write; its path to pc is reset at the next write, a keepalive at the latest.
+        void sessions.laptop.call('thread.snapshot', { threadId: world.thread }, { timeoutMs: 20_000 })
+        closed = await until(async () => own() === 0, 30_000, 100)
+        if (closed.timedOut) fail("laptop's path to pc never closed")
+      } finally {
+        sh('laptop', `iptables -D ${rule}`)
+      }
+      if (!theirs()) fail("pc's path to laptop closed too")
+      const back = await until(async () => own() > 0, 60_000, 100)
+      if (back.timedOut) fail('laptop never dialled pc again (pc\'s path to laptop stayed up)')
+      const call = await sessions.laptop.call('thread.snapshot', { threadId: world.thread }, { timeoutMs: 20_000 })
+      expectOk('a call after', call)
+      return { result: 'PASS', detail: `closed ${closed.ms} ms after the block; own path back ${back.ms} ms after it lifted; pc's path stayed up; a call ${call.ms} ms` }
+    }
+  },
+  {
     id: 'needs-update',
     title: 'A computer on an older build says "needs update" both ways',
     async run() {
