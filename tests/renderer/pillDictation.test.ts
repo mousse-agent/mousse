@@ -673,3 +673,28 @@ describe('after Done', () => {
     released()
   })
 })
+
+describe('text that was neither typed nor copied', () => {
+  it('stays through the next dictation, under its result, until ×', async () => {
+    await mount()
+    bridge.pill.deliverText.mockResolvedValueOnce({ status: 'failed', reason: 'clipboard-write-failed', text: 'First words.' })
+    await dictate()
+    await stopWith('First words.')
+    expect(toastText()).toContain('Could not type or copy the text')
+    await dictate()
+    await stopWith('Second words.')
+    expect(toastText()).toContain('Typed')
+    expect(toast()!.querySelector('.pill-dictation-kept')?.textContent).toBe('First words.')
+    // Typed leaves after its time; the kept text does not.
+    vi.useFakeTimers()
+    const toaster = toast()!.closest('.pill-toaster')!
+    await act(async () => { toaster.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })) })
+    await act(async () => { toaster.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body })) })
+    await act(async () => { vi.advanceTimersByTime(9_000) })
+    expect(button('Undo')).toBeUndefined()
+    expect(toast()!.querySelector('.pill-dictation-kept')?.textContent).toBe('First words.')
+    vi.useRealTimers()
+    await click(button('Dismiss'))
+    expect(toast()).toBeNull()
+  })
+})
