@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Copy, Shield, X } from '../lib/icons'
-import type { PendingUserQuestions } from '../../shared/types'
+import type { PendingUserQuestions, TurnPause } from '../../shared/types'
 import { answerQuickChat, dismissQuickChatToast, openQuickChatInMousse, seeQuickChatToast, type QuickChatToast } from './quickChatStore'
 
 /** Before the toast has been measured (or where nothing is laid out), the pill asks for this much room for it. */
@@ -29,6 +29,15 @@ async function copyText(text: string): Promise<boolean> {
       area.remove()
     }
   }
+}
+
+/** What a run paused at a usage limit waits for: when it goes on by itself, or that it goes on from Mousse. */
+function pauseLine(pause: TurnPause | undefined): string {
+  if (!pause || !pause.autoResume || pause.stale) return 'It goes on from Mousse.'
+  const at = new Date(pause.until)
+  if (Number.isNaN(at.getTime())) return 'It goes on by itself when the limit resets.'
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return `It goes on by itself at ${pause.estimated ? 'about ' : ''}${time}.`
 }
 
 /**
@@ -93,8 +102,9 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
 }) {
   const element = useRef<HTMLDivElement>(null)
   const [copied, setCopied] = useState(false)
-  const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : 'neutral'
+  const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : toast.status === 'paused' ? 'paused' : 'neutral'
   const finished = toast.status === 'done' && !toast.ask
+  const paused = toast.status === 'paused' && !toast.ask
 
   useLayoutEffect(() => {
     const node = element.current
@@ -145,6 +155,12 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
             </div>
           )}
           {toast.reply && <div className="pill-toast-reply">{toast.reply}</div>}
+          {paused && (
+            <div className="pill-toast-error pill-toast-paused">
+              <span className="ui-toast-title">Waiting for the usage limit</span>
+              <span className="ui-toast-message">{pauseLine(toast.pause)}</span>
+            </div>
+          )}
           {toast.status === 'working' && !toast.reply && !toast.ask && (
             <span className="bot-typing-row is-still">
               <span className="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -152,7 +168,7 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
             </span>
           )}
           {toast.ask && <PillAsk ask={toast.ask} />}
-          {(finished || toast.status === 'error') && (
+          {(finished || paused || toast.status === 'error') && (
             <div className="ui-toast-tools pill-toast-tools">
               {finished && toast.reply && (
                 copied

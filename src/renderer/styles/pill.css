@@ -409,6 +409,14 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   white-space: normal;
 }
 
+/* A run paused at a usage limit: when it goes on, under the title. */
+.pill-page .pill-toast-paused .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
 .pill-page .pill-toast .bot-typing-status {
   font-size: 12.5px;
 }
