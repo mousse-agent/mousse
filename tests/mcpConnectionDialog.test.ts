@@ -57,19 +57,23 @@ describe('MCP server dialog', () => {
   it('uses the shared switch, never a native checkbox', () => {
     const { render, switchFor } = mount()
     expect([...walk(render())].some((element) => element.type === 'input' && element.props.type === 'checkbox')).toBe(false)
+    expect(switchFor('mcp-enable').props.checked).toBe(true)
     expect(switchFor('mcp-replace-env').props.checked).toBe(false)
   })
 
-  it('adds a server on, with only the maps that are switched on', async () => {
-    const { client, onSaved, toggle, type, field, submit } = mount()
+  it('sends "Turn on after saving" and only the maps that are switched on', async () => {
+    const { client, onSaved, toggle, switchFor, type, field, submit } = mount()
     type('Name', 'Fixture')
     type('Command', 'node')
+    toggle('mcp-enable', false)
+    expect(switchFor('mcp-enable').props.checked).toBe(false)
     expect(() => field('Environment JSON')).toThrow()
     submit()
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
-    expect(client.createMcp).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Fixture', enable: true }))
+    expect(client.createMcp).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Fixture', enable: false }))
     expect(client.createMcp.mock.lastCall?.[0]).not.toHaveProperty('env')
 
+    toggle('mcp-enable', true)
     toggle('mcp-replace-env', true)
     type('Environment JSON', '{"TOKEN":"${TOKEN_ENV}"}')
     submit()

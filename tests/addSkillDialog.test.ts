@@ -38,36 +38,45 @@ function mount(initialMode: 'create' | 'upload') {
     hooks.stateIndex = 0; hooks.refIndex = 0
     return AddSkillDialog({ client: client as never, profileId: 'profile-a', scope: 'global', initialMode, onClose: vi.fn(), onSaved })
   }
-  const switches = () => [...walk(render())].filter((element) => element.type === Switch)
+  const enableSwitch = () => find(render(), (element) => element.type === Switch)
   const submit = () => (find(render(), (element) => element.type === 'form').props.onSubmit as (event: unknown) => void)({ preventDefault: () => undefined })
-  return { client, onSaved, render, switches, submit }
+  return { client, onSaved, render, enableSwitch, submit }
 }
 
 describe('Add skill dialog', () => {
   beforeEach(() => { hooks.states = []; hooks.refs = [] })
 
-  it('has no switch to leave the skill off, and no native checkbox', () => {
-    const { render, switches } = mount('create')
-    expect(switches()).toEqual([])
+  it('uses the shared switch, not a native checkbox, and starts on', () => {
+    const { render, enableSwitch } = mount('create')
+    expect(enableSwitch().props.checked).toBe(true)
     expect([...walk(render())].some((element) => element.type === 'input' && element.props.type === 'checkbox')).toBe(false)
   })
 
-  it('creates a skill on', async () => {
-    const { client, onSaved, render, submit } = mount('create')
+  it('sends the "Turn on after saving" choice when creating', async () => {
+    const { client, onSaved, render, enableSwitch, submit } = mount('create')
     const field = (label: string) => find(find(render(), (element) => element.props.label === label).props.children, (element) => element.type === 'input' || element.type === 'textarea')
     ;(field('Name').props.onChange as (event: unknown) => void)({ target: { value: 'writer' } })
     ;(field('When to use').props.onChange as (event: unknown) => void)({ target: { value: 'Drafting release notes' } })
+
+    ;(enableSwitch().props.onChange as (next: boolean) => void)(false)
+    expect(enableSwitch().props.checked).toBe(false)
     submit()
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
-    expect(client.createSkill).toHaveBeenCalledWith(expect.objectContaining({ name: 'writer', enable: true }))
+    expect(client.createSkill).toHaveBeenCalledWith(expect.objectContaining({ name: 'writer', enable: false }))
+
+    ;(enableSwitch().props.onChange as (next: boolean) => void)(true)
+    submit()
+    await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(2))
+    expect(client.createSkill).toHaveBeenLastCalledWith(expect.objectContaining({ enable: true }))
   })
 
-  it('imports a package on', async () => {
-    const { client, onSaved, render, submit } = mount('upload')
+  it('sends the choice when importing a package', async () => {
+    const { client, onSaved, render, enableSwitch, submit } = mount('upload')
     const upload = find(render(), (element) => element.props['data-action'] === 'skill-upload-input')
     ;(upload.props.onChange as (event: unknown) => void)({ target: { files: [new File(['---\nname: writer\ndescription: Drafts\n---\n'], 'SKILL.md')] } })
+    ;(enableSwitch().props.onChange as (next: boolean) => void)(false)
     submit()
     await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
-    expect(client.importSkill).toHaveBeenCalledWith(expect.objectContaining({ zipName: 'SKILL.zip', enable: true }))
+    expect(client.importSkill).toHaveBeenCalledWith(expect.objectContaining({ zipName: 'SKILL.zip', enable: false }))
   })
 })
