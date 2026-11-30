@@ -142,7 +142,7 @@ export async function spawnHandoff(input: {
     '--supervisor',
     input.supervisor
   ]
-  const childEnv = { ...childEnvironment(env), MOUSSE_HOME: input.home }
+  const childEnv: NodeJS.ProcessEnv = { ...childEnvironment(env), MOUSSE_HOME: input.home }
   if (input.supervisor === 'systemd') {
     const unit = `mousse-update-${Date.now().toString(36)}`
     const setenv = ['MOUSSE_HOME', 'ELECTRON_DISABLE_SANDBOX', 'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'MOUSSE_UPDATE_RELEASES_URL']

@@ -264,7 +264,7 @@ export function prune(install: Pick<LinuxInstall, 'root'>, keep: ReadonlyArray<s
     return removed
   }
   for (const name of names) {
-    const ours = isReleaseVersion(name) || name.startsWith(STAGING_PREFIX)
+    const ours = isReleaseVersion(name) || (name as string).startsWith(STAGING_PREFIX)
     if (!ours || kept.has(name)) continue
     try {
       rmSync(join(install.root, name), { recursive: true, force: true })
