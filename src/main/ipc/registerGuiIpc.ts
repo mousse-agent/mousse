@@ -4,7 +4,7 @@ import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
-import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
+import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
@@ -256,7 +256,7 @@ export interface GuiIpcServices {
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
-    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd'> | null
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd' | 'setShape' | 'setPointerThrough'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
     quit(): void
@@ -737,6 +737,20 @@ export function registerGuiIpc(
   registerHandler('pill:dragStart', (event, pointer: unknown) => requirePill(event.sender.id).dragStart(pointerOf(pointer)))
   registerHandler('pill:dragMove', (event, pointer: unknown) => requirePill(event.sender.id).dragMove(pointerOf(pointer)))
   registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
+  registerHandler('pill:setShape', (event, rects: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const valid = Array.isArray(rects) && rects.length <= 32 && rects.every((rect) => {
+      const { x, y, width, height } = (rect ?? {}) as Record<string, unknown>
+      return [x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+        (width as number) >= 0 && (height as number) >= 0
+    })
+    if (!valid) throw new Error('The pill needs up to 32 rectangles for its shape.')
+    pill.setShape((rects as PillShapeRect[]).map(({ x, y, width, height }) => ({ x, y, width, height })))
+  })
+  registerHandler('pill:setPointerThrough', (event, through: unknown) => {
+    if (typeof through !== 'boolean') throw new Error('The pill needs to say whether clicks go through it.')
+    requirePill(event.sender.id).setPointerThrough(through)
+  })
   let pillDeliveriesInFlight = 0
   const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
     pillDeliveriesInFlight += 1

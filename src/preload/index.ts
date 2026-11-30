@@ -133,7 +133,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShapeRect, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
 import type { PasteResult, UndoResult } from '../shared/pillTextDelivery'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
@@ -1818,6 +1818,16 @@ const api = {
     dragStart: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragStart', pointer),
     dragMove: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragMove', pointer),
     dragEnd: (): Promise<PillContentBounds> => invoke('pill:dragEnd'),
+    /** The window's frame changed under the page (a drag at a screen's edge, a display change): where the bead is now. */
+    onFrame: (cb: (frame: PillContentBounds) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, frame: PillContentBounds) => cb(frame)
+      ipcRenderer.on('pill:frame', handler)
+      return () => ipcRenderer.removeListener('pill:frame', handler)
+    },
+    /** What the page draws, in its CSS pixels: on Windows and Linux the window takes clicks only there. */
+    setShape: (rects: PillShapeRect[]): Promise<void> => invoke('pill:setShape', rects),
+    /** macOS: clicks go through the window while the pointer is off what the page draws. */
+    setPointerThrough: (through: boolean): Promise<void> => invoke('pill:setPointerThrough', through),
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
     deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
     undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
