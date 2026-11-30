@@ -259,17 +259,18 @@ describe('the window before the service answers', () => {
   it('says Connecting… in its composer, with its controls out of reach, until the live chat takes its place', async () => {
     stubBridge(warmView)
     await launch()
-    const reachable = () => [...host.querySelectorAll('[data-mousse="chat"] [data-mousse="composer"] button')]
-      .filter((button) => !button.closest('[inert], [aria-hidden="true"]'))
-      .map((button) => button.getAttribute('aria-label'))
+    const buttons = () => [...host.querySelectorAll<HTMLButtonElement>('[data-mousse="chat"] [data-mousse="composer"] button')]
+    // Out of reach is inert (no focus, no click) or disabled; aria-hidden alone still takes both.
+    const usable = () => buttons().filter((button) => !button.closest('[inert]') && !button.disabled).map((button) => button.getAttribute('aria-label'))
     expect(composer().placeholder).toBe('Connecting…')
-    expect(reachable()).not.toContain('Send message')
-    expect(reachable()).not.toContain('Attach files')
+    expect(buttons().map((button) => button.getAttribute('aria-label'))).toEqual(expect.arrayContaining(['Send message', 'Attach files']))
+    for (const label of ['Send message', 'Attach files']) expect(usable()).not.toContain(label)
 
     await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
     expect(host.querySelector('[data-warm-start]')).toBeNull()
     await vi.waitFor(() => expect(composer().placeholder).not.toBe('Connecting…'))
-    expect(reachable()).toContain('Send message')
+    // An empty box offers Voice chat where Send was (`ComposerFooter`'s send slot).
+    expect(usable()).toEqual(expect.arrayContaining(['Voice chat', 'Attach files']))
   })
 
   it('keeps showing it behind the error when the service never answers, and Retry asks again', async () => {

@@ -55,11 +55,12 @@ describe('what a window sends', () => {
     send.mockRestore()
   }, 120_000)
 
-  it('refuses what a window may not route: a CLI, two computers in one call, and the CLI-only paths', async () => {
+  it('routes person CLI calls and refuses non-person callers, mixed computers and local-only methods', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    // The CLI and the agents of the caller never route.
-    for (const clientType of ['cli', 'test', 'bridge'] as const)
+    await t.dispatch('threads.rename', { threadId: id, name: 'From CLI' }, t.connection('c', 'cli'))
+    expect(t.owner.threads.getThread(thread.id)!.name).toBe('From CLI')
+    for (const clientType of ['test', 'bridge'] as const)
       expect(
         await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'x' }, t.connection('c', clientType)))
       ).toMatchObject({ code: 'forbidden' })
