@@ -120,15 +120,19 @@ function threadNeedsPill(): boolean {
 
 /**
  * Opens Quick chat: the bead grows into the composer and takes focus to type (rule 10). A Quick chat already open
- * only takes focus again. Every Quick chat starts a new thread on its first Send, so one followed after closing is
- * let go.
+ * only takes focus again. A new Quick chat starts a new thread on its first Send, so a thread followed after closing is
+ * let go, unless it still needs the pill (an open question or approval, a reply on its way, a paused run). Then
+ * that Quick chat comes back instead: main forwards one thread's events to the pill, so a new one would leave the
+ * question with no word in the pill (rule 14). Once it settles, the next Quick chat is new.
  */
 export function openQuickChat(): void {
   if (quick().open) {
     void window.mousse.pill.focusForTyping(true).catch(report('take focus'))
     return
   }
-  if (quick().threadId) forgetThread()
+  if (threadNeedsPill()) {
+    if (quick().toast) patchToast({ shown: 'shown' })
+  } else if (quick().threadId) forgetThread()
   useQuickChatStore.setState({ open: true, draft: '' })
   usePillStore.getState().setSigns({ replyReady: false })
   usePillStore.getState().setMode('quickChat')
