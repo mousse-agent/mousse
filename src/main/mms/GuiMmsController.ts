@@ -52,6 +52,7 @@ import {
   type MmsOwnerRecord
 } from '../../mms/ownership/MmsOwnerLease'
 import { HELLO_TIMEOUT_CODE, HELLO_TIMEOUT_MS, LocalMmsClient } from '../../mms/protocol/client'
+import { MESSAGE_APPEND_CAPABILITY } from '../../mms/protocol/messageAppend'
 import { FIRST_SEND_BINDING_CAPABILITY, MMS_TRANSCRIPT_NEWEST_MESSAGES, THREAD_ROWS_CAPABILITY, type ProtocolEvent, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { PROFILES_V1_CAPABILITY } from '../../shared/profiles/types'
 import { AGENT_DEFINITION_CAPABILITY } from '../../shared/agentPlatform'
@@ -267,7 +268,9 @@ const GUI_PLATFORM_CAPABILITIES = [
   FIRST_SEND_BINDING_CAPABILITY,
   THREAD_ROWS_CAPABILITY,
   BOT_TELLING_CAPABILITY,
-  KEEP_AWAKE_CAPABILITY
+  KEEP_AWAKE_CAPABILITY,
+  // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
+  MESSAGE_APPEND_CAPABILITY
 ] as const
 
 export class GuiMmsController extends EventEmitter {
