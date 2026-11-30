@@ -1,6 +1,7 @@
 import type { PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { useSpeechPreferences } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import { VoiceSession, type VoiceSessionSnapshot } from '../voice/VoiceSession'
 import { createQuickChatVoiceTarget } from '../voice/threadVoiceTarget'
@@ -23,12 +24,16 @@ export async function readBoundProfile(): Promise<void> {
 
 /**
  * The speech model voice chat still needs, or null when both are chosen. The picker that chooses one is in the main
- * window, so the pill says which is missing instead of opening it.
+ * window, so the pill says which is missing instead of opening it. The main window changes these choices, so each
+ * start reads them again (the models, the voice, the speed and noise reduction) instead of keeping the first read.
  */
 export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
   const { profileId } = useAppStore.getState()
+  useDictationStore.setState({ selectionProfileId: null })
   useDictationStore.getState().syncProfile(profileId)
+  useReadAloudStore.setState({ selectionProfileId: null })
   useReadAloudStore.getState().syncProfile(profileId)
+  useSpeechPreferences.setState({ profileId: null })
   if (!useDictationStore.getState().selection) return 'dictation'
   if (!useReadAloudStore.getState().selection) return 'read aloud'
   return null
