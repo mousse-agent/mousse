@@ -34,7 +34,7 @@ describe('a thread the bot started, while its subagents still work', () => {
     const [listed] = launchedThreadsOf({
       creators: new Set(['home']),
       threads,
-      activeRuns,
+      activeRuns: () => activeRuns,
       lastRun: (id) => (id === 'launched' ? run('launched', 'completed') : undefined),
       asks: (id) => (state.asks ?? []).includes(id),
       standing: () => 'goes'
@@ -73,7 +73,7 @@ describe("the bot's Recent list", () => {
   const list = (thread: LaunchedThreadMeta, own: RunRecord['status'] | undefined, doneSince?: string) => launchedThreadsOf({
     creators: new Set(['home']),
     threads: [thread],
-    activeRuns: own ? [run(thread.id, own)] : [],
+    activeRuns: () => (own ? [run(thread.id, own)] : []),
     lastRun: (id) => (id === thread.id ? run(id, 'completed') : undefined),
     asks: () => false,
     standing: () => 'goes',
@@ -101,7 +101,7 @@ describe('a thread the bot started, with a queued run', () => {
     const [listed] = launchedThreadsOf({
       creators: new Set(['home']),
       threads,
-      activeRuns,
+      activeRuns: () => activeRuns,
       lastRun: (id) => (id === 'launched' ? run('launched', 'completed') : undefined),
       asks: () => false,
       standing: (queued) => (queued.status !== 'queued' || starts.has(queued.runId) ? 'goes' : 'never')
@@ -129,7 +129,7 @@ describe('an archived thread the bot started', () => {
     const [listed] = launchedThreadsOf({
       creators: new Set(['home']),
       threads: [threads[0]!, { ...threads[1]!, archivedAt: NOW }, threads[2]!],
-      activeRuns: state.below ? [run('child', state.below)] : [],
+      activeRuns: () => (state.below ? [run('child', state.below)] : []),
       lastRun: (id) => (id === 'launched' ? run('launched', 'completed') : undefined),
       asks: (id) => (state.asks ?? []).includes(id),
       standing: () => 'goes'
@@ -142,7 +142,7 @@ describe('an archived thread the bot started', () => {
     const [listed] = launchedThreadsOf({
       creators: new Set(['home']),
       threads: archived,
-      activeRuns,
+      activeRuns: () => activeRuns,
       lastRun: (id) => (id === 'launched' ? run('launched', 'cancelled') : undefined),
       asks: (id) => (state.asks ?? []).includes(id),
       standing: () => state.standing ?? 'goes'
@@ -176,7 +176,7 @@ describe('a thread the bot started, paused or held for the owner', () => {
     const [listed] = launchedThreadsOf({
       creators: new Set(['home']),
       threads,
-      activeRuns: runs,
+      activeRuns: () => runs,
       lastRun: (id) => (id === 'launched' ? run('launched', 'completed') : undefined),
       asks: (id) => (state.asks ?? []).includes(id),
       standing: (each) => standings.get(each.runId)!
@@ -229,6 +229,7 @@ describe('how a run of a thread the bot started stands', () => {
 
   it('the service reads a queue at most once per listing, only for a run that may wait on a person, and never for a thread the bot did not start', () => {
     const reads: string[] = []
+    const asked: string[][] = []
     const runs = [
       { ...run('launched', 'queued'), runId: 'run:q1', ordinal: 1 },
       { ...run('launched', 'queued'), runId: 'run:q2', ordinal: 2 },
@@ -238,7 +239,8 @@ describe('how a run of a thread the bot started stands', () => {
     const listed = launchedThreadsIn({
       threads: { listAllThreads: () => [...threads, { id: 'someone-else', createdAt: NOW }], loadMessageQueue: (id) => { reads.push(id); return [] } },
       engine: {
-        store: { listNonTerminalRuns: () => runs, listRuns: () => [] },
+        // Only the runs of the threads it looks at are read, never every run of the profile (`listNonTerminalRuns`).
+        store: { listNonTerminalRunsOf: (ids: Iterable<string>) => { const wanted = new Set(ids); asked.push([...wanted].sort()); return runs.filter((entry) => wanted.has(entry.threadId)) }, listRuns: () => [] },
         outbox: { listForRun: () => [] },
         remoteSubagents: { getByChildRun: () => undefined }
       } as unknown as Parameters<typeof launchedThreadsIn>[0]['engine'],
@@ -246,6 +248,7 @@ describe('how a run of a thread the bot started stands', () => {
     }, new Set(['home']))
     expect(listed.map((thread) => [thread.threadId, thread.status])).toEqual([['launched', 'queued']])
     expect(reads).toEqual(['launched'])
+    expect(asked).toEqual([[...threads.map((thread) => thread.id)].sort()])
   })
 })
 
