@@ -48,7 +48,7 @@ function CopyButton({ text }: { text: string }) {
  * Typed and Nothing heard leave after `seconds` while nobody is on them, and kept text stays; the rest stay until ×,
  * which also lets kept text go. Nothing here takes focus (rule 10).
  */
-export function PillDictationToast({ toast, kept, style, placed, seconds, onHeight }: {
+export function PillDictationToast({ toast, kept, style, placed, seconds, transient, onHeight }: {
   toast: Toast | null
   kept: string | null
   style: CSSProperties
@@ -56,11 +56,13 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, onHeig
   placed: boolean
   /** How long a toast that times out stays (`settings.pill.toastSeconds`). */
   seconds: number
+  /** It shows over Quick chat or voice chat, whose reply it hides: a refusal leaves after `seconds` too. */
+  transient: boolean
   onHeight(height: number): void
 }) {
   const element = useToastHeight(onHeight)
   const [held, setHeld] = useState(false)
-  const timed = toast?.kind === 'nothing' || (toast?.kind === 'typed' && toast.undo !== 'busy')
+  const timed = toast?.kind === 'nothing' || (toast?.kind === 'typed' && toast.undo !== 'busy') || (transient && toast?.kind === 'error')
   useEffect(() => {
     if (!timed || held || !placed) return
     const timer = setTimeout(clearPillDictationToast, seconds * 1000)

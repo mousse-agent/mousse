@@ -52,8 +52,9 @@ export function PillApp() {
   const dictating = state.mode === 'dictation'
   const dictationToast = usePillDictationStore((store) => store.toast)
   const keptText = usePillDictationStore((store) => store.kept)
-  // How dictation ended shows beside the bead at rest, in the place of a voice notice or a reply.
-  const dictationToastShown = (dictationToast !== null || keptText !== null) && state.mode === 'rest' && menu === null
+  // How dictation ended, or why it could not start, shows at once in the reply's place: beside the bead at rest, above
+  // Quick chat's composer or voice chat's bar otherwise (rules 7 and 14).
+  const dictationToastShown = (dictationToast !== null || keptText !== null) && !dictating && menu === null
   // Quick chat's composer or the voice bar: the toast sits beside it.
   const panelOpen = quickChat || voice !== null
   // The pointer or focus on the toast, or focus anywhere in the pill (the composer), keeps a reply on screen.
@@ -145,7 +146,15 @@ export function PillApp() {
         <PillVoiceNotice notice={notice} style={toastStyle} placed={toastPlaced} onHeight={onToastHeight} />
       )}
       {dictationToastShown && (
-        <PillDictationToast toast={dictationToast} kept={keptText} style={toastStyle} placed={toastPlaced} seconds={look.toastSeconds} onHeight={onToastHeight} />
+        <PillDictationToast
+          toast={dictationToast}
+          kept={keptText}
+          style={toastStyle}
+          placed={toastPlaced}
+          seconds={look.toastSeconds}
+          transient={state.mode !== 'rest'}
+          onHeight={onToastHeight}
+        />
       )}
       {quickChat ? (
         <PillComposer
