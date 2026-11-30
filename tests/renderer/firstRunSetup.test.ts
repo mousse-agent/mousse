@@ -179,6 +179,14 @@ describe('Set up Mousse', () => {
     expect(button('Back')).toBeNull()
   })
 
+  it('puts keyboard focus on the title of the page that opens', async () => {
+    await mount()
+    await click('Get started')
+    expect(document.activeElement?.textContent).toBe('Connect an AI')
+    await click('Back')
+    expect(document.activeElement?.textContent).toBe('Welcome to Mousse')
+  })
+
   it.each([
     { ai: false, project: false, needs: 'To start chatting, connect an AI and pick a project first.', links: ['connect an AI', 'pick a project'] },
     { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
