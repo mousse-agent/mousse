@@ -106,7 +106,7 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
   const tools = new Map(botTools(() => deps).map((tool) => [tool.name, tool]))
   const ctx = (threadId = 'home', activationId = 'a1', appTools: readonly string[] = []): ToolCallContext => ({
     caller: { threadId, runId: 'r1', provider: 'pi', accessLevel: 'lineage' },
-    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools) } as unknown as BotAuthority } as ToolCallContext['turn'],
+    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools), tools: new Set(lane === 'run' ? ['shell'] : []), check: () => ({ ok: true }) } as unknown as BotAuthority } as ToolCallContext['turn'],
     toolCallId: 'call-1',
     signal: new AbortController().signal,
     transport: 'mcp'
