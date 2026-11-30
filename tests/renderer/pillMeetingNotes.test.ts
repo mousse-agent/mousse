@@ -258,6 +258,20 @@ describe('at rest', () => {
 })
 
 describe('the start card', () => {
+  it('takes the place of an open Quick chat, which gives focus back and opens again after Cancel', async () => {
+    await mount()
+    const composer = () => host.querySelector('.pill-composer-field')
+    await bridge.action('quick-chat')
+    expect(composer()).not.toBeNull()
+    await openCard()
+    expect(composer()).toBeNull()
+    expect(bridge.pill.focusForTyping.mock.calls).toEqual([[true], [false]])
+    await click(button('Cancel'))
+    await bridge.action('quick-chat')
+    expect(composer()).not.toBeNull()
+    expect(bridge.pill.focusForTyping.mock.calls).toEqual([[true], [false], [true]])
+  })
+
   it('opens from More and shows what is recorded, where speech goes and the line to tell the others, recording nothing', async () => {
     await mount()
     await act(async () => usePillStore.getState().setHovered(true))
