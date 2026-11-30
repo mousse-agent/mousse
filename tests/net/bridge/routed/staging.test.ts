@@ -492,30 +492,55 @@ describe('a value sent a part at a time by the caller', () => {
     const { f, staging } = await routedOwner({ staging: {} })
     const value = 'x'.repeat(12 * P)
     const { call } = link(staging!, f.callerNode)
-    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it.
-    const refusals = new Map<number, number>()
+    // Every part is refused twice before it goes, as a full queue on a link that other calls share refuses it: at once,
+    // having sent nothing. It goes again as the same request.
+    const keys = new Map<number, string[]>()
     const busy = () => new DomainRpcError('rate_limited', 'Studio is busy. Try again in a moment.')
     const crowded: StageCall = async (method, params, options) => {
       const offset = (params as { offset?: number }).offset ?? -1
-      const seen = refusals.get(offset) ?? 0
-      if (method === 'stage.part' && seen < 2) {
-        refusals.set(offset, seen + 1)
-        throw busy()
-      }
+      const tried = keys.get(offset) ?? []
+      keys.set(offset, [...tried, options.idem])
+      if (method === 'stage.part' && tried.length < 2) throw busy()
       return call(method, params, options)
     }
     const stage = await uploadInParts(crowded, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
     expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
-    expect([...refusals.values()].every((count) => count === 2)).toBe(true)
+    const parts = [...keys.entries()].filter(([offset]) => offset >= 0)
+    expect(parts.length).toBe(Math.ceil(JSON.stringify(value).length / P))
+    for (const [, idems] of parts) expect(idems.length === 3 && new Set(idems).size === 1).toBe(true)
 
-    // Busy until the upload stops moving: it ends as busy, not as a generic stall.
+    // Busy until the upload stops moving: it ends as busy, not as a generic stall, after trying again meanwhile.
+    let tries = 0
     const always: StageCall = async (method, params, options) => {
-      if (method === 'stage.part') throw busy()
-      return call(method, params, options)
+      if (method !== 'stage.part') return call(method, params, options)
+      tries += 1
+      throw busy()
     }
     await expect(
       uploadInParts(always, 'y'.repeat(4 * P), { signal: new AbortController().signal, stallMs: 300, stalled })
     ).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(tries).toBeGreaterThan(4)
+  }, 120_000)
+
+  it('ends at once on a busy refusal that came after a wait: the link already waited for the owner', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const { call } = link(staging!, f.callerNode)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    let tries = 0
+    const slow: StageCall = async (method, params, options) => {
+      if (method !== 'stage.part') return call(method, params, options)
+      tries += 1
+      vi.setSystemTime(Date.now() + 60_000)
+      throw new DomainRpcError('rate_limited', 'Studio is busy. Try again in a moment.')
+    }
+    try {
+      await expect(
+        uploadInParts(slow, 'z'.repeat(2 * P), { signal: new AbortController().signal, stallMs: 120_000, stalled, window: 1 })
+      ).rejects.toMatchObject({ code: 'rate_limited' })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(tries).toBe(1)
   }, 120_000)
 
   it('keeps several parts in flight, and a slow link that keeps moving gets there however long it takes in all', async () => {
