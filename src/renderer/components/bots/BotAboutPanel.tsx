@@ -6,8 +6,9 @@ import {
 import type { BotContextSummary, BotDetail, BotPermissionItem, BotReminderItem, BotRunItem, BotSummary, BotTurnUsageSummary } from '../../../shared/bots/personal/chat'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
-import type { BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
+import type { BotComputerChoice, BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
+import { botSetupBlock } from './botSetup'
 import { Switch } from '../settings/SettingsRow'
 import { RemoveButton } from '../settings/IconButtons'
 import { useAppStore } from '../../stores/appStore'
@@ -269,10 +270,33 @@ function talkModelText(choices: RunsOnState['choices']): string | null {
   return `${shortModelName(canonicalModelName(model.label, model.id))}${pick.effort ? `, ${pick.effort}` : ''}`
 }
 
-function RunsOn({ name, state }: { name: string; state: RunsOnState }) {
+function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   const { choices, error } = state
+  const allComputers = useBotsStore((s) => s.allComputers)
+  const remoteComputers = useBotsStore((s) => s.remoteComputers)
   if (!choices) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
+  const name = bot.name
   const slots = choices.slots
+  const blocked = botSetupBlock(bot)
+  // Build computer list: for a remote bot, RemoteBots strips other computers from bots.model.get, so combine with
+  // the viewing computer's known computers. Single-computer setups have <= 1 entry and hide the row completely.
+  const computerChoices: { computer: string; computers: BotComputerChoice[] } = bot.lives
+    ? {
+        computer: bot.lives.node,
+        computers: [
+          { id: bot.lives.node, name: bot.lives.name },
+          { id: 'this_computer', name: 'This computer' },
+          ...(allComputers.length
+            ? allComputers
+            : remoteComputers.map((c): BotComputerChoice => ({
+                id: c.node,
+                name: c.name,
+                ...(c.offline ? { offline: true, unavailable: `${c.name} is offline.` } : {})
+              }))
+          ).filter((c) => c.id !== bot.lives!.node)
+        ]
+      }
+    : { computer: choices.computer, computers: choices.computers }
   return <>
     {slots && choices.providers
       ? <div id={RUNS_ON_ID} className="bot-about-models">
@@ -303,10 +327,16 @@ function RunsOn({ name, state }: { name: string; state: RunsOnState }) {
         <span>Model</span>
         <BotModelSelect ariaLabel={`${name}'s model`} models={choices.models} value={choices.model} onChange={(model) => void state.pick(model)} />
       </div>}
-    {choices.computers.length > 1 ? (
+    {computerChoices.computers.length > 1 ? (
       <div className="bot-about-line" data-testid="bot-about-computer">
         <span>Computer</span>
-        <BotComputerSelect ariaLabel={`${name}'s computer`} title={`${name} runs on the computer that holds it`} choices={choices} />
+        <BotComputerSelect
+          ariaLabel={`${name}'s computer`}
+          title={blocked ?? `Move ${name} to another computer`}
+          choices={computerChoices}
+          disabled={Boolean(blocked)}
+          onChange={(targetNode) => useBotsStore.setState({ dialog: { kind: 'transfer', botId: bot.id, targetNode }, error: null })}
+        />
       </div>
     ) : null}
     {error ? <p className="bot-about-empty" role="alert">{error}</p> : null}
@@ -551,7 +581,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
       <Fold id="setup" icon={Cpu} title="Runs on" open={open.includes('setup')} onToggle={toggle} summary={model ?? undefined}>
         <div className="settings-group-rows bot-about-surface bot-about-setup">
           <div className="settings-item bot-about-setup-body">
-            <RunsOn name={bot.name} state={runsOn} />
+            <RunsOn bot={bot} state={runsOn} />
             <BotDevicesRow botId={bot.id} name={bot.name} reach={bot.reach} {...(bot.lives ? { home: bot.lives.name } : {})} />
           </div>
         </div>

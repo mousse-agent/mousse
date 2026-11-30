@@ -391,11 +391,23 @@ describe('bot schedules in the shared scheduler', () => {
 
   it('the owner picks the bot\'s model by hand in About (the single picker before rows), on this computer (#673)', async () => {
     expect(await f.bots.service.modelGet(botId)).toMatchObject({ model: null, slots: { talk: null, light: null, medium: null, hard: null }, computer: 'this_computer', computers: [{ id: 'this_computer' }] })
-    // The person's other computers are listed too, never pickable: a bot runs on the computer that holds it.
-    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [{ node: 'nod_laptop', name: 'Laptop', online: true }, { node: 'nod_studio', name: 'Studio', online: false }]
+    // The person's other computers are listed too: one the bot can move to (Full bot access there) can be picked.
+    ;(f.bots.service as unknown as { options: { otherComputers?: () => unknown[] } }).options.otherComputers = () => [
+      { node: 'nod_laptop', name: 'Laptop', online: true },
+      { node: 'nod_desk', name: 'Desk', online: true, fullBotAccess: true },
+      { node: 'nod_studio', name: 'Studio', online: false }
+    ]
     expect((await f.bots.service.modelGet(botId)).computers).toEqual([
       expect.objectContaining({ id: 'this_computer' }),
+      { id: 'nod_laptop', name: 'Laptop', unavailable: 'Needs Full bot access on Laptop.' },
+      { id: 'nod_desk', name: 'Desk' },
+      { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
+    ])
+    // New bot's list: a bot is made on this computer, so none of the others can be picked.
+    expect((await f.bots.service.modelChoices()).computers).toEqual([
+      expect.objectContaining({ id: 'this_computer' }),
       { id: 'nod_laptop', name: 'Laptop', unavailable: 'A bot runs on the computer that holds it.' },
+      { id: 'nod_desk', name: 'Desk', unavailable: 'A bot runs on the computer that holds it.' },
       { id: 'nod_studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }
     ])
     delete (f.bots.service as unknown as { options: { otherComputers?: unknown } }).options.otherComputers

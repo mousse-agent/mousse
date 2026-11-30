@@ -136,6 +136,7 @@ import { readRunResultText } from '../../run/delegation/hold'
 import { priceFor } from '../../usageHistory/pricing'
 import { createBotAuthority, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput, messageInput } from '../chat/BotChatService'
+import { BotTransferService } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
 import { BotDefinitionError, upgradeDefinitionV1, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
 import { isBuiltInBot } from '../builtIn'
@@ -147,7 +148,7 @@ import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotChainHeld, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
-import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { BotCounterScope, BotSpendScope, type ActivationLimits } from '../store/scopes'
 import { isConnectionFailure, type BotConnectivity } from './connectivity'
 import { BotScheduleError, type BotScheduleBook, type BotScheduleEntry } from '../../scheduled/botJobs'
@@ -255,6 +256,8 @@ export interface BotEngineHost {
     threadState?(threadId: string): 'active' | 'trashed' | 'missing'
     /** Removes a thread `ensureExecutionThread` made that nothing used (owned by `ownedBy`); refuses one with messages. */
     discardUnusedThread?(threadId: string, ownedBy?: string): void
+    /** Brings the thread of `executionKey` back from Archived; true when it was there (a bot moved back here). */
+    restoreArchived?(executionKey: string): boolean
   }
   /** Deletes a thread for good (a deleted bot's home thread; its owned threads go with it). */
   trashThread?(threadId: string): Promise<unknown>
@@ -334,7 +337,7 @@ export interface BotEngineHost {
    * The bots' schedules, in the shared scheduled-job store (`BotScheduleBook`): automations whose Who is the bot. The
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
    */
-  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'removeAll' | 'labelOf'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists'>>
+  schedules?: Pick<BotScheduleBook, 'list' | 'get' | 'add' | 'remove' | 'removeAll' | 'labelOf'> & Partial<Pick<BotScheduleBook, 'skipped' | 'ended' | 'pageCheckExists' | 'exportBot' | 'importBot'>>
   /** Per-schedule progress in bot memory; pending reports are published only on successful completion. */
   progress?: Pick<BotMemoryStore, 'stageProgress' | 'finishProgress' | 'progress'>
   /** The level a scheduled run's activation reported with `run_report` (`AutomationRuns`). */
@@ -410,8 +413,8 @@ export interface BotEngineHost {
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
   computerName?(): string
-  /** The person's other computers (About lists them; a bot runs on the computer that holds it). */
-  otherComputers?(): Array<{ node: string; name: string; online: boolean }>
+  /** The person's other computers (About lists them; those online with Full bot access can receive a transferred bot). */
+  otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
   /**
    * Which devices reach each bot (`BotDeviceAccessStore`): a new bot's choice is saved here before the bot is published,
    * and the bot's menu reads it (Make private). Absent: no bot is given a choice when it is made, and none is listed with one.
@@ -1021,6 +1024,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly reportStops = new Map<string, { mainN: number; runs: Set<string> }>()
   /** The chip a report carries for the subagents it stopped, by `<activationId>:<n>` of its dispatch (`postReply`). */
   private readonly reportChips = new Map<string, BotChip>()
+  /** Source export and target import engine for moving personal bots between computers. */
+  readonly transfer: BotTransferService
 
   constructor(private readonly host: BotEngineHost) {
     this.alone = this.createAlone()
@@ -1117,6 +1122,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
       ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
       ...(host.devices ? { devices: host.devices } : {})
+    })
+    this.transfer = new BotTransferService({
+      profileHome: host.profileHome,
+      store: host.store,
+      definitions: host.definitions,
+      ...(host.deviceAccess ? { deviceAccess: host.deviceAccess } : {}),
+      filesFolder: (botId) => this.filesFolder(botId),
+      definitionOf: (botId) => this.definitionOf(botId),
+      summaryOf: (botId) => this.service.get(botId).summary,
+      ensureHome: (botId, name) => this.ensureHome(botId, name),
+      quiesceForTransfer: (botId) => this.quiesceForTransfer(botId),
+      restoreAfterTransferAbort: (botId, prior) => this.restoreAfterTransferAbort(botId, prior),
+      retireAfterTransfer: (botId) => this.retireAfterTransfer(botId),
+      purgeTombstoneForImport: (botId) => this.purgeTombstoneForImport(botId),
+      discardImport: async (botId) => { this.store.markDeleted(botId); await this.purgeTombstoneForImport(botId) },
+      notifyBotImported: (botId) => this.notifyBotImported(botId),
+      exportSchedules: (botId) => host.schedules?.exportBot?.(botId) ?? [],
+      importSchedules: (botId, schedules) => { host.schedules?.importBot?.(botId, schedules) },
+      ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
+      ...(host.images ? { imageOptions: () => host.images!.options() } : {}),
+      now: () => this.now()
     })
     try {
       for (const thread of host.store.allThreads()) this.known.set(thread.threadId, { botId: thread.botId, role: thread.role })
@@ -1464,6 +1490,136 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Purges deleted bots past their 30 days (after the profile has started). */
   async finishDeletions(): Promise<void> {
     await this.sweepDeleted()
+  }
+
+  /**
+   * Stops active runs, chat turns, watchers and browser on `botId` and pauses schedules temporarily so a consistent
+   * transfer snapshot can be exported. Returns the prior pause state so aborting restores it cleanly.
+   */
+  async quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }> {
+    this.entry(botId)
+    const before = this.store.registry(botId)
+    const priorPausedReason = before?.pausedReason ?? null
+    const priorPausedUntil = before?.pausedUntil ?? null
+    const live = this.store.db.transaction(() => {
+      const running = this.store.activationsIn(botId, [...NOT_ENDED])
+      for (const activation of running) {
+        this.store.moveActivation(activation.id, [activation.status], 'cancelled', { endReason: 'bot_transferred' })
+        this.store.closeEscalations(activation.id, 'cancelled')
+      }
+      this.actions.withdrawPaused(botId)
+      this.watchers.stopBot(botId)
+      this.store.run("UPDATE bot_questions SET status = 'withdrawn', next_at = NULL WHERE bot_id = ? AND lane = 'run' AND status = 'open'", botId)
+      if (!priorPausedReason) this.store.setPaused(botId, 'owner')
+      return running
+    })
+    await this.stopAndWait(live)
+    for (const row of live) {
+      this.cleanup({ ...row, status: 'cancelled' })
+      this.dropPack(row.id)
+    }
+    try {
+      await this.host.browser?.removeBot?.(botId, false)
+    } catch {
+      // Browser may already be closed.
+    }
+    this.releaseChatProcess(botId)
+    return { priorPausedReason, priorPausedUntil }
+  }
+
+  /** Restores the bot's pause state if an outgoing transfer fails or is aborted before target commit. */
+  restoreAfterTransferAbort(botId: string, prior: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }): void {
+    const reg = this.store.registry(botId)
+    if (!reg || reg.deletedAt) return
+    this.store.setPaused(botId, prior.priorPausedReason, prior.priorPausedUntil ?? undefined, { keepStreak: true })
+    this.changed({ botId })
+    try { this.host.schedulesChanged?.() } catch { /* best-effort */ }
+  }
+
+  /**
+   * Permanently retires a bot on the source computer after the target computer has atomically committed the import.
+   * Removes schedules, reminders, grants, definition, files folder, device access, memory and `bots.db` rows so there
+   * is no duplicate active bot and moving the bot back later has no id collision.
+   */
+  async retireAfterTransfer(botId: string): Promise<void> {
+    const entry = this.host.definitions.get(botId)
+    const name = entry ? (entry.published ?? entry.draft).name : undefined
+    const live = this.store.db.transaction(() => {
+      const running = this.store.activationsIn(botId, [...NOT_ENDED])
+      for (const activation of running) {
+        this.store.moveActivation(activation.id, [activation.status], 'cancelled', { endReason: 'bot_transferred' })
+        this.store.closeEscalations(activation.id, 'cancelled')
+      }
+      this.store.withdrawAsks(botId)
+      this.store.revoke(botId)
+      this.alone.prune(botId)
+      this.watchers.stopBot(botId)
+      this.store.cancelReminders(botId)
+      this.store.withdrawQuestions(botId)
+      this.store.dropChainHolds(botId)
+      this.store.markDeleted(botId)
+      return running
+    })
+    this.changed({ botId })
+    if (name) this.withdrawThreadMessages(botId, name)
+    const quiet = await this.stopAndWait(live)
+    if (quiet) for (const activation of live) this.cleanup({ ...activation, status: 'cancelled' })
+    for (const row of live) this.dropPack(row.id)
+    try { this.host.removeRuntimeTemp?.(this.filesFolder(botId)) } catch { /* left for the system */ }
+    try { await this.host.browser?.removeBot?.(botId, true) } catch { /* best-effort */ }
+    await this.archiveThreads(botId)
+    const threads = this.store.botThreads(botId)
+    for (const thread of threads) this.needsSync.delete(thread.threadId)
+    await this.host.memory?.purge(botId)
+    this.host.definitions.remove(botId)
+    rmSync(this.filesFolder(botId), { recursive: true, force: true })
+    this.host.schedules?.removeAll(botId)
+    try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
+    this.store.db.transaction(() => {
+      this.store.deleteMessages(botId)
+      this.store.deleteSchedules(botId)
+      this.store.deleteBotRows(botId)
+      this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
+      this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ?', botId)
+      for (const thread of threads) this.store.dropThread(thread.threadId)
+      this.store.run('DELETE FROM bot_registry WHERE bot_id = ?', botId)
+    })
+    for (const thread of threads) this.known.delete(thread.threadId)
+    this.releaseChatProcess(botId)
+    this.changed({ botId })
+  }
+
+  /**
+   * Before importing `botId` onto this computer: refuses if an active bot with `botId` already exists, or purges a
+   * previously deleted tombstone so the imported bot can cleanly reuse its id.
+   */
+  async purgeTombstoneForImport(botId: string): Promise<void> {
+    const existing = this.store.registry(botId)
+    if (!existing) return
+    if (!existing.deletedAt) throw new BotEngineError('bot_exists', 'This bot already lives on this computer.')
+    const threads = this.store.botThreads(botId)
+    await this.host.memory?.purge(botId)
+    try { await this.host.browser?.removeBot?.(botId, true) } catch { /* best-effort */ }
+    this.host.definitions.remove(botId)
+    rmSync(this.filesFolder(botId), { recursive: true, force: true })
+    this.host.schedules?.removeAll(botId)
+    this.store.db.transaction(() => {
+      this.store.deleteMessages(botId)
+      this.store.deleteSchedules(botId)
+      this.store.deleteBotRows(botId)
+      this.store.run('DELETE FROM bot_turn_usage WHERE bot_id = ?', botId)
+      this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ?', botId)
+      for (const thread of threads) this.store.dropThread(thread.threadId)
+      this.store.run('DELETE FROM bot_registry WHERE bot_id = ?', botId)
+    })
+    for (const thread of threads) this.known.delete(thread.threadId)
+  }
+
+  /** Arms reminders/wakes, wakes the scheduler, and notifies listeners after a bot is imported here. */
+  notifyBotImported(botId: string): void {
+    this.armDue()
+    try { this.host.schedulesChanged?.() } catch { /* best-effort */ }
+    this.changed({ botId })
   }
 
   /** `<profileHome>/bots/files/<botId>`: documents the bot makes (§5.10). */
@@ -2555,7 +2711,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (row.lane === 'chat' && chatSideOf(row) === 'notices') threadId = this.ensureNotices(row.botId, definition.name, home)
       if (row.lane === 'run') {
         const title = `${definition.name}: ${summarise(row.trigger.input)}`.slice(0, 120)
-        const thread = this.host.threads.ensureExecutionThread(`bot:${row.botId}:act:${row.id}`, title, undefined, { parentTaskId: home })
+        const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}`, title, undefined, { parentTaskId: home })
         this.putThread({ threadId: thread.id, botId: row.botId, role: 'activation', key: definition.main.key, activationId: row.id })
         threadId = thread.id
       }
@@ -2607,9 +2763,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * A bot's execution thread. A bot that moved away from this computer left its threads archived under their keys; moved
+   * back, the same keys come again (its home, a context generation counted from zero), so an archived one is brought
+   * back and used. A bot's threads are in no list, so nothing else archives them.
+   */
+  private ensureBotThread(key: string, name: string, projectId?: string, ownership?: { parentTaskId: string }): { id: string } {
+    try {
+      return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
+    } catch (error) {
+      if (!this.host.threads.restoreArchived?.(key)) throw error
+      return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
+    }
+  }
+
   /** The bot's home thread (`bot:<id>`), made once: the thread of the owner's chat turns, and the owner of its runs. */
   ensureHome(botId: string, name: string): string {
-    const home = this.host.threads.ensureExecutionThread(`bot:${botId}`, name.slice(0, 120))
+    const home = this.ensureBotThread(`bot:${botId}`, name.slice(0, 120))
     this.putThread({ threadId: home.id, botId, role: 'home', key: 'home' })
     this.store.setHomeThread(botId, home.id)
     return home.id
@@ -2620,7 +2790,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * it owns the runs' threads: the notices' chat turns run there, beside the owner's on the home thread (`ChatSide`).
    */
   private ensureNotices(botId: string, name: string, home: string): string {
-    const thread = this.host.threads.ensureExecutionThread(`bot:${botId}:notices`, `${name}: notices`.slice(0, 120), undefined, { parentTaskId: home })
+    const thread = this.ensureBotThread(`bot:${botId}:notices`, `${name}: notices`.slice(0, 120), undefined, { parentTaskId: home })
     this.putThread({ threadId: thread.id, botId, role: 'notices', key: 'notices' })
     return thread.id
   }
@@ -7159,7 +7329,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       const home = this.store.registry(row.botId)?.homeThreadId
       const gen = this.store.contextGen(row.botId, spec.key)
-      const thread = this.host.threads.ensureExecutionThread(`bot:${row.botId}:ctx:${spec.key}:${gen}`, `${definition.name}: ${spec.title}`.slice(0, 120), undefined, home ? { parentTaskId: home } : undefined)
+      const thread = this.ensureBotThread(`bot:${row.botId}:ctx:${spec.key}:${gen}`, `${definition.name}: ${spec.title}`.slice(0, 120), undefined, home ? { parentTaskId: home } : undefined)
       this.putThread({ threadId: thread.id, botId: row.botId, role: 'context', key: `${spec.key}:${gen}` })
       const written = this.store.db.transaction(() => {
         const current = this.store.activation(row.id)
@@ -7383,7 +7553,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const k = this.store.botThreads(row.botId).filter((entry) => entry.role === 'subagent' && entry.activationId === row.id).length + 1
     // Under its parent in the tree: the work's thread, or the thread of the subagent that started it.
     const parent = main.sub?.threadId ?? current.threadId ?? this.store.registry(row.botId)?.homeThreadId
-    const thread = this.host.threads.ensureExecutionThread(`bot:${row.botId}:act:${row.id}:sub:${k}`, `${definition?.name ?? 'Bot'}: ${title}`.slice(0, 120), undefined, parent ? { parentTaskId: parent } : undefined)
+    const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}:sub:${k}`, `${definition?.name ?? 'Bot'}: ${title}`.slice(0, 120), undefined, parent ? { parentTaskId: parent } : undefined)
     this.putThread({ threadId: thread.id, botId: row.botId, role: 'subagent', key: `${row.id}:${k}`, activationId: row.id })
     const lacks = held.hold.withheld.map((power) => BOT_HELD_POWER_TEXT[power])
     const spec: BotSubagentSpec = {
@@ -12486,6 +12656,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * next start carries its activation on with the time it really has left.
    */
   close(): void {
+    this.transfer.close()
     // Background commands end with this process; at the next start each one's bot is told (`checkWakeEvents`).
     this.watchers.close()
     this.wakeEvents.close()

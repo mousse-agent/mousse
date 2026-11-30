@@ -1,5 +1,6 @@
 import type { BotSummary } from '../../shared/bots/personal/chat'
-import type { BotElsewhereComputer } from '../../shared/bots/personal/methods'
+import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
+import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { HandlerContext } from './handlers'
 import type { RemoteAppletIds, RemoteAppletOpened } from '../bridge/routed/remoteBotApplets'
 
@@ -23,6 +24,14 @@ export interface BotRouterPort {
   list(ctx: HandlerContext): BotSummary[]
   /** The other computers where this one has Full bot access (New bot's "Lives on"), from what is kept here. */
   computers?(ctx: HandlerContext): BotElsewhereComputer[]
+  /** Every other paired computer with its online and Full-bot-access state (for transfer UI). */
+  allComputers?(ctx: HandlerContext): BotComputerChoice[]
+  /** Other paired computers for this computer's local bot model choices (no window context required). */
+  otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess: boolean }>
+  /** Whether this computer currently has Full bot access on `node` (and it is online). */
+  hasFullBotAccess?(node: string): boolean
+  /** Moves a personal bot from its current computer (local or remote) to `targetNode` (`'this_computer'` or a node id). */
+  transfer?(ctx: HandlerContext, botId: string, targetNode: string): Promise<BotTransferResult>
   /**
    * A file a bot of another computer's chat shows (`bots.remote.file`): its copy on this computer, read from the bot's
    * files folder there when there is none or it changed. `path` is its place in that folder.

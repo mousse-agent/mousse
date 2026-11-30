@@ -14,7 +14,7 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotChatAttachment, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_PAGE, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
@@ -264,8 +264,8 @@ export class BotChatService {
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
     computerName?(): string
-    /** The person's other computers, online or not. */
-    otherComputers?(): Array<{ node: string; name: string; online: boolean }>
+    /** The person's other computers, online or not, with whether this computer has Full bot access there. */
+    otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
     /** Which devices reach each bot (`BotEngineHost.deviceAccess`). */
     deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
     /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
@@ -702,6 +702,10 @@ export class BotChatService {
    * their order however the caller waits.
    */
   private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
+    // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
+    if (this.engine.transfer.isTransferring(input.botId)) {
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
+    }
     turnTimingBegin(input.botId)
     const definition = this.engine.definitionOf(input.botId)
     // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
@@ -1111,9 +1115,8 @@ export class BotChatService {
    * `bots.model.get` (#673, by hand): the bot's rows and the computer it runs on, with what the owner may pick. A row is
    * a pick on an entry, or null: "Pick a model" on a bot from before picks, where Mousse chooses until the owner picks
    * (`named` says which model by name it runs, if one). Models are the ready ones that can hold a bot here. Computers
-   * are this one and the person's other computers, the same list the Automations page's Computer chip offers; a bot runs
-   * on the computer that holds it, so the others are listed but cannot be picked (`unavailable` says why), and an
-   * offline one says so.
+   * are this one and the person's other computers: one the bot can move to can be picked (it asks to move the bot), the
+   * others say why not (`unavailable`), an offline one that it is offline.
    */
   async modelGet(botId: string): Promise<{ model: string | null; slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; images?: BotImageUsage; custom: BotCustomSlot[] } & BotRunsOnChoices> {
     this.engine.definitionOf(botId)
@@ -1128,7 +1131,7 @@ export class BotChatService {
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
-    return { model: slots.talk?.model ?? null, slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered }
+    return { model: slots.talk?.model ?? null, slots: shownRows(slots), ...(Object.keys(named).length ? { named } : {}), ...images, custom, ...offered, computers: this.computerChoices('move') }
   }
 
   /**
@@ -1153,13 +1156,6 @@ export class BotChatService {
     const remembered = this.engine.lastPicks()
     const last = remembered ? shownRows(remembered) : undefined
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
-    const computer = this.options.computerName?.() || 'This computer'
-    let others: Array<{ node: string; name: string; online: boolean }> = []
-    try {
-      others = this.options.otherComputers?.() ?? []
-    } catch {
-      // The device list cannot be read now: this computer is the one listed.
-    }
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
@@ -1184,11 +1180,31 @@ export class BotChatService {
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
-      computers: [
-        { id: 'this_computer', name: computer },
-        ...others.map((other) => ({ id: other.node, name: other.name, ...(other.online ? {} : { offline: true as const }), unavailable: other.online ? 'A bot runs on the computer that holds it.' : `${other.name} is offline.` }))
-      ]
+      computers: this.computerChoices('new')
     }
+  }
+
+  /**
+   * This computer, then the person's other computers. For a new bot (`new`) none of the others can be picked: a bot is
+   * made on this computer. For an existing bot (`move`) one it can move to can be picked (picking it asks to move the
+   * bot), and one that needs Full bot access first says so. An offline computer says it is offline either way.
+   */
+  private computerChoices(purpose: 'new' | 'move'): BotComputerChoice[] {
+    let others: Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }> = []
+    try {
+      others = this.options.otherComputers?.() ?? []
+    } catch {
+      // The device list cannot be read now: this computer is the one listed.
+    }
+    return [
+      { id: 'this_computer', name: this.options.computerName?.() || 'This computer' },
+      ...others.map((other): BotComputerChoice => {
+        if (!other.online) return { id: other.node, name: other.name, offline: true, unavailable: `${other.name} is offline.` }
+        if (purpose === 'new') return { id: other.node, name: other.name, unavailable: 'A bot runs on the computer that holds it.' }
+        if (other.fullBotAccess) return { id: other.node, name: other.name }
+        return { id: other.node, name: other.name, unavailable: `Needs Full bot access on ${other.name}.` }
+      })
+    ]
   }
 
   private pickableOptions(): Promise<BotModelOption[]> {
@@ -1330,5 +1346,35 @@ export class BotChatService {
 
   memoryExport(botId: string, dir: string): Promise<{ files: string[] }> {
     return this.memoryFor(botId).export(botId, dir)
+  }
+
+  /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */
+  transferPrepare(botId: string, transferId: string) {
+    return this.engine.transfer.prepare(botId, transferId)
+  }
+
+  /** Reads a bounded chunk of a prepared transfer bundle or file. */
+  transferRead(botId: string, transferId: string, kind: 'bundle' | 'file', path?: string, offset = 0) {
+    return this.engine.transfer.read(botId, transferId, kind, path, offset)
+  }
+
+  /** Finalizes a prepared transfer on this computer (`commit` retires the source bot; `abort` rolls back). */
+  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort') {
+    return this.engine.transfer.finalize(botId, transferId, action)
+  }
+
+  /** Stages a chunk of an incoming transferred bot bundle or file. */
+  transferImportStage(transferId: string, input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }) {
+    return this.engine.transfer.importStage(transferId, input)
+  }
+
+  /** Verifies and atomically commits a staged bot transfer onto this computer. */
+  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; access?: BotDeviceAccess; callerLimit?: PermissionMode }) {
+    return this.engine.transfer.importCommit(transferId, input)
+  }
+
+  /** Cleans up a staged incoming bot transfer after cancellation or failure. */
+  transferImportAbort(transferId: string) {
+    return this.engine.transfer.importAbort(transferId)
   }
 }
