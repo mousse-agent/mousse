@@ -137,6 +137,43 @@ export async function installMacosStartup(
   )
 }
 
+function unescapeXml(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+/**
+ * A login agent installed before agents named their app bundle gains `AssociatedBundleIdentifiers`, so macOS credits
+ * Mousse for it too. Only a plist this build would have written for `cliPath`, word for word, is rewritten (one edited
+ * by hand, or written for another launcher, is left alone), and only the file: launchd reads it at the next login.
+ * Says whether it rewrote it.
+ */
+export async function tieLaunchAgentToBundle(
+  cliPath: string,
+  userHome: string = os.homedir()
+): Promise<boolean> {
+  const plistPath = getLaunchAgentPath(userHome)
+  let text: string
+  try {
+    text = await fs.readFile(plistPath, 'utf8')
+  } catch {
+    return false
+  }
+  if (text.includes('<key>AssociatedBundleIdentifiers</key>')) return false
+  const home = /<key>MOUSSE_HOME<\/key>\s*<string>([^<]*)<\/string>/u.exec(text)?.[1]
+  if (home === undefined || buildLaunchAgentPlist(cliPath, unescapeXml(home)) !== text) return false
+  const bundle = appBundleOf(cliPath)
+  const bundleId = bundle ? await bundleIdentifier(bundle) : undefined
+  if (!bundleId) return false
+  const next = `${plistPath}.${process.pid}.tmp`
+  await fs.writeFile(next, buildLaunchAgentPlist(cliPath, unescapeXml(home), bundleId), 'utf8')
+  await fs.rename(next, plistPath)
+  return true
+}
 export async function uninstallMacosStartup(homeDir: string): Promise<void> {
   const plistPath = getLaunchAgentPath(homeDir)
   const bootoutArgs = buildLaunchctlBootoutArgs(plistPath)

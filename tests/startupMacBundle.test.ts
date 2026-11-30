@@ -12,7 +12,8 @@ vi.mock('../src/mms/startup/run', async (original) => ({
   runCommand: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }))
 }))
 
-const { installMacosStartup, getLaunchAgentPath } = await import('../src/mms/startup/macos')
+const { buildLaunchAgentPlist, getLaunchAgentPath, installMacosStartup, tieLaunchAgentToBundle } =
+  await import('../src/mms/startup/macos')
 
 const dirs: string[] = []
 afterEach(() => {
@@ -59,5 +60,41 @@ describe('the macOS login agent', () => {
     expect(readFileSync(getLaunchAgentPath(unreadable.home), 'utf8')).not.toContain(
       'AssociatedBundleIdentifiers'
     )
+  })
+})
+
+describe('a login agent installed before agents named their bundle', () => {
+  const installed = (home: string, text: string) => {
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
+    writeFileSync(getLaunchAgentPath(home), text)
+  }
+
+  it('names the bundle from the next service start, keeping where it runs and its home', async () => {
+    const { cli, home } = bundle(INFO)
+    installed(home, buildLaunchAgentPlist(cli, '/Users/alice/My & .mousse'))
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(true)
+    expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(
+      buildLaunchAgentPlist(cli, '/Users/alice/My & .mousse', 'com.ryspa.mousse')
+    )
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(false)
+  })
+
+  it.each([
+    [
+      'edited by hand',
+      (cli: string) => buildLaunchAgentPlist(cli, '/h').replace('<true/>', '<false/>'),
+      (cli: string) => cli
+    ],
+    [
+      'written for another launcher',
+      () => buildLaunchAgentPlist('/opt/other/mousse-cli', '/h'),
+      (cli: string) => cli
+    ]
+  ])('leaves one %s alone', async (_name, text, launcher) => {
+    const { cli, home } = bundle(INFO)
+    const before = text(cli)
+    installed(home, before)
+    expect(await tieLaunchAgentToBundle(launcher(cli), home)).toBe(false)
+    expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(before)
   })
 })

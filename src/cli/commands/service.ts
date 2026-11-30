@@ -1,6 +1,7 @@
 import { spawn } from 'child_process'
 import { join } from 'path'
-import { cliEntryScript } from '../cliLaunch'
+import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
+import { tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -362,6 +363,9 @@ async function runForeground(homeFlag?: string): Promise<void> {
   // Dropped here so nothing the daemon starts inherits it.
   const chosen = process.env[DAEMON_OWNER_TOKEN_ENV]
   delete process.env[DAEMON_OWNER_TOKEN_ENV]
+  // A macOS login agent from before agents named their app bundle names it from now on (off the startup path).
+  if (process.platform === 'darwin')
+    void tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => undefined)
   await runDaemonForeground({
     homeDir: resolveMousseHome(homeFlag),
     ...(chosen && /^[0-9a-f]{64}$/.test(chosen) ? { ownerToken: chosen } : {})
