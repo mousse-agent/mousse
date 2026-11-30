@@ -3206,9 +3206,10 @@ export class MmsProfileServices {
    * event loop runs on (`ThreadDataStore.mutateThreadDataInBackground`). Same checks, same data, same failures.
    */
   private async persistOrchestratorThreadInBackground(id: string): Promise<void> {
-    if (!this.threads.getThread(id)) return
-    if (!this.orchestrator.hasSession(id)) return
-    await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current))
+    const owed = (): boolean => Boolean(this.threads.getThread(id)) && this.orchestrator.hasSession(id)
+    if (!owed()) return
+    // Asked again when the save starts: a thread deleted or released meanwhile is not saved.
+    await this.threads.mutateThreadDataInBackground(id, (current) => this.orchestratorThreadPatch(id, current), { skip: () => !owed() })
   }
 
   /** Stop personal services only. Installation retains shared providers and owner lease. */

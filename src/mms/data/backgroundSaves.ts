@@ -5,22 +5,29 @@ import { resolve, sep } from 'node:path'
  * with what finishes it now: waits synchronously for the database worker's answer, takes it into memory and gives its
  * lock back. The save keeps its thread's data lock while the worker writes, so the event loop runs on; anything else in
  * this process that takes a gate or a lock inside that folder first finishes the save (`finishBackgroundSaveAt`), so
- * it never runs around a save still on its way, and never takes the held lock for its own (re-entrant) one.
+ * it never runs around a save still on its way, and never takes the held lock for its own (re-entrant) one. A finish
+ * returns whether the save is done: one whose own steps are running is not (they are what asked).
  */
-const pending = new Map<string, () => void>()
+const pending = new Map<string, () => boolean>()
 
 function key(path: string): string {
   const absolute = resolve(path)
   return process.platform === 'win32' ? absolute.toLowerCase() : absolute
 }
 
-/** Registers the background save of the thread at `threadDir`; `finish` must unregister it before anything else. */
-export function registerBackgroundSave(threadDir: string, finish: () => void): void {
+/** Registers the background save of the thread at `threadDir`. A later save of the thread replaces it and finishes it first. */
+export function registerBackgroundSave(threadDir: string, finish: () => boolean): void {
   pending.set(key(threadDir), finish)
 }
 
-export function unregisterBackgroundSave(threadDir: string): void {
-  pending.delete(key(threadDir))
+/** Unregisters `finish`, unless a later save of the thread registered since (it finishes this one first). */
+export function unregisterBackgroundSave(threadDir: string, finish: () => boolean): void {
+  if (pending.get(key(threadDir)) === finish) pending.delete(key(threadDir))
+}
+
+/** What finishes the background save of the thread now, if one is under way. */
+export function backgroundSaveAt(threadDir: string): (() => boolean) | undefined {
+  return pending.get(key(threadDir))
 }
 
 /** Finishes the background save of the thread folder that holds `path` (or is it), if one is under way. */

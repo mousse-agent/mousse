@@ -43,9 +43,24 @@ describe('the timed save, written in the background', () => {
     delete process.env.MOUSSE_HOME
   })
 
+  /** Resolves once the save was sent to the database worker, which then writes it while the loop runs on. */
+  function sentToWorker(): Promise<void> {
+    const send = ThreadDbClient.prototype.writeInBackground
+    return new Promise((resolve) => {
+      const spy = vi.spyOn(ThreadDbClient.prototype, 'writeInBackground').mockImplementation(function (this: ThreadDbClient, ...args) {
+        spy.mockRestore()
+        const write = send.apply(this, args as Parameters<typeof send>)
+        resolve()
+        return write
+      })
+    })
+  }
+
   it('returns before the write, keeps the lock while it is written, and gives it back after', async () => {
+    const sent = sentToWorker()
     const saving = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
     expect(backgroundSaveCount()).toBe(1)
+    await sent
     expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(true)
     await saving
     expect(backgroundSaveCount()).toBe(0)
@@ -73,9 +88,11 @@ describe('the timed save, written in the background', () => {
     // Shutdown and closing a profile.
     { case: 'shutdown', run: (s) => s.threads.finishBackgroundSaves() }
   ]
-  for (const row of waiters) {
-    it(`finishes it first for ${row.case}, which then runs after it`, async () => {
+  for (const row of waiters) for (const stage of ['not started yet', 'being written'] as const) {
+    it(`finishes it first for ${row.case} (${stage}), which then runs after it`, async () => {
+      const sent = sentToWorker()
       const saving = mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('m1')] }))
+      if (stage === 'being written') await sent
       row.run(mms)
       expect(backgroundSaveCount(), row.case).toBe(0)
       expect(ids(mms.threads.loadThreadData(threadId)).slice(0, 2), row.case).toEqual(['m0', 'm1'])
@@ -103,12 +120,14 @@ describe('the timed save, written in the background', () => {
     await expect(mms.threads.mutateThreadDataInBackground(threadId, broken)).rejects.toThrow((waited as Error).message)
     expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
 
-    // A write the database refuses: the same failure, the lock given back, and the next save works.
-    const send = ThreadDbClient.prototype.writeInBackground
-    const refuse = vi.spyOn(ThreadDbClient.prototype, 'writeInBackground').mockImplementation(function (this: ThreadDbClient, op, ...args) {
-      return send.call(this, op, ...([join(dir, 'missing'), ...args.slice(1)] as typeof args))
+    // A write the database worker fails: the same failure, the lock given back, and the next save works.
+    const failure = new Error('disk I/O error')
+    const refuse = vi.spyOn(ThreadDbClient.prototype, 'writeInBackground').mockImplementation(() => {
+      const done = Promise.reject(failure)
+      done.catch(() => undefined)
+      return { done, settled: () => ({ ok: false, error: failure }), wait: () => { throw failure } } as never
     })
-    await expect(mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('x')] }))).rejects.toThrow()
+    await expect(mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('x')] }))).rejects.toThrow('disk I/O error')
     refuse.mockRestore()
     expect(existsSync(getThreadDataMutationLockPath(dir))).toBe(false)
     await mms.threads.mutateThreadDataInBackground(threadId, () => ({ messages: [message('m0'), message('y')] }))
@@ -140,7 +159,7 @@ describe('the timed save, written in the background', () => {
     } finally {
       vi.useRealTimers()
     }
-    expect(background).toHaveBeenCalledWith(threadId, expect.any(Function))
+    expect(background).toHaveBeenCalledWith(threadId, expect.any(Function), expect.anything())
     await background.mock.results[0]!.value
   })
 })
