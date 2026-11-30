@@ -122,6 +122,7 @@ Object.assign(window, {
       request: async (method: string, params: Record<string, unknown> = {}) => {
         if (method.startsWith('bridge.hub.')) calls.push({ method, args: [structuredClone(params)] })
         switch (method) {
+          // Net v1 on, without routed threads or the new networking: Storage still lists the other computers.
           case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked' }
           case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
           case 'net.ssh.list': return { records: [] }
@@ -139,7 +140,7 @@ Object.assign(window, {
 const scrolled: string[] = []
 Element.prototype.scrollIntoView = function scrollIntoView(this: Element) { scrolled.push(this.id) }
 useAppStore.setState({
-  profileId: 'fixture', settingsOpen: true, activeThreadId: null,
+  profileId: 'fixture', profileReady: true, settingsOpen: true, activeThreadId: null,
   threads: [
     { id: 't1', name: 'Fix storage', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z' },
     { id: 't2', name: 'Add search', projectId: 'p1', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-20T00:00:00Z' },
