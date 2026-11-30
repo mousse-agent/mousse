@@ -338,6 +338,16 @@ html[data-theme='high-contrast'] .downloads-ring-fill { stroke: var(--text-prima
 .downloads-rollout-row[data-tone='bad'] .downloads-rollout-status { color: var(--danger); }
 .downloads-rollout-row[data-tone='warn'] .downloads-rollout-status { color: var(--warning); }
 .downloads-rollout-row[data-tone='muted'] { opacity: 0.6; }
+/* Why a computer failed, under it: one line, the whole reason in its row's tooltip. */
+.downloads-rollout-reason {
+  grid-column: 1 / -1;
+  margin-top: -6px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-primary); }
 

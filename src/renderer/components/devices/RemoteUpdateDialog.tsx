@@ -4,15 +4,21 @@ import {
   parseRemoteUpdateStatus,
   remoteUpdateLimits,
   type RemoteUpdateError,
-  type RemoteUpdateStatus
+  type RemoteUpdateStatus,
+  type RemoteUpdateStep
 } from '../../../shared/remoteUpdates'
 import { Modal } from '../ui/Modal'
 import { errorText } from './useDaemonCall'
 
 const btn = 'settings-btn'
 
-/** Why an update of `name` stopped, in one line. */
-export function remoteUpdateErrorText(error: RemoteUpdateError | undefined, name: string, version: string): string {
+/** Why an update of `name` stopped, in one line, with the reason that computer gave (`detail`) when it gave one. */
+export function remoteUpdateErrorText(error: RemoteUpdateError | undefined, name: string, version: string, detail?: string): string {
+  const base = remoteUpdateErrorBase(error, name, version)
+  return detail ? `${base.replace(/\.$/u, '')}: ${detail}` : base
+}
+
+function remoteUpdateErrorBase(error: RemoteUpdateError | undefined, name: string, version: string): string {
   switch (error) {
     case 'not_accepting':
       return `Mousse isn't open on ${name}.`
@@ -41,6 +47,22 @@ export function runningTurnsText(turns: number, name: string): string {
   return turns === 1 ? `1 running turn on ${name} will stop.` : `${turns} running turns on ${name} will stop.`
 }
 
+/** What the other computer does while it prepares, in a few words. */
+function preparingText(step: RemoteUpdateStep | undefined, name: string, percent: number | undefined): string {
+  switch (step) {
+    case 'checking':
+      return `Checking the release on ${name}…`
+    case 'verifying':
+      return `Verifying on ${name}…`
+    case 'unpacking':
+      return `Unpacking on ${name}…`
+    case 'testing':
+      return `Testing on ${name}…`
+    default:
+      return `Downloading on ${name}…${percent !== undefined ? ` ${percent}%` : ''}`
+  }
+}
+
 type View =
   | { step: 'asking' }
   | { step: 'status'; status: RemoteUpdateStatus }
@@ -59,13 +81,15 @@ async function ask(params: Record<string, unknown>): Promise<RemoteUpdateStatus>
 /**
  * Updates another of the user's computers to `version` (this computer's): it downloads there first, then the
  * confirmation shows the turns running there, and Install starts the 10-second countdown on its screen. Closing
- * before Install cancels; the dialog then follows it until it runs the new version.
+ * before Install cancels; the dialog then follows it until it runs the new version. With `rollback`, `version` is the
+ * one that computer kept from before (it names it itself, and refuses any other), and the same steps put it back.
  */
 export function RemoteUpdateDialog({
   node,
   name,
   version,
   runs,
+  rollback = false,
   onClose
 }: {
   node: string
@@ -73,6 +97,7 @@ export function RemoteUpdateDialog({
   version: string
   /** The version that computer reports now (from the device list), to see it come back updated. */
   runs?: string
+  rollback?: boolean
   onClose: () => void
 }) {
   const [view, setView] = useState<View>({ step: 'asking' })
@@ -85,10 +110,10 @@ export function RemoteUpdateDialog({
     alive.current = true
     void (async () => {
       try {
-        const status = await ask({ node, step: 'prepare', version })
+        const status = await ask({ node, step: 'prepare', version, ...(rollback ? { rollback: true } : {}) })
         if (!alive.current) return
         job.current = status.job
-        setView(status.phase === 'failed' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version) } : { step: 'status', status })
+        setView(status.phase === 'failed' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) } : { step: 'status', status })
       } catch (cause) {
         if (alive.current) setView({ step: 'error', text: errorText(cause) })
       }
@@ -96,7 +121,7 @@ export function RemoteUpdateDialog({
     return () => {
       alive.current = false
     }
-  }, [node, name, version])
+  }, [node, name, version, rollback])
 
   // While it downloads or waits for Install, read its status (and its running turns) about once a second.
   const phase = view.step === 'status' ? view.status.phase : undefined
@@ -107,7 +132,7 @@ export function RemoteUpdateDialog({
         (status) => {
           if (!alive.current) return
           if (status.phase === 'failed' || status.phase === 'cancelled')
-            setView({ step: 'error', text: remoteUpdateErrorText(status.error, name, version) })
+            setView({ step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) })
           else if (status.phase === 'installing') setView({ step: 'returning', since: Date.now() })
           else setView({ step: 'status', status })
         },
@@ -147,7 +172,7 @@ export function RemoteUpdateDialog({
     try {
       const status = await ask({ node, step: 'install', job: job.current, runningTurns: turns })
       if (!alive.current) return
-      setView(status.phase === 'failed' || status.phase === 'cancelled' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version) } : { step: 'status', status })
+      setView(status.phase === 'failed' || status.phase === 'cancelled' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) } : { step: 'status', status })
     } catch (cause) {
       if (alive.current) setView({ step: 'error', text: errorText(cause) })
     } finally {
@@ -159,12 +184,12 @@ export function RemoteUpdateDialog({
   return (
     <Modal
       open
-      title={`Update ${name} to ${version}?`}
+      title={rollback ? `Roll back ${name} to ${version}?` : `Update ${name} to ${version}?`}
       onClose={close}
       footer={
         ready ? (
           <button type="button" className={`${btn} primary`} disabled={busy} onClick={() => void install(ready.runningTurns)}>
-            Install
+            {rollback ? 'Roll back' : 'Install'}
           </button>
         ) : view.step === 'done' || view.step === 'late' || view.step === 'error' ? (
           <button type="button" className={btn} onClick={onClose}>
@@ -177,7 +202,7 @@ export function RemoteUpdateDialog({
         {view.step === 'asking' && <p role="status" className="settings-muted">Asking {name}…</p>}
         {view.step === 'status' && view.status.phase === 'preparing' && (
           <p role="status" className="settings-muted">
-            Downloading on {name}…{view.status.percent !== undefined ? ` ${view.status.percent}%` : ''}
+            {preparingText(view.status.step, name, view.status.percent)}
           </p>
         )}
         {ready && (
@@ -193,7 +218,7 @@ export function RemoteUpdateDialog({
             {view.status.phase === 'waiting' ? `Waiting for turns on ${name} to finish…` : `Updating ${name} in a few seconds. It can cancel there.`}
           </p>
         )}
-        {view.step === 'returning' && <p role="status" className="settings-muted">Installing on {name}…</p>}
+        {view.step === 'returning' && <p role="status" className="settings-muted">{rollback ? `Rolling back ${name}…` : `Installing on ${name}…`}</p>}
         {view.step === 'done' && <p role="status" className="settings-status-ok">{name} now runs {version}.</p>}
         {view.step === 'late' && <p role="alert" className="chat-error">{name} hasn't come back yet. Check it there.</p>}
         {view.step === 'error' && <p role="alert" className="chat-error">{view.text}</p>}

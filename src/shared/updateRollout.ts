@@ -3,6 +3,7 @@
  * The background service keeps one rollout per profile (`src/mms/updates/rollout.ts`); windows read it and show its
  * rows in the update list until dismissed.
  */
+import { REMOTE_UPDATE_STEPS, type RemoteUpdateStep } from './remoteUpdates'
 
 /** How a computer of the rollout gets the new version. */
 export type RolloutVia =
@@ -42,6 +43,11 @@ export interface RolloutRow {
   error?: string
   /** 0–100 while downloading. */
   percent?: number
+  /**
+   * What a computer that installs itself is doing within `downloading` or `installing` (checking, downloading,
+   * verifying, unpacking, testing, installing, restarting), as its request says.
+   */
+  step?: RemoteUpdateStep
   /** Turns running there at its last answer. */
   runningTurns?: number
   /** Turns running there when the person confirmed: more than these are waited for. */
@@ -133,6 +139,7 @@ export function parseRolloutRows(value: unknown): RolloutRow[] | null {
       from: text(row.from, 64),
       error: text(row.error, 500),
       percent: count(row.percent),
+      step: REMOTE_UPDATE_STEPS.includes(row.step as RemoteUpdateStep) ? (row.step as RemoteUpdateStep) : undefined,
       runningTurns: count(row.runningTurns),
       consentedTurns: count(row.consentedTurns),
       job: text(row.job, 64),

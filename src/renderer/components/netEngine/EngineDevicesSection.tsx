@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone } from '../../lib/icons'
+import { ArrowUp, Laptop, Monitor, Plus, RefreshCw, Smartphone, Undo2 } from '../../lib/icons'
 import type {
   NetEngineDevice,
   NetEngineRemoval,
@@ -158,7 +158,7 @@ export function EngineDevicesSection() {
     name: string
   }>()
   // Updating another computer from here (it takes update requests: its app is running there).
-  const [updating, setUpdating] = useState<{ node: string; name: string; version: string; runs?: string }>()
+  const [updating, setUpdating] = useState<{ node: string; name: string; version: string; runs?: string; rollback?: boolean }>()
   // A computer behind that updates itself but did not say it takes requests may have opened its app since it last
   // said: asked again once while Devices is open, so Update shows for it.
   const asked = useRef(new Set<string>())
@@ -409,9 +409,30 @@ export function EngineDevicesSection() {
               {update?.hint}
             </span>
           }
-          control={update?.control}
+          control={update?.control ?? rollbackControl(name, device)}
         />
       </SettingsGroup>
+    )
+  }
+
+  /**
+   * Roll back, for a computer that takes update requests and kept its previous version (a computer without its desktop
+   * app says which in its report). It names the version; nothing older can be asked for.
+   */
+  const rollbackControl = (name: string, device: Device | undefined) => {
+    const kept = device?.update?.requests ? device.update.rollback : undefined
+    if (!device || !kept) return undefined
+    return (
+      <button
+        type="button"
+        className="settings-btn device-update-btn"
+        disabled={busy || !!updating}
+        title={`Puts back ${kept}, the version ${name} kept from before, after a 10-second countdown there`}
+        onClick={() => setUpdating({ node: device.node, name, version: kept, rollback: true, ...(device.version ? { runs: device.version } : {}) })}
+      >
+        <Undo2 size={14} aria-hidden="true" />
+        Roll back
+      </button>
     )
   }
 
@@ -1305,6 +1326,7 @@ export function EngineDevicesSection() {
           name={updating.name}
           version={updating.version}
           runs={nodes.find((item) => item.node === updating.node)?.version}
+          rollback={updating.rollback}
           onClose={() => {
             setUpdating(undefined)
             void refreshComputers()

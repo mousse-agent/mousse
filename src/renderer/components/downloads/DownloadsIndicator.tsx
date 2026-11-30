@@ -17,7 +17,7 @@ import {
 } from '../../stores/downloadsStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
-import { canRetryRow, readRollout, rolloutActions, rowName, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
+import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { InstallConfirm, ReleaseNotes, RolloutConfirm, restartToUpdate, useComputerUpdateRows } from '../updates/InstallConfirm'
 import { formatVersion, iconIdOf } from '../providers/providerView'
@@ -508,6 +508,7 @@ function RolloutRows({ entry }: { entry: DownloadEntry }) {
       <ul className="downloads-rollout" aria-label="Computers">
         {rollout.rows.map((row) => {
           const tone = rowTone(row)
+          const reason = rowReason(row)
           const detail = [row.from ? `${formatVersion(row.from)} → ${formatVersion(rollout.version)}` : undefined, row.error].filter(Boolean).join(' · ')
           return (
             <li key={row.node} className="downloads-rollout-row" data-tone={tone} title={detail || undefined}>
@@ -516,6 +517,7 @@ function RolloutRows({ entry }: { entry: DownloadEntry }) {
               {canRetryRow(row) && rollout.confirmedAt
                 ? <IconAction label={`Try ${rowName(row)} again`} onClick={() => void rolloutActions.retry(row.node)}><RotateCcw size={13} /></IconAction>
                 : <span className="downloads-rollout-spacer" aria-hidden="true" />}
+              {reason && <span className="downloads-rollout-reason">{reason}</span>}
             </li>
           )
         })}

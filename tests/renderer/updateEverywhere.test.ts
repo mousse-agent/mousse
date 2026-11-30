@@ -160,7 +160,8 @@ describe('Update everywhere', () => {
     expect(document.body.textContent).toContain("1 computer didn't update")
     await click('Restart to update · 1 computer didn\'t update')
     const results = [...document.querySelectorAll('.downloads-rollout li')].map((row) => row.textContent)
-    expect(results).toEqual(['This computerUpdated', 'LaptopFailed', 'DeskUpdate by hand'])
+    // A failed computer shows why under its name, not only in a tooltip.
+    expect(results).toEqual(['This computerUpdated', 'LaptopFailedNeeds Full control there', 'DeskUpdate by hand'])
     await click('Try Laptop again')
     expect(calls).toContainEqual(['updates.rollout.retry', { node: 'laptop' }])
     await click('Dismiss')
