@@ -529,3 +529,68 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   opacity: 0.5;
   cursor: default;
 }
+
+/*
+ * Dictation's recorder: the composer's shape, one line high, as voice chat's bar is. Where the field was, the
+ * composer's recorder (its still red dot, the time and the wave), or what dictation is doing; then Cancel and Done,
+ * the composer's filled circle with its check.
+ */
+.pill-page .pill-dictation {
+  align-items: center;
+}
+
+.pill-page .pill-dictation-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0 8px 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-dictation-live {
+  padding: 0 12px 0 8px;
+}
+
+.pill-page .pill-dictation-wave {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-primary);
+}
+
+.pill-page .pill-dictation-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-dictation .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pill-page .pill-dictation .pill-dictation-done {
+  margin: 0 0 0 2px;
+  background: var(--text-primary);
+  color: var(--ui-raised, var(--surface-strong));
+}
+
+.pill-page .pill-dictation[data-mirrored='true'] .pill-dictation-done {
+  margin: 0 2px 0 0;
+}
+
+.pill-page .pill-dictation .pill-dictation-done:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--text-primary) 86%, transparent);
+}
+
+.pill-page .pill-dictation .pill-dictation-done:disabled {
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  color: var(--text-secondary);
+}
