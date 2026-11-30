@@ -181,7 +181,15 @@ export interface BotSystemInstructions {
  * A piece of a picture from the web a bot's message shows (`bots.chat.webPicture`), as the bot's computer fetched and
  * kept it: its type by its bytes, its whole size, where the piece starts, and the piece in base64.
  */
-export interface BotWebPicturePiece { mime: string; size: number; offset: number; dataB64: string; info?: PictureInfo }
+export interface BotWebPicturePiece {
+  mime: string
+  size: number
+  offset: number
+  dataB64: string
+  info?: PictureInfo
+  /** The pieces are of the picture drawn smaller (`width` asked): its size, and the hash of the copy it was drawn from. */
+  thumb?: { width: number; height: number; of: string }
+}
 /** One piece of `bots.chat.webPicture` for this computer's window; another device reads 40 KiB pages. */
 export const BOT_WEB_PICTURE_PIECE_BYTES = 1024 * 1024
 
@@ -252,7 +260,7 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
-  'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number }; result: BotWebPicturePiece }
+  'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number; width?: number }; result: BotWebPicturePiece }
   'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
    * The owner taps one of a question's answers (`choice`, its label): their reply to its bubble, which starts or continues
@@ -407,7 +415,7 @@ export interface BotsElsewhereApi {
    */
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
-  'bots.remote.file': { params: { botId: string; path: string; hash?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }

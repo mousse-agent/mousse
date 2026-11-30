@@ -64,7 +64,13 @@ beforeEach(() => {
     export: vi.fn(async () => {})
   }
   installPreload(fake, { applets, fs: { readAsset: vi.fn(async () => { throw new Error('no file') }) } })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} })
+  // Everything drawn here is in view: each element observed is reported so at once, as a browser's first report says.
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    observe(target: Element) { this.report([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    unobserve() {}
+    disconnect() {}
+  })
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
   setBotsClient(fake.client)
   host = document.createElement('div')

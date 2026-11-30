@@ -38,7 +38,8 @@ import { grantedPermissions, permissionId, starterManifest, withoutPermission } 
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
-import { pictureInfos, type PictureInfos } from '../../pictures/PictureInfos'
+import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
+import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, withKnownPictures, withMessagePictures } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
@@ -288,6 +289,8 @@ export class BotChatService {
     webPictures?(): WebPictures
     /** Describes the pictures its chats show (`BotChatMessage.pictures`). Default the process's one cache. */
     pictureInfos?: PictureInfos
+    /** Draws them as wide as their boxes. Default the process's one. */
+    pictureThumbs?: PictureThumbs
     /** Which bots take offered messages (issue #2490). Absent: none does. */
     offerAccess?: Pick<BotOfferAccessStore, 'open'>
   }) {}
@@ -1141,7 +1144,7 @@ export class BotChatService {
    * another device names a picture of the chat, never an address of its own. The message is looked up again once the
    * piece is read, so a chat cleared meanwhile hands nothing over.
    */
-  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number): Promise<BotWebPicturePiece> {
+  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number, width?: number): Promise<BotWebPicturePiece> {
     const shownBy = () => {
       this.engine.definitionOf(botId)
       const row = this.store.message(messageId)
@@ -1160,9 +1163,19 @@ export class BotChatService {
       if (error instanceof WebPictureError) throw new BotEngineError('web_picture_failed', error.message, { reason: `web_${error.code}` })
       throw error
     }
-    const piece = await pictures.readPiece(kept, offset, length)
     // The first piece says what the picture is, for a message that did not (an older one, or one read before the copy).
     const info = offset === 0 ? await pictures.describe(kept) : undefined
+    // Drawn as wide as the box that shows it: a few pieces instead of the whole picture.
+    const thumb = width ? await (this.options.pictureThumbs ?? pictureThumbs).of(kept.path, width, kept.size) : undefined
+    if (thumb) {
+      if (offset > thumb.data.length) throw new BotEngineError('invalid_params', 'offset is outside the picture.')
+      shownBy()
+      return {
+        mime: 'image/webp', size: thumb.data.length, offset, dataB64: thumb.data.subarray(offset, offset + length).toString('base64'),
+        ...(info ? { info } : {}), thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+      }
+    }
+    const piece = await pictures.readPiece(kept, offset, length)
     shownBy()
     return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
   }

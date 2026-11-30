@@ -23,7 +23,7 @@ import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
 import { BotReactionBadge, BotReactionBar } from './BotReactions'
 import { replyImages } from './botReplyImages'
-import { remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
+import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureRef, remoteBotPictureUrl } from './remoteBotPictures'
 import { webPictureUrl } from '../../lib/webPictures'
 import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
@@ -1203,10 +1203,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const chatImages = () => botChatImages([...messages, ...pending], botFileImageUrl, remote, (path) => {
     const ref = remoteBotPictureRef(bot.id, path)
     const url = ref ? remoteBotPictureUrl(bot.id, ref) : undefined
-    return ref && url ? { id: `remote:${ref}`, url } : undefined
+    // The chat shows a drawing of it as wide as its box; the preview reads the picture as its file is.
+    return ref && url ? { id: `remote:${ref}`, url, original: () => remoteBotOriginalUrl(bot.id, ref) } : undefined
   }, (messageId, src) => {
     const url = webPictureUrl({ kind: 'bot', id: bot.id }, messageId, src)
-    return url ? { id: botWebPictureId(messageId, src), url } : undefined
+    return url ? { id: botWebPictureId(messageId, src), url, original: () => botWebOriginalUrl(bot.id, messageId, src) } : undefined
   })
   const composerField = useCallback(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea'), [])
   // The typing bubble is the bot's next message: it joins the group of the bot's message right above it.

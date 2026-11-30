@@ -5,6 +5,7 @@ import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import type { PictureInfos } from '../../pictures/PictureInfos'
+import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
@@ -138,8 +139,23 @@ export interface BotFilePage {
   dataB64: string
   /** A PNG, JPEG, GIF or WebP by its first bytes. */
   image?: true
-  /** The first page of a picture: what it is (its size and content hash), for a viewer whose message did not say. */
+  /** The first page of a picture, when asked (`describe`, `width`): what it is (`PictureInfo`), for a viewer whose message did not say. */
   info?: PictureInfo
+  /**
+   * The pages are of the picture drawn smaller (`width` asked, `PictureThumbs`), a WebP of this size, drawn from the
+   * original whose hash is `of`; absent when they are the file itself.
+   */
+  thumb?: { width: number; height: number; of: string }
+}
+
+/** What a newer device asks of a picture's pages (`bots.chat.file` version 2). */
+export interface BotFilePageAsk {
+  infos?: PictureInfos
+  thumbs?: PictureThumbs
+  /** The width of the box it shows the picture in: its pages are of the picture drawn that wide, when that is smaller. */
+  width?: number
+  /** Its first page says what the picture is (`info`). */
+  describe?: boolean
 }
 
 const gone = (): never => {
@@ -190,7 +206,7 @@ const svgRefused = (): never => {
  * and a hard link all read as a file that is not there or is refused. Never SVG, by name or by content
  * (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`.
  */
-export async function readBotFilePage(folder: string, ref: string, offset = 0, infos?: PictureInfos): Promise<BotFilePage> {
+export async function readBotFilePage(folder: string, ref: string, offset = 0, ask: BotFilePageAsk = {}): Promise<BotFilePage> {
   if (!isBotFileRef(ref)) gone()
   let root: string
   let real: string
@@ -215,9 +231,24 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0, i
     const image = sniffImage(head)
     // A name that says picture on bytes that are not one is no picture.
     const named = remoteFileType(name)
+    const info = image && offset === 0 && (ask.describe || ask.width) ? await ask.infos?.of(real) : undefined
+    // Drawn as wide as the box that shows it: a few pages instead of the whole file.
+    const thumb = image && ask.width ? await ask.thumbs?.of(real, ask.width, size) : undefined
+    if (thumb) {
+      if (offset > thumb.data.length) throw new NetError('bad_request')
+      return {
+        name,
+        mime: 'image/webp',
+        size: thumb.data.length,
+        offset,
+        dataB64: thumb.data.subarray(offset, offset + REMOTE_BOT_FILE_PAGE_BYTES).toString('base64'),
+        image: true,
+        ...(info ? { info } : {}),
+        thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+      }
+    }
     const part = Buffer.alloc(Math.min(REMOTE_BOT_FILE_PAGE_BYTES, size - offset))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
-    const info = image && offset === 0 ? await infos?.of(real) : undefined
     return {
       name,
       mime: image ?? (named.image ? 'application/octet-stream' : named.mime),

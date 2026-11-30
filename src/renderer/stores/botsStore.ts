@@ -440,13 +440,14 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-export const readRemoteFile: RemoteFileRead = (botId, ref, hash) => bots().remoteFile(botId, ref, hash)
+export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width) => bots().remoteFile(botId, ref, hash, width)
 /**
  * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
  */
-export async function readBotWebPicture(botId: string, messageId: string, src: string): Promise<FileAsset> {
-  const first = await bots().webPicture(botId, messageId, src, 0)
+export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
+  // `width`: drawn as wide as its box by the computer that keeps it, when that computer draws one.
+  const first = await bots().webPicture(botId, messageId, src, 0, width)
   const whole = new Uint8Array(first.size)
   const changed = () => Object.assign(new Error('The picture changed while it was read.'), { code: 'conflict', details: { reason: 'web_unreachable' } })
   const decode = (dataB64: string) => Uint8Array.from(atob(dataB64), (char) => char.charCodeAt(0))
@@ -458,7 +459,7 @@ export async function readBotWebPicture(botId: string, messageId: string, src: s
   for (let offset = head.length; offset < whole.length; offset += head.length) offsets.push(offset)
   const asked: Array<Promise<BotWebPicturePiece>> = []
   const ask = (index: number) => {
-    const piece = bots().webPicture(botId, messageId, src, offsets[index]!)
+    const piece = bots().webPicture(botId, messageId, src, offsets[index]!, width)
     piece.catch(() => undefined)
     asked[index] = piece
   }
@@ -469,7 +470,7 @@ export async function readBotWebPicture(botId: string, messageId: string, src: s
     const offset = offsets[index]!
     const bytes = decode(piece.dataB64)
     // A copy let go and fetched again between pieces may differ: start over on the next look rather than mix two.
-    if (piece.size !== first.size || piece.offset !== offset || piece.mime !== first.mime || bytes.length !== Math.min(head.length, whole.length - offset)) throw changed()
+    if (piece.size !== first.size || piece.offset !== offset || piece.mime !== first.mime || piece.thumb?.of !== first.thumb?.of || bytes.length !== Math.min(head.length, whole.length - offset)) throw changed()
     whole.set(bytes, offset)
   }
   return { data: whole, mimeType: first.mime, size: first.size }

@@ -20,7 +20,7 @@ import { isImageFile } from '../components/bots/imageSources'
  * Reads the copy of a bot's file on this computer (`bots.remote.file`). `hash`: the content hash its message gives, so a
  * copy here with those bytes is answered without asking the bot's computer.
  */
-export type RemoteFileRead = (botId: string, ref: string, hash?: string) => Promise<{ path: string }>
+export type RemoteFileRead = (botId: string, ref: string, hash?: string, width?: number) => Promise<{ path: string }>
 
 /** Each file's copy here, once read, by `botId` and place. */
 const copies = new Map<string, string>()
@@ -145,10 +145,17 @@ export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
  * The bytes of a picture a bot of another computer names in its words: its copy here (read from the bot's files
  * folder there the first time, as its sent files are), read as the Files panel reads a file.
  */
-export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead): Promise<FileAsset> {
+export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead, width?: number): Promise<FileAsset> {
   const readCopy = (path: string) => {
     const at = fileLocation(path)
     return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+  }
+  // Drawn as wide as its box by the bot's computer when it can (or the file itself when it can't), kept apart from the
+  // file's own copy, which Save, Show in folder and the preview read.
+  if (width) {
+    const drawn = () => read(botId, ref, hashes.get(keyOf(botId, ref)), width)
+    // This computer keeps its copies within limits and may have let this one go: asked for again, it is read again.
+    return readCopy((await drawn()).path).catch(async () => readCopy((await drawn()).path))
   }
   const known = copies.has(keyOf(botId, ref))
   const path = await copyOf(botId, ref, read)

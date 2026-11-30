@@ -213,6 +213,7 @@ import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } fr
 import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
 
 /** A bot's id, as a bot's terminal names it: a name, never a path (it is the last part of the folder the shell opens). */
 function asBotTerminalBot(value: unknown): string {
@@ -2611,14 +2612,16 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash', 'width'])
       const botId = asString(p.botId, 'botId', 256)
       const path = asString(p.path, 'path', 1024)
       // The content hash the message gives: a copy here with those bytes is answered without asking the bot's computer.
       const hash = p.hash === undefined ? undefined : asString(p.hash, 'hash', 64)
       if (hash !== undefined && !/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
+      // The box the picture is shown in, in device pixels: its copy drawn that wide, when that computer draws one.
+      const width = asOptionalBoundedInt(p.width, 'width', { min: BOT_FILE_MIN_WIDTH, max: BOT_FILE_MAX_WIDTH })
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.file(ctx, botId, path, hash)
+      return ctx.mms.botRouter.file(ctx, botId, path, hash, width)
     }
     case 'bots.remote.applet':
     case 'bots.remote.appletState': {

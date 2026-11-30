@@ -150,6 +150,34 @@ export function usePicture(key: string, reader: () => Promise<FileAsset>, near =
   return state
 }
 
+/** The originals read for the preview (`originalUrl`), the newest few kept. */
+const originals = new Map<string, Promise<string | undefined>>()
+const ORIGINALS_KEPT = 8
+
+/**
+ * The picture of `key` as its file is, read with `read` once the preview opens it: the chat shows a smaller drawing of
+ * it (`bots.chat.file`'s and `bots.chat.webPicture`'s `width`), and never reads the whole picture for the chat.
+ */
+export function originalUrl(key: string, read: () => Promise<FileAsset>): Promise<string | undefined> {
+  const known = originals.get(key)
+  if (known) return known
+  const owner = generation
+  const work = read().then((asset) => {
+    if (owner !== generation || !SHOWN_IMAGE_TYPES.has(asset.mimeType)) return undefined
+    return URL.createObjectURL(new Blob([Uint8Array.from(asset.data).buffer], { type: asset.mimeType }))
+  }, () => {
+    originals.delete(key)
+    return undefined
+  })
+  originals.set(key, work)
+  while (originals.size > ORIGINALS_KEPT) {
+    const [oldest, url] = originals.entries().next().value!
+    originals.delete(oldest)
+    void url.then((gone) => { if (gone) URL.revokeObjectURL(gone) })
+  }
+  return work
+}
+
 /** Forgets every picture (a profile switch); tests start clean. */
 export function resetRemotePictures(): void {
   generation += 1
@@ -158,6 +186,8 @@ export function resetRemotePictures(): void {
   states.clear()
   readers.clear()
   timers.clear()
+  for (const url of originals.values()) void url.then((gone) => { if (gone) URL.revokeObjectURL(gone) })
+  originals.clear()
   for (const line of Object.values(lines)) {
     line.waiting.length = 0
     line.running = 0

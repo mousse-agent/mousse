@@ -723,7 +723,8 @@ describe('a picture a bot of another computer names in its words by its full pat
   it('shows one in the bot’s files folder above its words, read from that computer by its place, never from that path here', async () => {
     await open(maker(), reply(`${FOLDER}\\mocks\\system-instructions\\panel.png`))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png']])
+    // Drawn as wide as its box there (420 CSS pixels at a pixel ratio of 1); no message gave its hash.
+    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png', undefined, 420]])
     // Read here only as its copy here.
     expect(readAsset.mock.calls).toEqual([['panel.png', undefined, null, '/home/me/.mousse/bots/remote-files']])
     expect(picture()?.getAttribute('src')).toBe('blob:preview')
@@ -792,7 +793,8 @@ describe('a picture a bot of another computer names in its words by its full pat
     readAsset.mockImplementationOnce(async () => { throw { code: 'file_unavailable', message: 'gone' } })
     await act(async () => fake.emit.message(BOT, message(2, { text: `Again:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)` })))
     await settle()
-    expect(asked()).toBe(before + 1)
+    // Asked for its drawing as wide as its box, and once more after this computer let that copy go.
+    expect(asked()).toBe(before + 2)
     expect(blocked('File not found')).toBeNull()
     expect(host.querySelector('img[alt="System instructions"]')?.getAttribute('src')).toBe('blob:preview')
   })
@@ -807,7 +809,8 @@ describe('a picture a bot of another computer names in its words by its full pat
     })
     await open(maker(), [message(1, { text: `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`, pictures: { 'mocks/panel.png': { width: 1600, height: 1200, hash } } })])
     await settle()
-    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash]])
+    // Drawn as wide as its box (420 CSS pixels at a pixel ratio of 1) by that computer, from the bytes the message names.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420]])
     // Loading, in a box of the picture's own shape (420 by 315 for 1600 by 1200).
     const waiting = host.querySelector<HTMLElement>('.bot-reply-media [aria-busy="true"]')!
     expect(waiting.getAttribute('aria-label')).toBe('System instructions (loading)')
@@ -816,6 +819,11 @@ describe('a picture a bot of another computer names in its words by its full pat
     await settle()
     const shown = host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
     expect([shown.style.width, shown.style.aspectRatio]).toEqual(['420px', '420 / 315'])
+    // Opened, the picture is read as its file is, only now.
+    await click(button('Open picture: System instructions'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420], [BOT, 'mocks/panel.png', hash, undefined]])
+    expect(document.querySelector('.image-preview-overlay img')?.getAttribute('width')).toBe('1600')
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {

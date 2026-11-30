@@ -12,6 +12,7 @@ import { botFixture, chatOf, createBot, type BotFixture } from './botFixture'
 import { WebPictures } from '../../src/mms/webPictures/WebPictures'
 import { WebPictureError } from '../../src/mms/net-public/publicImageFetch'
 import { BOT_WEB_PICTURE_PIECE_BYTES } from '../../src/shared/bots/personal/methods'
+import sharp from 'sharp'
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)])
 const TOWER = 'https://upload.example/Tower_(1889).png'
@@ -57,6 +58,21 @@ describe("a bot's pictures from the web", () => {
     const after = await f.bots.service.chatListShown(botId)
     expect(after.messages.find((row) => row.id === message.id)!.pictures).toEqual({ [TOWER]: piece.info })
     expect(asked).toEqual([TOWER])
+  })
+
+  it('hands over a large picture drawn as wide as the box that shows it, when asked, and the picture itself otherwise', async () => {
+    const pixels = Buffer.alloc(2400 * 1600 * 3)
+    for (let at = 0; at < pixels.length; at++) pixels[at] = (at * 2654435761) >>> 24
+    const photo = await sharp(pixels, { raw: { width: 2400, height: 1600, channels: 3 } }).jpeg({ quality: 90 }).toBuffer()
+    const { f } = await setUp(() => photo)
+    const { botId } = await createBot(f, { reply: `Here:\n\n![Eiffel Tower](${TOWER})` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    const drawn = await f.bots.service.webPicture(botId, message.id, TOWER, 0, BOT_WEB_PICTURE_PIECE_BYTES, 600)
+    expect(drawn).toMatchObject({ mime: 'image/webp', thumb: { width: 640, height: 427 }, info: { width: 2400, height: 1600 } })
+    expect(drawn.size).toBeLessThan(photo.length / 4)
+    const whole = await f.bots.service.webPicture(botId, message.id, TOWER, 0, BOT_WEB_PICTURE_PIECE_BYTES)
+    expect(whole).toMatchObject({ mime: 'image/jpeg', size: photo.length })
+    expect(whole.thumb).toBeUndefined()
   })
 
   it('hands over a picture the message shows as HTML, as the chat draws it', async () => {

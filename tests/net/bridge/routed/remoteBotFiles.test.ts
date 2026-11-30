@@ -6,8 +6,8 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { RemoteBotFiles, type RemoteFilePage } from '../../../../src/mms/bridge/routed/remoteBotFiles'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RemoteBotFiles, type RemoteFileAsk, type RemoteFilePage } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import type { NodeId } from '../../../../src/shared/net'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 
@@ -16,6 +16,12 @@ const BOT = 'bot-0123456789ab'
 const PAGE = 40 * 1024
 
 const sha = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
+/** A WebP drawing of `size` bytes, as a newer bot's computer sends one. */
+const webp = (size: number): Buffer => {
+  const data = Buffer.alloc(size, 5)
+  Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8X'), Buffer.from([10, 0, 0, 0, 0, 0, 0, 0, 0xbf, 0x03, 0, 0x7f, 0x02, 0])]).copy(data)
+  return data
+}
 const png = (size: number, fill = 7): Buffer => {
   const data = Buffer.alloc(size, fill)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data)
@@ -35,8 +41,12 @@ describe('the copies of another computer’s bots’ files', () => {
   let gate: Promise<void> | undefined
   /** While set, a read of a later page waits for it. */
   let later: Promise<void> | undefined
-  /** The bot's computer is a newer one: a picture's first page says its content hash. */
+  /** The bot's computer is a newer one: a picture's first page says its content hash, and it draws pictures smaller. */
   let describes: boolean
+  /** What the bot's computer draws of each picture, when asked for one as wide as a box. */
+  let drawings: Map<string, Buffer>
+  /** What each read asked beyond the page. */
+  let asks: Array<RemoteFileAsk | undefined>
   /** Pages being read now, and the most at once. */
   let inFlight: number
   let mostInFlight: number
@@ -51,6 +61,8 @@ describe('the copies of another computer’s bots’ files', () => {
     refusal = undefined
     gate = undefined
     describes = false
+    drawings = new Map()
+    asks = []
     inFlight = 0
     mostInFlight = 0
   })
@@ -60,8 +72,10 @@ describe('the copies of another computer’s bots’ files', () => {
     new RemoteBotFiles({
       folder,
       enabled: () => true,
+      pictures: async () => describes,
       ...limits,
-      read: async (_node, _botId, ref, offset): Promise<RemoteFilePage> => {
+      read: async (_node, _botId, ref, offset, _signal, ask): Promise<RemoteFilePage> => {
+        asks.push(ask)
         if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
         if (refusal) throw refusal
         reads.push(`${ref}@${offset}`)
@@ -76,7 +90,9 @@ describe('the copies of another computer’s bots’ files', () => {
         }
         const file = there.get(ref)
         if (!file) throw new Error('gone')
-        const info = describes && offset === 0 ? { info: { width: 1, height: 1, hash: sha(file.data) } } : {}
+        const info = ask?.describe && offset === 0 ? { info: { width: 1, height: 1, hash: sha(file.data) } } : {}
+        const drawing = ask?.width ? drawings.get(ref) : undefined
+        if (drawing) return { name: file.name, mime: 'image/webp', size: drawing.length, offset, dataB64: drawing.subarray(offset, offset + PAGE).toString('base64'), image: true, ...info, thumb: { width: ask!.width, height: 1, of: sha(file.data) } }
         return { name: file.name, mime: 'image/png', size: file.data.length, offset, dataB64: file.data.subarray(offset, offset + PAGE).toString('base64'), image: true, ...info }
       }
     })
@@ -124,9 +140,8 @@ describe('the copies of another computer’s bots’ files', () => {
     later = new Promise((resolve) => (open = resolve))
     // The large one is part written when the small one is kept, which lists what is kept for the first time.
     const large = cache.fetch(NODE, BOT, 'large.png')
-    await new Promise((resolve) => setTimeout(resolve, 10))
     // Its later pages are asked for together.
-    expect(reads).toEqual(['large.png@0', 'large.png@40960', 'large.png@81920'])
+    await vi.waitFor(() => expect(reads).toEqual(['large.png@0', 'large.png@40960', 'large.png@81920']))
     await cache.fetch(NODE, BOT, 'small.png')
     expect(existsSync(join(earlier, '.tmp-0a1b2c3d-left'))).toBe(false)
     open()
@@ -152,7 +167,7 @@ describe('the copies of another computer’s bots’ files', () => {
     let open!: () => void
     later = new Promise((resolve) => (open = resolve))
     const fetching = cache.fetch(NODE, BOT, 'big.png')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await vi.waitFor(() => expect(reads.length).toBeGreaterThan(1))
     there.set('big.png', { name: 'big.png', data: png(6 * PAGE) })
     open()
     await expect(fetching).rejects.toMatchObject({ code: 'conflict' })
@@ -185,6 +200,43 @@ describe('the copies of another computer’s bots’ files', () => {
     const copy = await cache.fetch(NODE, BOT, 'chart.png', undefined, sha(after))
     expect(readFileSync(copy.path).equals(after)).toBe(true)
     expect(copy.info).toEqual({ width: 1, height: 1, hash: sha(after) })
+  })
+
+  it('reads a picture drawn as wide as its box from a newer computer, apart from the file’s copy, and shows it again by its message’s hash without asking', async () => {
+    describes = true
+    const cache = files()
+    const data = png(20 * PAGE, 3)
+    there.set('photo.png', { name: 'photo.png', data })
+    drawings.set('photo.png', webp(PAGE + 100))
+    const drawn = await cache.fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)
+    // Two pages of the drawing, not twenty of the file; at the width drawings are made at.
+    expect(reads).toEqual(['photo.png@0', `photo.png@${PAGE}`])
+    expect(asks[0]).toEqual({ width: 960, describe: true })
+    expect(readFileSync(drawn.path).equals(drawings.get('photo.png')!)).toBe(true)
+    expect(drawn.path).toMatch(new RegExp(`thumb-960-${sha(data).slice(0, 16)}\\.webp$`))
+    reads = []
+    // After a restart, by the hash its message gives: nothing asked.
+    expect((await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).path).toBe(drawn.path)
+    expect(reads).toEqual([])
+    // The file itself (Save, the preview) is its own copy, read in full.
+    const original = await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data))
+    expect(readFileSync(original.path).equals(data)).toBe(true)
+  })
+
+  it('reads the file itself from an older computer, which is never sent what it does not take, and from one that draws none', async () => {
+    const data = png(3 * PAGE)
+    there.set('photo.png', { name: 'photo.png', data })
+    const older = await files().fetch(NODE, BOT, 'photo.png', undefined, undefined, 900)
+    expect(readFileSync(older.path).equals(data)).toBe(true)
+    expect(asks.every((ask) => ask === undefined)).toBe(true)
+    // A newer one that draws nothing of it (a picture that moves, or small already).
+    describes = true
+    reads = []
+    const plain = await files().fetch(NODE, BOT, 'other.png', undefined, undefined, 900).catch(() => undefined)
+    expect(plain).toBeUndefined()
+    there.set('small.png', { name: 'small.png', data: png(100) })
+    const small = await files().fetch(NODE, BOT, 'small.png', undefined, undefined, 900)
+    expect(readFileSync(small.path).equals(png(100))).toBe(true)
   })
 
   for (const how of ['bot', 'computer'] as const) {

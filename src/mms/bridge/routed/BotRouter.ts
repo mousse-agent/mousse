@@ -8,7 +8,7 @@ import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from
 import type { BotLevel } from '../../../shared/net/local'
 import { isUnreachedCode, type ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_PICTURES_VERSION, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import type {
   BotTransferFinalizeResult,
   BotTransferImportResult,
@@ -570,7 +570,9 @@ export class BotRouter implements BotRouterPort {
     const files = sending ? attachmentsOf(params.attachments) : []
     // What the bot's computer holds is named by the files a window attaches, never by a window itself.
     if (sending && params.staged !== undefined) throw new DomainRpcError('invalid_params', 'Attach files by their paths.')
-    const given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
+    let given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
+    // A picture drawn as wide as its box only from a computer that draws one (version 2); an older one gets the picture.
+    if (method === 'bots.chat.webPicture' && given.width !== undefined && ((await this.options.client.botVersions(node))?.[method] ?? 1) < BOT_FILE_PICTURES_VERSION) given = withoutKey(given, 'width')
     // A person's call: marked here, for a window's call only (the command line answers no held chain and reads or edits no
     // bot's system instructions), and never taken from the caller.
     const person = PERSON_METHODS.has(method)
@@ -905,7 +907,7 @@ export class BotRouter implements BotRouterPort {
    * A file of a bot of another computer, for a window to show: its copy here, read from the bot's files folder there
    * when there is none or it changed (`RemoteBotFiles`). Only a window asks; a computer away answers with the copy.
    */
-  async file(ctx: HandlerContext, botId: string, path: string, hash?: string): Promise<RemoteBotFile> {
+  async file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number): Promise<RemoteBotFile> {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const ref = parseQualifiedId(botId)
     if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its file there.')
@@ -913,7 +915,7 @@ export class BotRouter implements BotRouterPort {
     if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
     if (!this.options.files) throw computerOffline(this.computer(node))
     try {
-      return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime, hash)
+      return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime, hash, width)
     } catch (error) {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')

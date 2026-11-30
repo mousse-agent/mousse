@@ -12,7 +12,7 @@ import type { ReplyImage } from './botReplyImages'
 import { copyImage } from '../../lib/copyImage'
 import { pictureFailureLine } from '../../lib/pictureLoad'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
-import { remoteBotPictureUrl, useRemoteBotPicture } from './remoteBotPictures'
+import { remoteBotOriginalUrl, remoteBotPictureUrl, useRemoteBotPicture } from './remoteBotPictures'
 // The app's shared row menu, which the picture's right-click menu is.
 import '../integrations/rowMenu.css'
 
@@ -28,10 +28,16 @@ const urlOf = (image: ReplyImage, read?: string) => image.url ?? read
 /** The picture's address once read: a file's here, or one of a bot of another computer (`botId`) from there. */
 const readUrl = (image: ReplyImage, botId?: string): string | undefined =>
   image.url ?? (image.path ? botFileImageUrl(image.path) : image.remote && botId ? remoteBotPictureUrl(botId, image.remote) : undefined)
+/**
+ * A picture of a bot of another computer as the preview opens it: the drawing the chat shows at once, the picture as
+ * its file is once read from there (`original`), in a box of the picture's own size.
+ */
+const remoteOriginal = (image: ReplyImage, botId: string | undefined, info?: PictureInfo): Partial<LightboxImage> =>
+  image.remote && botId ? { original: () => remoteBotOriginalUrl(botId, image.remote!), ...(info ? { size: { width: info.width, height: info.height } } : {}) } : {}
 /** The reply's pictures that can show now, for the preview's Previous and Next. */
-const lightboxSet = (images: readonly ReplyImage[], botId?: string): LightboxImage[] => images.flatMap((image) => {
+const lightboxSet = (images: readonly ReplyImage[], botId?: string, infoOf?: (image: ReplyImage) => PictureInfo | undefined): LightboxImage[] => images.flatMap((image) => {
   const url = readUrl(image, botId)
-  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}) }] : []
+  return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, infoOf?.(image)) }] : []
 })
 
 /** Save and Show in folder beside the preview's Close, for a picture that is a file of this computer. */
@@ -96,6 +102,12 @@ const CAROUSEL_WIDTH = { min: 120, max: 340 }
  * shape, so nothing moves when the bytes come. Without one (an older computer, or not read yet) the box is a fixed
  * size the picture is fitted into (`is-unsized`), and still nothing moves.
  */
+/** How wide the box is, in CSS pixels: its picture is drawn that wide. */
+function boxWidth(info: PictureInfo | undefined, single: boolean): number {
+  const width = pictureBoxStyle(info, single)?.width
+  return typeof width === 'number' ? width : single ? SINGLE_BOUNDS.maxWidth : CAROUSEL_WIDTH.max
+}
+
 export function pictureBoxStyle(info: PictureInfo | undefined, single: boolean): CSSProperties | undefined {
   if (!info) return undefined
   if (!single) return { width: Math.max(CAROUSEL_WIDTH.min, Math.min(CAROUSEL_WIDTH.max, Math.round((CAROUSEL_HEIGHT * info.width) / info.height))) }
@@ -109,35 +121,38 @@ export function pictureBoxStyle(info: PictureInfo | undefined, single: boolean):
  * never shows (the reply keeps its chip). Its name is its alt text and label, never a tooltip, which would cover what is
  * above it.
  */
-function Picture({ image, images, single, info, onMenu }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; onMenu(at: MenuAt): void }) {
+function Picture({ image, images, single, infoOf, onMenu }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; infoOf(image: ReplyImage): PictureInfo | undefined; onMenu(at: MenuAt): void }) {
+  const info = infoOf(image)
   const [box, setBox] = useState<HTMLElement | null>(null)
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
   const file = useFileImage(image.path, near)
-  return <PictureButton image={image} images={images} single={single} info={info} boxRef={setBox} onMenu={onMenu} url={urlOf(image, file?.url)} hidden={!urlOf(image, file?.url) && !!file?.failed} />
+  return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={urlOf(image, file?.url)} hidden={!urlOf(image, file?.url) && !!file?.failed} />
 }
 
 /**
  * A picture a bot of another computer names in its words, read from there once it is near the chat's view: its box
  * waits empty while it is read, and one that can't be shown says why in the same box.
  */
-function RemotePicture({ image, remote, images, single, info, onMenu }: { image: ReplyImage; remote: string; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; onMenu(at: MenuAt): void }) {
+function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { image: ReplyImage; remote: string; images: readonly ReplyImage[]; single: boolean; infoOf(image: ReplyImage): PictureInfo | undefined; onMenu(at: MenuAt): void }) {
+  const info = infoOf(image)
   const host = useBotFiles()
   const [box, setBox] = useState<HTMLElement | null>(null)
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
-  const state = useRemoteBotPicture(host?.botId ?? '', remote, near)
+  // Drawn as wide as its box by the bot's computer: a few pages, not the whole file.
+  const state = useRemoteBotPicture(host?.botId ?? '', remote, near, boxWidth(info, single))
   const why = state.step === 'failed' ? pictureFailureLine(state.reason, host?.computer ?? UNKNOWN_COMPUTER_NAME) : undefined
-  return <PictureButton image={image} images={images} single={single} info={info} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
+  return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
 }
 
-function PictureButton({ image, images, single, info, boxRef, onMenu, url, hidden = false, why }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string }) {
+function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, url, hidden = false, why }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; infoOf?: (image: ReplyImage) => PictureInfo | undefined; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string }) {
   const gallery = useImageGallery()
   const botId = useBotFiles()?.botId
   const open = () => {
     if (!url || !gallery) return
-    const set = lightboxSet(images, botId)
-    gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}) }, set.length ? set : undefined)
+    const set = lightboxSet(images, botId, infoOf)
+    gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}), ...remoteOriginal(image, botId, info) }, set.length ? set : undefined)
   }
   const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY }) }
   const keys = (event: KeyboardEvent<HTMLElement>) => {
@@ -147,10 +162,12 @@ function PictureButton({ image, images, single, info, boxRef, onMenu, url, hidde
     onMenu({ image, url, x: box.left + 12, y: box.top + 12 })
   }
   if (hidden) return null
-  const style = pictureBoxStyle(info, single)
-  const sized = `${single ? ' is-single' : ''}${style ? ' is-sized' : ' is-unsized'}`
+  const box = pictureBoxStyle(info, single)
+  const sized = `${single ? ' is-single' : ''}${box ? ' is-sized' : ' is-unsized'}`
+  // Until it is drawn, the box has the picture's colour.
+  const style = !url && info?.color ? { ...box, backgroundColor: info.color } : box
   // Can't be shown: why, in the picture's own box.
-  if (why) return <span ref={boxRef} className={`bot-picture is-failed${sized}`} style={style} role="img" aria-label={`${image.name} (can't be shown: ${why})`}>
+  if (why) return <span ref={boxRef} className={`bot-picture is-failed${sized}`} style={box} role="img" aria-label={`${image.name} (can't be shown: ${why})`}>
     <ImageIcon size={16} aria-hidden /><span>{image.name}</span><span className="bot-picture-why">{why}</span>
   </span>
   const className = `bot-picture${sized}${url ? '' : ' is-empty'}`
@@ -243,15 +260,15 @@ export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readon
   if (!images.length) return null
   const openFromMenu = () => {
     if (!menu || !gallery) return
-    const set = lightboxSet(images, botId)
+    const set = lightboxSet(images, botId, infoOf)
     const shown = set.find((image) => image.id === menu.image.key)
     if (shown) gallery.open(shown, set)
   }
   // What the message says each picture is, by the file's path here or its place on the bot's computer.
   const infoOf = (image: ReplyImage) => asPictureInfo(pictures?.[image.remote ?? image.place ?? image.path ?? ''])
   const shown = images.map((image) => image.remote
-    ? <RemotePicture key={image.key} image={image} remote={image.remote} images={images} single={images.length === 1} info={infoOf(image)} onMenu={setMenu} />
-    : <Picture key={image.key} image={image} images={images} single={images.length === 1} info={infoOf(image)} onMenu={setMenu} />)
+    ? <RemotePicture key={image.key} image={image} remote={image.remote} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />
+    : <Picture key={image.key} image={image} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />)
   return <div className="bot-reply-media">
     {images.length === 1 ? shown : <Carousel images={images} menuOpen={menuOpen}>{shown}</Carousel>}
     {menu && <PictureMenu at={menu} onOpen={openFromMenu} onClose={closeMenu} />}

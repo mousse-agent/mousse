@@ -25,9 +25,10 @@ export interface MessagePicturesPort {
 export function shownPictures(message: Pick<BotChatMessage, 'author' | 'kind' | 'text' | 'attachments'>): { files: string[]; web: string[] } {
   const files = new Set<string>()
   const web = new Set<string>()
-  for (const file of message.attachments ?? []) if (file.path && isImageFile(file.path)) files.add(file.path)
+  // A message from an older or partial source may lack either: it shows no picture then.
+  for (const file of Array.isArray(message.attachments) ? message.attachments : []) if (typeof file?.path === 'string' && file.path && isImageFile(file.path)) files.add(file.path)
   const ownWords = message.author === 'bot' && (message.kind === 'text' || message.kind === 'run_report')
-  for (const { src } of markdownImages(message.text)) {
+  for (const { src } of typeof message.text === 'string' ? markdownImages(message.text) : []) {
     const path = localImagePath(src)
     if (path) files.add(path)
     else if (ownWords) {

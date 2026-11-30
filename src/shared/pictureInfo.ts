@@ -13,6 +13,8 @@ export interface PictureInfo {
   animated?: true
   /** The SHA-256 of the file's bytes, in hex; absent when the computer has not read the whole file yet. */
   hash?: string
+  /** The picture's one colour, `#rrggbb`, painted in its box until it is drawn; absent when not read. */
+  color?: string
 }
 
 /** What `pictureInfoOfBytes` reads from a file's start. */
@@ -31,6 +33,7 @@ export const PICTURE_MAX_SIDE = 65_535
 export const MAX_MESSAGE_PICTURES = 32
 
 const HASH = /^[0-9a-f]{64}$/
+const COLOUR = /^#[0-9a-f]{6}$/
 
 const side = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= PICTURE_MAX_SIDE
 
@@ -43,7 +46,8 @@ export function asPictureInfo(value: unknown): PictureInfo | undefined {
     width: info.width,
     height: info.height,
     ...(info.animated === true ? { animated: true as const } : {}),
-    ...(typeof info.hash === 'string' && HASH.test(info.hash) ? { hash: info.hash } : {})
+    ...(typeof info.hash === 'string' && HASH.test(info.hash) ? { hash: info.hash } : {}),
+    ...(typeof info.color === 'string' && COLOUR.test(info.color) ? { color: info.color } : {})
   }
 }
 
@@ -201,6 +205,17 @@ export function pictureInfoOfBytes(bytes: Uint8Array): PictureHead | undefined {
   else if (bytes.length >= 6 && /^GIF8[79]a$/.test(ascii(bytes, 0, 6))) head = gif(bytes)
   else if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP') head = webp(bytes)
   return head && side(head.width) && side(head.height) ? head : undefined
+}
+
+/**
+ * The widths a picture is drawn at for another computer's window (`bots.chat.file`'s `width`): the one at or above the
+ * box it is shown in, in device pixels, so windows share each drawing.
+ */
+export const THUMBNAIL_WIDTHS = [320, 480, 640, 960, 1280, 1600] as const
+
+/** The width a picture shown `width` device pixels wide is drawn at: the next of `THUMBNAIL_WIDTHS`, or the largest. */
+export function thumbnailWidth(width: number): number {
+  return THUMBNAIL_WIDTHS.find((step) => step >= width) ?? THUMBNAIL_WIDTHS.at(-1)!
 }
 
 /** The most a picture in a chat takes, and the least either side gets (a thin strip stays visible). */

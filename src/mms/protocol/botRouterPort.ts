@@ -38,7 +38,7 @@ export interface BotRouterPort {
    * A file a bot of another computer's chat shows (`bots.remote.file`): its copy on this computer, read from the bot's
    * files folder there when there is none or it changed. `path` is its place in that folder.
    */
-  file(ctx: HandlerContext, botId: string, path: string, hash?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * An applet a message of a bot of another computer shows (`bots.remote.applet`): its source and saved state, read
    * there; while that computer is away, the copy kept here, `readOnly`.

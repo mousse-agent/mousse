@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { open, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { PICTURE_HEAD_BYTES, pictureInfoOfBytes, type PictureInfo } from '../../shared/pictureInfo'
+import { PICTURE_MAX_PIXELS, pictureColour } from './pictureCodec'
+import { PictureThumbs } from './PictureThumbs'
 
 /**
- * What the pictures this computer's messages show are (`PictureInfo`): each file's shown size, whether it moves, and
- * its content hash, read once per version of the file and kept in memory. A version is the file's size, write time and
+ * What the pictures this computer's messages show are (`PictureInfo`): each file's shown size, whether it moves, its
+ * content hash and its one colour (`pictureColour`), read once per version of the file and kept in memory. A version is the file's size, write time and
  * identity: a picture written again at the same path is read again, so a message never describes bytes the file no
  * longer has. Callers decide which paths may be described (a bot's files folder, a reply's own picture); this class
  * reads what it is handed.
  *
- * Reading a file's start is cheap and done at once; its hash reads the whole file (at most `maxHashBytes`), a few at a
- * time (`reads`). Nothing runs at start, and nothing is written to disk.
+ * Reading a file's start is cheap and done at once; its hash and colour read the whole file (at most `maxHashBytes`,
+ * and `PICTURE_MAX_PIXELS` for the colour), a few at a time (`reads`). Nothing runs at start, and nothing is written to
+ * disk.
  */
 
 /** Versions kept in memory; past it, the least recently asked go. */
@@ -25,6 +27,8 @@ export interface PictureInfosOptions {
   kept?: number
   reads?: number
   maxHashBytes?: number
+  /** Reads a picture's colour from its bytes. Default `pictureColour` (Sharp). */
+  colour?: (bytes: Buffer) => Promise<string | undefined>
 }
 
 interface Version {
@@ -85,7 +89,7 @@ export class PictureInfos {
   peek(path: string): PictureInfo | undefined {
     const known = this.versions.get(path)
     const info = known?.info ?? known?.head
-    return info ? { width: info.width, height: info.height, ...(info.animated ? { animated: true as const } : {}) } : undefined
+    return info ? { width: info.width, height: info.height, ...(info.animated ? { animated: true as const } : {}), ...(info.color ? { color: info.color } : {}) } : undefined
   }
 
   private touch(path: string, version: Version): void {
@@ -109,25 +113,34 @@ export class PictureInfos {
     const info: PictureInfo = { width: head.width, height: head.height, ...(head.animated ? { animated: true as const } : {}) }
     version.head = info
     if (size > (this.options.maxHashBytes ?? PICTURE_INFO_HASH_BYTES)) return info
-    const hash = await this.hash(path)
-    // Written again while it was hashed: the hash may be of neither version.
+    const { hash, colour } = await this.whole(path, head.width * head.height <= PICTURE_MAX_PIXELS)
+    // Written again while it was read: the hash and colour may be of neither version.
     const now = await stat(path).then(stampOf, () => undefined)
-    return hash && now === stamp ? { ...info, hash } : info
+    if (now !== stamp) return info
+    return { ...info, ...(hash ? { hash } : {}), ...(colour ? { color: colour } : {}) }
   }
 
-  private async hash(path: string): Promise<string | undefined> {
+  /**
+   * The whole file read once: its hash, and its colour when it is not too large to draw. The colour is read from those
+   * same bytes, and only when they are still a PNG, JPEG, GIF or WebP, so a file swapped for another meanwhile (an SVG)
+   * is never drawn.
+   */
+  private async whole(path: string, draw: boolean): Promise<{ hash?: string; colour?: string }> {
     const limit = this.options.reads ?? PICTURE_INFO_READS
     if (this.active >= limit) await new Promise<void>((go) => this.waiting.push(go))
     this.active += 1
     try {
-      const digest = createHash('sha256')
-      await new Promise<void>((resolve, reject) => {
-        createReadStream(path).on('data', (chunk) => digest.update(chunk)).on('end', resolve).on('error', reject)
-      })
+      let bytes: Buffer
+      try {
+        bytes = await readFile(path)
+      } catch {
+        // No hash: the picture is described by its size alone.
+        return {}
+      }
       this.hashed += 1
-      return digest.digest('hex')
-    } catch {
-      return undefined
+      const hash = createHash('sha256').update(bytes).digest('hex')
+      const colour = draw && pictureInfoOfBytes(bytes.subarray(0, PICTURE_HEAD_BYTES)) ? await (this.options.colour ?? pictureColour)(bytes).catch(() => undefined) : undefined
+      return { hash, ...(colour ? { colour } : {}) }
     } finally {
       this.active -= 1
       this.waiting.shift()?.()
@@ -137,3 +150,5 @@ export class PictureInfos {
 
 /** The one description cache of this process: pictures are files, whichever profile's message shows them. */
 export const pictureInfos = new PictureInfos()
+/** The pictures drawn smaller for other computers' windows, from the same descriptions. */
+export const pictureThumbs = new PictureThumbs(pictureInfos)

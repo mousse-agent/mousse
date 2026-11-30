@@ -368,6 +368,8 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-image > img { display: block; width: 100%; height: 100%; object-fit: cover; }
 /* Its size from its message: the box is the picture's shape, so the picture fills it whole. */
 .bot-image.is-sized { max-width: 100%; }
+/* Until it is drawn, the box has the picture's colour, as its message gave it (inlineBox). */
+.bot-image.is-sized.is-empty:not(.is-failed) { background: var(--picture, color-mix(in srgb, var(--text-secondary) 9%, transparent)); }
 .bot-image.is-sized > img { object-fit: contain; }
 .bot-image.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; }
 .bot-image.is-inline.is-failed { display: inline-flex; }

@@ -9,7 +9,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { looksLikeSvg, remoteFileType, sniffImage } from '../remote/botFiles'
 import { Lanes } from './lanes'
-import { asPictureInfo, type PictureInfo } from '../../../shared/pictureInfo'
+import { asPictureInfo, pictureInfoOfBytes, thumbnailWidth, type PictureInfo } from '../../../shared/pictureInfo'
 
 /** One page of a file, as the bot's computer answers `bots.chat.file`. */
 export interface RemoteFilePage {
@@ -21,6 +21,14 @@ export interface RemoteFilePage {
   image?: true
   /** The first page of a picture, from a newer computer: what it is (`PictureInfo`). */
   info?: unknown
+  /** The pages are of the picture drawn smaller (`width` asked): its size, and the hash of the original it was drawn from. */
+  thumb?: unknown
+}
+
+/** What a read asks of the bot's computer beyond the page (`bots.chat.file` version 2). */
+export interface RemoteFileAsk {
+  width?: number
+  describe?: true
 }
 
 /** A file of another computer's bot, kept here: where it is on this computer, and what it is. */
@@ -43,8 +51,10 @@ export const REMOTE_BOT_FILES_COUNT = 2000
 export interface RemoteBotFilesOptions {
   /** Where the copies are kept: `<profileHome>/bots/remote-files`. */
   folder: string
-  /** Reads one page of `ref` from the bot's computer (`bots.chat.file`). */
-  read(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal): Promise<RemoteFilePage>
+  /** Reads one page of `ref` from the bot's computer (`bots.chat.file`), with what `ask` adds for a newer one. */
+  read(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal, ask?: RemoteFileAsk): Promise<RemoteFilePage>
+  /** Whether the bot's computer takes `width` and `describe` (`bots.chat.file` version 2). Default: no. */
+  pictures?(node: NodeId): Promise<boolean>
   /**
    * Whether Bridge is on here; while it is off, a copy kept here is answered as it is. Whether the bot's computer can be
    * reached is the read's to say (`read`, gated on its status): one that can't, or does not answer in time, answers with
@@ -132,10 +142,22 @@ export class RemoteBotFiles {
   /**
    * The copy of `ref`, read from the bot's computer when there is none here or the file there changed. `hash`: the
    * content hash the message that shows it gives (`PictureInfo.hash`); a copy here with those bytes is the file, and is
-   * answered without asking the bot's computer.
+   * answered without asking the bot's computer. `width`: a picture to show in a box that wide: its copy drawn that wide
+   * (`thumb-<width>-<hash of the original>.webp`), when the bot's computer draws one; the file itself otherwise.
    */
-  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal, hash?: string): Promise<RemoteBotFile> {
+  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal, hash?: string, width?: number): Promise<RemoteBotFile> {
     if (!isBotFileRef(ref)) throw new DomainRpcError('invalid_params', 'path is not a file of the bot.')
+    if (width !== undefined) {
+      const drawn = thumbnailWidth(width)
+      const place = this.placeOf(node, botId, `${ref}\n@${drawn}`)
+      const known = this.loading.get(place)
+      const work = known ?? this.loadThumb(node, botId, ref, place, signal, hash, drawn).finally(() => {
+        if (this.loading.get(place) === work) this.loading.delete(place)
+      }) as Promise<RemoteBotFile | undefined>
+      if (!known) this.loading.set(place, work as Promise<RemoteBotFile>)
+      const thumb = await work
+      if (thumb) return thumb
+    }
     const place = this.placeOf(node, botId, ref)
     // A file just sent is being copied in: it is the copy.
     await this.seeding.get(place)
@@ -275,11 +297,13 @@ export class RemoteBotFiles {
       if (kept && !this.options.enabled()) return await this.shown(place, kept, (await stat(kept)).size)
       // The message names these bytes, and the copy here has them: nothing to ask.
       if (kept && expected && (await this.hashOf(kept)) === expected) return await this.shown(place, kept, (await stat(kept)).size)
+      // A newer computer says what the picture is on its first page, by its hash among the rest.
+      const describe = (await this.options.pictures?.(node).catch(() => false)) === true
       const release = await this.reads.enter(node, signal)
       try {
         let first: RemoteFilePage
         try {
-          first = await this.page(node, botId, ref, 0, signal)
+          first = await this.page(node, botId, ref, 0, signal, describe ? { describe: true } : undefined)
         } catch (error) {
           if (this.stamp(node, botId) !== stamp) throw dropped()
           // The computer can't be reached or did not answer: the copy here still shows. A refusal (the bot lost, the file
@@ -332,7 +356,7 @@ export class RemoteBotFiles {
    * handed to `write` in order. Each must be the page asked for, of the same file: one that is not (the file changed
    * while it was read) stops the read.
    */
-  private async rest(node: NodeId, botId: string, ref: string, first: RemoteFilePage, step: number, signal: AbortSignal, write: (bytes: Buffer, offset: number) => Promise<void>): Promise<void> {
+  private async rest(node: NodeId, botId: string, ref: string, first: RemoteFilePage, step: number, signal: AbortSignal, write: (bytes: Buffer, offset: number) => Promise<void>, ask?: RemoteFileAsk, same: (page: RemoteFilePage) => boolean = () => true): Promise<void> {
     if (step >= first.size) {
       if (step !== first.size) throw unreadable()
       return
@@ -342,19 +366,19 @@ export class RemoteBotFiles {
     for (let offset = step; offset < first.size; offset += step) offsets.push(offset)
     const atOnce = Math.max(1, this.options.pagesAtOnce ?? REMOTE_BOT_FILE_PAGES_AT_ONCE)
     const asked: Array<Promise<RemoteFilePage>> = []
-    const ask = (index: number) => {
-      const page = this.page(node, botId, ref, offsets[index]!, signal)
+    const request = (index: number) => {
+      const page = this.page(node, botId, ref, offsets[index]!, signal, ask)
       // Read in order below: a page still on its way when an earlier one failed is never waited for.
       page.catch(() => undefined)
       asked[index] = page
     }
-    for (let index = 0; index < Math.min(atOnce, offsets.length); index++) ask(index)
+    for (let index = 0; index < Math.min(atOnce, offsets.length); index++) request(index)
     for (let index = 0; index < offsets.length; index++) {
       const offset = offsets[index]!
       const page = await asked[index]!
-      if (index + atOnce < offsets.length) ask(index + atOnce)
+      if (index + atOnce < offsets.length) request(index + atOnce)
       // The file changed while it was read: read again on the next look.
-      if (page.size !== first.size || page.offset !== offset) throw new DomainRpcError('conflict', 'The file changed while it was read. Try again.')
+      if (page.size !== first.size || page.offset !== offset || !same(page)) throw new DomainRpcError('conflict', 'The file changed while it was read. Try again.')
       const bytes = Buffer.from(page.dataB64, 'base64')
       if (bytes.length !== Math.min(step, first.size - offset)) throw unreadable()
       await write(bytes, offset)
@@ -387,8 +411,68 @@ export class RemoteBotFiles {
     }
   }
 
-  private async page(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal): Promise<RemoteFilePage> {
-    const page = await this.options.read(node, botId, ref, offset, signal)
+  /**
+   * The copy of `ref` drawn `width` wide (`fetch`), read from the bot's computer in pages of the drawing when there is
+   * none here for the original the message names; undefined when that computer draws none (an older one, a picture
+   * that moves or is small already), and the file itself is read instead. Kept, dropped and limited as the copies are.
+   */
+  private async loadThumb(node: NodeId, botId: string, ref: string, place: string, given: AbortSignal | undefined, expected: string | undefined, width: number): Promise<RemoteBotFile | undefined> {
+    if (!(await this.options.pictures?.(node).catch(() => false))) return undefined
+    const stamp = this.stamp(node, botId)
+    const run = { node, botId, stop: new AbortController() }
+    this.running.add(run)
+    const signal = given ? AbortSignal.any([given, run.stop.signal]) : run.stop.signal
+    const drawnFrom = (path: string | undefined) => (path ? /-([0-9a-f]{16})\.webp$/.exec(basename(path))?.[1] : undefined)
+    try {
+      const kept = await this.copyAt(place)
+      const keptOf = drawnFrom(kept)
+      // Drawn from the bytes the message names, or Bridge off: nothing to ask.
+      if (kept && (!this.options.enabled() || (expected && keptOf === expected.slice(0, 16)))) return await this.shown(place, kept, (await stat(kept)).size)
+      const release = await this.reads.enter(node, signal)
+      try {
+        const ask: RemoteFileAsk = { width, describe: true }
+        let first: RemoteFilePage
+        try {
+          first = await this.page(node, botId, ref, 0, signal, ask)
+        } catch (error) {
+          if (this.stamp(node, botId) !== stamp) throw dropped()
+          const code = error instanceof DomainRpcError ? error.code : undefined
+          if (kept && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+          throw error
+        }
+        const thumb = first.thumb as { width?: unknown; height?: unknown; of?: unknown } | undefined
+        const of = typeof thumb?.of === 'string' && /^[0-9a-f]{64}$/.test(thumb.of) ? thumb.of : undefined
+        const head = Buffer.from(first.dataB64, 'base64')
+        // Not drawn smaller: the file itself is read.
+        if (!of || pictureInfoOfBytes(head)?.mimeType !== 'image/webp') return undefined
+        const info = asPictureInfo(first.info)
+        if (kept && keptOf === of.slice(0, 16)) return { ...(await this.shown(place, kept, first.size)), ...(info ? { info } : {}) }
+        if (this.stamp(node, botId) !== stamp) throw dropped()
+        await mkdir(place, { recursive: true, mode: 0o700 })
+        const temp = join(place, `${this.temp}${randomUUID()}`)
+        const handle = await open(temp, 'w', 0o600)
+        try {
+          await handle.write(head, 0, head.length, 0)
+          await this.rest(node, botId, ref, first, head.length, signal, async (bytes, offset) => {
+            await handle.write(bytes, 0, bytes.length, offset)
+          }, { width }, (page) => (page.thumb as { of?: unknown } | undefined)?.of === of)
+        } catch (error) {
+          await handle.close()
+          await rm(temp, { force: true })
+          throw this.stamp(node, botId) !== stamp ? dropped() : error
+        }
+        await handle.close()
+        return { ...(await this.settle(node, botId, stamp, place, temp, `thumb-${width}-${of.slice(0, 16)}.webp`)), ...(info ? { info } : {}) }
+      } finally {
+        release()
+      }
+    } finally {
+      this.running.delete(run)
+    }
+  }
+
+  private async page(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal, ask?: RemoteFileAsk): Promise<RemoteFilePage> {
+    const page = await this.options.read(node, botId, ref, offset, signal, ask)
     if (!isPage(page) || page.offset !== offset || page.size < 0 || page.size > REMOTE_BOT_FILE_BYTES) throw unreadable()
     return page
   }
