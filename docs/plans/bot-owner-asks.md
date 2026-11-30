@@ -15,7 +15,7 @@ The owner can keep chatting while a bot handles a job notice or wake-up. An unre
 
 Mousse saves an ask ID for each position in the first accepted list. One record reserves its item. Another stores an attempt and its frozen request. A new thread uses the attempt key in the existing create and first-message receipts. A handoff to an existing thread uses the same rule for its first send. If the launch finishes before the ledger write, recovery uses those receipts to fill in the same job and item.
 
-Notice scope comes from the jobs and wakes the engine delivered. A wake on a time or pull request can carry the saved ask ID. A clarification tap keeps the asks from the question’s turn. Follow-up notes name the active run, and a notice from a previous attempt cannot start it again. A separate promise in a bot reply can still be tracked without authorizing a launch.
+Notice scope comes from the jobs and wakes the engine delivered. A wake on a time or pull request can carry the saved ask ID. A clarification tap can continue the saved ask attached to that question. Follow-up notes name the active run, and a notice from a previous attempt cannot start it again. A separate promise in a bot reply can still be tracked without authorizing a launch.
 
 The level-3 design compared a saved full list to assigning ask IDs as launch calls arrive. The full list handles reworded replays while allowing more than one ask in a message. Assigning IDs at launch is smaller, but an extra call may allocate an extra slot.
 

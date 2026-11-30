@@ -172,8 +172,33 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       expect(made.permissionMode).toBe('ask')
       const full = w.d.store.createThread('Full thread', w.project.id)
       w.d.orch.setThreadPermissionMode(full.id, 'full')
-      await expect(w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor }))
-        .rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
+      const send = () => w.orch.sendToThreadAsAgent(full.id, { content: 'Start work.' }, { clientRequestId: sendKey, actor: w.actor })
+      await expect(send()).rejects.toMatchObject({ details: { conflict: 'device_limit', noEffect: true } })
+
+      limit = 'full'
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const realSend = w.d.orch.send.bind(w.d.orch)
+      const paused = vi.spyOn(w.d.orch, 'send').mockImplementationOnce(async (...args) => {
+        entered.resolve()
+        await release.promise
+        return realSend(...args)
+      })
+      try {
+        const first = send()
+        await entered.promise
+        limit = 'ask'
+        const repeated = send().catch((error: unknown) => error)
+        release.resolve()
+        await w.settled((await first).runId)
+        const refused = await repeated
+        expect(refused).toMatchObject({ code: 'device_limit' })
+        expect(refused).not.toHaveProperty('details.noEffect')
+        expect(w.d.orch.getMessages(full.id).filter((row) => row.role === 'user')).toHaveLength(1)
+      } finally {
+        release.resolve()
+        paused.mockRestore()
+      }
     } finally {
       probe.mockRestore()
     }

@@ -918,6 +918,18 @@ function agentRepeatKey(threadId: string, senderThreadId: string, content: strin
  */
 type AgentSender = AgentActor & Pick<AgentOrigin, 'body' | 'title' | 'bot'>
 
+interface AgentSendOptions {
+  clientRequestId: string
+  actor: AgentActor
+  bot?: { botId: string; name: string }
+  forceQueue?: boolean
+  refuseWhilePaused?: boolean
+  hidePreamble?: boolean
+  chainHold?: string
+  notify?: { messageKey: string }
+  runningMinutes?: number
+}
+
 /**
  * A personal bot's message (`thread_send`, a new thread's first message) as the first agent message in a row: only a chat
  * turn its owner's own message started may send one (`ownerChatTurn`), so a person wrote just before it, and the bot's own
@@ -5614,11 +5626,16 @@ export class OrchestratorService extends EventEmitter {
    * and a pause, and is never a steer. An archived thread is unarchived by it. The `agent.action` event is written by
    * the engine with the run, in the same transaction.
    */
-  private async sendToThreadAsAgent(
-    threadId: string,
-    input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; bot?: { botId: string; name: string }; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number }
-  ): Promise<AgentSendResult> {
+  private sendToThreadAsAgent(threadId: string, input: { content: string }, options: AgentSendOptions): Promise<AgentSendResult> {
+    const send = () => this.sendToThreadAsAgentOnce(threadId, input, options)
+    if (!options.bot && !options.actor.remote && options.clientRequestId.startsWith(OWNER_ASK_REQUEST_PREFIX)) {
+      // A concurrent replay cannot declare a refusal while the first send is still being admitted.
+      return this.oneAtATime(options.clientRequestId, send)
+    }
+    return send()
+  }
+
+  private async sendToThreadAsAgentOnce(threadId: string, input: { content: string }, options: AgentSendOptions): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
     // A bot's thread sends only as the owner's bot, with "use your threads" held by the turn that sends (or, for a thread
     // it just started, by the creation that carries it, whose mode was already held to the turn's device).
