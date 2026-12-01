@@ -5,9 +5,11 @@ import { isKeyName } from '../../../../shared/automationKeys'
 import type { AppToolHost } from './host'
 import { abortRace, plainSchema, truncateForDisplay, truncateForModel, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome } from '../../../secrets/SecretRequests'
-import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
+import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type BotSecretContain, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
+import { botSandboxRefusal } from '../../../../shared/bots/personal/sandbox'
+import { botRunnerFolders } from '../../../bots/sandbox/mousseRunner'
 
 /** What the secret tools need from the thread's owner. Values pass through `run` only, never through a tool result. */
 export interface SecretToolHost {
@@ -21,10 +23,10 @@ export interface SecretToolHost {
   usableIn(name: string, threadId: string): boolean
   /**
    * Runs the command with the named secrets in the thread's folder; the output is masked. `contain`: a personal bot's
-   * command, which never gets the service's environment: the bot's locked command environment plus the named secrets, in
-   * Mousse's sandbox where it has one and otherwise as the bot's other commands run (`runWithSecrets`).
+   * command, which never gets the service's environment: the bot's locked command environment plus the named secrets,
+   * held in Mousse's sandbox or open, as its sandbox policy says (`runWithSecrets`).
    */
-  run(input: { threadId: string; cwd: string; command: string; secrets: Array<Pick<SecretForCommand, 'name' | 'as'>>; timeoutMs: number; signal: AbortSignal; contain?: { scratch: string; folders: readonly string[] } }): Promise<SecretRunResult>
+  run(input: { threadId: string; cwd: string; command: string; secrets: Array<Pick<SecretForCommand, 'name' | 'as'>>; timeoutMs: number; signal: AbortSignal; contain?: BotSecretContain }): Promise<SecretRunResult>
   /** The thread's masker (every secret it may use), for anything the tool shows. */
   masker(threadId: string): SecretMasker | undefined
 }
@@ -85,6 +87,9 @@ function runAvailable(turn: AppToolTurn): true | string {
 }
 
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '')
+
+/** A bot's sandbox that failed to start for `secret_run`: its message is what the bot is told. */
+class SandboxRefusal extends Error {}
 
 /** `secret_request` and `secret_run` (#595, the chat part). */
 export function secretTools(host: AppToolHost): MousseTool[] {
@@ -153,6 +158,16 @@ export function secretTools(host: AppToolHost): MousseTool[] {
         return { text: `This thread has no secret named ${name}. Ask the user for it with secret_request.`, isError: true }
       wanted.push({ name, as: entry.as === 'file' ? 'file' : 'env' })
     }
+    // A bot's command runs as its sandbox says for Mousse's own runner (probed now): held, open, or not at all, with the
+    // words its owner sees on the card (which the probe posts).
+    let contain: BotSecretContain | undefined
+    if (ctx.turn.bot) {
+      const workspace = ctx.turn.bot.workspace
+      if (!workspace) return { text: 'A bot with no folders runs no command.', isError: true }
+      const policy = await ctx.turn.bot.sandbox.runner('secret')
+      if (policy.kind === 'unavailable') return { text: botSandboxRefusal(policy, ctx.turn.bot.sandbox.computer), isError: true }
+      contain = { scratch: workspace.scratch, folders: botRunnerFolders({ ...workspace, files: cwd }), sandbox: policy }
+    }
     const seconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) ? args.timeoutSeconds : SECRET_RUN_DEFAULT_TIMEOUT_MS / 1000
     const timeoutMs = Math.min(Math.max(seconds * 1000, 1_000), SECRET_RUN_MAX_TIMEOUT_MS)
     const mask = service.masker(threadId) ?? ((value: string) => value)
@@ -161,19 +176,20 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     ctx.markEffect?.()
     let outcome: ToolOutcome
     try {
-      // A personal bot's command runs as its other commands do: its locked environment plus the named secrets, never the
-      // service's own; in Mousse's sandbox with only its folders and no network where there is one (`runWithSecrets`'s
-      // `contain`).
-      const workspace = ctx.turn.bot?.workspace
-      if (ctx.turn.bot && !workspace) throw new Error('A bot with no folders runs no command.')
-      const contain = workspace ? { scratch: workspace.scratch, folders: [...new Set([cwd, workspace.scratch])] } : undefined
+      // A personal bot's command: its locked environment plus the named secrets, never the service's own (`contain`).
       const result = await service.run({ threadId, cwd, command, secrets: wanted, timeoutMs, signal: ctx.signal, ...(contain ? { contain } : {}) })
+      if (result.sandboxFailed && ctx.turn.bot) {
+        // The sandbox itself failed to start: nothing ran. The owner gets the card; the bot, the same words.
+        ctx.turn.bot.sandbox.startFailed?.(result.sandboxFailed)
+        throw new SandboxRefusal(botSandboxRefusal(result.sandboxFailed, ctx.turn.bot.sandbox.computer))
+      }
       const status = result.stopped ? 'Stopped.' : result.timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)} seconds.` : `Exit code ${result.exitCode ?? 'unknown'}.`
       outcome = { text: truncateForModel(`${status}\n${result.output || '(no output)'}`), ...(result.exitCode === 0 && !result.timedOut && !result.stopped ? {} : { isError: true, ran: true }) }
     } catch (error) {
       // The host's own refusals name a secret, never its value; anything else is reported by kind only.
       const message = error instanceof Error ? error.message : ''
-      outcome = { text: /^(This thread has no secret named|The secret [A-Z][A-Z0-9_]* is gone|[A-Z][A-Z0-9_]* is bound to [^\r\n]+; use secret_fetch\.)/.test(message) ? message : 'The command could not run.', isError: true }
+      if (error instanceof SandboxRefusal) outcome = { text: message, isError: true }
+      else outcome = { text: /^(This thread has no secret named|The secret [A-Z][A-Z0-9_]* is gone|[A-Z][A-Z0-9_]* is bound to [^\r\n]+; use secret_fetch\.)/.test(message) ? message : 'The command could not run.', isError: true }
     }
     if (ctx.transport !== 'mcp') ctx.timeline?.record({ kind: 'build_tool_result', title, summary: outcome.isError ? 'The command failed.' : 'The command finished.', details: ['Tool: secret_run'], response: truncateForDisplay(outcome.text) }, 'complete')
     return outcome
@@ -227,7 +243,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       approvalPrompt: 'Allow the agent to run this command with a secret you gave this thread?',
       // A personal bot's owner allowed "use secrets you give it" and "run commands": that is its answer, so nothing asks.
       botGrantAnswers: true,
-      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. Where this computer has a sandbox for it (Linux with bubblewrap) it runs there, with only your folders and no network. Use it only for the work your owner asked for.',
+      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
       class: 'mutation',
       listed: () => Boolean(secrets()),
       available: (turn) => (secrets() ? runAvailable(turn) : 'secret_run is not available here.'),

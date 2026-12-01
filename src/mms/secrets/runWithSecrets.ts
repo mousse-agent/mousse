@@ -4,7 +4,9 @@ import { join } from 'node:path'
 import { ensurePrivateDirectory } from '../data/privateAcl'
 import { killProcessTree } from '../execution/processTree'
 import { maskCommandOutput, type SecretMasker } from './secretMasking'
-import { botSecretContainment, botSecretEnv, type BotSecretContainment } from './botSecretCommand'
+import { botSecretEnv } from './botSecretCommand'
+import { heldStartFailure, mousseHeldSpawn } from '../bots/sandbox/mousseRunner'
+import type { BotSandboxPolicy, BotSandboxUnavailable } from '../../shared/bots/personal/sandbox'
 
 /** The most output a command keeps before masking; past it the end is cut. */
 export const SECRET_RUN_MAX_OUTPUT = 256 * 1024
@@ -25,6 +27,20 @@ export interface SecretRunResult {
   timedOut: boolean
   stopped: boolean
   truncated: boolean
+  /**
+   * A bot's held command whose sandbox failed to start, before the command ran (`heldStartFailure`): why. Not the
+   * command's failure; the caller reports it to the sandbox (`BotCommandSandbox.startFailed`).
+   */
+  sandboxFailed?: BotSandboxUnavailable
+}
+
+/** A bot's secret command: its sandbox policy (open or held), its folders and its scratch (`runWithSecrets`). */
+export interface BotSecretContain {
+  scratch: string
+  /** Its folders (the bot's own): writable, and read-only. The private folder of its secret files is added read-only. */
+  folders: { writable: readonly string[]; readOnly: readonly string[] }
+  /** What its commands run with now, for Mousse's runner: held in the sandbox, or open like the owner's own. */
+  sandbox: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>
 }
 
 /**
@@ -33,10 +49,10 @@ export interface SecretRunResult {
  * command ends whatever the outcome. The value never reaches the command line, so other processes cannot read it there.
  *
  * `contain`: a personal bot's command (`botSecretCommand.ts`). It never gets the service's environment: only the bot's
- * locked command environment plus the named secrets. Where Mousse has a sandbox for it (Linux with bubblewrap) it runs
- * there, with only the bot's folders (`folders`, writable) besides the system's, and no network; elsewhere it runs as
- * the bot's other commands do there, from its files folder in a process group of its own. Without it (a thread's
- * agent), the command runs as before.
+ * locked command environment plus the named secrets. Held: in Mousse's sandbox (`mousseHeldSpawn`), with only the bot's
+ * folders besides the system's and the network as its owner set it; a sandbox that fails to start runs nothing and
+ * says why (`sandboxFailed`). Open: in a shell from its files folder, in a process group of its own, as the owner's own
+ * commands run. Without it (a thread's agent), the command runs as before.
  */
 export async function runWithSecrets(input: {
   command: string
@@ -48,9 +64,12 @@ export async function runWithSecrets(input: {
   timeoutMs?: number
   signal?: AbortSignal
   baseEnv?: NodeJS.ProcessEnv
-  contain?: { scratch: string; folders: readonly string[]; containment?: BotSecretContainment }
+  contain?: BotSecretContain
+  /** Test seam (default `process.platform`). */
+  platform?: NodeJS.Platform
 }): Promise<SecretRunResult> {
-  const containment = input.contain ? input.contain.containment ?? botSecretContainment() : undefined
+  const platform = input.platform ?? process.platform
+  const held = input.contain?.sandbox.kind === 'held' ? input.contain.sandbox : undefined
   const env: NodeJS.ProcessEnv = input.contain ? botSecretEnv(input.baseEnv ?? process.env, input.contain.scratch) : { ...(input.baseEnv ?? process.env) }
   let folder: string | undefined
   if (input.secrets.some((secret) => secret.as === 'file')) {
@@ -69,22 +88,27 @@ export async function runWithSecrets(input: {
     }
     const longestForm = Math.max(0, ...input.secrets.map((secret) => secret.value.length * 3))
     return await new Promise<SecretRunResult>((resolve) => {
-      const windows = process.platform === 'win32'
+      const windows = platform === 'win32'
       let child: ReturnType<typeof spawn>
       try {
-        // A bot's where Mousse has a sandbox: in it, with its folders and the private folder of its secret files only.
-        // Otherwise (a thread's agent, or a bot's elsewhere) a shell: on POSIX in a process group of its own.
-        child = containment?.sandbox === 'bubblewrap'
-          // eslint-disable-next-line mousse/no-console-window -- bubblewrap is Linux only.
-          ? spawn(containment.program, containment.args(input.command, { cwd: input.cwd, writable: input.contain!.folders, readOnly: folder ? [folder] : [] }), { cwd: input.cwd, env, detached: true })
-          : windows
+        // A bot's held command: in Mousse's sandbox, with its folders and the private folder of its secret files only.
+        // Otherwise (a thread's agent, or a bot's open command) a shell: on POSIX in a process group of its own.
+        if (held) {
+          const contain = input.contain!
+          const wrapped = mousseHeldSpawn(held, input.command, { cwd: input.cwd, writable: contain.folders.writable, readOnly: [...contain.folders.readOnly, ...(folder ? [folder] : [])] }, platform, input.baseEnv ?? process.env)
+          // eslint-disable-next-line mousse/no-console-window -- the sandbox runs on Linux and macOS only.
+          child = spawn(wrapped.program, wrapped.args, { cwd: input.cwd, env, detached: true })
+        } else {
+          child = windows
             ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${input.command}"`], { cwd: input.cwd, env, windowsVerbatimArguments: true, windowsHide: true })
             // eslint-disable-next-line mousse/no-console-window -- POSIX only: Windows takes the branch above.
             : spawn('/bin/sh', ['-c', input.command], { cwd: input.cwd, env, detached: true })
+        }
       } catch (error) {
         // Node's refusal quotes the environment it was given: only its code is kept.
         const code = (error as NodeJS.ErrnoException)?.code
-        resolve({ exitCode: null, output: `The command could not start${code ? ` (${code})` : ''}.`, timedOut: false, stopped: false, truncated: false })
+        const sandboxFailed = held ? heldStartFailure({ platform, code: null, output: '', provider: 'Mousse', spawnError: code ?? 'unknown' }) : undefined
+        resolve({ exitCode: null, output: `The command could not start${code ? ` (${code})` : ''}.`, timedOut: false, stopped: false, truncated: false, ...(sandboxFailed ? { sandboxFailed } : {}) })
         return
       }
       const chunks: Buffer[] = []
@@ -120,19 +144,24 @@ export async function runWithSecrets(input: {
       }
       if (input.signal?.aborted) onAbort()
       else input.signal?.addEventListener('abort', onAbort, { once: true })
-      const finish = (exitCode: number | null, extra?: string): void => {
+      const finish = (exitCode: number | null, extra?: string, spawnError?: string): void => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         input.signal?.removeEventListener('abort', onAbort)
+        // The sandbox's own failure to start, read from what it printed before any of the command's output.
+        const sandboxFailed = held && !timedOut && !stopped ? heldStartFailure({ platform, code: exitCode, output: Buffer.concat(chunks).subarray(0, 2_000).toString('utf8'), provider: 'Mousse', ...(spawnError ? { spawnError } : {}) }) : undefined
         let output = maskCommandOutput(Buffer.concat(chunks).toString('utf8'), input.mask)
         // A cut can leave the start of a secret at the very end, too short to match: drop as much as the longest form.
         if (truncated) output = `${output.slice(0, Math.max(0, output.length - longestForm))}\n...[output cut]`
         if (extra) output = `${output}${output ? '\n' : ''}${extra}`
-        resolve({ exitCode, output, timedOut, stopped, truncated })
+        resolve({ exitCode, output, timedOut, stopped, truncated, ...(sandboxFailed ? { sandboxFailed } : {}) })
       }
       // Only the error's code: its message can quote what the command was started with.
-      child.on('error', (error) => finish(null, `The command could not run${(error as NodeJS.ErrnoException).code ? ` (${(error as NodeJS.ErrnoException).code})` : ''}.`))
+      child.on('error', (error) => {
+        const code = (error as NodeJS.ErrnoException).code
+        finish(null, `The command could not run${code ? ` (${code})` : ''}.`, code ?? 'unknown')
+      })
       child.on('close', (code) => finish(code))
     })
   } finally {
