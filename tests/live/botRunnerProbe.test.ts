@@ -148,9 +148,11 @@ describe.runIf(live)(`bot runner probes on ${platform}`, () => {
       const script = `${beat}.js`
       // It stops by itself once its stop file shows, so a survivor this probe leaves never outlives the probe.
       writeFileSync(script, `const fs=require('fs'),f=${JSON.stringify(beat)};setInterval(()=>{if(fs.existsSync(f+'.stop'))process.exit(0);fs.writeFileSync(f,String(Date.now()))},100)`)
-      // Detached as a daemon would: its own session (Unix) or `start /b` (Windows), output elsewhere.
+      // Detached as a daemon would: its own session (Unix) or `start /b` (Windows), output elsewhere. On Unix the
+      // system's Perl, which a held command can run (Node may live in the hidden home folder).
+      const perl = `exit if fork; POSIX::setsid(); open STDIN,"</dev/null"; open STDOUT,">/dev/null"; open STDERR,">/dev/null"; my $f=shift; my $n=0; until (-e "$f.stop") { open my $h,">",$f; print $h $n++; close $h; select undef,undef,undef,0.1 }`
       const command = windows ? `start "" /b "${node}" "${script}" >nul 2>&1 & ping -n 2 127.0.0.1 >nul & exit 0`
-        : `"${node}" -e "require('child_process').spawn(process.execPath,[${JSON.stringify(script).replace(/"/g, '\\"')}],{detached:true,stdio:'ignore'}).unref()"; sleep 1; exit 0`
+        : `/usr/bin/perl -MPOSIX -e '${perl}' '${beat}'; sleep 1; exit 0`
       const started = await run(command, policy, files)
       // A program that never started proves nothing about its end.
       if (!existsSync(beat)) {
