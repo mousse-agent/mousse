@@ -6,6 +6,7 @@
 import { afterEach, expect, it } from 'vitest'
 import { GUI_REQUIRED_METHODS } from '../src/main/mms/guiDaemonCompatibility'
 import { bridgeProtocolEvent } from '../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol'
 import type { SubagentSummary } from '../src/shared/subagents'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
@@ -63,7 +64,7 @@ it('lists a parent’s subagents and announces the change to clients and the GUI
   expect(updated.data).toEqual({ parentThreadId: parent.id })
 
   const broadcasts: Array<[string, unknown]> = []
-  expect(bridgeProtocolEvent(updated, (channel, data) => broadcasts.push([channel, data]), { getActiveThreadId: () => null } as never)).toBe(true)
+  expect(bridgeProtocolEvent(updated, (channel, data) => broadcasts.push([channel, data]), new PresentationState())).toBe(true)
   expect(broadcasts).toEqual([['subagents:updated', { parentThreadId: parent.id }]])
 
   const { subagents } = await f.rpc.request<{ subagents: SubagentSummary[] }>('subagents.list', { threadId: parent.id })

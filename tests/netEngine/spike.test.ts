@@ -40,9 +40,10 @@ import { fakeLink, type CrossedMessage } from './fakeLink'
 import { mousseVersion } from '../../src/mms/appVersion'
 import { remoteUpdatesFor } from '../../src/mms/updates/remoteUpdates'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import { NO_DESKTOP_APP_REASON, selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
-import { channelForVersion } from '../../src/shared/updates'
+import { selfUpdateReportPath } from '../../src/mms/updates/selfUpdateReport'
+import { channelForVersion, NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 const DAY = 24 * 60 * 60_000
 const eventually = (check: () => unknown, timeout = 15_000) => vi.waitFor(check, { timeout })
@@ -825,7 +826,7 @@ describe('Bridge over an engine session, v1 off', () => {
     // Each change reached the windows of this profile, which read the rollout again.
     const notice = events.find((event) => event.type === 'ui.notify' && event.data?.kind === 'update-rollout')
     const sent: unknown[] = []
-    bridgeProtocolEvent(notice as never, (channel, data) => sent.push([channel, data]), { getActiveThreadId: () => null } as never)
+    bridgeProtocolEvent(notice as never, (channel, data) => sent.push([channel, data]), new PresentationState())
     expect(sent).toEqual([['updates:rollout-changed', { profileId: caller.profileId }]])
   }, 90_000)
 })

@@ -380,8 +380,9 @@ describe('workspace pending flag', () => {
 
   it('is shared by the composer instead of a local flag', () => {
     const source = readFileSync(new URL('../src/renderer/components/OrchestratorChat.tsx', import.meta.url), 'utf8')
-    expect(source).toContain('useAppStore(isComposerWorkspaceLocked)')
-    expect(source).toContain('isWorkspacePending(useAppStore.getState())')
+    // The chat reads its pane's store: the app store, or the side panel's own store for a thread shown there.
+    expect(source).toContain('usePane(isComposerWorkspaceLocked)')
+    expect(source).toContain('isWorkspacePending(pane.getState())')
     expect(source).not.toMatch(/const \[workspacePending/)
   })
 })

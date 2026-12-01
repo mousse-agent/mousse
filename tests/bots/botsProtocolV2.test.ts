@@ -15,6 +15,7 @@ import type { BotChatMessage, BotDetail, BotSummary } from '../../src/shared/bot
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENT_BYTES, type BotModelOption } from '../../src/shared/bots/personal/methods'
 import { slotsAllOn } from '../../src/shared/bots/personal/modelSlots'
 import { botFixture, flush, removeCommands, runDispatch, start, finish, type BotFixture } from './botFixture'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 
 /** Opus on a Claude subscription, and the same model through a paid API key. */
 const OPUS_SUB: BotModelOption = { instanceId: 'claude', entry: 'Claude Code', model: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high'] }
@@ -366,7 +367,7 @@ describe('Bot UI wiring', () => {
     const { bridgeProtocolEvent } = await import('../../src/main/mms/protocolEventBridge')
     const calls: unknown[][] = []
     const reply = { botId: 'n_laptop:b_inbox', messageId: 'm_1', role: 'assistant', text: 'Checking', added: false }
-    expect(bridgeProtocolEvent({ type: 'bots.reply', data: reply } as never, ((...args: unknown[]) => { calls.push(args) }) as never, { getActiveThreadId: () => null } as never)).toBe(true)
+    expect(bridgeProtocolEvent({ type: 'bots.reply', data: reply } as never, ((...args: unknown[]) => { calls.push(args) }) as never, new PresentationState())).toBe(true)
     expect(calls).toEqual([['bots:reply', reply]])
   })
 
@@ -374,7 +375,7 @@ describe('Bot UI wiring', () => {
     const { bridgeProtocolEvent } = await import('../../src/main/mms/protocolEventBridge')
     const broadcast = (..._args: unknown[]) => { calls.push(_args) }
     const calls: unknown[][] = []
-    const presentation = { getActiveThreadId: () => null } as never
+    const presentation = new PresentationState()
     const message = { botId: 'bot-1', message: { seq: 1, id: 'bm_1', at: '2026-11-07T09:00:00.000Z', author: 'bot', kind: 'text', text: 'hi', chips: [] } }
     const activity = { botId: 'bot-1', activationId: 'act_1', chip: { icon: 'search', text: 'searching the web', live: true } }
     expect(bridgeProtocolEvent({ type: 'bots.changed', data: { botId: 'bot-1' } } as never, broadcast as never, presentation)).toBe(true)

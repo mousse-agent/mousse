@@ -12,6 +12,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { bridgeProtocolEvent } from '../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../src/main/mms/PresentationState'
 import { parseComputerUseOutcome, type ComputerUseSetupRequestView } from '../src/shared/computerUse'
 
 type Event = { type: string; data?: unknown; threadId?: string }
@@ -70,7 +71,7 @@ it('opens a card, tells the windows its thread, answers Not now from a window, a
   expect(event.data).toEqual({ threadId: thread.id })
   // The main process passes it on to the windows under its own channel.
   const sent: Array<[string, unknown]> = []
-  expect(bridgeProtocolEvent(event as never, ((channel: string, payload: unknown) => sent.push([channel, payload])) as never, { getActiveThreadId: () => null } as never)).toBe(true)
+  expect(bridgeProtocolEvent(event as never, ((channel: string, payload: unknown) => sent.push([channel, payload])) as never, new PresentationState())).toBe(true)
   expect(sent).toEqual([['computerUse:setupRequestChanged', { threadId: thread.id }]])
 
   const { request } = await window.request<{ request: ComputerUseSetupRequestView | null }>('computerUse.setupRequest.get', { threadId: thread.id })

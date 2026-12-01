@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { bridgeProtocolEvent } from '../../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { projectEventFor } from '../../../src/mms/protocol/threadVisibility'
 import type { RemoteListsPort } from '../../../src/mms/protocol/remoteListsPort'
 import { eventually, pairProfiles, type Pair } from './harness'
@@ -31,7 +32,7 @@ describe('a computer\'s project list state reaches the windows of another', () =
       const last = pair.events.filter((event) => event.type === 'projects.updated').at(-1)!
       // As the window's process passes it on: the rows, then the states on their own channel.
       const told: Array<[string, unknown]> = []
-      bridgeProtocolEvent(projectEventFor('gui', last, remote), (channel, data) => told.push([channel, data]), { getActiveThreadId: () => null } as never)
+      bridgeProtocolEvent(projectEventFor('gui', last, remote), (channel, data) => told.push([channel, data]), new PresentationState())
       expect(told.map(([channel]) => channel)).toEqual(['projects:updated', 'projects:computers'])
       expect((told[0]![1] as Array<{ id: string }>).map((project) => project.id)).toContain(projectId)
       expect(told[1]![1]).toContainEqual(expect.objectContaining({ node: pair.ownerOnCaller, kind: 'ready' }))
