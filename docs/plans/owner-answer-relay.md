@@ -40,8 +40,8 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
 - **Showing the question.** The bot calls its chat `question_ask` with `threadRequest: <requestId>`. Mousse reads the
   live request and fills the bubble with the canonical prompt and option labels. The bubble names the thread. The bot
   writes none of the question. Options that can't be buttons (more than five, or a label too long) are listed in the
-  question's words, each label exactly (quoted in a code block when its spacing or line breaks matter), and the owner
-  answers in words. Two threads asking the same words are two questions. Refused
+  bubble as plain text from the question's own data (`thread.options`), each label exactly, every space and line break
+  kept and no Markdown read, and the owner answers in words. Two threads asking the same words are two questions. Refused
   unless all of these hold:
   - the thread was started by this bot and is supervised by it (`supervisorOf`)
   - the request is a waiting question from the allowlisted origin
@@ -68,8 +68,9 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
   - the source link
 
   No wrapper is needed, because this origin's result format is Mousse's own. `relayed` comes first, so a result cut to
-  its head still says so, and the transcript keeps the tool row's output as a fixed line (`keptToolOutput`), known by
-  that shape whatever the runtime calls the tool, at the end and while it streams.
+  its head still says so, and the transcript keeps the tool row's output as a fixed line (`keptToolOutput`): only for a
+  call of Mousse's own `question_ask`, in any runtime's spelling of it, and only for a result of exactly that shape. Once
+  a streamed result is known as relayed, nothing streamed after it is kept. Any other tool's output stays as it is.
 - **Transcript.** One system row, saved at once. Its `content` is a fixed line without the owner's words. Its
   `ownerRelay` field holds the words and the source. The chat draws it as the answered-question row: "Answered in your
   chat with <bot>", the exact words, and an Open link to `mousse://bot/<id>/message/<messageId>`; the same link opens
