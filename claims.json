@@ -36,21 +36,6 @@
       "expiresAt": "2026-12-01T05:33:13.797Z"
     },
     {
-      "task": "bot-message-recent-context",
-      "session": "Animatrix-e77d8c",
-      "machine": "Animatrix",
-      "branch": "bot-message-recent-context",
-      "paths": [
-        "src/mms/bots/memory/BotMemoryStore.ts",
-        "src/mms/bots/memory/chatSummary.ts",
-        "src/mms/bots/memory/contextPack.ts",
-        "tests/bots/botMessages.test.ts",
-        "tests/netEngine/checks/botMessagesAcrossComputers.test.ts"
-      ],
-      "claimedAt": "2026-12-01T19:21:22.185Z",
-      "expiresAt": "2026-12-01T21:26:23.273Z"
-    },
-    {
       "task": "bot-sandbox-modal",
       "session": "Animatrix-8b50c2",
       "machine": "Animatrix",
