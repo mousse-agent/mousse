@@ -100,10 +100,12 @@
         "tests/bots/botReplyFinalMessage.test.ts",
         "tests/bots/botContinuationPermission.test.ts",
         "tests/bots/botSandboxSetting.test.ts",
-        "tests/harness/piBotGate.test.ts"
+        "tests/harness/piBotGate.test.ts",
+        "tests/contractVersions.test.ts",
+        "tests/run/codexAdapter.test.ts"
       ],
       "claimedAt": "2026-12-01T06:01:29.175Z",
-      "expiresAt": "2026-12-01T08:01:29.175Z"
+      "expiresAt": "2026-12-01T08:02:53.834Z"
     },
     {
       "task": "fix-thread-links-carry-computer",
