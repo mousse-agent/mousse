@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 /**
- * The update button when another computer is behind: it shows "1 computer behind" (or "N computers behind") even
- * when this computer is up to date, opens the list of computers when that is all it has, adds the count to this
- * computer's own update, and once dismissed stays hidden until a newer release or another computer falls behind.
- * Only online computers count; a phone never does.
+ * The update button when another computer is behind and can be updated from here: it shows "1 computer behind" (or
+ * "N computers behind") even when this computer is up to date, opens the list of computers when that is all it has, adds
+ * the count to this computer's own update, and once hidden stays hidden until a newer release or another computer falls
+ * behind. Only online computers count, a phone never does, and neither does one that can't be updated from here (its
+ * app takes no update requests and the service's plan has no other way): it shows its reason in the list, but the
+ * button and its dot stay off for it.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -17,13 +19,15 @@ const { applyUpdateState, downloadsActions, receiveComputers, resetDownloadsStor
   await import('../../src/renderer/stores/downloadsStore')
 const { useUpdateStore } = await import('../../src/renderer/stores/updateStore')
 const { useComputersStore, useComputers, NO_COMPUTERS, COMPUTERS_FIRST_READ_MS } = await import('../../src/renderer/lib/computers')
-const { ROLLOUT_FIRST_READ_MS } = await import('../../src/renderer/lib/updateRollout')
+const { ROLLOUT_FIRST_READ_MS, resetRolloutStore } = await import('../../src/renderer/lib/updateRollout')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 type Device = import('../../src/renderer/lib/netDevices').Device
 
 const appState = (patch: Partial<UpdateState> = {}): UpdateState => ({
   phase: 'up-to-date', currentVersion: '0.9.2', channel: 'stable', releaseNotes: [], omittedReleaseCount: 0, ...patch
 })
+/** Its app takes update requests from here. */
+const takes = { channel: 'stable' as const, self: true, requests: true as const }
 const computer = (node: string, name: string, extra: Partial<Device> = {}): Device => ({
   node: node as Device['node'],
   name,
@@ -47,6 +51,7 @@ let host: HTMLElement
 beforeEach(() => {
   window.localStorage.clear()
   resetDownloadsStore()
+  resetRolloutStore()
   useUpdateStore.setState(appState(), true)
   host = document.createElement('div')
   document.body.append(host)
@@ -67,16 +72,23 @@ describe('the update button and the computers behind this one', () => {
   it('counts only the online computers that are behind, never a phone', () => {
     setComputers([
       computer('a', 'This Mac', { self: true, version: '0.9.2' }),
-      computer('b', 'Laptop', { version: '0.9.0', olderThanThis: true }),
-      computer('c', 'Desk PC', { version: '0.9.1', olderThanThis: true, state: 'closed' }),
-      computer('d', 'Mini', { version: '0.9.3', newerThanThis: true }),
-      computer('e', 'Phone', { kind: 'phone', olderThanThis: true }),
+      computer('b', 'Laptop', { version: '0.9.0', olderThanThis: true, update: takes }),
+      computer('c', 'Desk PC', { version: '0.9.1', olderThanThis: true, state: 'closed', update: takes }),
+      computer('d', 'Mini', { version: '0.9.3', newerThanThis: true, update: takes }),
+      computer('e', 'Phone', { kind: 'phone', olderThanThis: true, update: takes }),
+      // Behind, but its app takes no update requests: updated on itself.
+      computer('h', 'Service', { version: '0.9.0', olderThanThis: true, update: { channel: 'stable', self: false, reason: 'No desktop app' } }),
       // Paired without saying its version: never behind.
       computer('f', 'Old box')
     ])
     expect(computersRow()).toMatchObject({ label: '1 computer behind', computers: [{ node: 'b', name: 'Laptop', version: '0.9.0' }] })
-    setComputers([computer('b', 'Laptop', { olderThanThis: true }), computer('g', 'Server', { olderThanThis: true })])
+    setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes }), computer('g', 'Server', { olderThanThis: true, update: takes })])
     expect(computersRow()?.label).toBe('2 computers behind')
+    // A computer that gains a way to update (a headless service that now installs its own updates) counts from then on.
+    setComputers([computer('h', 'Service', { version: '0.9.0', olderThanThis: true, update: { channel: 'stable', self: false } })])
+    expect(computersRow()).toBeUndefined()
+    setComputers([computer('h', 'Service', { version: '0.9.0', olderThanThis: true, update: takes })])
+    expect(computersRow()?.label).toBe('1 computer behind')
     setComputers([computer('d', 'Mini', { newerThanThis: true })])
     expect(computersRow()).toBeUndefined()
   })
@@ -84,7 +96,7 @@ describe('the update button and the computers behind this one', () => {
   it('counts a computer between this version and the one offered here: behind the version this computer updates to', () => {
     useUpdateStore.setState(appState({ phase: 'available', availableVersion: '0.9.4' }), true)
     setComputers([
-      computer('m', 'Mini', { version: '0.9.3', newerThanThis: true }),
+      computer('m', 'Mini', { version: '0.9.3', newerThanThis: true, update: takes }),
       computer('n', 'Studio', { version: '0.9.4' }),
       // Another channel keeps its own updates.
       computer('o', 'Nightly box', { version: '0.9.3-nightly.20261120.1', otherChannel: true })
@@ -92,27 +104,59 @@ describe('the update button and the computers behind this one', () => {
     expect(computersRow()).toMatchObject({ label: '1 computer behind', computers: [{ node: 'm', name: 'Mini', version: '0.9.3' }] })
   })
 
-  it('shows while this computer is up to date and opens the list of computers, each with why it is not updated from here', async () => {
+  it('stays off, with no dot, while every computer behind can only be updated on itself and this one is up to date', async () => {
     setComputers([computer('b', 'Laptop', { version: '0.9.0', olderThanThis: true })])
+    expect(summarizeDownloads(useDownloadsStore.getState().entries).status).toBe('idle')
+    await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'rail' })))
+    expect(host.querySelector('button')).toBeNull()
+    expect(host.querySelector('.downloads-dot')).toBeNull()
+  })
+
+  it('shows while this computer is up to date and opens the list of computers, the ones it can’t update with their reason', async () => {
+    setComputers([
+      computer('b', 'Laptop', { version: '0.9.0', olderThanThis: true }),
+      computer('g', 'Server', { version: '0.9.1', olderThanThis: true, update: takes })
+    ])
     expect(summarizeDownloads(useDownloadsStore.getState().entries)).toMatchObject({ status: 'available', label: '1 computer behind' })
     const opened: string[] = []
     const listen = (event: Event) => opened.push(String((event as CustomEvent).detail))
     window.addEventListener('mousse:settings-section', listen)
-    await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
-    expect(host.textContent).toContain('1 computer behind')
+    await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'rail' })))
+    expect(host.querySelector('.downloads-dot')).not.toBeNull()
     await act(async () => button('1 computer behind')!.click())
     window.removeEventListener('mousse:settings-section', listen)
     expect(opened).toEqual([])
-    const rows = [...document.querySelectorAll('.downloads-popover .downloads-row-text')].map((row) => row.textContent)
-    expect(rows).toEqual(['This computerv0.9.2Up to date', 'Laptopv0.9.0Too old to update from here'])
-    // Nothing can be updated from here: no Update everywhere.
-    expect(button('Update everywhere…')).toBeUndefined()
+    // Up to date under one line with the version, by name only; each other version under its own, with any reason.
+    const groups = [...document.querySelectorAll('.downloads-popover [aria-label="Computers"] > li')]
+      .map((group) => [group.firstElementChild?.textContent, ...[...group.querySelectorAll('li')].map((row) => row.textContent)])
+    expect(groups).toEqual([['v0.9.2Up to date', 'This computer'], ['v0.9.1', 'Server'], ['v0.9.0', 'LaptopToo old to update from here']])
+  })
+
+  it('counts a computer the service updates over SSH, from its plan read without opening the list', async () => {
+    useAppStore.setState({ profileReady: true })
+    const plan = [{ node: 's', name: 'Server', via: 'ssh', phase: 'ready', from: '0.9.0' }]
+    const request = vi.fn(async (method: string, params?: { version?: string }) =>
+      method === 'updates.rollout.get' && params?.version === '0.9.2' ? { rollout: null, plan } : undefined)
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request } }
+    try {
+      setComputers([computer('s', 'Server', { version: '0.9.0', olderThanThis: true })])
+      await act(async () => {})
+      receiveComputers()
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(computersRow()).toMatchObject({ label: '1 computer behind', computers: [{ node: 's' }] })
+      // Read once: the same computers ask nothing more.
+      setComputers([computer('s', 'Server', { version: '0.9.0', olderThanThis: true })])
+      expect(request).toHaveBeenCalledTimes(1)
+    } finally {
+      useAppStore.setState({ profileReady: false })
+      delete (window as unknown as { mousse?: unknown }).mousse
+    }
   })
 
   it('adds the count to this computer’s own update, keeping its flow', () => {
     useUpdateStore.setState(appState({ phase: 'downloaded', availableVersion: '0.9.3' }), true)
     useDownloadsStore.setState({ entries: applyUpdateState([], useUpdateStore.getState()) })
-    setComputers([computer('b', 'Laptop', { olderThanThis: true })])
+    setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes })])
     expect(summarizeDownloads(useDownloadsStore.getState().entries)).toMatchObject({
       status: 'ready',
       label: 'Restart to update · 1 computer behind'
@@ -122,19 +166,21 @@ describe('the update button and the computers behind this one', () => {
   it('once dismissed, stays hidden until another computer falls behind or a newer release comes out', async () => {
     useUpdateStore.setState(appState({ phase: 'available', availableVersion: '0.9.3' }), true)
     useDownloadsStore.setState({ entries: applyUpdateState([], useUpdateStore.getState()) })
-    setComputers([computer('b', 'Laptop', { olderThanThis: true })])
+    setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes })])
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
-    // The list of computers has its own Hide at the bottom.
+    // The list of computers has its own Hide in its top-right corner: it closes the list and focus returns to the button.
     await act(async () => button('Update available · 1 computer behind')!.click())
     expect(document.querySelector('.downloads-popover')?.textContent).toContain('Laptop')
     await act(async () => button('Hide until a newer version')!.click())
     expect(computersRow()).toBeUndefined()
+    expect(document.querySelector('.downloads-popover')).toBeNull()
+    expect(document.activeElement).toBe(button('Update available'))
 
     // The same computer, read again: still hidden, in a later window too.
-    setComputers([computer('b', 'Laptop', { olderThanThis: true })])
+    setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes })])
     expect(computersRow()).toBeUndefined()
     // Another computer falls behind.
-    setComputers([computer('b', 'Laptop', { olderThanThis: true }), computer('g', 'Server', { olderThanThis: true })])
+    setComputers([computer('b', 'Laptop', { olderThanThis: true, update: takes }), computer('g', 'Server', { olderThanThis: true, update: takes })])
     expect(computersRow()?.label).toBe('2 computers behind')
     downloadsActions.dismiss('computers')
     expect(computersRow()).toBeUndefined()
@@ -170,7 +216,7 @@ describe('the update button and the computers behind this one', () => {
       // The window opens before its profile is bound.
       useAppStore.setState({ profileId: 'default', profileReady: false })
       // The work profile has a computer behind; the home profile has none.
-      const nodes = () => useAppStore.getState().profileId === 'work' ? [computer('b', 'Laptop', { olderThanThis: true })] : []
+      const nodes = () => useAppStore.getState().profileId === 'work' ? [computer('b', 'Laptop', { olderThanThis: true, update: takes })] : []
       const request = vi.fn(async (method: string) =>
         method === 'netEngine.status' ? { on: true } : method === 'bridge.nodes' ? { nodes: nodes() } : { enabled: false }
       )

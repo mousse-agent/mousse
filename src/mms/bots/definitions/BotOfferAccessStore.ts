@@ -43,6 +43,23 @@ const isChoice = (value: unknown): value is Choice => value === 'open' || value 
 export class BotOfferAccessStore {
   private state?: State
   readonly path: string
+  private readonly closedListeners = new Set<(botId: string) => void>()
+
+  /** Hears each bot closed here (`set(bot, false)`), after it is written: a chat grant naming it ends (issue #2490). */
+  onClosed(listener: (botId: string) => void): () => void {
+    this.closedListeners.add(listener)
+    return () => this.closedListeners.delete(listener)
+  }
+
+  private closed(botId: string): void {
+    for (const listener of [...this.closedListeners]) {
+      try {
+        listener(botId)
+      } catch {
+        // One listener's failure does not keep the others from hearing.
+      }
+    }
+  }
 
   constructor(
     /** `<profile>/bots`. */
@@ -67,13 +84,14 @@ export class BotOfferAccessStore {
       // Nothing of what was stored can be trusted: every other bot stays closed until the owner opens it.
       this.putAside()
       this.write({ version: 1, others: 'closed', bots: { [botId]: choice } })
-      return
+    } else if ((state.bots.get(botId) ?? state.others) !== choice) {
+      const bots: Record<string, Choice> = Object.fromEntries(state.bots)
+      if (choice === state.others) delete bots[botId]
+      else bots[botId] = choice
+      this.write({ version: 1, others: state.others, bots })
     }
-    if ((state.bots.get(botId) ?? state.others) === choice) return
-    const bots: Record<string, Choice> = Object.fromEntries(state.bots)
-    if (choice === state.others) delete bots[botId]
-    else bots[botId] = choice
-    this.write({ version: 1, others: state.others, bots })
+    // Told whether or not it was closed before: a grant that still names it ends either way.
+    if (!open) this.closed(botId)
   }
 
   /** Takes bots that are no longer there off the file (`known` says which exist). Nothing is written when nothing changes. */

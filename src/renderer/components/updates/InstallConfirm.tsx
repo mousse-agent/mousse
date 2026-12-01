@@ -124,7 +124,7 @@ export function useComputerUpdateRows(target: string, rows?: readonly RolloutRow
   const current = useUpdateStore((s) => s.currentVersion) || undefined
   const plan = useRolloutStore((s) => (s.planFor === target ? s.plan : undefined))
   const { status } = useEngineStatus()
-  return computerUpdateRows({ devices, oneWay: oneWayNodes(status?.on ? status : undefined), plan: rows ?? plan, current, target })
+  return computerUpdateRows({ devices, oneWay: oneWayNodes(status?.on ? status : undefined), plan: rows ?? plan, current, target, platform: window.mousse?.platform })
 }
 
 /**
@@ -181,18 +181,19 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
 
 /** Update everywhere's row for each computer: its version change and how it updates, or why not. */
 function RolloutComputerRows({ version, service }: { version: string; service?: readonly RolloutRow[] }) {
-  const rows = useComputerUpdateRows(version, service).filter((row) => !row.current)
+  const rows = useComputerUpdateRows(version, service).filter((row) => row.state !== 'up-to-date')
   const byNode = new Map((service ?? []).map((row) => [row.node, row]))
   const to = formatVersion(version) ?? version
   return (
     <ul className="rollout-rows" aria-label="Computers">
       {rows.map((row) => {
         const live = byNode.get(row.node)
-        const failed = row.updates && live?.phase === 'failed'
+        const updates = row.state === 'available'
+        const failed = updates && live?.phase === 'failed'
         return (
-          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : row.updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
+          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
             <span className="rollout-row-name">{row.name}</span>
-            <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
+            <span className="rollout-row-version">{updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
             <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
             {failed && live && rowReason(live) && <span className="rollout-row-reason">{rowReason(live)}</span>}
           </li>

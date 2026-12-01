@@ -26,7 +26,7 @@ type Vector = { name: string; label: EngineLabel; fixture?: {
   | { rawHeader: Header; reset: string }
 )
 
-// Vendored from mousse-agent/mousse-net at c028c915e6336ba3d4c156bf5387594e7b9dd6b5
+// Vendored from mousse-agent/mousse-net at b757d236f2f3f6268a8455b66fad1e3efbf14fc9
 // (spec/vectors/app-session/session.json). Replay runs offline.
 const vectors = JSON.parse(readFileSync(new URL('./fixtures/app-session.json', import.meta.url), 'utf8')) as {
   version: number

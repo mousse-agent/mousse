@@ -114,7 +114,9 @@ beforeEach(async () => {
     self: () => pc.node,
     enabled: () => true,
     emit: () => undefined,
-    blocked: (node) => blocked.has(node)
+    blocked: (node) => blocked.has(node),
+    // The two computers share one clock: the Mac's fixture's.
+    now: () => mac.f.clock.now
   })
 })
 afterEach(() => {
@@ -159,9 +161,9 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
     // The PC's router said with the owner's message that the PC takes offers; the Mac kept it on that turn alone.
     expect(turn.activation.trigger).toMatchObject({ kind: 'manual', owner: { node: pc.node, offers: 1 } })
     const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
-    expect(JSON.parse(answer.text)).toMatchObject({ status: 'queued', computer: 'ANIMATRIX' })
+    expect(JSON.parse(answer.text)).toMatchObject({ status: 'offered', computer: 'ANIMATRIX' })
     const again = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
-    expect(JSON.parse(again.text)).toMatchObject({ status: 'queued', replayed: true })
+    expect(JSON.parse(again.text)).toMatchObject({ status: 'offered', replayed: true })
     const rows = offerRows()
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ author: 'bot', kind: 'notice', activationId: turn.activation.id })
@@ -338,9 +340,11 @@ describe('the owner sends an offered message from the PC', () => {
     expect(keptOnPc(alpha)).toHaveLength(1)
   })
 
-  it(`keeps at most ${MAX_OFFERS_KEPT_PER_HOUR} in an hour on this computer`, async () => {
+  it(`keeps at most ${MAX_OFFERS_KEPT_PER_HOUR} in an hour on this computer, a cleared chat or not`, async () => {
     const service = pc.f.bots.service
     for (let n = 0; n < MAX_OFFERS_KEPT_PER_HOUR; n++) service.keepOffered({ rowId: `${OFFERED_ROW_PREFIX}${n}`, to: alpha, fromName: 'Loki', computer: 'Mac mini', message: `Note ${n}` })
+    expect(() => service.keepOffered({ rowId: `${OFFERED_ROW_PREFIX}late`, to: alpha, fromName: 'Loki', computer: 'Mac mini', message: 'One more' })).toThrow(expect.objectContaining({ code: 'too_many' }))
+    await service.chatClear(alpha)
     expect(() => service.keepOffered({ rowId: `${OFFERED_ROW_PREFIX}late`, to: alpha, fromName: 'Loki', computer: 'Mac mini', message: 'One more' })).toThrow(expect.objectContaining({ code: 'too_many' }))
     pc.f.clock.now += 61 * 60_000
     expect(service.keepOffered({ rowId: `${OFFERED_ROW_PREFIX}late`, to: alpha, fromName: 'Loki', computer: 'Mac mini', message: 'One more' }).delivered.to.botId).toBe(alpha)

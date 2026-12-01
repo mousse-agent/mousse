@@ -14,13 +14,16 @@ import type { Device } from './netDevices'
 export interface ComputerUpdateRow {
   /** The computer's node, or `SELF_NODE`. */
   node: string
+  /** Its name as shown: with "(WSL)" or its platform when another listed computer has the same name. */
   name: string
   /** The version it runs. */
   from?: string
-  /** Update everywhere updates it. */
-  updates: boolean
-  /** It already runs the version. */
-  current?: true
+  /**
+   * - `up-to-date`: it already runs the version.
+   * - `available`: Update everywhere updates it from here.
+   * - `blocked`: it can't be updated from here; `how` says why. It never lights the update button.
+   */
+  state: ComputerUpdateState
   /** How it updates, or why it can't, in a few words. */
   how: string
   /** What Update everywhere does there. */
@@ -28,6 +31,8 @@ export interface ComputerUpdateRow {
   /** The full reason, for the tooltip. */
   detail?: string
 }
+
+export type ComputerUpdateState = 'up-to-date' | 'available' | 'blocked'
 
 export interface ComputerUpdateInput {
   /** The devices as `bridge.nodes` lists them. */
@@ -40,6 +45,8 @@ export interface ComputerUpdateInput {
   current?: string
   /** The version Update everywhere brings every computer to. */
   target?: string
+  /** This computer's platform (`process.platform`), when its own device does not say it. */
+  platform?: string
 }
 
 const SELF_HOW = 'Downloads, then restarts'
@@ -67,10 +74,10 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
   const ownPlan = planned.get(SELF_NODE)
   const self: ComputerUpdateRow =
     ownPlan?.via === 'manual'
-      ? { node: SELF_NODE, name: 'This computer', from: current, updates: false, how: ownPlan.error ?? 'Update it by hand', plan: skippedText(ownPlan.error ?? 'Update it by hand') }
+      ? { node: SELF_NODE, name: 'This computer', from: current, state: 'blocked', how: ownPlan.error ?? 'Update it by hand', plan: skippedText(ownPlan.error ?? 'Update it by hand') }
       : ownPlan || below(current, target)
-        ? { node: SELF_NODE, name: 'This computer', from: current, updates: true, how: SELF_HOW, plan: 'Restarts last' }
-        : { node: SELF_NODE, name: 'This computer', from: current, updates: false, current: true, how: 'Up to date', plan: 'Up to date' }
+        ? { node: SELF_NODE, name: 'This computer', from: current, state: 'available', how: SELF_HOW, plan: 'Restarts last' }
+        : { node: SELF_NODE, name: 'This computer', from: current, state: 'up-to-date', how: 'Up to date', plan: 'Up to date' }
 
   const rows: ComputerUpdateRow[] = []
   const seen = new Set<string>()
@@ -81,55 +88,112 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
     const row = planned.get(device.node)
     const way = computerUpdateWay(device, { name: device.name, current, canAsk: !oneWay.has(device.node) })
     if (row && targets.has(row.node) && (row.via === 'request' || row.via === 'ssh')) {
-      rows.push({ ...base, updates: true, ...WAYS[row.via] })
+      rows.push({ ...base, state: 'available', ...WAYS[row.via] })
       continue
     }
     if (row?.phase === 'offline') {
-      rows.push({ ...base, updates: false, how: 'Offline', plan: skippedText('Offline') })
+      rows.push({ ...base, state: 'blocked', how: 'Offline', plan: skippedText('Offline') })
       continue
     }
     if (row) {
       const reason = way?.kind === 'there' ? way.reason : (row.error ?? 'Update it there')
-      rows.push({ ...base, updates: false, how: reason, plan: skippedText(reason), detail: way?.kind === 'there' ? way.hint : row.error })
+      rows.push({ ...base, state: 'blocked', how: reason, plan: skippedText(reason), detail: way?.kind === 'there' ? way.hint : row.error })
       continue
     }
     if (way?.kind === 'request' || way?.kind === 'ssh') {
       // Before the plan is read: the way its Devices row offers.
-      rows.push({ ...base, updates: !plan, ...WAYS[way.kind] })
+      rows.push({ ...base, state: plan ? 'blocked' : 'available', ...WAYS[way.kind] })
       continue
     }
     if (way?.kind === 'there') {
-      rows.push({ ...base, updates: false, how: way.reason, plan: skippedText(way.reason), detail: way.hint })
+      rows.push({ ...base, state: 'blocked', how: way.reason, plan: skippedText(way.reason), detail: way.hint })
       continue
     }
     if (device.otherChannel) {
-      rows.push({ ...base, updates: false, how: 'Other update channel', plan: skippedText('Other update channel') })
+      rows.push({ ...base, state: 'blocked', how: 'Other update channel', plan: skippedText('Other update channel') })
       continue
     }
     if (device.version && isDevBuild(device.version)) {
-      rows.push({ ...base, updates: false, how: 'Development build', plan: skippedText('Development build') })
+      rows.push({ ...base, state: 'blocked', how: 'Development build', plan: skippedText('Development build') })
       continue
     }
     if (device.version && target && !below(device.version, target)) {
-      rows.push({ ...base, updates: false, current: true, how: 'Up to date', plan: 'Up to date' })
+      rows.push({ ...base, state: 'up-to-date', how: 'Up to date', plan: 'Up to date' })
       continue
     }
     // Never said its version: one that only uses this computer says nothing to it.
-    if (oneWay.has(device.node)) rows.push({ ...base, updates: false, how: 'Paired one way', plan: skippedText('Paired one way') })
+    if (oneWay.has(device.node)) rows.push({ ...base, state: 'blocked', how: 'Paired one way', plan: skippedText('Paired one way') })
   }
   // A computer the plan has and the list does not (yet): as the plan says.
   for (const row of plan ?? []) {
     if (row.node === SELF_NODE || seen.has(row.node)) continue
     seen.add(row.node)
     const base = { node: row.node, name: row.name, ...(row.from ? { from: row.from } : {}) }
-    if (targets.has(row.node) && (row.via === 'request' || row.via === 'ssh')) rows.push({ ...base, updates: true, ...WAYS[row.via] })
+    if (targets.has(row.node) && (row.via === 'request' || row.via === 'ssh')) rows.push({ ...base, state: 'available', ...WAYS[row.via] })
     else {
       const reason = row.error ?? 'Update it there'
-      rows.push({ ...base, updates: false, how: reason, plan: skippedText(reason) })
+      rows.push({ ...base, state: 'blocked', how: reason, plan: skippedText(reason) })
     }
   }
-  const rank = (row: ComputerUpdateRow): number => (row.updates ? 0 : row.current ? 2 : 1)
-  return [self, ...rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row)]
+  const rank = (row: ComputerUpdateRow): number => (row.state === 'available' ? 0 : row.state === 'up-to-date' ? 2 : 1)
+  const sorted = rows.map((row, index) => ({ row, index })).sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index).map(({ row }) => row)
+  return [self, ...withShownNames(sorted, devices, input.platform)]
+}
+
+const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'Mac', win32: 'Windows', linux: 'Linux' }
+
+/**
+ * Names that two listed computers share, told apart (display only). A Linux computer named like a Windows one (this
+ * computer or another) is a separate Mousse in WSL on that PC: "Name (WSL)", and the Windows one keeps its name. Any
+ * other shared name adds the platform in plain words ("Name (Mac)"), when the platforms differ.
+ */
+function withShownNames(rows: ComputerUpdateRow[], devices: readonly Device[], ownPlatform?: string): ComputerUpdateRow[] {
+  const platformOf = new Map<string, string | undefined>(devices.map((device) => [device.node, device.platform]))
+  const own = devices.find((device) => device.self)
+  const named = [
+    ...(own ? [{ node: SELF_NODE, name: own.name, platform: own.platform ?? ownPlatform }] : []),
+    ...rows.map((row) => ({ node: row.node, name: row.name, platform: platformOf.get(row.node) }))
+  ]
+  const key = (name: string): string => name.trim().toLowerCase()
+  return rows.map((row) => {
+    const platform = platformOf.get(row.node)
+    const others = named.filter((item) => item.node !== row.node && key(item.name) !== '' && key(item.name) === key(row.name))
+    if (!others.length || !platform) return row
+    if (platform === 'linux' && others.some((item) => item.platform === 'win32')) return { ...row, name: `${row.name} (WSL)` }
+    if (platform === 'win32' && others.some((item) => item.platform === 'linux')) return row
+    const word = PLATFORM_WORDS[platform]
+    return word && others.some((item) => item.platform !== platform) ? { ...row, name: `${row.name} (${word})` } : row
+  })
+}
+
+/** Computers of the update list that run the same version, under one line with that version. */
+export interface ComputerVersionGroup {
+  /** The version they run; none when they never said it. */
+  version?: string
+  /** They already run the version Update everywhere brings. */
+  current: boolean
+  rows: ComputerUpdateRow[]
+}
+
+/**
+ * The update list's computers grouped by the version they run: the up-to-date ones first, then the others newest
+ * version first, those that never said their version last. Rows keep their order inside a group (this computer first).
+ */
+export function groupByVersion(rows: readonly ComputerUpdateRow[]): ComputerVersionGroup[] {
+  const groups = new Map<string, ComputerVersionGroup>()
+  for (const row of rows) {
+    const current = row.state === 'up-to-date'
+    const key = `${current ? 'c' : 'o'}:${row.from ?? ''}`
+    const group = groups.get(key) ?? { ...(row.from ? { version: row.from } : {}), current, rows: [] }
+    group.rows.push(row)
+    groups.set(key, group)
+  }
+  const newest = (a?: string, b?: string): number => {
+    if (!a || !b) return a ? -1 : b ? 1 : 0
+    const dev = Number(isDevBuild(a)) - Number(isDevBuild(b))
+    return dev || (compareVersions(b, a) ?? 0)
+  }
+  return [...groups.values()].sort((a, b) => Number(b.current) - Number(a.current) || newest(a.version, b.version))
 }
 
 /** The nodes paired one way that only use this computer, from `netEngine.status`. */

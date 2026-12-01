@@ -112,3 +112,25 @@ choice can be changed later. A bot call held while the owner picks returns
 `forbidden` with reason `bots_off`. A denied or unknown bot returns
 `stream_unknown` with reason `bot_unavailable`. An empty `mousse.bots` feed
 includes `emptyReason: "no_bots_shared"`.
+
+### Files a paired device sends to a thread
+
+A paired phone or computer with chat access can send documents with a thread
+message, not only pictures. `net.info` advertises it as `threadFiles`:
+`{ v: 1, maxFiles: 10, maxBytes: 18874368, extensions: [...] }`, with
+`routed["orchestrator.send"] >= 11` and `routed["queue.enqueue"] >= 4`.
+The message carries `files: [{ name, data }]` (`data` is base64), inline or
+staged as one value on `routed.send.open` like `images`. Each file is checked by
+its extension and its first bytes (a PDF must start like a PDF, a `.txt` must be
+text, never SVG), written to the thread's attachment folder
+(`<temp>/mousse-attachments/<threadId>/<unique>-<name>`, kept a week, as a
+file pasted into the composer here), and named in the message's
+`[Attached files: …]` line, so the thread's agent reads it as a file. Nothing
+opens or runs it. A refused message keeps no file; a device that may only read
+cannot send one.
+
+`routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
+in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
+`dataB64`), for a device that can read the thread. Files the user picked from
+elsewhere on this computer are not served by it. Bot chats already take and
+serve files on their own route (`bots.send.open`, `bots.chat.file`).

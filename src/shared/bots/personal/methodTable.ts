@@ -127,8 +127,14 @@ export const BOT_METHODS = {
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
     // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
     // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers'], 3)
+    // 4: `offers: 2`, it also reports what becomes of each; and `run` (`BOT_OFFER_RUN_KEY`), the token of a message sent
+    // under its chat grant, which the turn's offers carry back.
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run'], 4)
   },
+  // What became of an offered message, from the computer it is for (issue #2490): sent by that computer's router itself,
+  // never a window (`fromBot`), and taken only for an offer made for that device.
+  // The same outcome again changes nothing, so it is not kept in the request ledger.
+  'bots.offers.outcome': { level: 'use', remote: { capability: 'chat', mutating: false, required: ['botId', 'offerId', 'state'], optional: ['to'], fromBot: true } },
   'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']) },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']) },
   // Allow on a permission ask is a grant, and Not now answers the same card.
@@ -234,7 +240,8 @@ export const BOT_METHODS = {
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
   'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']) },
-  'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access']) },
+  // 2: `offers: false`, Make private from that device: the bot takes no offered messages here either, closed first.
+  'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access'], ['offers'], 2) },
   // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
   'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']) },
 

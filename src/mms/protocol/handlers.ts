@@ -1,4 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { readThreadFilePage } from '../bridge/routed/threadFiles'
+import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
 import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
@@ -2663,6 +2665,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!router?.offerState) return { recipients: [], delivered: {} }
       return router.offerState(ctx, { botId, offerIds: p.offerIds as string[] })
     }
+    case 'bots.remote.grantOpen': {
+      // "Allow for this chat" (issue #2490 stage 2): a person at a window showing a bot of another computer's chat lets
+      // its offers to the bots named here be sent without a Send, while that window shows the chat (`BotRouter.grantOpen`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'recipients'])
+      const botId = asString(p.botId, 'botId', 256)
+      const router = ctx.mms.botRouter
+      if (!router?.grantOpen) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return router.grantOpen(ctx, { botId, recipients: p.recipients as string[] })
+    }
+    case 'bots.remote.grantEnd':
+    case 'bots.remote.grantState': {
+      // End access (the window that allowed it), or how the chat's grant stands (any window here).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId'])
+      const botId = asString(p.botId, 'botId', 256)
+      const router = ctx.mms.botRouter
+      if (method === 'bots.remote.grantEnd') {
+        if (!router?.grantEnd) return { grant: { active: false, recipients: [] } }
+        return router.grantEnd(ctx, { botId })
+      }
+      if (!router?.grantState) return { grant: { active: false, recipients: [] } }
+      return router.grantState(ctx, { botId })
+    }
     case 'threads.markSeen': {
       // A window opened the thread or showed it in focus: it is no longer Done (finished and unseen).
       const p = isObject(params) ? params : {}
@@ -3192,6 +3218,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
+    }
+    case 'thread.attachedFile': {
+      // A file the thread's attachment folder keeps (pasted into its composer here, or sent with a message from another
+      // device), in pages, for another device's chips: only a file directly in that folder (`threadFiles.ts`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'path', 'offset'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const path = asString(p.path, 'path', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REMOTE_BOT_FILE_BYTES }) ?? 0
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      return await readThreadFilePage(threadId, path, offset)
     }
     case 'thread.replyImage': {
       // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own

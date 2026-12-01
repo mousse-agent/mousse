@@ -1,0 +1,230 @@
+{
+  "engineCommit": "3b5ac07f8b4ca411cc20784798487b629105e364",
+  "cases": [
+    {
+      "address": "192.168.1.20:7443",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fd00::20]:7443",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[::ffff:192.168.1.20]:1",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "Desk-1.example.org:65535",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "DESK.EXAMPLE.ORG:1",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[FD00:0:0::20]:7443",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fd00:0000:0000:0000:0000:0000:0000:0020]:7443",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[::ffff:c0a8:114]:1",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[::1.2.3.4]:1",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[::]:7443",
+      "ok": true,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fd00::00020]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fd00::20::1]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[1:2:3:4:5:6:7:8:9]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[1::2:3:4:5:6:7:8]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[1.2.3.4::]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fd00::g]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.1.20",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.1.20:0",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.1.20:65536",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.1.20:07443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.01.20:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "192.168.1.256:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "1.2.3:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "fd00::20:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fe80::1%25eth0]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[::ffff:192.168.01.20]:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "-desk.local:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "desk..local:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "desk.local.:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "desk_1.local:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "desk.123:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "user@desk.local:7443",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "desk.local:7443/",
+      "ok": false,
+      "from": "ticket.json route_hints"
+    },
+    {
+      "address": "[fe80::1]:47100",
+      "ok": true,
+      "from": "direct-joiner.json records"
+    },
+    {
+      "address": "desk-1.home.arpa:47100",
+      "ok": true,
+      "from": "direct-joiner.json records"
+    },
+    {
+      "address": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd:65535",
+      "ok": true,
+      "from": "direct-joiner.json records"
+    },
+    {
+      "address": "192.168.1.21:47100",
+      "ok": true,
+      "from": "direct-joiner.json a_second_address_keeps_the_first_pending_record"
+    },
+    {
+      "address": "Desk-1.Home.Arpa:47100",
+      "ok": true,
+      "from": "direct-joiner.json a_name_keeps_its_own_pending_record"
+    },
+    {
+      "address": "0xC0A80114:47100",
+      "ok": false,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    },
+    {
+      "address": "192.168.1.0x14:47100",
+      "ok": false,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    },
+    {
+      "address": "0xc0.0xa8.0x1.0x14:47100",
+      "ok": false,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    },
+    {
+      "address": "0x:47100",
+      "ok": false,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    },
+    {
+      "address": "0x.0x1.0x2.0x3.0x4:47100",
+      "ok": false,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    },
+    {
+      "address": "0xdesk:47100",
+      "ok": true,
+      "from": "direct-joiner.json an_ipv4_spelled_the_old_way_is_not_a_name"
+    }
+  ]
+}

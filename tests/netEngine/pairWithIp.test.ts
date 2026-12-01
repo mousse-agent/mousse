@@ -8,7 +8,8 @@
  * device away when allowed; the joiner cancelling; the helper restarting; a completion seen by both the join's own
  * answer and the next start; a host first added over SSH; a daemon restart between enrollment and commit; a level
  * that cannot be saved, at Allow and at commit; a second Allow on one request; the joiner's helper exiting; the
- * window that made a code closing while it was made, or later (the code stays open).
+ * window that made a code closing while it was made, or later (the code stays open); a computer name, with and
+ * without `pair-with-ip-names` (the host's name given, a typed name dialled, a name nobody has).
  */
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fingerprintOf } from '../../src/mms/netEngine/pairing'
@@ -133,6 +134,20 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     } finally {
       await plain.close()
     }
+  })
+
+  it('gives no computer name, and dials none, where the helper doesn’t list pair-with-ip-names', async () => {
+    const owner = await computer(fabric, 'ip-nameless-owner'),
+      caller = await computer(fabric, 'ip-nameless-caller')
+    // The helper reads a name (it gives one from minor 3), but doesn't say it dials names.
+    fabric.network.hostNames.set(owner.endpoint, 'nameless-owner')
+    const shown = await invite(owner)
+    expect(shown.hostName).toBeUndefined()
+    expect(status(owner).directs?.find((item) => item.invitation === shown.invitation)?.hostName).toBeUndefined()
+    await expect(
+      caller.dispatch('netEngine.join.direct', { address: 'nameless-owner:47100', code: shown.code }, true)
+    ).rejects.toThrow(/Type its IP address/)
+    expect(sent(caller, 'join.direct')).toEqual([])
   })
 
   it('keeps the code out of the status: only the reply that made it, or the scoped call, has it', async () => {
@@ -576,5 +591,50 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     expect(sent(owner, 'invite.cancel')).toEqual([])
     expect(status(owner).invites?.map((item) => item.invitation).sort()).toEqual([made.invitation, second.invitation].sort())
     expect(await owner.dispatch('netEngine.invite.code', { invitation: made.invitation }, true)).toEqual({ code: made.code })
+  })
+})
+
+describe('Pair with IP by computer name', { timeout: 120_000 }, () => {
+  const fabric = new Fabric()
+  fabric.network.minor = 2
+  fabric.network.features = [...FEATURES, 'pair-with-ip-names']
+  afterAll(() => fabric.close(), 60_000)
+
+  it('gives the host’s name with its code, and a joiner that types it pairs with that computer', async () => {
+    const owner = await computer(fabric, 'ip-named-owner'),
+      caller = await computer(fabric, 'ip-named-caller')
+    fabric.network.hostNames.set(owner.endpoint, 'named-owner')
+    // The dialogs show names only where the status lists the feature.
+    expect(status(owner).features).toContain('pair-with-ip-names')
+    expect(status(caller).features).toContain('pair-with-ip-names')
+    const shown = await invite(owner)
+    expect(shown.hostName).toBe('named-owner')
+    expect(status(owner).directs?.find((item) => item.invitation === shown.invitation)?.hostName).toBe('named-owner')
+    const port = shown.address.slice(shown.address.lastIndexOf(':') + 1)
+    const answer = await caller.dispatch('netEngine.join.direct', { address: `named-owner:${port}`, code: shown.code }, true)
+    const join = answer.join as string
+    // Sent as typed: the helper resolves the name.
+    await eventually(() =>
+      expect(sent(caller, 'join.direct')).toEqual([expect.objectContaining({ address: `named-owner:${port}` })])
+    )
+    const request = await requestOf(owner, caller)
+    await owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
+    await eventually(() => {
+      expect(joinOf(caller, join)?.done).toBeDefined()
+      expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', receipt: shown.invitation })
+    })
+  })
+
+  it('passes the longest name the helper takes to the helper, and refuses anything longer', async () => {
+    const caller = await computer(fabric, 'ip-long-name-caller')
+    const longest = [63, 63, 63, 61].map((length, i) => 'abcd'[i]!.repeat(length)).join('.')
+    const address = `${longest}:47100`
+    expect(address).toHaveLength(259)
+    await caller.dispatch('netEngine.join.direct', { address, code: 'K7QM-2XPA-9RTE' }, true)
+    await eventually(() => expect(sent(caller, 'join.direct')).toEqual([expect.objectContaining({ address })]))
+    await expect(
+      caller.dispatch('netEngine.join.direct', { address: `${longest}:471000`, code: 'K7QM-2XPA-9RTE' }, true)
+    ).rejects.toThrow(/too long/)
+    expect(sent(caller, 'join.direct')).toHaveLength(1)
   })
 })

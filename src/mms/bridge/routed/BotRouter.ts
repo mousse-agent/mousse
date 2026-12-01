@@ -40,20 +40,31 @@ import type { SendValue } from './sendUpload'
 import type { RemoteBotViews } from './remoteBotViews'
 import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 import {
+  BOT_GRANT_REFUSALS,
+  BOT_GRANT_SEND_VERSION,
   BOT_OFFERS_KEY,
+  BOT_OFFERS_REPORTED,
   BOT_OFFERS_SEND_VERSION,
   BOT_OFFERS_VERSION,
   BOT_OFFER_REFUSALS,
+  BOT_OFFER_RUN_KEY,
+  MAX_CHAT_GRANT_RECIPIENTS,
   MAX_OFFER_STATE_IDS,
   OFFERED_ROW_PREFIX,
   isBotOfferRefusal,
   isOfferId,
+  offerExpired,
   offerMessageProblem,
+  type BotChatGrantEnd,
+  type BotGrantApi,
+  type BotGrantRefusal,
   type BotOfferApi,
   type BotOfferCard,
+  type BotOfferOutcome,
   type BotOfferRefusal
 } from '../../../shared/bots/personal/offers'
 import { keptOfferOf } from '../../../shared/bots/personal/cards'
+import { ChatGrants, type ChatGrant } from './chatGrants'
 
 /**
  * The id of the row an offered message is kept under here (`BotChatService.keepOffered`): one per offer of one bot of one
@@ -66,11 +77,39 @@ export function offeredRowId(node: string, botId: string, offerId: string): stri
 /** A refusal of an offered message's Send, before anything was kept: its code, and the words the window shows. */
 const offerRefused = (code: BotOfferRefusal, details?: Record<string, unknown>): DomainRpcError =>
   new DomainRpcError(code, BOT_OFFER_REFUSALS[code], { reason: code, ...details })
+/** A refusal to open a chat grant: its code, and the words the window shows. */
+const grantRefused = (code: BotGrantRefusal): DomainRpcError => new DomainRpcError(code, BOT_GRANT_REFUSALS[code], { reason: code })
+
+/** An offer found in a bot's chat: its card as this computer was told it, and when the bot's computer made it. */
+interface FoundOffer {
+  card: BotOfferCard
+  at: string
+}
+
+/**
+ * The one bot of `grant` an offer names (`to`, by that bot's name here, in any case and spacing), when it takes offered
+ * messages now (`nameOf` names only those); undefined when it names none of them, or two.
+ */
+function grantRecipient(grant: ChatGrant, to: string | undefined, nameOf: (botId: string) => string | undefined): string | undefined {
+  const fold = (name: string): string => name.replace(/\s+/g, ' ').trim().toLowerCase()
+  const wanted = to ? fold(to) : ''
+  if (!wanted) return undefined
+  const matches = grant.recipients.filter((id) => {
+    const name = nameOf(id)
+    return name !== undefined && fold(name) === wanted
+  })
+  return matches.length === 1 ? matches[0] : undefined
+}
 
 /** How long a read that has a copy here waits for the bot's computer before it answers from the copy, marked stale. */
 const READ_WAIT_MS = 4_000
 /** Keys a window sends that name this computer's own binding; the bot's computer has its own. */
 const LOCAL_BINDING_KEYS = new Set(['profileId', 'expectedProfileId'])
+/** How many times a lost outcome report is told on its own, the first retry this long after (then 4× longer each). */
+const OUTCOME_TRIES = 5
+const OUTCOME_RETRY_MS = 30_000
+/** Owner's messages whose run token a resend reuses (the newest). */
+const MAX_SENT_RUNS = 512
 
 /**
  * Errors of a transfer's commit call that leave open whether the target committed: its reply was lost, the link went,
@@ -187,7 +226,9 @@ export interface BotRouterOptions {
   client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
-    Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
+    Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & {
+      chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
+    }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
   files?: Pick<RemoteBotFiles, 'fetch' | 'seed'>
   /** Those bots' applets, read and saved there, with the copies kept here. Absent: none open. */
@@ -218,6 +259,11 @@ export interface BotRouterOptions {
   onTransferred?: () => void
   /** Whether this computer blocked `node` (Settings, Devices): no offered message of its bots is sent here. */
   blocked?(node: NodeId): boolean
+  /** Hears when a bot of this computer stops taking offered messages (Make private, About's switch): its grants end. */
+  offersClosed?(listener: (botId: string) => void): () => void
+  /** Tests: the clock and the times of chat grants. */
+  now?(): number
+  grantTimes?: { idleMs: number; maxMs: number }
 }
 
 /**
@@ -253,6 +299,9 @@ export class BotRouter implements BotRouterPort {
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
   private readonly offClosed?: () => void
+  /** The chat grants of this computer ("Allow for this chat"), in memory alone. */
+  readonly grants: ChatGrants
+  private readonly offGrantWatch: Array<() => void> = []
 
   constructor(private readonly options: BotRouterOptions) {
     this.attached = new AttachedBots({
@@ -264,7 +313,27 @@ export class BotRouter implements BotRouterPort {
       onChange: (listener) => options.registry.onChange(listener),
       emit: options.emit
     })
-    this.offClosed = options.onConnectionClosed?.((id) => this.attached.dropLeases(id))
+    this.grants = new ChatGrants({
+      now: () => this.now(),
+      // Windows read the grant again (`bots.remote.grantState`); the event already tells them the bots changed.
+      changed: (node, botId) => options.emit('bots.changed', { remote: true, grant: qualifyId(node, botId) }),
+      ended: (grant) => this.expireGrantOffers(grant),
+      ...(options.grantTimes ? { idleMs: options.grantTimes.idleMs, maxMs: options.grantTimes.maxMs } : {})
+    })
+    this.offClosed = options.onConnectionClosed?.((id) => {
+      this.attached.dropLeases(id)
+      this.grants.endWhere((grant) => grant.window === id, 'closed')
+    })
+    // A grant ends the moment its computer is blocked, removed, no longer lists the bot, or can't be reached.
+    this.offGrantWatch.push(options.registry.onChange(() => this.checkGrants()))
+    const offOffers = options.offersClosed?.((botId) => this.grants.endWhere((grant) => grant.recipients.includes(botId), 'private'))
+    if (offOffers) this.offGrantWatch.push(offOffers)
+    const offObserve = options.registry.chats.observe?.((node, botId, messages) => this.observed(node, botId, messages))
+    if (offObserve) this.offGrantWatch.push(offObserve)
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
   }
 
   computer(node: NodeId): ComputerRef {
@@ -576,11 +645,28 @@ export class BotRouter implements BotRouterPort {
     // A person's call: marked here, for a window's call only (the command line answers no held chain and reads or edits no
     // bot's system instructions), and never taken from the caller.
     const person = PERSON_METHODS.has(method)
-    const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, [...(person ? [BOT_PERSON_KEY] : []), ...(sending ? [BOT_OFFERS_KEY] : [])])
+    const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, [...(person ? [BOT_PERSON_KEY] : []), ...(sending ? [BOT_OFFERS_KEY, BOT_OFFER_RUN_KEY] : [])])
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
     // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
-    // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here. Never taken from the caller.
-    if (sending && (await this.takesOffers(node))) owner[BOT_OFFERS_KEY] = BOT_OFFERS_VERSION
+    // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here; from version 4 it also hears what
+    // becomes of them, and a message from the window holding the chat's grant carries a run token the turn's offers
+    // carry back. Never taken from the caller.
+    if (sending && ref) {
+      const version = await this.sendVersion(node, 'bots.chat.send')
+      if (version >= BOT_GRANT_SEND_VERSION) {
+        owner[BOT_OFFERS_KEY] = BOT_OFFERS_REPORTED
+        const run = this.runFor(node, ref.id, ctx.connection.id, params.clientRequestId)
+        if (run) owner[BOT_OFFER_RUN_KEY] = run
+      } else if (version >= BOT_OFFERS_SEND_VERSION) owner[BOT_OFFERS_KEY] = BOT_OFFERS_VERSION
+    }
+    // Make private from this window (`offers: false`): the bot takes no offered messages on its computer either, when
+    // that computer takes the word (`bots.devices.set` version 2); an older one keeps them as they were.
+    if (method === 'bots.devices.set' && owner.offers !== undefined) {
+      if (owner.offers !== false) throw new DomainRpcError('invalid_params', 'offers is false: Make private closes them.')
+      if ((await this.sendVersion(node, method)) < 2) delete owner.offers
+    }
+    // Who reaches the bot changes from here (Make private among them): its chat's grant ends first, whatever that answers.
+    if (method === 'bots.devices.set' && ref) this.grants.end(node, ref.id, 'private')
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection.lifetime
@@ -616,12 +702,12 @@ export class BotRouter implements BotRouterPort {
     return { result: qualifyBotResult(node, raw) }
   }
 
-  /** Whether `node` takes the word that this computer takes offered messages; false when it cannot say (an older computer). */
-  private async takesOffers(node: NodeId): Promise<boolean> {
+  /** The version `node` says it takes `method` at (`net.info`); 0 when it does not say or can't be asked. */
+  private async sendVersion(node: NodeId, method: string): Promise<number> {
     try {
-      return ((await this.options.client.botVersions(node))?.['bots.chat.send'] ?? 0) >= BOT_OFFERS_SEND_VERSION
+      return (await this.options.client.botVersions(node))?.[method] ?? 0
     } catch {
-      return false
+      return 0
     }
   }
 
@@ -629,12 +715,35 @@ export class BotRouter implements BotRouterPort {
   //
   // A bot of another computer, in a chat turn the owner's message from here started, offers a message for a bot of this
   // computer (`bot_offer`). Its computer keeps the offer in the bot's chat; this computer reads it on the chat stream it
-  // opened and keeps a copy (`RemoteBotChats`). Send is a person's, at a window here: the offer is checked against that
-  // copy (never what the window says it is), the bot picked here and this computer's own limits, and kept in one
-  // transaction (`BotChatService.keepOffered`). The bot's computer is never called back, so it works one way.
+  // opened and keeps a copy (`RemoteBotChats`). It is sent here by a person's Send at a window, or on its own while that
+  // chat's grant is open ("Allow for this chat"): either way the offer is checked against that copy (never what a window
+  // says it is), the bot it goes to and this computer's own limits, and kept in one transaction
+  // (`BotChatService.keepOffered`). The offering computer is told what became of it (`bots.offers.outcome`), by this
+  // computer's call: it never calls here, so it works one way.
 
   /** Offers whose Send runs now: a second Send of one meanwhile (another window's) is `offer_busy`. */
   private readonly offering = new Set<string>()
+  /** Outcomes the offering computer took, so each is told once while this computer runs (a lost one is told again). */
+  private readonly told = new Map<string, BotOfferOutcome>()
+  private closed = false
+  /** Lost outcome reports waiting to be told again. */
+  private readonly retries = new Set<ReturnType<typeof setTimeout>>()
+  /**
+   * The run token each owner's message carried when it was first sent, by its request id: a resend carries the same one
+   * (or none), so the bot's computer takes it as the same message even after the chat's grant opened or ended.
+   */
+  private readonly sentRuns = new Map<string, string | null>()
+
+  /** The run token for an owner's message: the one it was first sent with, else a new one if its window holds the grant. */
+  private runFor(node: NodeId, botId: string, window: string, requestId: unknown): string | undefined {
+    if (typeof requestId !== 'string') return undefined
+    const key = `${node}\n${botId}\n${requestId}`
+    if (this.sentRuns.has(key)) return this.sentRuns.get(key) ?? undefined
+    const run = this.grants.issueRun(node, botId, window)
+    this.sentRuns.set(key, run ?? null)
+    if (this.sentRuns.size > MAX_SENT_RUNS) this.sentRuns.delete(this.sentRuns.keys().next().value!)
+    return run
+  }
 
   /**
    * Send on an offered message: `botId` is the offering bot's qualified id, `messageId` and `seq` the row its offer is on,
@@ -642,9 +751,8 @@ export class BotRouter implements BotRouterPort {
    * its code (`BOT_OFFER_REFUSALS`): another caller than a person at a window here; an offer kept already for another bot
    * (`offer_sent`; for the same bot it answers as kept, `replayed`); an offer not in this computer's copy of the chat
    * and not read from its computer either (`offer_unknown`; `offer_offline` while that computer can't be reached); one
-   * that is not this computer's (`offer_not_here`), or whose words are not the window's (`offer_changed`); a bot of
-   * that computer this computer no longer lists, or a computer it blocked (`sender_blocked`); then what
-   * `keepOffered` refuses.
+   * that is not this computer's (`offer_not_here`), whose words are not the window's (`offer_changed`), or that expired
+   * (past its time, or made under a grant that is not open now: `offer_expired`); then what `commitOffer` refuses.
    */
   async offerSend(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']> {
     // A person at a Mousse window of this computer: never its command line, an agent, a bot or another computer.
@@ -667,29 +775,55 @@ export class BotRouter implements BotRouterPort {
     if (this.offering.has(key)) throw offerRefused('offer_busy')
     this.offering.add(key)
     try {
-      const card = await this.offerOf(node, botId, input.messageId, input.seq, input.offerId)
-      if (!card.forYou) throw offerRefused('offer_not_here')
-      if (card.message !== input.message) throw offerRefused('offer_changed')
-      // Checked again right before the commit, with nothing awaited in between: a computer blocked, removed or no longer
-      // listing the bot while the offer was read sends nothing here.
-      const listed = this.options.registry.row(node, botId)
-      if (!this.options.enabled() || !listed || this.options.blocked?.(node)) throw offerRefused('sender_blocked')
+      const found = await this.offerOf(node, botId, input.messageId, input.seq, input.offerId)
+      if (!found.card.forYou) throw offerRefused('offer_not_here')
+      if (found.card.message !== input.message) throw offerRefused('offer_changed')
+      // Checked right before the commit, with nothing awaited from here on. One found expired here: its computer hears so.
+      let done: ReturnType<BotRouter['commitOffer']>
       try {
-        const done = local.keepOffered({ rowId, to: input.to, fromName: listed.name, computer: this.options.name(node), message: card.message })
-        return { state: 'delivered', delivered: done.delivered, ...(done.replayed ? { replayed: true as const } : {}) }
+        done = this.commitOffer(node, botId, found, input.to)
       } catch (error) {
-        if (error instanceof BotEngineError && isBotOfferRefusal(error.code)) throw offerRefused(error.code, error.details)
-        if (error instanceof BotEngineError) throw new DomainRpcError(error.code, error.message, error.details)
+        if ((error as { code?: unknown } | null)?.code === 'offer_expired') this.tellOutcome(node, botId, found.card, 'expired')
         throw error
       }
+      this.tellOutcome(node, botId, found.card, 'delivered', done.delivered.to.name)
+      return { state: 'delivered', delivered: done.delivered, ...(done.replayed ? { replayed: true as const } : {}) }
     } finally {
       this.offering.delete(key)
     }
   }
 
   /**
-   * What a window showing an offering bot's chat needs: the bots here an offer may go to, and of the offers `offerIds`,
-   * those kept here (to whom, when). Read here alone, never asking the offering computer.
+   * The one commit of an offered message here, by Send or by a grant, synchronous from its last check to the
+   * transaction, so nothing changes in between: an offer past its time, or made under a grant that is not open now
+   * (`offer_expired`); a bot of that computer this computer no longer lists, or a computer it blocked
+   * (`sender_blocked`); then what `keepOffered` refuses in its transaction (the bot here takes offered messages, the
+   * hour's limit, one receipt per offer).
+   */
+  private commitOffer(node: NodeId, botId: string, found: FoundOffer, to: string): ReturnType<BotChatService['keepOffered']> {
+    const local = this.options.localBots?.()
+    if (!local) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable on this computer.')
+    if (this.expired(node, botId, found)) throw offerRefused('offer_expired')
+    const listed = this.options.registry.row(node, botId)
+    if (!this.options.enabled() || !listed || this.options.blocked?.(node)) throw offerRefused('sender_blocked')
+    try {
+      return local.keepOffered({ rowId: offeredRowId(node, botId, found.card.offerId), to, fromName: listed.name, computer: this.options.name(node), message: found.card.message })
+    } catch (error) {
+      if (error instanceof BotEngineError && isBotOfferRefusal(error.code)) throw offerRefused(error.code, error.details)
+      if (error instanceof BotEngineError) throw new DomainRpcError(error.code, error.message, error.details)
+      throw error
+    }
+  }
+
+  /** Whether an offer is expired here: past its time, or made under a grant (its run token) that is not open now. */
+  private expired(node: NodeId, botId: string, found: FoundOffer): boolean {
+    return offerExpired(found.at, this.now()) || (found.card.run !== undefined && !this.grants.holds(node, botId, found.card.run))
+  }
+
+  /**
+   * What a window showing an offering bot's chat needs: the bots here an offer may go to, of the offers `offerIds` those
+   * kept here (to whom, when), and those past their time or made under a grant that is not open now (`expired`). Read here alone, never
+   * asking the offering computer.
    */
   offerState(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerState']['params']): BotOfferApi['bots.remote.offerState']['result'] {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
@@ -697,13 +831,17 @@ export class BotRouter implements BotRouterPort {
     if (!Array.isArray(input.offerIds) || input.offerIds.length > MAX_OFFER_STATE_IDS || !input.offerIds.every(isOfferId))
       throw new DomainRpcError('invalid_params', `offerIds names up to ${MAX_OFFER_STATE_IDS} offers.`)
     const local = this.options.localBots?.()
-    if (!local) return { recipients: [], delivered: {} }
+    if (!local) return { recipients: [], delivered: {}, expired: [] }
     const delivered: BotOfferApi['bots.remote.offerState']['result']['delivered'] = {}
-    for (const offerId of new Set(input.offerIds)) {
+    const wanted = new Set(input.offerIds)
+    for (const offerId of wanted) {
       const kept = local.offerKept(offeredRowId(node, botId, offerId))
       if (kept) delivered[offerId] = kept
     }
-    return { recipients: local.offerRecipients(), delivered }
+    const expired = this.offersIn(this.options.registry.chats.messages(node, botId))
+      .filter((found) => wanted.has(found.card.offerId) && !delivered[found.card.offerId] && this.expired(node, botId, found))
+      .map((found) => found.card.offerId)
+    return { recipients: local.offerRecipients(), delivered, expired }
   }
 
   /** The offering bot a window names by its qualified id: a bot of another computer. */
@@ -714,19 +852,28 @@ export class BotRouter implements BotRouterPort {
     return { node: ref.node as NodeId, botId: ref.id }
   }
 
+  /** The offers of a bot's chat rows as its computer sent them here (`keptOfferOf`), with when each was made. */
+  private offersIn(messages: unknown): FoundOffer[] {
+    const found: FoundOffer[] = []
+    for (const row of Array.isArray(messages) ? messages : []) {
+      if (!isRecord(row) || row.author !== 'bot' || !Array.isArray(row.cards) || typeof row.at !== 'string') continue
+      for (const card of row.cards) {
+        const offer = isRecord(card) && (card as { type?: unknown }).type === 'offer' ? keptOfferOf(card) : undefined
+        // A card naming a device is the bot's computer's own: never one this computer was sent.
+        if (offer && offer.node === undefined) found.push({ card: offer, at: row.at })
+      }
+    }
+    return found
+  }
+
   /**
    * The offer `offerId` on row `messageId` of the bot's chat, as its computer sent it to this one: from the copy kept
    * here, else read from that computer (that row alone, by its `seq`). Its card as `keptOfferOf` takes it, or refused.
    */
-  private async offerOf(node: NodeId, botId: string, messageId: string, seq: number, offerId: string): Promise<BotOfferCard> {
-    const find = (messages: unknown): BotOfferCard | undefined => {
-      const row = (Array.isArray(messages) ? messages : []).find((message): message is RemoteBotMessage => isRecord(message) && message.id === messageId)
-      if (!row || row.author !== 'bot' || !Array.isArray(row.cards)) return undefined
-      for (const card of row.cards) {
-        const offer = isRecord(card) && (card as { type?: unknown }).type === 'offer' ? keptOfferOf(card) : undefined
-        if (offer && offer.offerId === offerId && offer.node === undefined) return offer
-      }
-      return undefined
+  private async offerOf(node: NodeId, botId: string, messageId: string, seq: number, offerId: string): Promise<FoundOffer> {
+    const find = (messages: unknown): FoundOffer | undefined => {
+      const rows = (Array.isArray(messages) ? messages : []).filter((message) => isRecord(message) && message.id === messageId)
+      return this.offersIn(rows).find((offer) => offer.card.offerId === offerId)
     }
     if (!this.options.registry.row(node, botId)) throw offerRefused('offer_unknown')
     const copied = find(this.options.registry.chats.messages(node, botId))
@@ -743,6 +890,198 @@ export class BotRouter implements BotRouterPort {
     const read = find(isRecord(page) ? page.messages : undefined)
     if (!read) throw offerRefused('offer_unknown')
     return read
+  }
+
+  /**
+   * Messages a bot's chat stream brought into the copy here. Of the offers among them that are this computer's: one sent
+   * here already, or expired, has its outcome told to the bot's computer if that computer still waits for it; one made
+   * under the chat's open grant, naming one of its bots, is sent to that bot now, synchronously from the stream's
+   * message to the commit.
+   */
+  private observed(node: NodeId, botId: string, messages: readonly RemoteBotMessage[]): void {
+    const local = this.options.localBots?.()
+    if (!local) return
+    for (const found of this.offersIn(messages)) {
+      const { card } = found
+      if (!card.forYou) continue
+      const kept = local.offerKept(offeredRowId(node, botId, card.offerId))
+      if (kept) {
+        this.tellOutcome(node, botId, card, 'delivered', kept.to.name)
+        continue
+      }
+      if (this.expired(node, botId, found)) {
+        this.tellOutcome(node, botId, card, 'expired')
+        continue
+      }
+      const grant = this.grants.holds(node, botId, card.run)
+      if (!grant) continue
+      const to = grantRecipient(grant, card.to, (id) => local.offerRecipients().find((bot) => bot.botId === id)?.name)
+      // Not one of the grant's bots by name: it waits for a Send, as any offer.
+      if (!to) continue
+      const key = `${node}\n${botId}\n${card.offerId}`
+      // A Send of it is under way: that Send keeps it.
+      if (this.offering.has(key)) continue
+      this.offering.add(key)
+      try {
+        const done = this.commitOffer(node, botId, found, to)
+        this.tellOutcome(node, botId, card, 'delivered', done.delivered.to.name)
+      } catch (error) {
+        const code = (error as { code?: unknown } | null)?.code
+        // The hour's limit: it waits for a Send, and the bot's computer hears it could not go on its own now.
+        if (code === 'too_many') this.tellOutcome(node, botId, card, 'busy')
+      } finally {
+        this.offering.delete(key)
+      }
+    }
+  }
+
+  /**
+   * Tells the bot's computer what became of one of its offers made for this computer, when that computer waits to hear
+   * it (the card says `queued` or `busy`) and it was not told it already. Never awaited by anything: a report that is
+   * lost is told again the next time the offer comes into the copy here, and on its own a few times, further apart each
+   * time (`OUTCOME_RETRY_MS`), for one that never does (a busy chat pushes it out of the next snapshot).
+   */
+  private tellOutcome(node: NodeId, botId: string, card: BotOfferCard, state: BotOfferOutcome, to?: string, attempt = 0): void {
+    if (card.state !== 'queued' && card.state !== 'busy') return
+    if (card.state === state) return
+    const key = `${node}\n${botId}\n${card.offerId}`
+    if (this.told.get(key) === state) return
+    this.told.set(key, state)
+    void this.options.client
+      .callBot(node, 'bots.offers.outcome', { botId, offerId: card.offerId, state, ...(to ? { to } : {}) }, { write: false, deadlineMs: 10_000 })
+      .catch(() => {
+        if (this.told.get(key) !== state) return
+        this.told.delete(key)
+        if (this.closed || attempt + 1 >= OUTCOME_TRIES) return
+        const timer = setTimeout(() => {
+          this.retries.delete(timer)
+          // Another outcome was told meanwhile (it expired after it was busy): that one stands.
+          if (!this.closed && !this.told.has(key)) this.tellOutcome(node, botId, card, state, to, attempt + 1)
+        }, OUTCOME_RETRY_MS * 4 ** attempt)
+        timer.unref?.()
+        this.retries.add(timer)
+      })
+  }
+
+  /** A grant ended: the offers made under it that were not sent here are expired, and their computer is told. */
+  private expireGrantOffers(grant: ChatGrant): void {
+    if (!grant.runs.size) return
+    const local = this.options.localBots?.()
+    for (const found of this.offersIn(this.options.registry.chats.messages(grant.node, grant.botId))) {
+      const { card } = found
+      if (!card.forYou || !card.run || !grant.runs.has(card.run)) continue
+      if (local?.offerKept(offeredRowId(grant.node, grant.botId, card.offerId))) continue
+      this.tellOutcome(grant.node, grant.botId, card, 'expired')
+    }
+  }
+
+  /** Each grant ends the moment Bridge goes off, its computer is blocked, can't be reached, or no longer lists the bot. */
+  private checkGrants(): void {
+    for (const grant of this.grants.all()) {
+      const reason = this.grantEndReason(grant.node, grant.botId)
+      if (reason) this.grants.end(grant.node, grant.botId, reason)
+    }
+  }
+
+  /** Why the chat's grant can't stay open now, if it can't: the first of blocked, removed and offline that holds. */
+  private grantEndReason(node: NodeId, botId: string): BotChatGrantEnd | undefined {
+    if (!this.options.enabled() || this.options.blocked?.(node)) return 'blocked'
+    if (!this.options.registry.row(node, botId)) return 'removed'
+    if (!this.options.online(node)) return 'offline'
+    return undefined
+  }
+
+  // -- Chat grants ("Allow for this chat", issue #2490 stage 2) ------------------------------------------------------
+
+  /**
+   * Opens a grant for the chat of `botId` (a bot of another computer) with `recipients`, bots of this computer: while it
+   * is open, what that bot offers one of them in a turn this window's message started is sent here without a Send.
+   * Only a person at a Mousse window that shows that chat now opens one, and only for bots here that take offered
+   * messages. Refused, each with its code (`BOT_GRANT_REFUSALS`): the bot's computer is blocked, or does not list the
+   * bot (`sender_blocked`), can't be reached (`grant_offline`) or takes no grants (`grant_unsupported`); another window
+   * holds the chat's grant (`grant_elsewhere`); the window does not show the chat (`grant_not_shown`); no bot, too many,
+   * or one that is gone or takes no offered messages (`grant_recipients`, `recipient_gone`, `recipient_closed`).
+   */
+  async grantOpen(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantOpen']['params']): Promise<BotGrantApi['bots.remote.grantOpen']['result']> {
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a person at a Mousse window on this computer allows a chat.')
+    const { node, botId } = this.offeringBot(input.botId)
+    const window = ctx.connection.id
+    const local = this.options.localBots?.()
+    if (!local) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable on this computer.')
+    if (!Array.isArray(input.recipients) || !input.recipients.length || input.recipients.length > MAX_CHAT_GRANT_RECIPIENTS || !input.recipients.every(isBotId) || new Set(input.recipients).size !== input.recipients.length)
+      throw grantRefused('grant_recipients')
+    if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
+    if (!this.options.online(node)) throw grantRefused('grant_offline')
+    const held = this.grants.get(node, botId)
+    if (held && held.window !== window) throw grantRefused('grant_elsewhere')
+    if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
+    // An end that comes in while this waits (End access, pressed after Allow) wins: nothing opens after it.
+    const ends = this.grants.ends(node, botId)
+    if ((await this.sendVersion(node, 'bots.chat.send')) < BOT_GRANT_SEND_VERSION) throw grantRefused('grant_unsupported')
+    // Its own hold on the chat's stream: the stream ending, or a new snapshot (a connection that dropped and came back,
+    // either computer restarted), ends the grant. The window's stream is open, so nothing is waited for here.
+    // Why it ended is read from what holds now (a block or a removal closes the stream first); a bot its computer
+    // stopped offering here (`stream_unknown`) is removed; anything else is the connection.
+    let grant: ChatGrant | undefined
+    const end = (code?: string): void => {
+      if (!grant || this.grants.get(node, botId) !== grant) return
+      this.grants.end(node, botId, this.grantEndReason(node, botId) ?? (code === 'stream_unknown' || code === 'forbidden' ? 'removed' : 'offline'))
+    }
+    const stream = await this.options.registry.chats.open(node, botId, { snapshot: () => end(), restarted: () => end(), ended: (code) => end(code) })
+    // Checked again after the wait, with nothing awaited from here to the grant: what changed meanwhile wins.
+    try {
+      if (this.grants.ends(node, botId) !== ends) {
+        stream.close()
+        return { grant: this.grantView(node, botId, window) }
+      }
+      if (!this.options.enabled() || this.options.blocked?.(node) || !this.options.registry.row(node, botId)) throw grantRefused('sender_blocked')
+      if (!this.options.online(node)) throw grantRefused('grant_offline')
+      const now = this.grants.get(node, botId)
+      if (now && now.window !== window) throw grantRefused('grant_elsewhere')
+      if (!this.attached.shows(window, node, botId)) throw grantRefused('grant_not_shown')
+      for (const id of input.recipients) {
+        const state = local.offerRecipientState(id)
+        if (state === 'gone') throw grantRefused('recipient_gone')
+        if (state === 'closed') throw grantRefused('recipient_closed')
+      }
+      grant = this.grants.start({ node, botId, window, recipients: input.recipients, stream })
+    } catch (error) {
+      stream.close()
+      throw error
+    }
+    return { grant: this.grantView(node, botId, window) }
+  }
+
+  /** End access: the window that opened the chat's grant ends it. Another window shows it only (`grant_elsewhere`). */
+  grantEnd(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantEnd']['params']): BotGrantApi['bots.remote.grantEnd']['result'] {
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a person at a Mousse window on this computer ends access.')
+    const { node, botId } = this.offeringBot(input.botId)
+    const held = this.grants.get(node, botId)
+    if (held && held.window !== ctx.connection.id) throw grantRefused('grant_elsewhere')
+    if (held) this.grants.end(node, botId, 'ended')
+    return { grant: this.grantView(node, botId, ctx.connection.id) }
+  }
+
+  /** The chat's grant as this window sees it; whether its computer takes grants is read from what it said (`net.info`). */
+  async grantState(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantState']['params']): Promise<BotGrantApi['bots.remote.grantState']['result']> {
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const { node, botId } = this.offeringBot(input.botId)
+    const view = this.grantView(node, botId, ctx.connection.id)
+    if (view.active || (await this.sendVersion(node, 'bots.chat.send')) >= BOT_GRANT_SEND_VERSION) return { grant: view }
+    return { grant: { ...view, unsupported: true } }
+  }
+
+  private grantView(node: NodeId, botId: string, window: string | undefined) {
+    const local = this.options.localBots?.()
+    return this.grants.view(node, botId, window, (id) => {
+      try {
+        return local ? { botId: id, name: local.botName(id) } : undefined
+      } catch {
+        return undefined
+      }
+    })
   }
 
   /** Whether `node` says it offers `method` to other devices; false when it cannot say (an older computer). */
@@ -990,6 +1329,8 @@ export class BotRouter implements BotRouterPort {
     const lease = ctx.connection.id
     const node = ref.node as NodeId
     if (!focused) {
+      // Leaving the chat in the window that allowed it ends its grant.
+      if (this.grants.get(node, ref.id)?.window === lease) this.grants.end(node, ref.id, 'left')
       this.attached.unfocus(lease, node, ref.id)
       return { routed: true, focused: false }
     }
@@ -1015,7 +1356,12 @@ export class BotRouter implements BotRouterPort {
   }
 
   close(): void {
+    this.closed = true
     this.offClosed?.()
+    for (const off of this.offGrantWatch.splice(0)) off()
+    for (const timer of this.retries) clearTimeout(timer)
+    this.retries.clear()
+    this.grants.close()
     this.attached.close()
   }
 }

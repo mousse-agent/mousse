@@ -653,6 +653,43 @@
       ]
     },
     {
+      "name": "thread send carries files",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.send",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "clientRequestId": "phone-send-2",
+              "content": "See file",
+              "files": [
+                {
+                  "name": "notes.txt",
+                  "data": "aGVsbG8K"
+                }
+              ]
+            },
+            "idem": "phone-send-2"
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "runId": "run-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "bot send uses the bot RPC lane and a stable request id",
       "label": "mousse.botrpc",
       "steps": [

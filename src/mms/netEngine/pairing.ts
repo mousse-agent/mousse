@@ -3,7 +3,10 @@ import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import { accessPreset, type AccessPresetFields } from '../../shared/net/accessPresets'
 import {
+  DIRECT_NAMES_FEATURE,
   directCode,
+  isDirectName,
+  splitDirectAddress,
   isNetEngineWay,
   isSshParked,
   type NetEngineWay,
@@ -569,7 +572,11 @@ export class EnginePairing {
           ? answer.addresses.filter((item): item is string => typeof item === 'string')
           : [],
         attemptsLeft: typeof answer.attempts_left === 'number' ? answer.attempts_left : 0,
-        ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {})
+        ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {}),
+        // The name the other computer may type instead of the IP, where networking dials names.
+        ...(typeof answer.host_name === 'string' && answer.host_name && helper.has(DIRECT_NAMES_FEATURE)
+          ? { hostName: answer.host_name }
+          : {})
       }
       const code = String(answer.code ?? '')
       this.directInvites.set(shown.invitation, shown)
@@ -1245,6 +1252,10 @@ export class EnginePairing {
     const code = directCode(typed)
     if (!code)
       throw new NetError('bad_request', 'Type the 12-character code.', { details: { reason: 'bad_code' } })
+    // A computer name is dialled only by networking that resolves names; else it is an IP address or nothing.
+    const typedHost = splitDirectAddress(address.trim()).host
+    if (!helper.has(DIRECT_NAMES_FEATURE) && isDirectName(typedHost))
+      throw new NetError('bad_request', 'Type its IP address.', { details: { reason: 'bad_address' } })
     const join = `direct-${this.nextDirectJoin++}`
     this.directJoinList.set(join, { join, address, step: 'connecting' })
     this.port.changed()

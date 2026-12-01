@@ -3,10 +3,11 @@
  * (`computersUsingThis`), for every input that decides them. Inputs: this computer behind, current or unable to
  * install; another computer in the service's plan (updated from here over requests or SSH, or skipped), not in it yet,
  * paired one way, current, on another channel, a development build, a phone, revoked, listed twice, or known only to the
- * plan; and the order rows come in.
+ * plan; and the order rows come in. Names two computers share: a Linux one named like a Windows one (another computer
+ * or this one), other platforms, the same platform, an unknown platform, and a name nobody shares.
  */
 import { describe, expect, it } from 'vitest'
-import { computerUpdateRows, computersUsingThis, oneWayNodes, skippedText } from '../../src/renderer/lib/updateEverywhere'
+import { computerUpdateRows, computersUsingThis, groupByVersion, oneWayNodes, skippedText, type ComputerUpdateRow } from '../../src/renderer/lib/updateEverywhere'
 import type { Device } from '../../src/renderer/lib/netDevices'
 import type { NetEngineDevice } from '../../src/shared/netEngine/local'
 import type { RolloutRow } from '../../src/shared/updateRollout'
@@ -23,8 +24,8 @@ const engine = (node: string, extra: Partial<NetEngineDevice> = {}): NetEngineDe
 const behind = { version: '0.9.0', olderThanThis: true }
 const run = (devices: Device[], plan?: RolloutRow[], oneWay: string[] = [], current = '0.9.2', target = '0.9.4') =>
   computerUpdateRows({ devices, oneWay: new Set(oneWay), plan, current, target })
-const line = (row: { name: string; updates: boolean; how: string; plan: string; current?: true }) =>
-  `${row.name}|${row.updates ? 'updates' : row.current ? 'current' : 'skipped'}|${row.how}|${row.plan}`
+const STATE_WORD = { available: 'updates', 'up-to-date': 'current', blocked: 'skipped' } as const
+const line = (row: ComputerUpdateRow) => `${row.name}|${STATE_WORD[row.state]}|${row.how}|${row.plan}`
 
 type Case = [string, Device[], RolloutRow[] | undefined, string[], string | undefined]
 const cases: Case[] = [
@@ -78,9 +79,58 @@ describe('computerUpdateRows', () => {
     expect(rows.map((row) => row.node)).toEqual(['self', 'takes', 'ssh', 'closed', 'current'])
   })
 
+  // [label, devices (this computer first when listed), this computer's platform, the names shown after "This computer"]
+  const named: Array<[string, Device[], string | undefined, string[]]> = [
+    ['a Linux service named like a Windows peer, in other case: WSL; the Windows one keeps its name',
+      [device('wsl', { name: 'Animatrix', platform: 'linux', ...behind, update: cannot }), device('win', { name: 'ANIMATRIX', platform: 'win32', version: '0.9.4' })], undefined,
+      ['Animatrix (WSL)', 'ANIMATRIX']],
+    ['a Linux service named like this Windows computer: WSL',
+      [device('me', { self: true, name: 'Desk' }), device('wsl', { name: 'desk', platform: 'linux', version: '0.9.4' })], 'win32',
+      ['desk (WSL)']],
+    ['the same name on a Mac and on Linux: each its platform',
+      [device('mac', { name: 'Studio', platform: 'darwin', version: '0.9.4' }), device('box', { name: 'studio', platform: 'linux', version: '0.9.4' })], undefined,
+      ['Studio (Mac)', 'studio (Linux)']],
+    ['the same name and platform: as written; beside one whose platform is not said, the known one says its own',
+      [device('a', { name: 'Mini', platform: 'darwin', version: '0.9.4' }), device('b', { name: 'Mini', platform: 'darwin', version: '0.9.4' }), device('c', { name: 'Box', version: '0.9.4' }), device('d', { name: 'box', platform: 'linux', version: '0.9.4' })], undefined,
+      ['Mini', 'Mini', 'Box', 'box (Linux)']],
+    ['a name nobody else has: as written',
+      [device('me', { self: true, name: 'Desk', platform: 'win32' }), device('wsl', { name: 'Server', platform: 'linux', version: '0.9.4' })], undefined,
+      ['Server']]
+  ]
+  it.each(named)('names: %s', (_label, devices, platform, expected) => {
+    const rows = computerUpdateRows({ devices, oneWay: new Set(), current: '0.9.2', target: '0.9.4', platform })
+    expect(rows.slice(1).map((row) => row.name)).toEqual(expected)
+    expect(rows[0].name).toBe('This computer')
+  })
+
   it('keeps a name as written after "Skipped ·"', () => {
     expect(skippedText("Mousse isn't open there")).toBe("Skipped · Mousse isn't open there")
     expect(skippedText('SSH login failed')).toBe('Skipped · SSH login failed')
+  })
+})
+
+describe('the update list grouped by version', () => {
+  const row = (name: string, from: string | undefined, extra: Partial<ComputerUpdateRow> = {}): ComputerUpdateRow =>
+    ({ node: name, name, ...(from ? { from } : {}), state: 'blocked', how: '', plan: '', ...extra })
+  const shape = (rows: ComputerUpdateRow[]) =>
+    groupByVersion(rows).map((group) => `${group.current ? 'current ' : ''}${group.version ?? '?'}: ${group.rows.map((r) => r.name).join(', ')}`)
+
+  // Inputs: up to date on one version or two; behind on several versions, in any order; a development build; a
+  // computer that never said its version; this computer first in its group.
+  it('puts the up-to-date computers together first, then each other version newest first, unknown last', () => {
+    expect(shape([
+      row('This computer', '0.9.2'),
+      row('Laptop', '0.9.4', { state: 'up-to-date' }),
+      row('Desk', '0.9.1'),
+      row('Mac', '0.9.4', { state: 'up-to-date' }),
+      row('Old', '0.9.2'),
+      row('Silent', undefined),
+      row('Dev', '0.0.0-dev')
+    ])).toEqual(['current 0.9.4: Laptop, Mac', '0.9.2: This computer, Old', '0.9.1: Desk', '0.0.0-dev: Dev', '?: Silent'])
+  })
+
+  it('keeps up-to-date computers on different versions apart, newest first', () => {
+    expect(shape([row('A', '0.9.4', { state: 'up-to-date' }), row('B', '0.9.5', { state: 'up-to-date' })])).toEqual(['current 0.9.5: B', 'current 0.9.4: A'])
   })
 })
 

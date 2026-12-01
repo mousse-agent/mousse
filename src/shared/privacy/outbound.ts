@@ -186,7 +186,7 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Links and names Mousse never connects to',
     kind: 'link',
     hosts: [
-      'accounts.google.com', 'agentclientprotocol.com', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
+      'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
       'dash.cloudflare.com', 'example.com', 'example.invalid', 'login.cloudflareaccess.org', 'name.example.com',
       'unavailable.invalid', 'www.apple.com', 'www.w3.org'
     ]

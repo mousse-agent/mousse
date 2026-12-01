@@ -9,6 +9,7 @@ import { describePermissionMode, type PermissionMode } from '../../shared/permis
 import { accessPreset, shownPresetOf } from '../../shared/net/accessPresets'
 import { channelForVersion, type SelfUpdateReport } from '../../shared/updates'
 import { compareVersions, isDevBuild } from '../../shared/net/version'
+import { rolloutTargets, type RolloutRow } from '../../shared/updateRollout'
 
 /** One route this computer knows for a device and how its last attempt went. */
 export interface DeviceRouteHealth {
@@ -238,6 +239,17 @@ export function computersBehind(devices: readonly Device[], target?: string): De
     seen.add(device.node)
     return true
   })
+}
+
+/**
+ * The computers behind (`computersBehind`) that Update everywhere can update from here, as the service's plan decides
+ * its targets: one whose app takes update requests now, or one the plan for `target` lists as a target (a machine this
+ * computer installed over SSH). The others are updated on themselves; they show their reason in the update list but
+ * never light the update button.
+ */
+export function computersToUpdate(devices: readonly Device[], target?: string, plan?: readonly RolloutRow[]): Device[] {
+  const targets = new Set(rolloutTargets(plan ?? []).map((row) => row.node))
+  return computersBehind(devices, target).filter((device) => device.update?.requests === true || targets.has(device.node))
 }
 
 /**
