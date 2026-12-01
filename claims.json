@@ -33,6 +33,21 @@
       "expiresAt": "2026-11-30T07:24:42.597Z"
     },
     {
+      "task": "bot-sandbox-modal",
+      "session": "Animatrix-8b50c2",
+      "machine": "Animatrix",
+      "branch": "bot-sandbox-modal",
+      "paths": [
+        "src/renderer/components/bots/BotSandboxRows.tsx",
+        "src/renderer/components/bots/BotSandboxSettings.tsx",
+        "src/renderer/components/bots/NewBotDialog.tsx",
+        "src/shared/bots/personal/sandbox.ts",
+        "src/mms/bots/sandbox"
+      ],
+      "claimedAt": "2026-12-01T03:35:52.027Z",
+      "expiresAt": "2026-12-01T05:35:52.027Z"
+    },
+    {
       "task": "bot-sandbox-setting",
       "session": "Animatrix-38c360",
       "machine": "Animatrix",
