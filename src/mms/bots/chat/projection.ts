@@ -29,9 +29,10 @@ import { takeToolImages } from './toolImages'
 import { takeReplyCards } from './replyCards'
 import { readSilentReply, WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
+import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
 function isServiceLine(id: string): boolean {
-  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX].some(prefix => id.startsWith(prefix))
+  return ['bm_asks_first_', 'bm_permission_', 'bm_schedule_ended_', 'bm_schedule_done_', WAKE_LINE_PREFIX, BOT_FOLD_LINE_PREFIX, SECFORM_LINE_PREFIX].some(prefix => id.startsWith(prefix))
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
@@ -448,6 +449,8 @@ export class BotChatProjection {
       ...(row.kind === 'notice' && isServiceLine(row.id) ? { systemLine: true as const } : {}),
       // A fold's line says what happened on hover (docs/plans/bot-context.md §14).
       ...(row.kind === 'notice' && row.id.startsWith(BOT_FOLD_LINE_PREFIX) ? { systemTitle: BOT_FOLD_LINE_TITLE } : {}),
+      // Secrets shared with /secform: the chat shows the form's chip instead of the words the bot reads.
+      ...(row.kind === 'notice' && row.id.startsWith(SECFORM_LINE_PREFIX) ? { secretShare: { shareId: row.id.slice(SECFORM_LINE_PREFIX.length) } } : {}),
       text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
       ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),

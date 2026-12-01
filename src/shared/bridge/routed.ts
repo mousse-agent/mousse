@@ -245,6 +245,15 @@ export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]
 })
 
 /**
+ * The keys of a routed write that hold secret values (`/secform`'s `values`): left out of what the owner's ledger matches
+ * a retry on, so no hash of a value is kept there. The values cross only on the encrypted link, once, to the computer
+ * that keeps them; the ledger keeps the reply, which names the secrets only.
+ */
+export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'secrets.share': ['values']
+})
+
+/**
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the sender's chain of agent
  * messages there (issue #2045). It says the sender takes a held answer: past the limit that computer keeps the message for
  * a person to Continue or Stop there (`status: 'held'`), as one computer does, instead of refusing it. That computer counts
@@ -444,6 +453,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], {
     required: ['appletId', 'revisionId', 'format']
   }),
+  // `/secform` on a thread this computer runs, filled in at a window of another of the user's computers: the values go
+  // to this computer's secret store and stay here; the reply and the chips name the secrets only.
+  'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], { via: 'domain', required: ['fields', 'values', 'expiry'] }),
+  'secrets.shares.list': read('thread', ['threadId'], { via: 'domain' }),
+  'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], { via: 'domain', required: ['shareId'] }),
   'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], {
     via: 'domain'
   }),
@@ -1453,7 +1467,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
-    reason: 'A secret is typed and kept on the computer that runs the thread; it never travels to another computer.'
+    reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
   },
   {
     methods: ['bugReports.draft','bugReports.file', 'bugReports.list', 'bugReports.revoke', 'bugReports.pending', 'bugReports.answer'],

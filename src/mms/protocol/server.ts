@@ -875,6 +875,13 @@ export class MmsProtocolServer {
         emitToSubscribers(this.ring.push('secrets.requests.changed', { threadId: payload.threadId }, payload.threadId))
       })
     }
+    // Secrets shared with /secform: only the thread id travels; a window reads the thread's chips itself.
+    const secretShares = services.secretShares
+    if (secretShares) {
+      onEmitter(secretShares, 'changed', (payload: { threadId: string }) => {
+        emitToSubscribers(this.ring.push('secrets.shares.changed', { threadId: payload.threadId }, payload.threadId))
+      })
+    }
     // Computer use setup cards: only the thread id travels; a window of this computer reads the card itself. Nothing
     // waits on one, so the thread's state stays as it is.
     const computerSetup = typeof services.orchestrator.computerUseSetup === 'function' ? services.orchestrator.computerUseSetup() : undefined

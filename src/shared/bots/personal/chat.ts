@@ -147,6 +147,8 @@ export interface BotChatMessage {
   systemLine?: true
   /** A service line's details, shown on hover. */
   systemTitle?: string
+  /** A line for secrets the owner shared with `/secform`: the chat shows the form's chip (`secrets.shares.list`). */
+  secretShare?: { shareId: string }
   /** Markdown. */
   text: string
   chips: BotChip[]

@@ -40,6 +40,7 @@ import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
 import { GitHubAccount } from './git/GitHubAccount'
 import { registerSecretMethods } from './secrets/registerMethods'
+import { secretShareNote } from './secrets/secretShareNote'
 import { registerBugReportMethods } from './bugReports/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
@@ -414,6 +415,26 @@ export class MousseMainService extends MmsProfileServices {
           if (!services.personalBots) throw new Error('Bots are not available.')
           return services.personalBots.service.secretHome(botId)
         } },
+        shares: services.secretShares ? {
+          share: (input) => {
+            const { usableIn, ...share } = services.secretShares!.share(input)
+            const text = secretShareNote(share)
+            const bot = share.botId ? services.personalBots?.service : undefined
+            // A bot's chat keeps a quiet line the bot reads next turn, drawn as the chip there.
+            // The values are kept already: a line that could not be written must not read as a failed save (a retry would share twice).
+            if (share.botId && bot) {
+              try { bot.postSecretShare(share.botId, share.shareId, text) }
+              catch (error) { console.warn('the bot could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) }) }
+            }
+            // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
+            if (share.threadId !== usableIn || !share.botId) {
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+            }
+            return share
+          },
+          list: (threadId) => services.secretShares!.list(threadId),
+          revoke: (threadId, shareId) => services.secretShares!.revoke(threadId, shareId)
+        } : undefined,
         list: () => services.secretVault.list(),
         delete: (name) => services.secretVault.delete(name)
       }

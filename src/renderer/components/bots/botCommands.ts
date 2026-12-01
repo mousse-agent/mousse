@@ -1,5 +1,7 @@
 import { BOT_CUSTOM_SLOT_NAME, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, type BotModelPick } from '../../../shared/bots/personal/definition'
 import type { LlmProviderOption } from '../../../shared/settings'
+import { parseSecform, type SecformField } from '../../../shared/secform'
+import { secformSuggestion } from '../../../shared/composerCommands'
 
 /**
  * The owner's `/` commands in a bot's chat. Mousse runs them itself: they never reach the bot, so they cost no tokens.
@@ -13,6 +15,8 @@ export const BOT_BASE_SLOTS: readonly BotBaseSlot[] = ['talk', 'work', 'light', 
 
 export type BotCommand =
   | { kind: 'clear' | 'stop' | 'status' | 'pause' | 'resume' | 'memory' | 'reset' | 'model-list' }
+  /** `/secform`: the form of secrets for the bot, with the fields read from what was typed. */
+  | { kind: 'secform'; fields: SecformField[] }
   | { kind: 'forget'; history: boolean }
   /** `slot`: lower case; a base slot or a custom one. `description`: everything after the model, for a custom slot. */
   | { kind: 'model-set'; slot: string; model: string; description?: string }
@@ -33,7 +37,8 @@ const COMMANDS: readonly CommandRow[] = [
   { usage: '/forget', action: 'Wipe saved memory', fill: '/forget', complete: true, setup: true },
   { usage: '/forget history', action: 'Wipe chat and run notes, keep memory', fill: '/forget history', complete: true, setup: true },
   { usage: '/reset', action: 'Start fresh: chat, memory, schedules', fill: '/reset', complete: true, setup: true },
-  { usage: '/model', action: 'List models, or set one', fill: '/model ', complete: true, setup: true }
+  { usage: '/model', action: 'List models, or set one', fill: '/model ', complete: true, setup: true },
+  { usage: '/secform [n]', action: 'Share secrets securely', fill: '/secform', complete: true }
 ]
 
 /**
@@ -42,7 +47,7 @@ const COMMANDS: readonly CommandRow[] = [
  * entry there still needs Full); a wrong command is answered here.
  */
 export function isSetupCommand(command: BotCommand): boolean {
-  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'memory' && command.kind !== 'invalid'
+  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'memory' && command.kind !== 'secform' && command.kind !== 'invalid'
 }
 
 const NO_ARGS = new Set(['clear', 'stop', 'status', 'pause', 'resume', 'memory', 'reset'])
@@ -59,7 +64,7 @@ export function baseSlotOf(word: string): BotBaseSlot | undefined {
 
 /**
  * What a message asks for, or null when it is an ordinary message for the bot: it does not start with a command's
- * word. A `/word` that is no command (`/secform`, a path) goes to the bot as typed; a command written the wrong way
+ * word. A `/word` that is no command (a path) goes to the bot as typed; a command written the wrong way
  * is `invalid` and never sent.
  */
 export function parseBotCommand(text: string): BotCommand | null {
@@ -74,6 +79,7 @@ export function parseBotCommand(text: string): BotCommand | null {
     return rest.toLowerCase() === 'history' ? { kind: 'forget', history: true } : { kind: 'invalid', text: 'Use /forget or /forget history.' }
   }
   if (name === 'model') return parseModel(rest)
+  if (name === 'secform') return { kind: 'secform', fields: parseSecform(trimmed)?.fields ?? [] }
   return null
 }
 
@@ -153,6 +159,9 @@ export const MAX_MODEL_SUGGESTIONS = 40
 export function botCommandSuggestions(input: string, context: BotCommandContext = {}): BotCommandSuggestion[] {
   if (!input.startsWith('/') || input.includes('\n')) return []
   const typed = input.toLowerCase().replace(/\s+/g, ' ')
+  // `/secform` keeps its row while its fields are typed after it, saying what the form opens with.
+  const secform = secformSuggestion(input)
+  if (secform) return [{ key: '/secform', label: '/secform [n]', description: secform.description, fill: input, complete: true }]
   const blocked = context.setupBlocked
   if (blocked && typed.startsWith('/model ')) return []
   if (blocked)

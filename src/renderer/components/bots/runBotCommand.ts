@@ -7,6 +7,9 @@ import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
 import { botSetupBlock } from './botSetup'
+
+/** Opens `/secform`'s form in a bot's chat: `detail` is `{ botId, fields }`. */
+export const SECFORM_OPEN_EVENT = 'mousse:bot-secform'
 import type { VoiceSendOptions } from '../../voice/voiceTarget'
 
 /**
@@ -46,6 +49,11 @@ export async function runBotCommand(botId: string, command: BotCommand): Promise
   try {
     switch (command.kind) {
       case 'invalid': return fail(botId, command.text)
+      case 'secform': {
+        if (bot?.lives) return fail(botId, `Share secrets with this bot in its chat on ${bot.lives.name} for now.`)
+        window.dispatchEvent(new CustomEvent(SECFORM_OPEN_EVENT, { detail: { botId, fields: command.fields } }))
+        return
+      }
       case 'memory': return store().openMemory(botId)
       case 'forget': return confirm(botId, command.history ? 'forget-history' : 'forget')
       case 'reset': return confirm(botId, 'reset')

@@ -18,6 +18,7 @@ function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
     rename: vi.fn(async () => {}),
     openRename: vi.fn(() => true),
     goal: vi.fn(async () => ({ text: 'Goal: Ship it' })),
+    openSecform: vi.fn(),
     ...overrides
   }
 }
@@ -171,5 +172,35 @@ describe('runSlashCommand', () => {
     expect(await runSlashCommand('/goal', blank)).toEqual({ kind: 'refused', message: 'Type what done looks like: /goal <text>' })
     expect(blank.goal).not.toHaveBeenCalled()
     expect(await runSlashCommand('/goal Ship it', env({ hasAttachments: true }))).toEqual({ kind: 'refused', message: 'Remove the attachments to use /goal.' })
+  })
+})
+
+describe('/secform', () => {
+  it('opens the form with the fields read from what was typed, during a turn too, and never sends the text', async () => {
+    const run = env({ turnActive: true })
+    expect(await runSlashCommand('/secform for email, password and openrouterkey', run)).toEqual({ kind: 'done' })
+    expect(run.openSecform).toHaveBeenCalledWith('thread-1', { fields: [
+      { label: 'Email', name: 'EMAIL', masked: false },
+      { label: 'Password', name: 'PASSWORD', masked: true },
+      { label: 'Openrouter API key', name: 'OPENROUTER_API_KEY', masked: true }
+    ] })
+    const blank = env()
+    await runSlashCommand('/secform 3', blank)
+    expect((blank.openSecform as ReturnType<typeof vi.fn>).mock.calls[0]![1].fields).toHaveLength(3)
+  })
+
+  it('needs a thread: a new chat says to send a message first', async () => {
+    const run = env({ threadId: null })
+    expect(await runSlashCommand('/secform', run)).toMatchObject({ kind: 'refused' })
+    expect(run.openSecform).not.toHaveBeenCalled()
+  })
+
+  it('keeps its row in the / list while its fields are typed, saying what the form opens with', () => {
+    expect(filterComposerCommandSuggestions('/secform for email, password and openrouterkey')).toEqual([
+      expect.objectContaining({ name: 'secform', description: 'Opens a form for Email, Password, Openrouter API key' })
+    ])
+    expect(filterComposerCommandSuggestions('/secform 3')).toEqual([expect.objectContaining({ name: 'secform', description: 'Opens a form with 3 fields' })])
+    expect(filterComposerCommandSuggestions('/sec').map((command) => command.name)).toEqual(['secform'])
+    expect(filterComposerCommandSuggestions('/secform for email\nmore')).toEqual([])
   })
 })

@@ -151,6 +151,9 @@ import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequ
 import { SecretRequestRow } from './secrets/SecretRequestRow'
 import { usePendingSecretRequests } from '../hooks/usePendingSecretRequests'
 import { createSecretsClient } from '../services/secretsClient'
+import { SecformCard, type SecformAudienceOption } from './secrets/SecformCard'
+import { SecretSharesContext, useSecretShares } from './secrets/SecretShareChip'
+import type { SecformField } from '../../shared/secform'
 
 /** The chat's custom tool rows: drafts and run reports, and a secret request's row (#595). */
 const THREAD_TOOL_RENDERERS = { ...CHAT_TOOL_RENDERERS, secret_request: SecretRequestRow }
@@ -562,6 +565,15 @@ export function OrchestratorChat() {
   // The open thread's secret cards (#595): an agent asked for a secret; the value goes only to this computer's daemon.
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
   const { requests: secretRequests, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
+  // `/secform`: the open form (its thread and the fields it opened with), and the chips of the forms given here.
+  const [secform, setSecform] = useState<{ threadId: string; fields: SecformField[] } | null>(null)
+  const secretShares = useSecretShares(activeThreadId, secretsClient)
+  const bots = useBotsStore((state) => state.bots)
+  // Who may use them: this thread, or a bot of this computer (a thread of another computer offers only itself).
+  const secformAudiences = useMemo<SecformAudienceOption[]>(() => [
+    { value: 'thread', label: 'This thread' },
+    ...(activeThreadId && isQualifiedId(activeThreadId) ? [] : bots.filter((bot) => !bot.lives).map((bot) => ({ value: `bot:${bot.id}`, label: `${bot.name} only` })))
+  ], [activeThreadId, bots])
   const [connectionFailed, setConnectionFailed] = useState(false)
   const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
   const sendError = sendFailure?.message ?? null
@@ -1632,7 +1644,8 @@ export function OrchestratorChat() {
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
-    goal: (threadId, action, text) => window.mousse.platformRequest.request<{ text?: string }>('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) })
+    goal: (threadId, action, text) => window.mousse.platformRequest.request<{ text?: string }>('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }),
+    openSecform: (threadId, spec) => setSecform({ threadId, fields: spec.fields })
   })
 
   // A message sent from the warm start (WarmChat) while the window was connecting goes once, as an ordinary send of the
@@ -2443,6 +2456,7 @@ export function OrchestratorChat() {
       <EarlierMessagesBar />
       <ThreadMoveBanner instanceId={selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId} snapshots={providerSnapshots} />
       <SecretRequestActionsContext.Provider value={secretActions}>
+      <SecretSharesContext.Provider value={secretShares}>
       <MousseAgentChatShell
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
@@ -2528,6 +2542,24 @@ export function OrchestratorChat() {
 
         {/* Computer use the agent asked to set up: nothing waits on it, it applies from the agent's next turn. */}
         <ComputerUseSetupCard threadId={activeThreadId} remoteNode={remoteNode} remoteHostName={remoteComputer?.name} messages={messages} />
+        {/* /secform: the values go once to the computer that runs the thread, never into the composer or the chat. */}
+        {secform && secform.threadId === activeThreadId && (
+          <div className="secform-dock">
+            <SecformCard
+              key={secform.threadId}
+              fields={secform.fields}
+              audiences={secformAudiences}
+              {...(remoteNode ? { storedOn: remoteComputer?.name ?? 'the computer that runs this thread' } : {})}
+              onCancel={() => setSecform(null)}
+              onSave={async (save) => {
+                const audience = save.audience.startsWith('bot:') ? { kind: 'bot' as const, botId: save.audience.slice(4) } : { kind: 'thread' as const }
+                await secretsClient.share({ threadId: secform.threadId, fields: save.fields, expiry: save.expiry, singleUse: save.singleUse, audience })
+                secretShares.refresh()
+                setSecform(null)
+              }}
+            />
+          </div>
+        )}
         <ComposerNoticeSource notice={queue.error ? { tone: 'error', title: queue.error, onDismiss: queue.clearError } : null} />
         <ComposerNoticeSource notice={queue.draftMoved ? { tone: 'info', title: QUEUE_DRAFT_MOVED_NOTICE, shortTitle: 'Your edit is in the composer', onDismiss: queue.dismissDraftMoved } : null} />
         <ComposerNoticeSource notice={queue.notice ? { tone: 'info', title: queue.notice, onDismiss: queue.clearNotice } : null} />
@@ -2659,6 +2691,7 @@ export function OrchestratorChat() {
       </div>
         )}
       />
+      </SecretSharesContext.Provider>
       </SecretRequestActionsContext.Provider>
       <NativeSubagentPage threadId={activeThreadId} />
     </div>

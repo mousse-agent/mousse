@@ -904,6 +904,21 @@
     "digest": "b477a176fd68d228",
     "security": "72e89bafebed915a"
   },
+  "secrets.share": {
+    "version": 1,
+    "digest": "2d82d30b7bbb4bae",
+    "security": "c9923214d4204e7d"
+  },
+  "secrets.shares.list": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
+    "security": "60219ce49c8ee245"
+  },
+  "secrets.shares.revoke": {
+    "version": 1,
+    "digest": "4a1f9a2b10f60aca",
+    "security": "c9923214d4204e7d"
+  },
   "skills.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
