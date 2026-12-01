@@ -3,6 +3,7 @@ import { stableStringify } from '../../workflows/canonical'
 import type { BotManifest } from './definition'
 import { BOT_AUTOMATION_ENABLE_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION, botGrantTool } from './manifest'
 import { fileAskAccessOf, type BotFileAsk } from './fileAccess'
+import { serverAskProblem, type BotServerAsk } from './localServers'
 
 /**
  * Walls and escalations of personal bots (PR 6 §5). A wall ends the dispatch and asks the owner:
@@ -23,11 +24,14 @@ export type BotBudgetWallKey = (typeof BOT_BUDGET_WALL_KEYS)[number] | 'maxActiv
  * owner's change of the bot's file access on this computer (`bots.fileAccess.set` with the ask's id), never a change of the
  * grant, so `withPermission` adds nothing for it and a plain Allow refuses it. A `path` request ("use files on this
  * computer") is only ever read from rows an older build wrote: no new one is made (`askProblem` refuses it) and allowing
- * an old one grants nothing.
+ * an old one grants nothing. A `server` request asks to open a server the bot's sandboxed commands run (docs/plans/
+ * bot-sandbox-setting.md "Local servers"): its Allow is a forward the owner opens on the card (`bots.sandbox.forward`
+ * with the ask's id), never a change of the grant, so it too adds nothing and a plain Allow refuses it.
  */
 export type BotPermissionRequest =
   | { tool: string; command?: BotCommandAsk }
   | { files: BotFileAsk }
+  | { server: BotServerAsk }
   | { path: string; access: 'read' | 'write' }
   | { skill: string }
   | { mcp: BotMcpAsk }
@@ -204,6 +208,7 @@ export function permissionText(permission: BotPermissionRequest): string {
   if ('tool' in permission && permission.tool === 'shell') return 'Run commands'
   if ('tool' in permission) return `Use the tool \`${permission.tool}\``
   if ('files' in permission) return `${permission.files.access === 'readWrite' ? 'Read and change' : 'Read'} ${permission.files.folder}`
+  if ('server' in permission) return `Open port ${permission.server.port}`
   if ('path' in permission) return 'Use files on this computer'
   if ('skill' in permission) return `Use the skill *${permission.skill}*`
   if ('mcp' in permission) {
@@ -234,6 +239,7 @@ export function permissionProblem(value: unknown): string | undefined {
     if (!fileAskAccessOf(files.access ?? 'read')) return 'Give access as read or readWrite.'
     return undefined
   }
+  if (keys.length === 1 && keys[0] === 'server') return serverAskProblem(entry.server)
   // Files outside the bot's files folder are no longer something a bot can be given (an older build's ask).
   if ('path' in entry) return BOT_NO_FOLDER_ASK_TEXT
   if (keys.length === 1 && keys[0] === 'mcp') {
@@ -298,9 +304,9 @@ export function withPermission(manifest: BotManifest, permission: BotPermissionR
       // "Full commands" is "Run commands" without asking: it never comes alone.
       if (tool === FULL_COMMANDS_TOOL && !next.tools.includes('shell')) next.tools.push('shell')
     } else if (!next.appTools.includes(tool)) next.appTools.push(tool)
-  } else if ('files' in permission || 'path' in permission) {
-    // A folder ask is the bot's file access on this computer, never its grant (`bots.fileAccess.set`); an older build's
-    // `path` ask gives nothing.
+  } else if ('files' in permission || 'path' in permission || 'server' in permission) {
+    // A folder ask is the bot's file access on this computer, never its grant (`bots.fileAccess.set`); a server ask is a
+    // forward the owner opens (`bots.sandbox.forward`); an older build's `path` ask gives nothing.
   } else if ('skill' in permission) {
     if (!next.skills.includes(permission.skill)) next.skills.push(permission.skill)
   } else if ('mcp' in permission) {

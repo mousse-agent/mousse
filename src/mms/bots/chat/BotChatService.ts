@@ -1,5 +1,6 @@
 import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
+import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
@@ -444,7 +445,7 @@ export class BotChatService {
   }
 
   /** `bots.sandbox.set`: the owner's change, from a Mousse window (`BotEngine.setSandbox`). */
-  async sandboxSet(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }): Promise<BotSandboxView> {
+  async sandboxSet(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }): Promise<BotSandboxView> {
     this.engine.definitionOf(botId)
     return this.engine.setSandbox(botId, change)
   }
@@ -465,6 +466,12 @@ export class BotChatService {
   async fileAccessSet(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
     this.engine.definitionOf(botId)
     return this.engine.setFileAccess(botId, change, expectedRevision, askId)
+  }
+
+  /** `bots.sandbox.forward`: the owner opens a server of the bot's sandbox, or closes one (`BotEngine.forwardSandbox`). */
+  async sandboxForward(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxView> {
+    this.engine.definitionOf(botId)
+    return this.engine.forwardSandbox(botId, change, expectedRevision, askId)
   }
 
   /** `bots.sandbox.launch`: the owner's Allow once or Keep allowing on a kept background command (`BotEngine.answerSandboxLaunch`). */

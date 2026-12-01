@@ -166,12 +166,12 @@ describe('personal bot transfer engine', () => {
     const src = makeProfile()
     const dst = makeProfile()
     const { botId } = await createBot(src.fixture, { name: 'Sandboxed', reply: 'Hello.' })
-    // A new bot starts off, with the network open for when it is on; the owner turns it on and blocks the network.
-    expect(src.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
-    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
+    // A new bot starts off, with the network open for when it is on; the owner turns it on, blocks the network and lets it ask to open its servers.
+    expect(src.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
+    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask' })
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
-    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
-    expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
+    expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
   })
 
   it('a bot from an older build, whose bundle carries no sandbox setting, arrives with the sandbox off, as every first setting is', async () => {
@@ -181,10 +181,10 @@ describe('personal bot transfer engine', () => {
     // Its source turned the sandbox on, but an older build's bundle (format 2) has no setting to carry.
     await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_oldbundle0001', { rewrite: ({ sandbox: _sandbox, ...bundle }) => ({ ...bundle, ownerAsks: bundle.ownerAsks ?? [], ownerLaunches: bundle.ownerLaunches ?? [], format: BOT_TRANSFER_FORMAT_WITH_ASKS }) })
-    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
     // The next start finds its row and leaves it.
     await dst.fixture.bots.reconcileOnStartup()
-    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
   })
 
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {

@@ -17,6 +17,8 @@ import { Segmented, Switch } from '../settings/SettingsRow'
 import { RemoveButton } from '../settings/IconButtons'
 import { BotSandboxFiles } from './BotSandboxFiles'
 import { BotSandboxItem } from './BotSandboxItem'
+import { BotSandboxServers } from './BotSandboxServers'
+import type { BotLocalServersView, BotSandboxServers as BotSandboxServersChoice } from '../../../shared/bots/personal/localServers'
 import { botSetupBlock } from './botSetup'
 
 /**
@@ -49,15 +51,18 @@ function serversText(on: boolean, network: BotSandboxNetwork['kind']): { text: s
 /**
  * On or off, Files, Network and Local servers: the Sandbox dialog's settings, and New bot's Sandbox step. `reach`: the
  * summary from the bot's computer, for a made bot; New bot has none. `blocked`: why nothing can change here (tooltip).
- * `botId`: the made bot, handed to the Files section; New bot has none.
+ * `botId`: the made bot, handed to the Files section; New bot has none. `servers`: the made bot's Local servers from its
+ * computer (`BotSandboxView.servers`), with `onCloseForward` to close one; absent: the row says what the network gives.
  */
-export function BotSandboxControls({ value, onChange, busy = false, blocked, reach, botId }: {
-  value: { sandbox: 'on' | 'off'; network: BotSandboxNetwork }
-  onChange(change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork }): void
+export function BotSandboxControls({ value, onChange, busy = false, blocked, reach, botId, servers: serversView, onCloseForward }: {
+  value: { sandbox: 'on' | 'off'; network: BotSandboxNetwork; servers?: BotSandboxServersChoice }
+  onChange(change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork; servers?: BotSandboxServersChoice }): void
   busy?: boolean
   blocked?: string
   reach?: readonly BotSandboxReachLine[]
   botId?: string
+  servers?: BotLocalServersView
+  onCloseForward?(forwardId: string): void
 }) {
   const networkId = useId()
   const on = value.sandbox === 'on'
@@ -78,7 +83,10 @@ export function BotSandboxControls({ value, onChange, busy = false, blocked, rea
       control={<span title={blocked ?? (!on ? 'Applies when the sandbox is on.' : saved)}><Segmented<BotSandboxNetworkKind | 'open'> value={kind} ariaLabelledBy={networkId} disabled={locked || !on}
         options={BOT_SANDBOX_NETWORK_KINDS.map((option) => ({ value: option, label: BOT_SANDBOX_NETWORK_NAMES[option], title: BOT_SANDBOX_NETWORK_TIPS[option] }))}
         onChange={(next) => { if (next !== 'open') onChange({ network: { kind: next } }) }} /></span>} />
-    <BotSandboxItem title="Local servers" dimmed={!on} value={shownServers.text} tip={shownServers.tip} warn={'warn' in shownServers} testId="bot-sandbox-servers" />
+    {serversView
+      ? <BotSandboxServers view={serversView} value={value.servers ?? 'inside'} on={on} locked={locked} {...(blocked ? { blocked } : {})}
+        onChange={(next) => onChange({ servers: next })} onClose={(id) => onCloseForward?.(id)} />
+      : <BotSandboxItem title="Local servers" dimmed={!on} value={shownServers.text} tip={shownServers.tip} warn={'warn' in shownServers} testId="bot-sandbox-servers" />}
   </>
 }
 
@@ -155,7 +163,9 @@ export function BotSandboxDialog({ bot, detail, onClose }: { bot: Pick<BotSummar
     <p className="bot-sandbox-where" title="A bot's sandbox is kept on the computer that runs it">On {view.computer}</p>
     <div className="bot-sandbox-section" data-testid="bot-sandbox-dialog">
       <BotSandboxControls value={view.setting} busy={busy} {...(blocked ? { blocked } : {})} reach={reach} botId={bot.id}
-        onChange={(change) => void store().set(bot.id, change, true)} />
+        {...(view.servers ? { servers: view.servers } : {})}
+        onChange={(change) => void store().set(bot.id, change, true)}
+        onCloseForward={(id) => void store().forward(bot.id, { close: id }).then((result) => { if (result.refused) useBotSandbox.setState((state) => ({ errors: { ...state.errors, [bot.id]: result.refused! } })) })} />
       {secrets !== undefined && <>
         {secrets.length
           ? secrets.map((entry) => {

@@ -106,6 +106,7 @@ describe('the bot method table', () => {
       'bots.fileAccess.set': 'full',
       'bots.sandbox.install': 'full',
       'bots.sandbox.launch': 'full',
+      'bots.sandbox.forward': 'full',
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',

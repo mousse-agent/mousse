@@ -57,6 +57,9 @@ const PERMISSION = Type.Union([
   // A folder on this computer, by its full path, and `read` or `readWrite` (`permissionProblem` checks it; the bot's
   // guidance and the path wall say when and how to ask).
   Type.Object({ files: Type.Object({ folder: Type.String(), access: Type.String() }) }),
+  // A server its sandboxed commands run, by its port there, and the port here it asks for (`permissionProblem` checks
+  // them; the bot's sandbox line says when it may ask).
+  Type.Object({ server: Type.Object({ port: Type.Integer(), hostPort: Type.Optional(Type.Integer()) }) }),
   LET_ALONE_PERMISSION,
   Type.Object({ ask: Type.Literal('export_memory') }, { description: 'The owner asked you to export your memory: they pick a folder.' })
 ])
@@ -1279,8 +1282,13 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // the runner, the card that keeps this command).
         try {
           const sandbox = await bot.sandbox.runner('watcher', botRunnerRoute() === 'runner' ? { card: false } : undefined)
+          // Held through the runner: it joins the bot's own sandbox network, where its other commands reach its server.
+          // One that can't start gives it a network of its own, as before.
+          let local: { enter: readonly string[] } | undefined
+          if (sandbox.kind === 'held' && botRunnerRoute() === 'runner') local = await bot.sandbox.localNetwork?.(sandbox).catch(() => undefined)
           const started = watchers.start(call.botId, call.activationId, {
             sandbox,
+            ...(local ? { local } : {}),
             command: args.command,
             brief: args.brief,
             ...(typeof args.title === 'string' ? { title: args.title } : {}),
