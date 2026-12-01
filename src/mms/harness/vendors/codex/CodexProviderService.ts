@@ -85,7 +85,7 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, codexBotRulesNote, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -1409,6 +1409,8 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
+  /** The rule folders of Codex's config layers, as the last bot thread's setup read them (`readCodexUserSetup`). */
+  private botRuleFolders: string[] = []
   /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
   private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
@@ -1641,7 +1643,9 @@ export class CodexProviderService {
     const { launch, codexPackage } = codexProgram(target, this.dependencies.platform)
     const env = this.environment()
     if (env.CODEX_HOME) env.CODEX_HOME = resolve(this.dir, env.CODEX_HOME)
-    return { launch, env, args: this.appServerArgs(), ...(codexPackage ? { codexPackage } : {}) }
+    // The owner's Codex command rules, from the rule folders the last bot thread's setup read and the Codex home.
+    const rules = () => codexRulesFiles([...this.botRuleFolders, env.CODEX_HOME ?? this.codexHome()])
+    return { launch, env, args: this.appServerArgs(), rules, ...(codexPackage ? { codexPackage } : {}) }
   }
 
   /**
@@ -3946,9 +3950,16 @@ export class CodexProviderService {
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
-      // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: while
-      // there are any, the bot has no command tool, and is told why (`codexBotRulesNote`).
-      if (botSandbox) botSandbox = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]))
+      // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: with
+      // the sandbox on, a rule could run a command outside it, so the sandbox is unavailable and the owner gets the card
+      // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. The probe reads the same
+      // folders (`botSandboxProgram`).
+      this.botRuleFolders = setup.ruleFolders ?? []
+      if (botSandbox) {
+        const ruled = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...this.botRuleFolders, this.codexHome()]), input.bot.sandbox?.computer ?? 'this computer')
+        botSandbox = ruled.sandbox
+        if (ruled.unavailable) input.bot.sandbox?.startFailed?.(ruled.unavailable)
+      }
       // Its commands, sandbox on or off, get the bot's filtered command environment, never the app-server's own.
       if (botSandbox && botSandbox.commands !== 'off') {
         const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch: input.bot.workspace?.scratch ?? cwd })
@@ -4314,7 +4325,7 @@ export class CodexProviderService {
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
-        (thread.botSandbox?.commands === 'off' && thread.botSandbox.rules ? codexBotRulesNote(thread.botSandbox.rules) + '\n\n' : '') +
+        (thread.botSandbox?.commands === 'off' && thread.botSandbox.note ? `<mousse_note>${thread.botSandbox.note}</mousse_note>\n\n` : '') +
         (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
         (!thread.continued && input.history
           ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`

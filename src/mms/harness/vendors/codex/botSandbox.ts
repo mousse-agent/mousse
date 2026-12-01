@@ -6,7 +6,7 @@ import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxUnavailable } 
 import type { BotSandboxSupport } from '../../../bots/sandbox/BotSandboxResolver'
 import { linuxStartFailure, runProbe } from '../../../bots/sandbox/probe'
 import type { CliLaunch } from '../../cliConfig'
-import { CODEX_BOT_PROFILE, codexBotProfile } from './childPolicy'
+import { CODEX_BOT_PROFILE, codexBotProfile, codexRulesUnavailable } from './childPolicy'
 
 /**
  * How Codex holds a bot's commands on this computer, for the bot sandbox resolver (docs/plans/bot-sandbox-setting.md,
@@ -30,6 +30,11 @@ export interface CodexSandboxProgram {
   args: readonly string[]
   /** The folder of the Codex package (`codexPackageOf`), which its sandbox runs Codex's own executable from again. */
   codexPackage?: string
+  /**
+   * The owner's Codex command rules files a bot's thread would load now (`codexRulesFiles`), read at each resolve: while
+   * there is one, a held command could run outside the sandbox (`codexRulesUnavailable`).
+   */
+  rules?: () => readonly string[]
 }
 
 /** How long a Codex sandbox probe may take: Codex loads its config first, and Windows sets up its sandbox's folders. */
@@ -57,7 +62,8 @@ export function codexBotSandboxSupport(input: {
     unsupported: () => {
       if (platform !== 'linux' && platform !== 'darwin' && !windows) return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
       if (!program) return { reason: 'start_failed', provider: PROVIDER, detail: "Mousse couldn't find Codex for this provider entry.", repair: 'none' }
-      return undefined
+      const rules = program.rules?.() ?? []
+      return rules.length ? codexRulesUnavailable(rules) : undefined
     },
     probe: async (network) => {
       if (!program) return { reason: 'start_failed', provider: PROVIDER, detail: "Mousse couldn't find Codex for this provider entry.", repair: 'none' }

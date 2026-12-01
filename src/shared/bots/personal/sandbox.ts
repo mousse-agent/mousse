@@ -46,6 +46,8 @@ export type BotSandboxReason =
   | 'unsupported_os'
   /** The provider can't give the chosen network setting while keeping files limited. */
   | 'network_mode'
+  /** The owner's own command rules for the provider would run commands outside the sandbox (Codex's `rules/*.rules`). */
+  | 'command_rules'
   /** The sandbox failed to start for another reason (`detail` says what it printed). */
   | 'start_failed'
 
@@ -145,6 +147,8 @@ export function botSandboxReasonText(unavailable: BotSandboxUnavailable): string
       return `${unavailable.provider} has no command sandbox on ${unavailable.os ?? 'this computer'}.`
     case 'network_mode':
       return `${unavailable.provider} can't ${unavailable.network === 'open' ? 'allow' : 'block'} command network access here.`
+    case 'command_rules':
+      return `${unavailable.provider} can't keep commands in the sandbox while you have ${unavailable.provider} command rules.`
     case 'start_failed':
       return `${unavailable.provider} couldn't start the sandbox.`
   }

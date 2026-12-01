@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
-import type { BotSandboxPolicy } from '../../../../shared/bots/personal/sandbox'
+import { botSandboxSystemLine, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import type { CliLaunch } from '../../cliConfig'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
@@ -61,12 +61,12 @@ export function codexTurnPolicy(child: ChildTurnPolicy | undefined, permissionMo
  * What a bot's grant and its sandbox policy decide about its Codex commands (`codexTurnPolicy`). `revision`: the
  * owner's setting it was read from, so a loaded thread is never reused across a change (`codexBotSandboxKey`).
  * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which), or
- *   `rules`: the owner's Codex rules files that would let a command skip the bot's approvals (`codexRulesFiles`).
+ *   `note`: what the bot is told at each turn when its sandbox turned out unavailable as the thread was set up.
  * - `open`: the sandbox is off; commands run without one, each still asking the bot's authority.
  * - `held`: in the sandbox, with the network the owner set.
  */
 export type CodexBotSandbox =
-  | { commands: 'off'; revision?: number; rules?: string[] }
+  | { commands: 'off'; revision?: number; note?: string }
   | { commands: 'open'; revision: number }
   | {
       commands: 'held'
@@ -121,18 +121,27 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
 }
 
 /**
- * A bot's commands as `codexBotSandbox` gave them, with no command tool while the owner's Codex rules files (`rules`,
- * from `codexRulesFiles`) are there: Codex checks a command against them before any approval, so an `allow` rule would
- * run it without asking the bot's authority and, with the sandbox on, outside it. Already without commands: unchanged.
+ * The sandbox can't hold a bot's Codex commands while the owner has Codex command rules (`rules`, from
+ * `codexRulesFiles`): Codex checks a command against them before any approval, and an `allow` rule (what Codex's own
+ * "don't ask again" writes) runs a matching command outside the sandbox. The app-server can't leave them out of one
+ * thread. With the sandbox off they apply as in the owner's own threads, so this is only the sandbox's.
  */
-export function codexBotSandboxUnderRules(sandbox: CodexBotSandbox, rules: readonly string[]): CodexBotSandbox {
-  if (sandbox.commands === 'off' || !rules.length) return sandbox
-  return { commands: 'off', revision: sandbox.revision, rules: [...rules] }
+export function codexRulesUnavailable(rules: readonly string[]): BotSandboxUnavailable {
+  return { reason: 'command_rules', provider: 'Codex', repair: 'none', detail: `Codex command rules: ${rules.join(', ')}`.slice(0, 600) }
 }
 
-/** What a bot is told at the start of each turn whose commands are off for the owner's Codex rules (`codexBotSandboxUnderRules`). */
-export function codexBotRulesNote(rules: readonly string[]): string {
-  return `<mousse_note>Commands can't run on Codex here: Codex rules files on this computer (${rules.join(', ')}) let matching commands skip your approvals and your sandbox. Tell your owner, if a task needs commands; they run again once those files are gone, or on another provider. Don't try to work around it.</mousse_note>`
+/**
+ * A bot's commands as `codexBotSandbox` gave them, checked against the owner's Codex command rules (`rules`, from
+ * `codexRulesFiles`) as the thread is set up: held commands with a rule there could run outside the sandbox, so the
+ * sandbox is unavailable (`codexRulesUnavailable`), reported as the sandbox's start failure (the owner's card), and the
+ * thread has no command tool; the bot is told at each turn with its unavailable line (`note`). Open commands (the
+ * sandbox off) run as the owner's own Codex threads do, under the same rules. Without rules: unchanged.
+ */
+export function codexBotSandboxUnderRules(sandbox: CodexBotSandbox, rules: readonly string[], computer: string): { sandbox: CodexBotSandbox; unavailable?: BotSandboxUnavailable } {
+  if (sandbox.commands !== 'held' || !rules.length) return { sandbox }
+  const unavailable = codexRulesUnavailable(rules)
+  const line = botSandboxSystemLine({ kind: 'unavailable', revision: sandbox.revision, ...unavailable }, computer).replace(/^- /, '')
+  return { sandbox: { commands: 'off', revision: sandbox.revision, note: line }, unavailable }
 }
 
 /**

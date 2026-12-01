@@ -5,6 +5,7 @@
  *
  * Set `MOUSSE_CODEX_SANDBOX_BINARY` to a Codex executable (the pinned 0.162.1) to probe its real sandbox here as well.
  */
+import { botSandboxReasonText } from '../../src/shared/bots/personal/sandbox'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -142,6 +143,19 @@ describe("the Codex driver's sandbox for an entry", () => {
     expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
     expect(support.key).toContain('/opt/codex/bin/codex')
     expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'open' })).toMatchObject({ reason: 'start_failed' })
+  })
+})
+
+describe("Codex's sandbox with the owner's Codex command rules", () => {
+  it('is unavailable while a rules file has a rule, with the plain reason; once it is gone, it can start again', () => {
+    let rules: string[] = ['/home/me/.codex/rules/default.rules']
+    const program = { launch: { command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, args: [], rules: () => rules }
+    const support = codexBotSandboxSupport({ platform: 'linux', program })
+    const unavailable = support.unsupported!({ kind: 'open' })
+    expect(unavailable).toMatchObject({ reason: 'command_rules', provider: 'Codex', repair: 'none' })
+    expect(botSandboxReasonText(unavailable!)).toBe("Codex can't keep commands in the sandbox while you have Codex command rules.")
+    rules = []
+    expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
   })
 })
 

@@ -15,6 +15,8 @@ import { CodexAppServerExitedError } from '../../src/mms/harness/vendors/codex/C
 import { CodexTurnFailure, createCodexProviderService, type CodexChatInput, type CodexProviderService, type CodexServiceDependencies } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { STOP_GRACE_MS } from '../../src/mms/harness/stopProcesses'
 import { decideUsageLimit } from '../../src/mms/run/pausePolicy'
+import { codexRulesUnavailable } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
@@ -2733,35 +2735,39 @@ describe('a bot turn on Codex', () => {
 
   // Codex 0.162.1 checks a command against every rules file of its active layers before any approval
   // (core/src/exec_policy.rs `load_exec_policy`): an `allow` rule skips the approval and, with the sandbox on, the
-  // sandbox too (core/src/tools/sandboxing.rs). Its app-server can't leave them out of one thread, so a bot whose
-  // thread would load one gets no command tool, and each turn tells it why.
+  // sandbox too (core/src/tools/sandboxing.rs). Its app-server can't leave them out of one thread. With the sandbox on,
+  // a bot whose thread would load one has its sandbox unavailable: the owner's card (`startFailed`), no command tool,
+  // and the bot's unavailable line at each turn. With the sandbox off they apply as in the owner's own threads.
   const RULE = 'prefix_rule(pattern = ["git"], decision = "allow")\n'
   const rulesRows = [
-    { name: 'a rules file in the Codex home', policy: 'held', place: 'home', layer: 'none', text: RULE, held: false },
-    { name: 'a rules file in the Codex home, with the sandbox off', policy: 'open', place: 'home', layer: 'none', text: RULE, held: false },
-    { name: "a rules file of a project the owner trusts (an active layer)", policy: 'held', place: 'project', layer: 'active', text: RULE, held: false },
-    { name: "a rules file of a project the owner doesn't trust (a disabled layer)", policy: 'held', place: 'project', layer: 'disabled', text: RULE, held: true },
-    { name: 'a rules file with only comments', policy: 'held', place: 'home', layer: 'none', text: '# prefix_rule(pattern = ["git"])\n\n', held: true }
+    { name: 'a rules file in the Codex home', place: 'home', layer: 'none', text: RULE, held: false },
+    { name: "a rules file of a project the owner trusts (an active layer)", place: 'project', layer: 'active', text: RULE, held: false },
+    { name: "a rules file of a project the owner doesn't trust (a disabled layer)", place: 'project', layer: 'disabled', text: RULE, held: true },
+    { name: 'a rules file with only comments', place: 'home', layer: 'none', text: '# prefix_rule(pattern = ["git"])\n\n', held: true }
   ] as const
-  it.each(rulesRows)("the owner's Codex rules: $name", async ({ policy, place, layer, text: rules, held }) => {
-    const { bot, files, docs, scratch } = realBot(['read', 'shell'], policy === 'held' ? { kind: 'held', revision: 1, network: { kind: 'open' } } : { kind: 'open', revision: 2 })
+  it.each(rulesRows)("the owner's Codex rules, with the sandbox on: $name", async ({ place, layer, text: rules, held }) => {
+    const failed: BotSandboxUnavailable[] = []
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, (unavailable) => failed.push(unavailable))
     const dotCodex = join(home, 'project', '.codex')
     const folder = place === 'home' ? home : dotCodex
     mkdirSync(join(folder, 'rules'), { recursive: true })
     const file = join(folder, 'rules', 'default.rules')
     writeFileSync(file, rules)
     const layers = layer === 'none' ? [] : [{ name: { type: 'project', dotCodexFolder: dotCodex }, disabledReason: layer === 'disabled' ? 'untrusted' : null, config: {} }]
-    const prompt = held ? 'go' : `<mousse_note>Commands can't run on Codex here: Codex rules files on this computer (${file}) let matching commands skip your approvals and your sandbox. Tell your owner, if a task needs commands; they run again once those files are gone, or on another provider. Don't try to work around it.</mousse_note>\n\ngo`
+    const unavailable = codexRulesUnavailable([file])
+    const line = botSandboxSystemLine({ kind: 'unavailable', revision: 1, ...unavailable }, 'this computer').replace(/^- /, '')
     const replay = transport([
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
       inn({ id: 4, result: { config: { mcp_servers: {} }, layers } }),
-      ...(held ? heldStart('open', { files, docs, scratch }) : [...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })), ...turnStart(6, prompt)]),
+      ...(held ? heldStart('open', { files, docs, scratch }) : [...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })), ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`)]),
       ...message('msg-1', ['Done']),
       completed('completed')
     ])
     await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
+    expect(failed).toEqual(held ? [] : [unavailable])
+    if (!held) expect(line).toContain("Codex can't keep commands in the sandbox while you have Codex command rules")
   })
 
   // Codex gives a command every variable of its own process unless the thread's `shell_environment_policy` says
@@ -2776,7 +2782,11 @@ describe('a bot turn on Codex', () => {
       keep: { 'shell_environment_policy.filters': { GH_TOKEN: 'exclude', path: 'include', HOME: 'include', TMPDIR: 'include' } }
     }
   ])("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep }) => {
-    const { bot, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 })
+    const failed: BotSandboxUnavailable[] = []
+    const { bot, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 }, (unavailable) => failed.push(unavailable))
+    // The owner's own Codex rules: with the sandbox off they apply as in the owner's own threads, and commands still run.
+    mkdirSync(join(home, 'rules'), { recursive: true })
+    writeFileSync(join(home, 'rules', 'default.rules'), RULE)
     const replay = transport([
       ...handshake(),
       out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
@@ -2807,6 +2817,7 @@ describe('a bot turn on Codex', () => {
     services.push(codex)
     await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
+    expect(failed).toEqual([])
   })
 
   it('a command whose sandbox failed to start is reported once as the sandbox failing, never a command that only failed on its own', async () => {
