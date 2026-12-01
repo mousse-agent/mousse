@@ -112,26 +112,31 @@ function inlineToml(value: unknown): string {
 }
 
 /**
- * The config overrides among an app-server's arguments (`CodexSandboxProgram.args`), in order, as `-c key=value` pairs:
- * `-c` and `--config` in each of their forms, and `--enable` / `--disable` as the `features.<name>` they stand for.
- * Everything else (`--listen`, a flag of a later Codex) is left out: `codex sandbox` takes only these.
+ * The config overrides among an app-server's arguments (`CodexSandboxProgram.args`) as `-c key=value` pairs, in the
+ * order Codex applies them (a later one wins): every `-c` and `--config` in each of their forms, in order, then each
+ * `--enable`, then each `--disable`, as the `features.<name>` they stand for. Codex 0.162.1 folds its feature toggles
+ * in after all `-c` overrides, wherever they stand (`cli/src/main.rs`, `FeatureToggles::to_overrides`), so
+ * `--enable x -c features.x=false` leaves `x` on. Everything else (`--listen`, a flag of a later Codex) is left out:
+ * `codex sandbox` takes only these.
  */
 export function codexConfigOverrideArgs(args: readonly string[]): string[] {
-  const out: string[] = []
+  const overrides: string[] = []
+  const enabled: string[] = []
+  const disabled: string[] = []
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!
     const next = (): string | undefined => args[++index]
     const value = arg === '-c' || arg === '--config' ? next() : arg.startsWith('--config=') ? arg.slice('--config='.length) : /^-c[^-]/.test(arg) ? arg.slice(2) : undefined
     if (value !== undefined) {
-      if (value.includes('=')) out.push('-c', value)
+      if (value.includes('=')) overrides.push('-c', value)
       continue
     }
     const toggle = /^--(enable|disable)(?:=(.*))?$/.exec(arg)
     if (!toggle) continue
     const feature = toggle[2] ?? next()
-    if (feature) out.push('-c', `features.${feature}=${toggle[1] === 'enable'}`)
+    if (feature) (toggle[1] === 'enable' ? enabled : disabled).push('-c', `features.${feature}=${toggle[1] === 'enable'}`)
   }
-  return out
+  return [...overrides, ...enabled, ...disabled]
 }
 
 /**

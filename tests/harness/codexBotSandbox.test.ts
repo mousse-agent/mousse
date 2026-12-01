@@ -107,6 +107,9 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     [undefined, ['-c', 'windows={ sandbox = "elevated" }'], 'elevated'],
     [undefined, ['-c', 'features.elevated_windows_sandbox=true'], 'elevated'],
     [undefined, ['--enable', 'elevated_windows_sandbox'], 'elevated'],
+    // Codex applies --enable, then --disable, after every -c, wherever they stand.
+    [undefined, ['--enable', 'elevated_windows_sandbox', '-c', 'features.elevated_windows_sandbox=false'], 'elevated'],
+    [undefined, ['--disable', 'elevated_windows_sandbox', '--enable', 'elevated_windows_sandbox'], 'unelevated'],
     [ELEVATED, ['-c', 'windows.sandbox="unelevated"', '-c', 'windows.sandbox="elevated"'], 'elevated'],
     ['not toml [', ['-c', 'windows.sandbox="elevated"'], 'unelevated']
   ] as const)('the Windows sandbox an entry runs, from its config.toml and its app-server arguments %#', (text, args, mode) => {
