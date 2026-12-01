@@ -3059,15 +3059,18 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // `perThread`: which threads match (the sidebar's filter), one message hit each, from this computer only; a window
       // may ask for every thread of the profile. With `others`, a window's filter asks the user's other computers
       // instead (each with a short deadline), apart from this computer's answer, so a slow computer never holds it.
+      // `titlesOnly`: thread titles only, archived ones too (the composer's `#` list); with `others`, those of the
+      // user's other computers, on a lane of their own so neither the palette's search nor the filter is cut short.
       const perThread = p.perThread === true
-      const others = perThread && p.others === true
+      const titlesOnly = p.titlesOnly === true && !perThread
+      const others = (perThread || titlesOnly) && p.others === true
       const limit =
         typeof p.limit === 'number' && Number.isFinite(p.limit) && p.limit > 0
           ? Math.min(Math.floor(p.limit), perThread && connectionIsLocal(ctx.connection) ? SEARCH_PER_THREAD_MAX_LIMIT : 200)
           : 50
       if (others) {
         if (ctx.connection?.clientType !== 'gui' || !ctx.mms.remoteLists) return { results: [] }
-        const remote = await ctx.mms.remoteLists.search(ctx.connection.id, query, Math.min(limit, 200), { perThread })
+        const remote = await ctx.mms.remoteLists.search(ctx.connection.id, query, Math.min(limit, 200), { perThread, titlesOnly })
         return { results: remote.results, ...(remote.skipped.length ? { skipped: remote.skipped } : {}) }
       }
       // Search hides subagents for every client, the desktop app included: a subagent is reached
@@ -3081,12 +3084,13 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         includeArchived: true,
         allow: (thread: Thread) => !thread.botOwned && !hidden?.has(thread.id),
         ...(ctx.connection?.clientType === 'bridge' ? { maxMessageThreads: ROUTED_SEARCH_MESSAGE_THREADS } : {}),
-        ...(perThread ? { perThread } : {})
+        ...(perThread ? { perThread } : {}),
+        ...(titlesOnly ? { titlesOnly } : {})
       })
       // A window also searches the user's other computers (each with a short deadline) and is told which it could not.
       const remote =
         ctx.connection?.clientType === 'gui' && ctx.mms.remoteLists && !perThread
-          ? await ctx.mms.remoteLists.search(ctx.connection.id, query, limit)
+          ? await ctx.mms.remoteLists.search(ctx.connection.id, query, limit, { titlesOnly })
           : undefined
       if (!remote) return { results }
       return {

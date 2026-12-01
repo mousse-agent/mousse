@@ -142,7 +142,7 @@ import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
-import { threadReferenceRefusal } from '../lib/threadReference'
+import { threadRefusal } from '../lib/threadReference'
 import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
 import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
@@ -573,11 +573,14 @@ export function OrchestratorChat() {
   /** Discard for a send refused over a conflict in the thread worktree; shown only while `sendError` is that refusal’s line. */
   const [sendChanges, setSendChanges] = useState<{ line: string; message: string; details: PendingChangesDetails } | null>(null)
   /** Why this thread may not point at `threadId` (a private thread from a shared one), else null. */
-  const pastedThreadRefusal = useCallback((threadId: string) => {
+  const refusalFor = useCallback((threadId: string) => {
     const { threads, activeThreadId: here } = useAppStore.getState()
     const thread = threads.find((entry) => entry.id === here)
-    return threadReferenceRefusal(threadId, { privateThread: Boolean(thread && isLocalOnlyThread(thread, threads)) })
+    return threadRefusal(threadId, { privateThread: Boolean(thread && isLocalOnlyThread(thread, threads)) })
   }, [])
+  const pastedThreadRefusal = useCallback((threadId: string) => refusalFor(threadId)?.full ?? null, [refusalFor])
+  /** The same rule as the short line a `#` row shows. */
+  const threadTagRefusal = useCallback((threadId: string) => refusalFor(threadId)?.row ?? null, [refusalFor])
   const addResolvedReference = useCallback(async (reference: ChatReference) => {
     const expectedProfile = useAppStore.getState().profileId
     const expectedThread = useAppStore.getState().activeThreadId
@@ -2576,6 +2579,7 @@ export function OrchestratorChat() {
               onRemoveReference={(id) => removeComposerReference(activeThreadId, id)}
               onReferenceError={setSendError}
               pastedThreadRefusal={pastedThreadRefusal}
+              threadTagRefusal={threadTagRefusal}
               mentionBots={mentionBots}
               enabledSkills={enabledSkills}
               run={{

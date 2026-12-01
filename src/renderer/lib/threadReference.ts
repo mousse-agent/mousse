@@ -38,28 +38,49 @@ export function threadIdsInText(text: string): string[] {
   return ids
 }
 
+/** Why a thread cannot be referenced or tagged here: the line a refused paste shows, and the short one its `#` row shows. */
+export interface ThreadRefusal {
+  full: string
+  row: string
+}
+
 /**
  * Why a thread cannot be referenced from `from`, else null: a private thread only in a private one, since another
- * thread's agent could not read it.
+ * thread's agent could not read it; and a private thread reaches no thread of another computer.
  */
-export function threadReferenceRefusal(linked: string, from: { privateThread: boolean }): string | null {
+export function threadRefusal(linked: string, from: { privateThread: boolean }): ThreadRefusal | null {
   const { threads } = useAppStore.getState()
   // A link copied here names this computer's thread with this computer's node: the same thread, the same rule.
   const threadId = threadIdOfHere(linked)
+  if (from.privateThread && isQualifiedId(threadId)) {
+    return { full: 'A private thread can\u2019t reach threads on your other computers.', row: 'A private thread can\u2019t reach another computer' }
+  }
   const listed = threads.find((thread) => thread.id === threadId)
-  if (listed && !from.privateThread && isLocalOnlyThread(listed, threads)) return `“${listed.name}” is private: only a private thread can reference it.`
+  if (listed && !from.privateThread && isLocalOnlyThread(listed, threads)) {
+    return { full: `\u201c${listed.name}\u201d is private: only a private thread can reference it.`, row: 'Private \u00b7 only a private thread can tag it' }
+  }
   return null
+}
+
+/** `threadRefusal`'s line for a refused paste. */
+export function threadReferenceRefusal(linked: string, from: { privateThread: boolean }): string | null {
+  return threadRefusal(linked, from)?.full ?? null
 }
 
 /**
  * Why a bot cannot be given `threadId`, else null: a bot never reads a private thread. A thread this
  * window does not list (another computer's) is left to the bot's tools, which say why when it is out of reach.
  */
-export function botThreadReferenceRefusal(linked: string): string | null {
+export function botThreadRefusal(linked: string): ThreadRefusal | null {
   const { threads } = useAppStore.getState()
   const threadId = threadIdOfHere(linked)
   const listed = threads.find((thread) => thread.id === threadId)
   if (!listed) return null
-  if (isLocalOnlyThread(listed, threads)) return `“${listed.name}” is private: bots can't read private threads.`
+  if (isLocalOnlyThread(listed, threads)) return { full: `\u201c${listed.name}\u201d is private: bots can't read private threads.`, row: 'Private \u00b7 bots can\u2019t read it' }
   return null
+}
+
+/** `botThreadRefusal`'s line for a refused paste. */
+export function botThreadReferenceRefusal(linked: string): string | null {
+  return botThreadRefusal(linked)?.full ?? null
 }

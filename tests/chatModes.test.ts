@@ -15,6 +15,7 @@ import {
   applyMentionPick,
   findInlineSkillToken,
   findMentionQueryAtCaret,
+  findThreadTagQueryAtCaret,
   isImeComposing,
   isMentionResultCurrent,
   joinMentionPath,
@@ -215,6 +216,42 @@ describe('composer mentions', () => {
     { id: 'reviewer', name: 'reviewer', description: 'Second opinion' }
   ]
   const file = (path: string, kind: 'file' | 'directory' = 'file', positions: number[] = []) => ({ path, kind, positions })
+
+  describe('findThreadTagQueryAtCaret', () => {
+    // [text, caret at its end] → the `#query` typed, or null when `#` means something else.
+    const opens: Array<[string, { index: number; query: string } | null]> = [
+      ['#', { index: 0, query: '' }],
+      ['#pair', { index: 0, query: 'pair' }],
+      ['Compare with #pair', { index: 13, query: 'pair' }],
+      ['(#pair', { index: 1, query: 'pair' }],
+      ['line one\n#pair-ip', { index: 9, query: 'pair-ip' }],
+      ['#a1b2c3x', { index: 0, query: 'a1b2c3x' }],
+      ['#face', { index: 0, query: 'face' }],
+      // An issue or PR number, a colour, a heading, words and links that hold `#`, and code never open it.
+      ['#123', null],
+      ['see #2512', null],
+      ['#fff', null],
+      ['#1a2b3c', null],
+      ['#1a2b3c4d', null],
+      ['# Heading', null],
+      ['## Title', null],
+      ['C#', null],
+      ['page#top', null],
+      ['file.ts#L42', null],
+      ['`#pair', null],
+      ['```\n#pair', null],
+      ['#pair x', null]
+    ]
+    it.each(opens)('%j', (text, expected) => {
+      expect(findThreadTagQueryAtCaret(text, text.length)).toEqual(expected)
+    })
+
+    it('opens again after a code fence closes, and reads only the part before the caret', () => {
+      expect(findThreadTagQueryAtCaret('```\ncode\n```\n#pair', 18)).toEqual({ index: 13, query: 'pair' })
+      expect(findThreadTagQueryAtCaret('#pairing', 5)).toEqual({ index: 0, query: 'pair' })
+      expect(findThreadTagQueryAtCaret('#pair', -1)).toBeNull()
+    })
+  })
 
   describe('findMentionQueryAtCaret', () => {
     it('opens at the start of the text, after a space and after an opening bracket or quote', () => {

@@ -1390,11 +1390,11 @@ export class MergedLists implements RemoteListsPort {
 
   /**
    * Calls `work` on every computer that is listed, each with its own short deadline. A call of a kind
-   * (`search`, or the sidebar's `filter`) from a window ends the call of the same kind the window still has running,
-   * and nothing else.
+   * (`search`, the sidebar's `filter`, or the composer's `#` list, `tags`) from a window ends the call of the same kind
+   * the window still has running, and nothing else.
    */
   private async fanOut<T>(
-    kind: 'search' | 'filter',
+    kind: 'search' | 'filter' | 'tags',
     connection: string | undefined,
     work: (c: Computer, signal: AbortSignal) => Promise<T>
   ): Promise<{
@@ -1465,24 +1465,27 @@ export class MergedLists implements RemoteListsPort {
 
   /**
    * Searches the other computers. `perThread` is the sidebar's filter: one message hit per thread, run apart from the
-   * window's other search, so neither replaces the other.
+   * window's other search, so neither replaces the other. `titlesOnly` is the composer's `#` list: thread titles only,
+   * archived ones too, on a lane of its own; a computer from before it answers with every hit, and only its title
+   * matches are kept.
    */
   async search(
     connection: string | undefined,
     query: string,
     limit: number,
-    options: { perThread?: boolean } = {}
+    options: { perThread?: boolean; titlesOnly?: boolean } = {}
   ): Promise<{ results: ThreadSearchResult[]; skipped: ThreadSearchSkipped[] }> {
     if (!this.options.enabled()) return { results: [], skipped: [] }
     const perThread = options.perThread === true
+    const titlesOnly = options.titlesOnly === true && !perThread
     const { answers, skipped, superseded } = await this.fanOut(
-      perThread ? 'filter' : 'search',
+      perThread ? 'filter' : titlesOnly ? 'tags' : 'search',
       connection,
       async (c, signal) => {
         const raw = await this.options.client.call(
           c.node,
           'threads.search',
-          { query, limit, ...(perThread ? { perThread } : {}) },
+          { query, limit, ...(perThread ? { perThread } : {}), ...(titlesOnly ? { titlesOnly } : {}) },
           { signal }
         )
         const found = qualifyRoutedResult('threads.search', raw, {
@@ -1492,6 +1495,7 @@ export class MergedLists implements RemoteListsPort {
         const results = isRecord(found) && Array.isArray(found.results) ? found.results : []
         return results
           .filter(isRecord)
+          .filter((result) => !titlesOnly || result.matchType === 'thread')
           .map((result) => ({ ...result, node: c.node }) as unknown as ThreadSearchResult)
       }
     )

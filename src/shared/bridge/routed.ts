@@ -146,7 +146,7 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
   // An owner from before it answers with every message hit, which still names the threads that match.
-  'threads.search': ['perThread'],
+  'threads.search': ['perThread', 'titlesOnly'],
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
   'threads.delete': ['discard'],
@@ -905,8 +905,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'composer.options': read('computer', ['threadId'], { via: 'backend' }),
   'projects.list': read('computer', []),
   'threads.list': read('computer', ['projectId']),
-  // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer).
-  'threads.search': read('computer', ['query', 'limit', 'perThread'], { required: ['query'], version: 2, since: { perThread: 2 } }),
+  // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
+  // `titlesOnly`, thread titles only, archived ones too (the composer's `#` list); an owner from before it answers with
+  // every hit, of which the caller keeps the title matches.
+  'threads.search': read('computer', ['query', 'limit', 'perThread', 'titlesOnly'], { required: ['query'], version: 3, since: { perThread: 2, titlesOnly: 3 } }),
   'threads.inventory': read('computer', ['threadId']),
   'activity.snapshot': read('computer', []),
   'chatReferences.resolve': read('computer', ['reference'], { required: ['reference'] }),
