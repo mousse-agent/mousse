@@ -3,7 +3,7 @@ import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { randomBytes } from 'crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
@@ -171,6 +171,22 @@ describe('thread blobs', () => {
     expect(existsSync(blobPath(dir, hash))).toBe(true)
   })
 
+  it('takes an unreferenced blob written this very millisecond when no age is asked for', () => {
+    const data = image()
+    const hash = encodeRow({ data, mimeType: 'image/png' } as never).blobs[0]!.sha256
+    writeBlob(dir, { sha256: hash, kind: 'base64', data })
+    // The file system keeps fractions of a millisecond; the clock read for the cutoff does not.
+    const now = Date.now()
+    utimesSync(blobPath(dir, hash), (now + 0.5) / 1000, (now + 0.5) / 1000)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      expect(collectBlobs(dir, new Set(), 0)).toBe(1)
+    } finally {
+      clock.mockRestore()
+    }
+    expect(existsSync(blobPath(dir, hash))).toBe(false)
+  })
+
   it('collects blobs no row refers to once they are old, and never one a row refers to', () => {
     const kept = image()
     const dropped = image()
@@ -185,9 +201,12 @@ describe('thread blobs', () => {
     store.save(dir, { messages: loaded })
     expect(blobFiles(dir)).toHaveLength(1)
     // A blob written moments ago (a save still committing elsewhere) is not taken, even unreferenced.
-    writeBlob(dir, { sha256: encodeRow({ data: dropped, mimeType: 'image/png' } as never).blobs[0]!.sha256, kind: 'base64', data: dropped })
+    const droppedHash = encodeRow({ data: dropped, mimeType: 'image/png' } as never).blobs[0]!.sha256
+    writeBlob(dir, { sha256: droppedHash, kind: 'base64', data: dropped })
     expect(client.callSync('collectBlobs', dir)).toBe(0)
-    expect(client.callSync('collectBlobs', dir, 0)).toBe(1)
+    // Once it is old, it goes.
+    makeOld(blobPath(dir, droppedHash))
+    expect(client.callSync('collectBlobs', dir)).toBe(1)
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(kept)
   })
 })
