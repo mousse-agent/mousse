@@ -106,23 +106,6 @@
       "expiresAt": "2026-12-01T09:11:18.178Z"
     },
     {
-      "task": "i147-restart-causes",
-      "session": "Animatrix-1a8c05",
-      "machine": "Animatrix",
-      "branch": "i147-restart-causes",
-      "paths": [
-        "src/mms/run/DaemonEpoch.ts",
-        "src/mms/run/db/migrations.ts",
-        "src/mms/run/RunEngine.ts",
-        "src/mms/run/terminal.ts",
-        "src/cli/daemonDiagnostics.ts",
-        "src/cli/commands/service.ts",
-        "src/mms/MmsProfileServices.ts"
-      ],
-      "claimedAt": "2026-12-01T07:34:18.339Z",
-      "expiresAt": "2026-12-01T09:34:18.339Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
