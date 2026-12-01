@@ -221,6 +221,13 @@ describe('a thread link in a bot\'s message', () => {
       expect(select).toHaveBeenLastCalledWith(`${THIRD}:t-mini`)
     })
 
+    it('a step\'s Open shows the thread on its computer', async () => {
+      await showRemote([message(1, { text: 'Started it.', chips: [{ icon: 'thread', text: 'messaged thread', thread: 't-plan' }] })])
+      await click(host.querySelector('.bot-worked')!)
+      await click(host.querySelector('.bot-step-open')!)
+      expect(select).toHaveBeenCalledWith(`${DESK}:t-plan`)
+    })
+
     describe('its composer', () => {
       const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
       const dropThread = async (threadId: string, title: string) => {
