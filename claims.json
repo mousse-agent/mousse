@@ -181,6 +181,18 @@
       "expiresAt": "2026-12-01T00:52:22.633Z"
     },
     {
+      "task": "perf-search-scope-index",
+      "session": "Animatrix-c6a591",
+      "machine": "Animatrix",
+      "branch": "perf-search-scope-index",
+      "paths": [
+        "src/mms/data/threadDb/threadIndex.ts",
+        "tests/threadSearchIndex.test.ts"
+      ],
+      "claimedAt": "2026-12-01T05:12:22.475Z",
+      "expiresAt": "2026-12-01T07:12:22.475Z"
+    },
+    {
       "task": "provider-cli-rollback",
       "session": "Animatrix-14ab96",
       "machine": "Animatrix",
