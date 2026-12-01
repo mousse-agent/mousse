@@ -123,22 +123,6 @@
       "expiresAt": "2026-12-01T21:23:43.469Z"
     },
     {
-      "task": "fix-side-panel-approvals-model-switching",
-      "session": "Animatrix-766f4a",
-      "machine": "Animatrix",
-      "branch": "fix-side-panel-thread-controls",
-      "paths": [
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/main/mms",
-        "src/renderer/components/sideChats",
-        "src/renderer/stores/threadPanels.ts",
-        "src/renderer/hooks/usePermissionRequests.ts",
-        "src/renderer/lib/threadActions.ts"
-      ],
-      "claimedAt": "2026-12-01T19:21:16.620Z",
-      "expiresAt": "2026-12-01T21:39:47.003Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
