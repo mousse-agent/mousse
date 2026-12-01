@@ -109,7 +109,7 @@
         "src/renderer/lib/threadReference.ts"
       ],
       "claimedAt": "2026-12-01T03:33:43.830Z",
-      "expiresAt": "2026-12-01T05:33:43.830Z"
+      "expiresAt": "2026-12-01T06:42:31.447Z"
     },
     {
       "task": "fix/thread-bot-mentions",
