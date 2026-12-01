@@ -1,0 +1,27 @@
+[package]
+name = "mousse-bot-runner"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Windows only: runs one of a bot's commands in a Job object of its own, for Mousse's command runner."
+
+[[bin]]
+name = "mousse-bot-run"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.60.2", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Console",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

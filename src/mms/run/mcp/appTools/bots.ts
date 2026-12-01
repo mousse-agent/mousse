@@ -23,6 +23,7 @@ import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
+import { botRunnerRoute } from '../../../bots/sandbox/commandRunner'
 
 /**
  * The personal-bot app tools (PR 6 §5, Bot Phase 1 §5.5, §5.6, §5.10). They exist only on bot
@@ -1274,9 +1275,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (!decided.ok) return error(checkMessage(decided))
         }
         // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now. It runs
-        // as the bot's sandbox says for Mousse's own runner, probed now (an unavailable one posts the owner's card).
+        // as the bot's sandbox says for Mousse's own runner, probed now (an unavailable one posts the owner's card: through
+        // the runner, the card that keeps this command).
         try {
-          const sandbox = await bot.sandbox.runner('watcher')
+          const sandbox = await bot.sandbox.runner('watcher', botRunnerRoute() === 'runner' ? { card: false } : undefined)
           const started = watchers.start(call.botId, call.activationId, {
             sandbox,
             command: args.command,

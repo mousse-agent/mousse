@@ -292,6 +292,7 @@ describe('bot method params', () => {
       'bots.fileAccess.get': { capability: 'read', mutating: false },
       'bots.fileAccess.set': { capability: 'write', mutating: true },
       'bots.sandbox.install': { capability: 'write', mutating: false },
+      'bots.sandbox.launch': { capability: 'write', mutating: true },
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
     })
@@ -711,6 +712,7 @@ describe('the bot level of the calling device', () => {
       'bots.fileAccess.get': { botId: BOT },
       'bots.fileAccess.set': { botId: BOT, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' },
       'bots.sandbox.install': { botId: BOT, window: 'person' },
+      'bots.sandbox.launch': { botId: BOT, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' },
       'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
       'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },
@@ -792,6 +794,13 @@ describe('the bot level of the calling device', () => {
     pause.authorize!(params['bots.personal.pause'], context)
     level = 'use'
     await expect(Promise.resolve().then(() => pause.handle(params['bots.personal.pause'], context))).rejects.toMatchObject({ details: { reason: 'bots_full_needed' } })
+  })
+
+  it("a kept command's card answered where it is no longer kept is a plain refusal, never an uncertain outcome", async () => {
+    const gone = Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
+    const port = new Proxy({}, { get: (_target, key) => (key === 'sandboxLaunch' ? () => Promise.reject(gone) : key === 'then' ? undefined : () => ({})) }) as RemoteBotsPort
+    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => 'full', canReach: () => true } })
+    await expect(call(methods, 'bots.sandbox.launch', params['bots.sandbox.launch'])).rejects.toMatchObject({ code: 'conflict', details: { reason: 'launch_gone' } })
   })
 })
 

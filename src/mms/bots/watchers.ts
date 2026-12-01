@@ -53,6 +53,8 @@ export interface WatcherSpec {
   env: NodeJS.ProcessEnv
   /** The program that runs `command` in the bot's sandbox (`mousseHeldSpawn`); absent: a shell, as the owner's own. */
   program?: { file: string; args: readonly string[] }
+  /** It runs in the bot's sandbox, so a failed start of the sandbox is told apart from the command's own end. Absent: `program` says it. */
+  held?: boolean
 }
 
 export interface WatcherView {

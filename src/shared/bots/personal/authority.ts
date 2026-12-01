@@ -448,7 +448,8 @@ export interface BotCommandSandbox {
   runnerFailed?(unavailable: BotSandboxUnavailable): void
   /**
    * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
-   * now, not the turn's provider's. One that can't start posts the owner's card too.
+   * now, not the turn's provider's. One that can't start posts the owner's card too, unless `card` is false: the caller
+   * posts its own (Mousse's runner keeping a background command, `BotSandboxCard.launch`).
    */
-  runner(launch: 'watcher' | 'secret'): Promise<BotSandboxPolicy>
+  runner(launch: 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
 }

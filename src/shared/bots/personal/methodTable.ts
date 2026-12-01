@@ -213,6 +213,8 @@ export const BOT_METHODS = {
   'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
   'bots.fileAccess.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
   'bots.fileAccess.set': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], FILE_ACCESS_CALLERS), remote: writes(['botId', BOT_PERSON_KEY, 'change', 'expectedRevision'], ['askId']) },
+  // A background command the sandbox kept (its card's Allow once or Keep allowing), answered by the same person alone.
+  'bots.sandbox.launch': { level: 'full', local: chat(['botId', 'launchId', 'answer', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', 'launchId', 'answer', 'expectedRevision', BOT_PERSON_KEY]) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 

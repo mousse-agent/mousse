@@ -29,10 +29,10 @@
     "clean:build-output": "node scripts/clean-build-output.mjs",
     "prepare:package": "node scripts/prepare-package.mjs",
     "disk:report": "node scripts/disk-report.mjs",
-    "dist": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --publish never && electron-builder --config electron-builder.cli.yml --publish never",
+    "dist": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --publish never && electron-builder --config electron-builder.cli.yml --publish never",
     "dist:win": "npm run typecheck && npm run dist:win:prep && electron-builder --win --publish never",
     "dist:win:cli": "npm run typecheck && npm run dist:win:prep && electron-builder --win --config electron-builder.cli.yml --publish never",
-    "dist:win:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require",
+    "dist:win:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require",
     "dist:linux": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
     "dist:mac": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/package-mac.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
@@ -275,6 +275,10 @@
         {
           "from": "native/sshd-helper/target/release/sshd.exe",
           "to": "editor-ssh/sshd.exe"
+        },
+        {
+          "from": "native/bot-runner/target/release/mousse-bot-run.exe",
+          "to": "bot-runner/mousse-bot-run.exe"
         }
       ],
       "extraFiles": [

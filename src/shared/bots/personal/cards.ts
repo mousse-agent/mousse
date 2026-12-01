@@ -223,8 +223,10 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
   if (given?.type === 'sandbox') {
     if (!isBotSandboxCard(given)) return undefined
-    const { computer, reason, text, repair, provider, entry, detail } = given
-    return { type: 'sandbox', computer: oneLine(computer).slice(0, 120), reason, text: oneLine(text).slice(0, 300), repair, ...(typeof provider === 'string' ? { provider: oneLine(provider).slice(0, 60) } : {}), ...(typeof entry === 'string' ? { entry: oneLine(entry).slice(0, 200) } : {}), ...(detail ? { detail: detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {}) }
+    const { computer, reason, text, repair, provider, entry, detail, launch } = given
+    return { type: 'sandbox', computer: oneLine(computer).slice(0, 120), reason, text: oneLine(text).slice(0, 300), repair, ...(typeof provider === 'string' ? { provider: oneLine(provider).slice(0, 60) } : {}), ...(typeof entry === 'string' ? { entry: oneLine(entry).slice(0, 200) } : {}), ...(detail ? { detail: detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {}),
+      // The background command the runner keeps for this card (shown in its buttons' tooltips; the bot's computer keeps what runs).
+      ...(launch ? { launch: { id: launch.id.slice(0, 200), revision: launch.revision, command: launch.command.slice(0, 2_000) } } : {}) }
   }
   const card = cardOf(value)
   return 'problem' in card ? undefined : card

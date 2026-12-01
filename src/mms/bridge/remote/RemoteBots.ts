@@ -12,7 +12,7 @@ import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
-import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
@@ -367,6 +367,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.entry !== undefined) ok(text(p.entry, 200))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's command sandbox.", { details: { reason: 'person_only' } })
+      break
+    // A kept background command's Allow once or Keep allowing: the same person alone.
+    case 'bots.sandbox.launch':
+      ok(text(p.launchId, 200))
+      ok(BOT_SANDBOX_LAUNCH_ANSWERS.includes(p.answer as BotSandboxLaunchAnswer))
+      ok(whole(p.expectedRevision, 1))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window lets a bot's kept command run.", { details: { reason: 'person_only' } })
       break
     case 'bots.sandbox.get':
       if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
@@ -770,6 +778,8 @@ function refusal(error: unknown): never {
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
+  // A kept background command no longer waiting (answered on another device, dropped): nothing started.
+  if (code === 'launch_gone') throw new NetError('conflict', message, { details: { reason: 'launch_gone' } })
   // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
   if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
@@ -1466,6 +1476,15 @@ export function remoteBotMethods(options: {
     method('bots.fileAccess.set', async (p, port) => {
       try {
         return await port.fileAccessSet(botId(p), p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    // The owner's answer to a kept command: one no longer kept (answered elsewhere, dropped) or from an older view is refused,
+    // before anything starts.
+    method('bots.sandbox.launch', async (p, port) => {
+      try {
+        return await port.sandboxLaunch(botId(p), p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
       } catch (error) {
         refusal(error)
       }

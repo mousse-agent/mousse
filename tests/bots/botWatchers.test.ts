@@ -22,8 +22,10 @@ import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 import { sandboxOn } from './sandboxSupport'
-import { botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
+import { BOT_RUNNER_FENCED, botRunnerHeldRefusal, botSandboxRefusal, type BotSandboxCard, type BotSandboxPolicy, type BotSandboxView } from '../../src/shared/bots/personal/sandbox'
 import type { WatcherSpec } from '../../src/mms/bots/watchers'
+import { findBotRunnerHelper } from '../../src/mms/bots/sandbox/commandRunner'
+import { WATCHER_UNCERTAIN_WORDS, wakeEndWords } from '../../src/shared/bots/personal/wakes'
 
 /** Background commands run like the owner's own (the bot's sandbox is off). */
 const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
@@ -144,8 +146,11 @@ describe('a watcher ends and wakes the bot once', () => {
     const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
     expect(reply.cards).toEqual([{ type: 'watcher', watcherId, title: 'Nightly build', command: expect.stringContaining('watch.js') }])
     const prompt = await woken(watcherId)
-    expect(prompt).toContain('Your background command "Nightly build"')
+    expect(prompt).toContain('Your background command, started at')
     expect(prompt).toContain('exited with code 3')
+    // Its title and command are the bot's own text, each quoted on its own.
+    expect(prompt).toContain('<quoted from="command title">\nNightly build\n</quoted>')
+    expect(prompt).toMatch(/<quoted from="command">\n[^<]*watch\.js" exit/)
     // stdout and stderr can arrive in either order; all lines stay inside the quoted output.
     const output = /<quoted from="the end of its output">\n([\s\S]*?)\n<\/quoted>/.exec(prompt)?.[1]
     expect(output).toContain('warning: slow disk')
@@ -400,7 +405,7 @@ describe('who may start one', () => {
 /**
  * What the bot's sandbox for Mousse's runner says, as the turn read it (`BotCommandSandbox.runner('watcher')`): open
  * runs the command in a shell like the owner's own (every row above), held runs it in the sandbox with only its files
- * folder and its own scratch writable, and unavailable runs nothing and leaves no wake waiting.
+ * folder and its own scratch writable, and unavailable runs nothing (below, the runner keeps it for the owner's card).
  */
 describe("a background command runs as the bot's sandbox says", () => {
   /** The spec the engine starts, without starting it. */
@@ -411,21 +416,29 @@ describe("a background command runs as the bot's sandbox says", () => {
     vi.spyOn(BotWatchers.prototype, 'start').mockImplementation((spec) => { specs.push(spec) })
     return { call: () => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox, command: 'make test', brief: 'Report results.' }), specs }
   }
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+  })
 
-  it("unavailable: refused with the words of the owner's card; nothing starts and no wake waits", async () => {
-    const unavailable = { kind: 'unavailable', revision: 2, reason: 'missing_packages', provider: 'Mousse', missing: ['bubblewrap'], repair: 'install' } as const
+  it("unavailable with the runner's route turned off (MOUSSE_BOT_RUNNER=legacy): refused as before; nothing starts and no wake waits", async () => {
+    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
+    const unavailable = { kind: 'unavailable', revision: 1, reason: 'missing_packages', provider: 'Mousse', missing: ['bubblewrap'], repair: 'install' } as const
     const { call, specs } = await started(unavailable)
     expect(call).toThrow(botSandboxRefusal(unavailable, 'this computer'))
     expect(specs).toEqual([])
     expect(f.store.waitingReminders(botId)).toEqual([])
+    // The saved setting keeps its meaning.
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 1 })
   })
 
-  it('open: a shell, as the owner\'s own commands run', async () => {
+  it('open: a shell, as the owner\'s own commands run (on Windows, inside the runner\'s Job object)', async () => {
     const { call, specs } = await started(OPEN_SANDBOX)
     call()
     expect(specs).toHaveLength(1)
-    expect(specs[0]!.program).toBeUndefined()
+    const helper = findBotRunnerHelper()
+    if (process.platform === 'win32' && helper) expect(specs[0]!.program).toEqual({ file: helper, args: [expect.stringMatching(/cmd\.exe"? \/d \/s \/c "make test"$/)] })
+    else expect(specs[0]!.program).toBeUndefined()
   })
 
   it.each([['blocked', true], ['open', false]] as const)('held, network %s: in the sandbox, with only its files folder and its own scratch writable', async (network, unshared) => {
@@ -434,7 +447,7 @@ describe("a background command runs as the bot's sandbox says", () => {
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
     sandboxOn(f.store, botId)
-    const { call, specs } = await started({ kind: 'held', revision: 3, network: { kind: network } })
+    const { call, specs } = await started({ kind: 'held', revision: 1, network: { kind: network } })
     const { watcherId } = call()
     const program = specs[0]!.program!
     expect(program.file).toMatch(/bwrap$/)
@@ -481,10 +494,177 @@ describe("a held background command whose sandbox can't start", () => {
     await allowCommands()
     const turn = await chat('Watch the build', 'm-held')
     const held: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'open' } }
-    f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: held, command: 'make test', brief: 'Tell them how the build went.' })
+    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: held, command: 'make test', brief: 'Tell them how the build went.' })
     await finish(f, turn.payload, 'completed', { text: "I'll tell you when it's done." })
     const cards = () => chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((card) => card.type === 'sandbox')
     await until(() => cards().length > 0)
     expect(cards()).toEqual([expect.objectContaining({ type: 'sandbox', reason: 'userns_blocked', repair: 'none' })])
+    // A command can print the same words: the bot is told it may have run, and to check before running it again.
+    expect(await woken(watcherId)).toContain(WATCHER_UNCERTAIN_WORDS)
+  })
+})
+
+describe("a held background command whose sandbox's program is gone", () => {
+  beforeEach(async () => {
+    f.close()
+    // Linux, where bubblewrap was there when the sandbox was probed and is gone when the command starts: the spawn fails
+    // with ENOENT, before anything ran.
+    f = botFixture({ platform: 'linux', spawnWatcher: (_program, options) => spawn(join(dir, 'no-such-bwrap'), [], { ...options, shell: false }) })
+    await f.bots.reconcileOnStartup()
+    botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+    sandboxOn(f.store, botId)
+  })
+
+  it("never ran, so it is kept for the owner's card", async () => {
+    await allowCommands()
+    const turn = await chat('Watch the build', 'm-gone')
+    const held: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'open' } }
+    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: held, command: 'make test', brief: 'Tell them how the build went.' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when it's done." })
+    await until(() => chatOf(f, botId).some((message) => message.cards?.some((card) => card.type === 'sandbox' && card.launch?.id === watcherId)))
+    expect(f.store.reminder(watcherId)).toMatchObject({ status: 'waiting', event: { held: true } })
+  })
+})
+
+/**
+ * Mousse's command runner (docs/plans/bot-command-runner.md) keeps a background command the sandbox can't start, for the
+ * owner's card, and checks the setting at the moment it starts one. Real engine, real `bots.db`, real processes, and the
+ * window's own `bots.sandbox.launch` handler for the card's buttons.
+ *
+ * The inputs (test-the-claim §4):
+ * - the sandbox when the command is asked for: can't start (kept), started under an older setting (fenced);
+ * - the owner's answer: Allow once, Keep allowing, under the card's revision or an older one, twice;
+ * - what happens before the answer: the setting changes, the bot is paused;
+ * - while it runs: the owner makes the sandbox stricter (revoked).
+ */
+describe("a background command the sandbox can't start waits on the owner's card", () => {
+  const UNAVAILABLE = { kind: 'unavailable', revision: 1, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' } as const
+  beforeEach(allowCommands)
+
+  /** The bot asks for a background command while the sandbox can't start: kept, with its card. */
+  async function kept(mode = 'exit') {
+    const pidFile = join(dir, `kept-${Math.random().toString(16).slice(2)}.pid`)
+    const turn = await chat('Watch the build', `m-${pidFile}`)
+    let refusal = ''
+    try {
+      f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: UNAVAILABLE, command: command(mode, pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    } catch (error) {
+      refusal = (error as Error).message
+    }
+    await finish(f, turn.payload, 'completed', { text: 'It is waiting on your card.' })
+    const card = chatOf(f, botId).flatMap((message) => message.cards ?? []).find((entry) => entry.type === 'sandbox' && entry.launch) as BotSandboxCard
+    return { refusal, card, launch: card.launch!, pidFile }
+  }
+
+  /** The card's Allow once or Keep allowing, from this computer's window. */
+  async function answer(launchId: string, choice: 'allow_once' | 'keep_allowing', expectedRevision = 1): Promise<unknown> {
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const gui = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType: 'gui' } } as unknown as HandlerContext
+    return domains.dispatch(gui, 'bots.sandbox.launch', { botId, launchId, answer: choice, expectedRevision })
+  }
+
+  it('it never starts: the bot is told it is kept, the card names it, About lists it, and its wake waits', async () => {
+    const { refusal, card, launch, pidFile } = await kept()
+    expect(refusal).toBe(botRunnerHeldRefusal(UNAVAILABLE, 'this computer'))
+    expect(card).toMatchObject({ type: 'sandbox', reason: 'unsupported_os', launch: { id: expect.stringMatching(/^rem_/), revision: 1, command: expect.stringContaining('watch.js') } })
+    expect((await f.bots.service.sandboxGet(botId)).launches).toEqual([launch.id])
+    expect(f.store.reminder(launch.id)).toMatchObject({ status: 'waiting', event: { kind: 'watcher', held: true } })
+    expect(existsSync(pidFile)).toBe(false)
+    expect(f.bots.tools.watchers!.list(botId)).toEqual([])
+  })
+
+  it('Allow once starts that exact command once, outside the sandbox; its end wakes the bot saying so; a second answer starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    const view = await answer(launch.id, 'allow_once') as BotSandboxView
+    expect(view.launches).toBeUndefined()
+    // Only this once: the setting is untouched.
+    expect(view.setting.sandbox).toBe('on')
+    await pidOf(pidFile)
+    const prompt = await woken(launch.id)
+    expect(prompt).toContain('exited with code 3')
+    expect(prompt).toContain('Your owner chose "Allow once" to let this command run outside your command sandbox, this one time.')
+    await expect(answer(launch.id, 'allow_once')).rejects.toMatchObject({ code: 'launch_gone' })
+  })
+
+  it('Keep allowing turns the sandbox off for the bot, then starts the command', async () => {
+    const { launch, pidFile } = await kept()
+    await answer(launch.id, 'keep_allowing')
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'off', revision: 2 })
+    await pidOf(pidFile)
+    expect(await woken(launch.id)).toContain('Your owner chose "Keep allowing", which turned your command sandbox off')
+  })
+
+  it.each([
+    ['the owner changes the setting', async () => { await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' } }) }, 'held_changed'],
+    ['the bot is paused', async () => { f.bots.pauseBot(botId) }, 'held_paused'],
+    ['Mousse restarts', async () => { await f.restart(); await f.bots.maintain(new Date(f.clock.now)) }, 'held_restart']
+  ] as const)('dropped before it ran when %s: its wake says why, once, and the card can no longer start it', async (_name, change, reason) => {
+    const { launch, pidFile } = await kept()
+    await change()
+    expect((await f.bots.service.sandboxGet(botId)).launches).toBeUndefined()
+    expect(f.store.reminder(launch.id)?.fired).toEqual({ kind: 'ended', reason })
+    // A paused bot wakes when it is resumed; the others now.
+    if (reason !== 'held_paused') {
+      await f.bots.deliverDueReminders()
+      expect((await start(f, wakeTurn(launch.id)!.id)).prepared.prompt).toContain(`for a background command ended without it: ${wakeEndWords(reason)}.`)
+    }
+    await expect(answer(launch.id, 'allow_once', f.store.sandboxSetting(botId).revision)).rejects.toMatchObject({ code: 'launch_gone' })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('Keep allowing that the owner overrides before it starts (the sandbox on again) starts nothing; the newer choice stands', async () => {
+    const { launch, pidFile } = await kept()
+    // The answer saves Off; the owner's On lands while that answer is still finishing.
+    const answered = f.bots.service.sandboxLaunch(botId, launch.id, 'keep_allowing', 1).then(() => 'started', (error: unknown) => error)
+    await f.bots.service.sandboxSet(botId, { sandbox: 'on' })
+    expect(await answered).toMatchObject({ code: 'stale' })
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 3 })
+    expect(f.bots.tools.watchers!.list(botId)).toEqual([])
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('a card whose wake was cancelled changes nothing: Keep allowing leaves the sandbox on and starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    expect(f.bots.tools.reminders!.cancel(botId, launch.id)).toBe(true)
+    await expect(answer(launch.id, 'keep_allowing')).rejects.toMatchObject({ code: 'launch_gone' })
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 1 })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('Run commands switched off drops a kept command; switched on again, the card still starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    const row = f.bots.service.get(botId).permissions.find((item) => item.title === 'run commands')!
+    f.bots.service.setPermission(botId, row.id, false)
+    await until(() => Boolean(f.store.reminder(launch.id)?.fired))
+    expect(f.store.reminder(launch.id)?.fired).toEqual({ kind: 'ended', reason: 'held_unpermitted' })
+    f.bots.service.setPermission(botId, row.id, true)
+    await expect(answer(launch.id, 'allow_once')).rejects.toMatchObject({ code: 'launch_gone' })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('an answer from a card older than the setting is refused as stale and starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    await expect(answer(launch.id, 'allow_once', 2)).rejects.toMatchObject({ code: 'stale' })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('a start that read an older setting is fenced: nothing runs and no wake waits', async () => {
+    await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' } })
+    const pidFile = join(dir, `fenced-${Math.random().toString(16).slice(2)}.pid`)
+    const turn = await chat('Watch the build', 'm-fenced')
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('exit', pidFile), brief: 'Report.' })).toThrow(BOT_RUNNER_FENCED)
+    expect(f.store.waitingReminders(botId)).toEqual([])
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('a stricter setting stops a running command, and its wake says why so the bot checks before running it again', async () => {
+    const { watcherId, pidFile } = await watch('sleep')
+    const pid = await pidOf(pidFile)
+    await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' } })
+    await until(() => !alive(pid))
+    const prompt = await woken(watcherId)
+    expect(prompt).toContain('was stopped by a sandbox change')
+    expect(prompt).toContain('Your command sandbox setting got stricter while it ran, so Mousse stopped it.')
   })
 })

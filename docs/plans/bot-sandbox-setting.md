@@ -52,6 +52,7 @@ Codex with the sandbox off keeps the command grant gate and read-only children: 
   - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked. With the network open it uses this computer's network as is, so it reaches services on this computer and the local network, which Claude Code's proxy refuses.
   - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
   - Windows: no Mousse sandbox, so unavailable while On.
+  - Background commands start through Mousse's command runner ([bot-command-runner.md](bot-command-runner.md)): it checks the revision as it starts one, owns its lifetime, and keeps one the sandbox can't start for the card's **Allow once** and **Keep allowing**.
 - **Pi** has no command sandbox of its own: its `bash` runs on Mousse's runner, so it is held on Linux and macOS and unavailable on Windows.
 - **Antigravity** has no command sandbox. While On, its commands are unavailable (never faked); its chat and other tools keep working.
 - A held command whose sandbox fails to start, on any launcher, makes the sandbox unavailable and shows the card.
