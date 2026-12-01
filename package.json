@@ -33,7 +33,7 @@
     "dist:win": "npm run typecheck && npm run dist:win:prep && electron-builder --win --publish never",
     "dist:win:cli": "npm run typecheck && npm run dist:win:prep && electron-builder --win --config electron-builder.cli.yml --publish never",
     "dist:win:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-bot-runner.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require",
-    "dist:linux": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
+    "dist:linux": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/build-sandbox-helpers.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
     "dist:mac": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-input-helper.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/package-mac.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
@@ -301,6 +301,12 @@
       "category": "Development",
       "icon": "resources/icon.png",
       "executableName": "mousse",
+      "extraResources": [
+        {
+          "from": "native/sandbox-helpers/target/package",
+          "to": "sandbox-helpers"
+        }
+      ],
       "extraFiles": [
         {
           "from": "resources/cli/mousse-cli.cmd",

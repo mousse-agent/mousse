@@ -69,6 +69,7 @@ import { parseClaudeSubscriptionUsage } from './usage'
 import { checkProxyKey, listedProxySeats, localProxyOrigin, previewLocalProxyClaudeAccounts, PROXY_KEY_VARIABLES, readLocalProxyClaudeAccount, readLocalProxyClaudeUsage, readLocalProxySeats, type ProxyUsage, type ProxyUsageOptions } from './localProxyUsage'
 import { UsageProxyKeyStore } from '../../../providers/usageProxyKeys'
 import { claudeMcpToolBlocked, claudeProxiedMcpServer, type ClaudeTurnIntegrations } from './integrations'
+import { claudeHelperFolders, withFoldersOnPath } from '../../../bots/sandbox/linuxHelpers'
 import {
   CLAUDE_MCP_POLICY_CODE, claudeInputMcpEnv, claudeLiteralServers, claudeMcpLeftOut, claudeMcpLeftOutText, claudeMcpPolicyForbidsAdded, claudeMcpPolicyText, claudeMcpRegistrationMs, claudeMcpStrings,
   CLAUDE_MCP_START_FOLDER, claudeStartupMcpOptions, sweepClaudeMcpStartFolders, ClaudeStderrTail, dropMousseServers, promptAfter, registerClaudeMcpServers, registerUserServersLater, withoutLiteralDollar,
@@ -3498,7 +3499,9 @@ export class ClaudeSubscriptionProviderService {
     // removes them; otherwise (the sandbox off, or no command runs) the scrub is off, since on Linux it needs
     // bubblewrap and socat and sandboxes every command itself, and Mousse's command file unsets them (`claudeCommandEnvFile`).
     const commandEnv = !locked ? {} : locked.commands.kind === 'held' ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } : claudeCommandEnvFile(startEnv, join(this.dir, 'bot-commands'))
-    const turnEnv: NodeJS.ProcessEnv = { ...startEnv, ...(locked ? { ...commandEnv, ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
+    const commandsEnv: NodeJS.ProcessEnv = { ...startEnv, ...(locked ? { ...commandEnv, ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
+    // Held on Linux: the bubblewrap and socat Mousse ships come first on the PATH, where Claude Code looks for them.
+    const turnEnv = locked?.commands.kind === 'held' && process.platform === 'linux' ? withFoldersOnPath(commandsEnv, claudeHelperFolders(commandsEnv)) : commandsEnv
     // A bot turn's commands (Linux): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined

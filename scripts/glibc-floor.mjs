@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The oldest glibc and libstdc++ the Linux native helpers (mousse-helper, mousse-input, mousse-voice) must load on,
+// The oldest glibc and libstdc++ the Linux native helpers (mousse-helper, mousse-input, mousse-voice, and the sandbox
+// helpers bwrap, socat and mousse-sandbox-relay) must load on,
 // and the check that a built helper does. Ubuntu 22.04 LTS has glibc 2.35 and GCC 12's libstdc++ (GLIBCXX_3.4.30),
 // so the Linux packages build on ubuntu-22.04 runners.
 //

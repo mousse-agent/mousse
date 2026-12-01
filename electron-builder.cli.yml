@@ -73,6 +73,11 @@ linux:
   target:
     - AppImage
   category: Development
+  # bubblewrap, socat and Mousse's relay for bots' command sandbox (scripts/build-sandbox-helpers.mjs); without them the
+  # sandbox uses the system's bubblewrap and socat.
+  extraResources:
+    - from: native/sandbox-helpers/target/package
+      to: sandbox-helpers
 mac:
   target:
     - zip

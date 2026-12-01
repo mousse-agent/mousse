@@ -1,7 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BotRunnerLifetime, BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
+import { mousseCheckoutRoot } from './checkout'
 import { mousseHeldSpawn, type MousseRunnerFolders } from './mousseRunner'
 
 /**
@@ -26,31 +27,6 @@ export function botRunnerRoute(env: NodeJS.ProcessEnv = process.env): 'runner' |
   return value === 'legacy' || value === 'off' || value === '0' ? 'legacy' : 'runner'
 }
 
-/** Where this code sits in a checkout of Mousse: its source, or a bundle of it. */
-const CHECKOUT_LAYOUTS = [
-  ['src', 'mms', 'bots', 'sandbox'],
-  ['out', 'main'],
-  ['out', 'main', 'chunks'],
-  ['out', 'cli'],
-  ['out', 'cli', 'chunks']
-]
-
-function checkoutRoot(moduleFolder: string): string | undefined {
-  if (/[\\/]app\.asar(?:[\\/]|$)/iu.test(moduleFolder)) return undefined
-  const parts = moduleFolder.split(/[\\/]+/u).filter(Boolean)
-  for (const tail of CHECKOUT_LAYOUTS) {
-    const at = parts.length - tail.length
-    if (at < 1 || !tail.every((part, index) => parts[at + index]!.toLowerCase() === part)) continue
-    const root = resolve(moduleFolder, ...tail.map(() => '..'))
-    try {
-      if ((JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name?: unknown }).name === 'mousse') return root
-    } catch {
-      // Not a checkout.
-    }
-  }
-  return undefined
-}
-
 /**
  * The Windows helper (`mousse-bot-run.exe`). A packaged app takes only its own `resources\bot-runner`; a checkout only
  * `native\bot-runner\target\release` under its own root, found from this code's folder. No other folder is looked in, so a
@@ -66,7 +42,7 @@ export function findBotRunnerHelper(
   if (/^mousse(?:-cli)?\.exe$/iu.test(basename(executable))) packaged.push(join(dirname(executable), 'resources', 'bot-runner', 'mousse-bot-run.exe'))
   const found = packaged.find((path) => existsSync(path))
   if (found) return found
-  const root = checkoutRoot(moduleFolder)
+  const root = mousseCheckoutRoot(moduleFolder)
   if (!root) return undefined
   const built = join(root, 'native', 'bot-runner', 'target', 'release', 'mousse-bot-run.exe')
   return existsSync(built) ? built : undefined

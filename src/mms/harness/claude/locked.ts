@@ -8,6 +8,7 @@ import type { ToolCall } from '@earendil-works/pi-ai'
 import type { BotAuthority, BotMcpTool } from '../../../shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
 import { claudeSandboxStartFailure } from '../../bots/sandbox/claudeSupport'
+import { claudeHelperFolders } from '../../bots/sandbox/linuxHelpers'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import { canonicalToolCall } from '../../../shared/toolAliases'
 import { runtimeExpandedPath } from '../../bots/authority/botAuthority'
@@ -516,10 +517,11 @@ export function claudeCommandsRefusal(authority: Pick<BotAuthority, 'tools' | 'w
  * an open network also lets commands reach the system's certificate service (`enableWeakerNetworkIsolation`), which Go
  * programs such as `gh` need to check a server's certificate; with the network open it gives a command nothing more.
  *
- * The folders Mousse keeps in the temporary folders when the turn starts (`mousseTempEntries`) are
- * unreadable too; everything else on that list is in the home folder or a top folder already closed.
+ * The folders of the sandbox programs Mousse ships (`helpers`, `claudeHelperFolders`) stay readable: Claude Code runs
+ * socat inside the sandbox from there. The folders Mousse keeps in the temporary folders when the turn starts
+ * (`mousseTempEntries`) are unreadable too; everything else on that list is in the home folder or a top folder already closed.
  */
-export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork }): SandboxSettings {
+export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork; helpers?: readonly string[] }): SandboxSettings {
   const network = input.network ?? { kind: 'blocked' }
   const sharedTemp = input.sharedTemp ?? []
   const platform = input.platform ?? process.platform
@@ -539,7 +541,7 @@ export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority
     allowWrite: [...writeRoots, scratch],
     denyWrite: [...readRoots, ...input.temps, ...sharedTemp],
     denyRead: [...closedToCommands(input.home ?? homedir(), platform, input.tops ?? rootEntries), ...sharedTemp, ...(linux ? mousseTempEntries(input.temps).filter(notMine) : [])],
-    allowRead: [...roots, scratch, ...own, ...keptOpenUnderRun(platform, input.exists ?? existsSync)]
+    allowRead: [...roots, scratch, ...own, ...keptOpenUnderRun(platform, input.exists ?? existsSync), ...(input.helpers ?? [])]
   }
   return {
     enabled: true,
@@ -599,7 +601,7 @@ export function claudeLockedOptions(turn: ClaudeLockedTurn, input: {
     disallowedTools,
     // Off the command line, in a file (`claudeLockedSettingsFile`): the sandbox of its commands.
     settings: {
-      ...(shell ? { sandbox: claudeLockedSandbox({ workspace: turn.authority.workspace!, temps: turn.temps, network, ...(input.home ? { home: input.home } : {}), ...(turn.own ? { own: turn.own.folders } : {}), ...(turn.sharedTemp ? { sharedTemp: turn.sharedTemp } : {}) }) } : {})
+      ...(shell ? { sandbox: claudeLockedSandbox({ workspace: turn.authority.workspace!, temps: turn.temps, network, ...(input.home ? { home: input.home } : {}), ...(turn.own ? { own: turn.own.folders } : {}), ...(turn.sharedTemp ? { sharedTemp: turn.sharedTemp } : {}), ...(process.platform === 'linux' ? { helpers: claudeHelperFolders(input.env) } : {}) }) } : {})
     },
     permissionMode: 'default',
     // The bot's own system text, rendered as given on every request of the session (never kept from its first one): a
