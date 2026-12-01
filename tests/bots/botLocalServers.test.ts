@@ -13,12 +13,12 @@
  * a remote call without a person.
  */
 import { afterEach, describe, expect, it } from 'vitest'
-import { BOT_ASK_DUPLICATE_TEXT, BOT_SERVER_ASK_CHOOSE_TEXT } from '../../src/mms/bots/activation/BotEngine'
+import { BOT_SERVER_ASK_CHOOSE_TEXT } from '../../src/mms/bots/activation/BotEngine'
 import type { BotLocalNetworks } from '../../src/mms/bots/sandbox/localNetwork'
 import { mousseRunnerSupport } from '../../src/mms/bots/sandbox/runnerSupport'
 import { validateRemoteBotParams } from '../../src/mms/bridge/remote/RemoteBots'
 import { botInstructions } from '../../src/mms/bots/instructions'
-import { botServerAlreadyOpen, botServerAskRefusal, botServersSystemLine, type BotLocalForward } from '../../src/shared/bots/personal/localServers'
+import { botServerAlreadyOpen, botServerAskRefusal, botServerDeclinedLine, botServersSystemLine, type BotLocalForward } from '../../src/shared/bots/personal/localServers'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
 /** A bot's own sandbox network, faked: running once a command asked for it, forwards kept as opened. */
@@ -145,7 +145,7 @@ describe('Local servers: from the ask to the card, the forward and back', () => 
     await ask(botId, 'r1', { server: { port: 5173 } })
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'not_now')
     // The same port, whatever port here it asks for.
-    expect(await ask(botId, 'r2', { server: { port: 5173, hostPort: 8000 } })).toBe(BOT_ASK_DUPLICATE_TEXT)
+    expect(await ask(botId, 'r2', { server: { port: 5173, hostPort: 8000 } })).toBe(botServerDeclinedLine(5173))
     expect(f.store.openAsks(botId)).toEqual([])
     await f.bots.service.chatSend({ botId, text: 'ok, open it', clientRequestId: 'm1' })
     f.clock.now += 60_000

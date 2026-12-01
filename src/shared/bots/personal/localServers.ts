@@ -207,7 +207,7 @@ export function botServerAlreadyOpen(forward: Pick<BotLocalForward, 'id' | 'port
 export function botServerOpenedLine(forward: Pick<BotLocalForward, 'id' | 'port' | 'hostPort' | 'browser'>, computer: string): string {
   const chose = forward.browser ? `"${BOT_SERVER_OPEN_BROWSER}"` : `"${botServerOpenOnPort(forward.hostPort)}"`
   const give = forward.browser ? '' : ' Give them that address.'
-  return `Your owner chose ${chose}: your server on port ${forward.port} is open at ${forwardUrl(forward)} on ${computer}.${give} It stays open until your owner closes it under Local servers, tightens the sandbox, or Mousse stops.`
+  return `Your owner chose ${chose}: your server on port ${forward.port} is open at ${forwardUrl(forward)} on ${computer}.${give} Keep the server on port ${forward.port}. It stays open until your owner closes it under Local servers, tightens the sandbox, or Mousse stops.`
 }
 
 /** What the bot is told when its owner chose Don't allow on its server ask. */
@@ -222,12 +222,12 @@ export const BOT_SERVER_ASK_SCHEMA_TEXT = 'Open a server in your sandbox to your
  * The bot's line on its servers, under its sandbox line, while its commands are held here: where they listen, and how
  * to ask to open one. Undefined where its servers aren't held apart (they run on this computer's network, or can't).
  * `bash`: its work's shell commands are Mousse's runner's too (Pi); `apart`: the provider whose own shell commands keep
- * a network of their own (Claude Code, Codex).
+ * a network of their own (Claude Code, Codex), not named to the bot.
  */
 export function botServersSystemLine(hold: BotServersHold, servers: BotSandboxServers, apart: string | undefined, bash = false): string | undefined {
   if (hold !== 'inside') return undefined
   const reach = `- Start servers on 127.0.0.1 with watch_start: your watch_start and secret_run commands${bash ? ', and bash,' : ''} reach them there.`
-  const own = apart ? ` ${apart}'s own shell commands have a network of their own and can't reach them: check them with another background command.` : ''
+  const own = apart ? " Your other shell commands have a network of their own and can't reach them: check them with another background command." : ''
   const choice = servers === 'ask'
     ? ' Your owner chose "Ask to open" under Local servers: once one is listening, ask with permission_ask, permission {server: {port}}, and one sentence why. After they open it, share the address Mousse gives you.'
     : ' Your owner chose "Inside only" under Local servers: keep them inside and don\'t ask to open one. If they want to see one, say they can choose "Ask to open" under Local servers in Sandbox in About.'

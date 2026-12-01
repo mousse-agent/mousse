@@ -301,6 +301,11 @@ function sandboxTargetOf(entry: string): BotSandboxTarget {
   return entry === RUNNER_ENTRY ? { runner: 'mousse' } : { instanceId: entry }
 }
 
+/** What a repeated ask is refused with: a server ask names its port and the owner's "Don't allow". */
+function repeatedAskText(permission: BotAskRequest): string {
+  return 'server' in permission ? botServerDeclinedLine(permission.server.port) : BOT_ASK_DUPLICATE_TEXT
+}
+
 export class BotEngineError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message)
@@ -5609,7 +5614,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return asked
       }
       // A permission the owner said Not now to since they last wrote is not asked again (issue #1363).
-      if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: BOT_ASK_DUPLICATE_TEXT, askId: '' } }
+      if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: repeatedAskText(permission), askId: '' } }
       return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission, reason: wallMessage(decided.wall) }) }
     }
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : threadsReadOnlyOf(row)
@@ -6713,7 +6718,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return wallMessage({ kind: 'ended' })
     }
     if (result === 'ended') return wallMessage(this.endedWall(activationId))
-    if (result === 'repeated') return BOT_ASK_DUPLICATE_TEXT
+    if (result === 'repeated') return repeatedAskText(input.permission)
     const row = this.store.activation(activationId)
     this.changed({ ...(row ? { botId: row.botId } : {}), activationId })
     return botAskedText(result.asked, BOT_ASK_DEFERRED_TEXT)
@@ -6738,7 +6743,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!('files' in permission) && !('server' in permission) && this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
         // Never for a skill or MCP tool that is not here.
         if (!this.askable(permission)) return { refused: BOT_ASK_UNKNOWN_TEXT }
-        if (this.repeatedAsk(row.botId, permission)) return { refused: BOT_ASK_DUPLICATE_TEXT }
+        if (this.repeatedAsk(row.botId, permission)) return { refused: repeatedAskText(permission) }
         const text = this.askCardText(row, permission)
         const id = `esc_${randomUUID()}`
         this.store.insertEscalation({
