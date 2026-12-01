@@ -446,13 +446,12 @@ export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width) => bots(
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
  */
 export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
-  // A bot of another computer whose message gives the picture's hash: its copy kept here by that hash, which this
-  // computer reads from there only when it has none (`bots.remote.webPicture`), so a window or app opened again shows it
-  // without asking. An older service lacks it: the pieces below, as before.
-  const hash = isRemoteBot(botId) ? remoteWebPictureHash(botId, src) : undefined
-  if (hash) {
+  // A bot of another computer: its copy kept on this computer (`bots.remote.webPicture`), read from there only when
+  // there is none for this message yet, or the message now names other bytes (`hash`), so a window or app opened again
+  // shows it without asking. An older service lacks it: the pieces below, as before.
+  if (isRemoteBot(botId)) {
     try {
-      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, hash, width)).path)
+      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, remoteWebPictureHash(botId, src), width)).path)
     } catch (cause) {
       if (!missingMethod(cause)) throw cause
     }

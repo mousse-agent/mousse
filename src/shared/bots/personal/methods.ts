@@ -418,11 +418,12 @@ export interface BotsElsewhereApi {
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   /**
-   * A picture from the web message `messageId` shows, by the content hash that message gives it (`hash`, from its
-   * `pictures`): its copy here when there is one with those bytes, else read from the bot's computer for that message and
-   * kept. `width`: drawn as wide as its box there, when that computer draws one.
+   * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
+   * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else
+   * read from the bot's computer for that message and kept. `width`: drawn as wide as its box there, when that computer
+   * draws one.
    */
-  'bots.remote.webPicture': { params: { botId: string; messageId: string; src: string; hash: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  'bots.remote.webPicture': { params: { botId: string; messageId: string; src: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }

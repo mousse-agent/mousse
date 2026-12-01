@@ -249,7 +249,7 @@ export async function describeBotFile(folder: string, ref: string, infos: Pictur
 /**
  * The files a message of bot `botId` names, as another device may be told of them: only the ones in the bot's files
  * folder (`folder`), each described through `describeBotFile` at the place that device reads it from, so what it is
- * told is what it would read. Any other file is not described for it at all.
+ * told is what it would read, and only once that read is done. Any other file is not described for it at all.
  */
 export function devicePictureFiles(folder: string, botId: string, infos: PictureInfos): PictureFiles {
   return {
@@ -257,10 +257,9 @@ export function devicePictureFiles(folder: string, botId: string, infos: Picture
       const ref = botFileRef(path, botId)
       return ref ? describeBotFile(folder, ref, infos) : undefined
     },
-    known: (path) => {
-      const ref = botFileRef(path, botId)
-      return ref ? infos.peek(botFileKey(folder, ref)) : undefined
-    }
+    // Never from memory alone: a file described before may have become a link out since, and only a checked read can
+    // say. A picture not described in time goes without, in the fixed box its window keeps for it.
+    known: () => undefined
   }
 }
 

@@ -40,7 +40,7 @@ import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
-import { describedInOrder, localPictureFiles, withKnownPictures, withMessagePictures, type PictureFiles } from './messagePictures'
+import { describedInOrder, localPictureFiles, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -627,11 +627,6 @@ export class BotChatService {
       files,
       ...(web ? { web: (address: string) => web.infoOf({ kind: 'bot', id: botId }, address) } : {})
     })
-  }
-
-  /** `messages` with the pictures already read described, at once (a stream's first page; `withKnownPictures`). */
-  withKnownPictures(messages: BotChatMessage[], files: PictureFiles = this.localFiles()): BotChatMessage[] {
-    return withKnownPictures(messages, files)
   }
 
   /**

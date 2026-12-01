@@ -28,6 +28,7 @@ import {
 import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/botStaging'
 import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
+import { botStreamSource, type BotStreamsBotsPort } from '../../../../src/mms/bridge/remote/BotStreamSources'
 import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
 import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
@@ -1056,6 +1057,10 @@ describe('files and About from another device', () => {
     // in a list or in a stream's first page.
     rmSync(join(folder, 'own.png'))
     linkSync(secret, join(folder, 'own.png'))
+    // A stream's first page, taken before any read could find that out, says nothing of it from memory.
+    const stream = botStreamSource({ personalBots: f.bots as unknown as BotStreamsBotsPort, orchestrator: new EventEmitter() }, 'nod_reader', botId)
+    const snapshot = JSON.parse(JSON.stringify(stream.snapshot())) as { page: { messages: Array<{ id: string; pictures?: unknown }> } }
+    expect(snapshot.page.messages.find((entry) => entry.id === message.id)!.pictures).toBeUndefined()
     expect(await pictures()).toBeUndefined()
     expect(devicePictureFiles(folder, botId, pictureInfos).known(join(folder, 'own.png'))).toBeUndefined()
     rmSync(away, { recursive: true, force: true })

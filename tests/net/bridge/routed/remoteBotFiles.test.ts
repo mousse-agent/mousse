@@ -218,6 +218,11 @@ describe('the copies of another computer’s bots’ files', () => {
     // After a restart, by the hash its message gives: nothing asked.
     expect((await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).path).toBe(drawn.path)
     expect(reads).toEqual([])
+    // With that computer away (whether it draws can't be read then) and no copy of the file itself, the drawing still shows.
+    online = false
+    describes = false
+    expect((await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data), 900)).path).toBe(drawn.path)
+    online = true
     // The file itself (Save, the preview) is its own copy, read in full.
     const original = await files().fetch(NODE, BOT, 'photo.png', undefined, sha(data))
     expect(readFileSync(original.path).equals(data)).toBe(true)
@@ -348,9 +353,40 @@ describe('the copies of pictures from the web another computer’s bots’ messa
     expect(again.path).toBe(first.path)
     expect(readFileSync(again.path).equals(kept)).toBe(true)
     expect(asked).toEqual([])
-    // Another message showing the same bytes finds them too.
+  })
+
+  it('is that message’s picture only: another message, or another address, with the same hash asks the bot’s computer, which checks it', async () => {
+    const first = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    asked = []
+    // Another reply naming the same hash is not shown these bytes on its own word: the bot's computer is asked.
+    online = false
+    await expect(session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(asked).toEqual([{ messageId: 'm2', offset: 0 }])
+    // So is the same reply with another address, and that computer refuses an address the message does not show.
+    online = true
+    asked = []
+    await expect(session().fetchWeb(NODE, BOT, 'm1', 'https://example.com/other.jpg', sha(kept))).rejects.toMatchObject({ code: 'image_not_found' })
+    expect(asked).toEqual([{ messageId: 'm1', offset: 0 }])
+    // Once that computer hands it over for the second message, both are shown from the one copy.
+    const second = await session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))
+    expect(second.path).toBe(first.path)
+    asked = []
+    online = false
     expect((await session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))).path).toBe(first.path)
     expect(asked).toEqual([])
+  })
+
+  it('keeps one read first without its hash (a message listed before that computer kept it), and shows it after a restart without asking', async () => {
+    const first = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, undefined, undefined, 600)
+    expect(readFileSync(first.path).equals(kept)).toBe(true)
+    asked = []
+    online = false
+    // Started again: the message still gives no hash, or gives the one its bytes have now.
+    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, undefined, undefined, 600)).path).toBe(first.path)
+    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))).path).toBe(first.path)
+    expect(asked).toEqual([])
+    // A message that now names other bytes asks again.
+    await expect(session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(png(100 * 1024, 9)))).rejects.toMatchObject({ code: 'computer_offline' })
   })
 
   it('keeps a drawing by the picture it was drawn from, and the picture itself for when it is opened', async () => {

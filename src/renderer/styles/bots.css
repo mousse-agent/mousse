@@ -374,6 +374,8 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-image.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; }
 .bot-image.is-inline.is-failed { display: inline-flex; }
 .bot-image.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A picture from the web that can't be shown: its link and why, in the box it had (BotImages.tsx, WebThumb). */
+.bot-image.is-failed.is-linked > .an-md-image-web { flex-wrap: wrap; justify-content: center; max-width: 100%; }
 .bot-message-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
 /* A web image is never loaded (it would tell its server who read the chat): a quiet link opens it in the browser. */
 .bot-image-link, .chat-markdown a.bot-image-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 9px; border-radius: 8px; font-size: var(--bot-meta, 12.5px); line-height: 20px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); text-decoration: none; vertical-align: middle; }

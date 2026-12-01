@@ -842,10 +842,40 @@ describe('a picture a bot of another computer names in its words by its full pat
     await click(button('Open image: Ferry'))
     await settle()
     expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320], [BOT, 'm1', address, hash, undefined]])
-    // A message that gives no hash (an older computer, or one that had not kept the picture yet) reads it from there.
+    // A message that gives no hash (an older computer, or one that had not kept the picture yet) goes the same way, so
+    // what comes is kept here for the next time.
     await act(async () => fake.emit.message(BOT, message(2, { text: '![Map](https://example.com/map.png)' })))
     await settle()
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls.at(-1)).toEqual([BOT, 'm2', 'https://example.com/map.png', undefined, 320])
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
+  })
+
+  it('reads a picture from the web piece by piece from there when this computer\'s service is older', async () => {
+    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('Unknown method'), { code: 'method_not_found' }))
+    await open(maker(), [message(1, { text: '![Map](https://example.com/map.png)' })])
+    await settle()
     expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toContain('https://example.com/map.png')
+    expect(host.querySelector('img[alt="Map"]')).not.toBeNull()
+  })
+
+  it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
+    const address = 'https://example.com/ferry.jpg'
+    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
+    await open(maker(), [message(1, { text: `![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
+    await settle()
+    const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
+    expect(link.getAttribute('href')).toBe(address)
+    const box = link.parentElement!
+    expect(box.classList.contains('bot-image')).toBe(true)
+    expect([box.style.width, box.style.height]).toEqual(['320px', '240px'])
+  })
+
+  it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {
+    const hash = 'e'.repeat(64)
+    await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
+    await settle()
+    // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64]])
   })
 
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {

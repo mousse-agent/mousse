@@ -88,21 +88,6 @@ export async function withMessagePictures(messages: BotChatMessage[], port: Mess
 }
 
 /**
- * `messages` with the pictures already read described, at once and without hashes (`PictureFiles.known`): for a page
- * that can't wait (a stream's first snapshot). A picture not read before goes without.
- */
-export function withKnownPictures(messages: BotChatMessage[], files: PictureFiles): BotChatMessage[] {
-  return messages.map((message) => {
-    const pictures: Record<string, PictureInfo> = {}
-    for (const path of shownPictures(message).files) {
-      const info = files.known(path)
-      if (info) pictures[path] = info
-    }
-    return Object.keys(pictures).length ? { ...message, pictures } : message
-  })
-}
-
-/**
  * Sends each live message once its pictures are described, in the order the messages came: a message that shows no
  * picture still waits for the one before it, so a chat never shows them out of order. Returns the function to call
  * with each message.

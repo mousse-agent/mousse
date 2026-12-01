@@ -38,7 +38,7 @@ export interface PersonalBotsClient {
    * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
    * lacks it and rejects.
    */
-  remoteWebPicture(botId: string, messageId: string, src: string, hash: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  remoteWebPicture(botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * A piece of a picture from the web a message of the bot shows (`bots.chat.webPicture`), fetched and kept by the
    * bot's computer; a qualified id reads it from there. An older service lacks it and rejects.
@@ -156,7 +156,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
     remoteFile: (botId, path, hash, width) => elsewhere('bots.remote.file', { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
-    remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, hash, ...(width ? { width } : {}) }),
+    remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,

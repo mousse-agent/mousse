@@ -106,8 +106,6 @@ export interface BotStreamsBotsPort {
     list(): { bots: BotSummary[] }
     summary(botId: string): BotSummary
     chatList(botId: string, page?: { beforeSeq?: number; limit?: number }): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatList']>
-    /** Messages with the pictures already read described, at once (`BotChatService.withKnownPictures`). */
-    withKnownPictures?(messages: BotChatMessage[], files?: PictureFiles): BotChatMessage[]
     /** A sender of live messages that describes their pictures first, in order (`BotChatService.describedMessages`). */
     describedMessages?(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
     /** The bot's files folder, the only files another device is told of (`BotChatService.filesFolderOf`). */
@@ -134,11 +132,6 @@ const SETTLE_MS = 40
  */
 export const REPLY_BYTES = 24 * 1024
 
-/** A chat's newest page, with the pictures already read described (a snapshot can't wait for the rest). */
-function shownPage(service: BotStreamsBotsPort['service'], botId: string): ReturnType<BotStreamsBotsPort['service']['chatList']> {
-  const page = service.chatList(botId)
-  return service.withKnownPictures ? { ...page, messages: service.withKnownPictures(page.messages, deviceFiles(service, botId)) } : page
-}
 
 /** The files of `botId`'s messages a device of the stream is told of: those of its files folder, as it reads them. */
 function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): PictureFiles {
@@ -311,7 +304,9 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         kind: 'mousse.bot',
         version: 1,
         bot,
-        page: fittedBotPage(shownPage(port().service, botId), botId, reader)
+        // No picture described: a snapshot can't wait for the checked reads that would say (`devicePictureFiles`); its
+        // pictures keep their fixed boxes, and the list read next describes them.
+        page: fittedBotPage(port().service.chatList(botId), botId, reader)
       }
       return mmsJson(snapshot)
     },

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync, readdirSync, rmSync } from 'node:fs'
-import { copyFile, mkdir, open, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
+import { copyFile, mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import type { NodeId } from '../../../shared/net'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
@@ -10,6 +10,7 @@ import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { looksLikeSvg, remoteFileType, sniffImage } from '../remote/botFiles'
 import { Lanes } from './lanes'
 import { asPictureInfo, pictureInfoOfBytes, thumbnailWidth, type PictureInfo } from '../../../shared/pictureInfo'
+import { webImageAddress } from '../../../shared/replyImages'
 
 /** One page of a file, as the bot's computer answers `bots.chat.file`. */
 export interface RemoteFilePage {
@@ -102,6 +103,11 @@ const dropped = (): DomainRpcError => new DomainRpcError('bot_not_found', 'This 
  */
 const TEMP = '.tmp-'
 
+/** Where a bot's folder here says which picture from the web each of its messages was shown with (`fetchWeb`). */
+const WEB_SHOWN = 'web-shown.json'
+/** Messages' pictures from the web remembered per bot; past it, the oldest go. */
+export const WEB_SHOWN_KEPT = 2000
+
 /** A copy kept here: how large it is, and when it was last shown (for the least recently used to go first). */
 interface Kept {
   size: number
@@ -135,6 +141,13 @@ export class RemoteBotFiles {
   /** Each copy's content hash, by its path, for the version (size and write time) it was read at. */
   private readonly hashes = new Map<string, { stamp: string; hash: string }>()
   private last = 0
+  /**
+   * Which picture from the web each message of a bot was shown with by the bot's computer (`fetchWeb`): by the bot's
+   * folder here, `<messageId>\n<address>` to the content hash. Read from the bot's folder once, and kept there.
+   */
+  private readonly webShown = new Map<string, Promise<Map<string, string>>>()
+  /** Writes of each bot's `WEB_SHOWN` file, one after another. */
+  private readonly webShownWrites = new Map<string, Promise<void>>()
   /** This run's copies being written start so (`TEMP`); a temp file named otherwise was left by an earlier run. */
   private readonly temp = `${TEMP}${randomUUID().slice(0, 8)}-`
 
@@ -434,7 +447,6 @@ export class RemoteBotFiles {
    * that moves or is small already), and the file itself is read instead. Kept, dropped and limited as the copies are.
    */
   private async loadThumb(node: NodeId, botId: string, ref: string, place: string, given: AbortSignal | undefined, expected: string | undefined, width: number): Promise<RemoteBotFile | undefined> {
-    if (!(await this.options.pictures?.(node).catch(() => false))) return undefined
     const stamp = this.stamp(node, botId)
     const run = { node, botId, stop: new AbortController() }
     this.running.add(run)
@@ -443,8 +455,10 @@ export class RemoteBotFiles {
     try {
       const kept = await this.copyAt(place)
       const keptOf = drawnFrom(kept)
-      // Drawn from the bytes the message names, or Bridge off: nothing to ask.
+      // Drawn from the bytes the message names, or Bridge off: nothing to ask, not even whether that computer draws
+      // (it may be away).
       if (kept && (!this.options.enabled() || (expected && keptOf === expected.slice(0, 16)))) return await this.shown(place, kept, (await stat(kept)).size)
+      if (!(await this.options.pictures?.(node).catch(() => false))) return undefined
       const release = await this.reads.enter(node, signal)
       try {
         const ask: RemoteFileAsk = { width, describe: true }
@@ -489,23 +503,28 @@ export class RemoteBotFiles {
   }
 
   /**
-   * A picture from the web that message `messageId` of the bot shows (`src`), kept here by its content hash (`hash`, as
-   * the message gives it), so a window opened again, or this computer started again, shows it without asking the bot's
-   * computer. `width`: drawn that wide (`thumb-<width>-<hash>.webp`), when that computer draws one. A copy here is
-   * answered only for the hash asked; otherwise the bot's computer is asked for the message's picture (it checks the
-   * message shows it), and what comes is kept under the hash of the bytes that came, never under one it does not have.
-   * Kept, dropped and limited as the files' copies are.
+   * A picture from the web that message `messageId` of the bot shows (`src`), kept here by its content hash, so a window
+   * opened again, or this computer started again, shows it without asking the bot's computer. A copy here is that
+   * message's picture only once the bot's computer handed it over for that message and address (it checks the message
+   * shows it): that is remembered in the bot's folder here (`WEB_SHOWN`), and another message, another address, or a
+   * hash (`hash`, as the message gives it now) other than the one remembered, asks the bot's computer again. What comes
+   * is kept under the hash of its own bytes, so the bytes of a picture several messages show are kept once. `width`:
+   * drawn that wide (`thumb-<width>-<hash>.webp`), when that computer draws one. Kept, dropped and limited as the files'
+   * copies are.
    */
-  async fetchWeb(node: NodeId, botId: string, messageId: string, src: string, hash: string, signal?: AbortSignal, width?: number): Promise<RemoteBotFile> {
-    if (!/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
+  async fetchWeb(node: NodeId, botId: string, messageId: string, src: string, hash: string | undefined, signal?: AbortSignal, width?: number): Promise<RemoteBotFile> {
+    if (hash !== undefined && !/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
+    const address = webImageAddress(src)
+    if (!address) throw new DomainRpcError('invalid_params', 'src is not a picture from the web.')
     const drawn = width === undefined ? undefined : thumbnailWidth(width)
-    const place = this.webPlace(node, botId, hash, drawn)
-    const known = this.loading.get(place)
+    // One read at a time of a message's picture, as asked; never shared with another message or address.
+    const key = this.placeOf(node, botId, `web-read\n${messageId}\n${address}\n${hash ?? ''}\n@${drawn ?? ''}`)
+    const known = this.loading.get(key)
     if (known) return known
-    const work = this.loadWeb(node, botId, messageId, src, hash, place, signal, drawn).finally(() => {
-      if (this.loading.get(place) === work) this.loading.delete(place)
+    const work = this.loadWeb(node, botId, messageId, src, address, hash, signal, drawn).finally(() => {
+      if (this.loading.get(key) === work) this.loading.delete(key)
     })
-    this.loading.set(place, work)
+    this.loading.set(key, work)
     return work
   }
 
@@ -513,21 +532,62 @@ export class RemoteBotFiles {
     return this.placeOf(node, botId, `web\n${hash}${width ? `\n@${width}` : ''}`)
   }
 
-  private async loadWeb(node: NodeId, botId: string, messageId: string, src: string, hash: string, place: string, given: AbortSignal | undefined, width: number | undefined): Promise<RemoteBotFile> {
+  /** What `WEB_SHOWN` in the bot's folder here says, read once. */
+  private shownOf(node: string, botId: string): Promise<Map<string, string>> {
+    const folder = join(this.options.folder, node, botId) + sep
+    let known = this.webShown.get(folder)
+    if (!known) {
+      known = readFile(join(folder, WEB_SHOWN), 'utf8').then((text) => {
+        const read = JSON.parse(text) as unknown
+        const shown = new Map<string, string>()
+        if (read && typeof read === 'object') {
+          for (const [entry, value] of Object.entries(read as Record<string, unknown>)) if (typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) shown.set(entry, value)
+        }
+        return shown
+      }, () => new Map<string, string>())
+      this.webShown.set(folder, known)
+    }
+    return known
+  }
+
+  /** Remembers that message `messageId`'s picture at `address` was handed over as the bytes with `hash`. */
+  private async noteShown(node: string, botId: string, stamp: string, messageId: string, address: string, hash: string): Promise<void> {
+    const shown = await this.shownOf(node, botId)
+    if (this.stamp(node, botId) !== stamp) return
+    const entry = `${messageId}\n${address}`
+    if (shown.get(entry) === hash) return
+    shown.delete(entry)
+    shown.set(entry, hash)
+    while (shown.size > WEB_SHOWN_KEPT) shown.delete(shown.keys().next().value!)
+    const folder = join(this.options.folder, node, botId)
+    const write = (this.webShownWrites.get(folder) ?? Promise.resolve()).then(async () => {
+      if (this.stamp(node, botId) !== stamp) return
+      const temp = join(folder, `${WEB_SHOWN}.${randomUUID()}`)
+      await writeFile(temp, JSON.stringify(Object.fromEntries(shown)), { mode: 0o600 })
+      await rename(temp, join(folder, WEB_SHOWN)).catch(async () => { await rm(temp, { force: true }) })
+    }).catch(() => undefined)
+    this.webShownWrites.set(folder, write)
+    await write
+  }
+
+  private async loadWeb(node: NodeId, botId: string, messageId: string, src: string, address: string, hash: string | undefined, given: AbortSignal | undefined, width: number | undefined): Promise<RemoteBotFile> {
     const stamp = this.stamp(node, botId)
     const run = { node, botId, stop: new AbortController() }
     this.running.add(run)
     const signal = given ? AbortSignal.any([given, run.stop.signal]) : run.stop.signal
     try {
-      const kept = await this.copyAt(place)
-      // The bytes the message names are here: nothing to ask.
-      const here = kept && (width ? basename(kept) === `thumb-${width}-${hash.slice(0, 16)}.webp` : (await this.hashOf(kept)) === hash)
-      if (kept && here) return await this.shown(place, kept, (await stat(kept)).size)
-      if (width) {
-        // Not drawn here, but the picture itself is (opened before, or one that computer does not draw smaller).
-        const whole = this.webPlace(node, botId, hash)
+      // The picture this message was handed over with before, when the message names no other now: a copy here of those
+      // bytes is its picture, and nothing is asked.
+      const before = (await this.shownOf(node, botId)).get(`${messageId}\n${address}`)
+      const want = before && (!hash || before === hash) ? before : undefined
+      if (want) {
+        const drawnPlace = width ? this.webPlace(node, botId, want, width) : undefined
+        const drawnCopy = drawnPlace ? await this.copyAt(drawnPlace) : undefined
+        if (drawnPlace && drawnCopy && basename(drawnCopy) === `thumb-${width}-${want.slice(0, 16)}.webp`) return await this.shown(drawnPlace, drawnCopy, (await stat(drawnCopy)).size)
+        // The picture itself (opened before, or one that computer does not draw smaller).
+        const whole = this.webPlace(node, botId, want)
         const original = await this.copyAt(whole)
-        if (original && (await this.hashOf(original)) === hash) return await this.shown(whole, original, (await stat(original)).size)
+        if (original && (await this.hashOf(original)) === want) return await this.shown(whole, original, (await stat(original)).size)
       }
       const readWeb = this.options.readWeb
       if (!readWeb) throw new DomainRpcError('file_unavailable', 'This picture can’t be shown here.')
@@ -550,8 +610,10 @@ export class RemoteBotFiles {
         if (of && mime !== 'image/webp') throw unreadable()
         const info = asPictureInfo(first.info)
         if (this.stamp(node, botId) !== stamp) throw dropped()
-        await mkdir(place, { recursive: true, mode: 0o700 })
-        const temp = join(place, `${this.temp}${randomUUID()}`)
+        // Written aside until its hash is known; no copy is kept there.
+        const incoming = this.placeOf(node, botId, 'web-incoming')
+        await mkdir(incoming, { recursive: true, mode: 0o700 })
+        const temp = join(incoming, `${this.temp}${randomUUID()}`)
         const handle = await open(temp, 'w', 0o600)
         const digest = createHash('sha256')
         try {
@@ -567,26 +629,21 @@ export class RemoteBotFiles {
           throw this.stamp(node, botId) !== stamp ? dropped() : error
         }
         await handle.close()
-        // Kept by what came: a drawing by the hash of the copy it was drawn from, the picture by the hash of its bytes.
-        // A message whose hash is no longer the copy there (it fetched the picture again since) gets what that computer
-        // has, and the hash asked keeps no bytes it does not name.
+        // Kept by what came: a drawing by the hash of the copy it was drawn from, the picture by the hash of its bytes,
+        // whatever hash was asked (a message whose picture that computer fetched again since gets what it has now).
         const sum = digest.digest('hex')
         const target = of ? this.webPlace(node, botId, of, width) : this.webPlace(node, botId, sum)
         const name = of ? `thumb-${width}-${of.slice(0, 16)}.webp` : `web-${sum.slice(0, 16)}.${mime.slice('image/'.length).replace('jpeg', 'jpg')}`
-        let at = temp
-        if (target !== place) {
-          await mkdir(target, { recursive: true, mode: 0o700 })
-          at = join(target, basename(temp))
-          await rename(temp, at)
-          // What was kept for the hash asked is not those bytes.
-          await rm(place, { recursive: true, force: true }).catch(() => undefined)
-          ;(await this.kept()).delete(place)
-        }
+        await mkdir(target, { recursive: true, mode: 0o700 })
+        const at = join(target, basename(temp))
+        await rename(temp, at)
         const copy = await this.settle(node, botId, stamp, target, at, name)
         if (!of) {
           const written = await stat(copy.path).catch(() => undefined)
           if (written) this.remember(copy.path, `${written.size}:${written.mtimeMs}`, sum)
         }
+        // That computer handed these bytes over for this message and address: a copy of them is its picture from now on.
+        await this.noteShown(node, botId, stamp, messageId, address, of ?? sum)
         return { ...copy, ...(info ? { info } : {}) }
       } finally {
         release()
@@ -623,6 +680,7 @@ export class RemoteBotFiles {
   private stop(matches: (node: string, botId: string) => boolean, under: string): void {
     for (const run of this.running) if (matches(run.node, run.botId)) run.stop.abort(dropped())
     for (const place of this.loading.keys()) if (place.startsWith(under)) this.loading.delete(place)
+    for (const folder of this.webShown.keys()) if (folder.startsWith(under)) this.webShown.delete(folder)
     void this.listed?.then((kept) => {
       for (const place of kept.keys()) if (place.startsWith(under)) kept.delete(place)
     })

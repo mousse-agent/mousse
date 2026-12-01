@@ -7,7 +7,7 @@ import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
-import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureRef, useRemoteBotPicture } from './remoteBotPictures'
+import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureRef, useRemoteBotPicture } from './remoteBotPictures'
 import { pictureFailureLine, webPictureFailureLine } from '../../lib/pictureLoad'
 import { useWebPicture, webPictureLink } from '../../lib/webPictures'
 import { readBotWebPicture } from '../../stores/botsStore'
@@ -159,11 +159,15 @@ function WebThumb({ botId, messageId, src, name, computer, info }: { botId: stri
   const near = useNearViewport(box)
   const style = inlineBox(info)
   // Drawn as wide as its box by the computer that keeps it; the preview reads the picture as it is.
-  const drawn = Math.round((typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth) * (globalThis.devicePixelRatio || 1))
+  const drawn = pictureRequestWidth(typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth)
   const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src, drawn), near)
   const link = webPictureLink(src)
-  if (state.step === 'failed' && link) return <WebPictureNotShown label={name} href={link} why={webPictureFailureLine(state.reason, computer)} />
-  const broken = link ? <WebPictureNotShown label={name} href={link} why={webPictureFailureLine('not_picture', computer)} /> : undefined
+  // One that can't be shown says why beside its link, in the same box it had while it was read, so nothing moves.
+  const framed = (why: string) => <span ref={setBox} className={`bot-image is-inline is-empty is-failed is-linked${style ? ' is-sized' : ''}`} style={style}>
+    <WebPictureNotShown label={name} href={link!} why={why} />
+  </span>
+  if (state.step === 'failed' && link) return framed(webPictureFailureLine(state.reason, computer))
+  const broken = link ? framed(webPictureFailureLine('not_picture', computer)) : undefined
   return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" broken={broken} style={style} boxRef={setBox}
     original={() => botWebOriginalUrl(botId, messageId, src)} size={info} />
 }

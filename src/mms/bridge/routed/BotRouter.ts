@@ -1265,7 +1265,7 @@ export class BotRouter implements BotRouterPort {
    * A picture from the web a message of a bot of another computer shows, for a window: its copy here by the content hash
    * the message gives (`RemoteBotFiles.fetchWeb`), or read from the bot's computer, which checks the message shows it.
    */
-  async webPicture(ctx: HandlerContext, botId: string, messageId: string, src: string, hash: string, width?: number): Promise<RemoteBotFile> {
+  async webPicture(ctx: HandlerContext, botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<RemoteBotFile> {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const ref = parseQualifiedId(botId)
     if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its picture there.')

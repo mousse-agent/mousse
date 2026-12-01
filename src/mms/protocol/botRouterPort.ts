@@ -43,7 +43,7 @@ export interface BotRouterPort {
    * A picture from the web a message of a bot of another computer shows (`bots.remote.webPicture`): its copy on this
    * computer by the content hash the message gives, read from the bot's computer for that message when there is none.
    */
-  webPicture?(ctx: HandlerContext, botId: string, messageId: string, src: string, hash: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  webPicture?(ctx: HandlerContext, botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * An applet a message of a bot of another computer shows (`bots.remote.applet`): its source and saved state, read
    * there; while that computer is away, the copy kept here, `readOnly`.
