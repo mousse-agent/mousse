@@ -5,7 +5,6 @@
  */
 
 import { cardOf, type BotCard } from './cards'
-import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
 /** Where a question stands. `moved_on`: the owner wrote something else first (a chat question); its buttons still answer it. */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
@@ -13,15 +12,18 @@ export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' |
 /**
  * One answer to tap: a short label, and a line more on it when the label needs one. A choice may carry one owner action
  * the tap approves (issue #2541), checked and named in its detail when the question is asked, so the owner sees what the
- * tap does: `restart`, the bot's jobs it restarts (their ids), or `start`, one line of work it starts as a saved ask of
- * the owner's. Only the owner's own tap on that choice approves it: a default, an answer in words, another choice or
- * another question never does.
+ * tap does: `restart`, the bot's jobs it restarts (their ids), or `handoff`, one of the bot's saved asks it hands to
+ * another of the owner's bots (`to`, that bot's id once checked). Only the owner's own tap on that choice approves it: a
+ * default, an answer in words, another choice or another question never does. `restartRuns`: filled in by Mousse when
+ * the question is asked, never by the bot: the run each job's thread had then, so a tap on a card its jobs ran on since
+ * restarts nothing.
  */
 export interface BotQuestionChoice {
   label: string
   detail?: string
   restart?: string[]
-  start?: string
+  restartRuns?: Record<string, string>
+  handoff?: { ask: string; to: string }
 }
 
 /** How many jobs one restart choice may name. */
@@ -187,7 +189,7 @@ export const QUESTION_DUPLICATE_TEXT = "duplicate_ask: You already asked this an
  */
 export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choices' | 'relay'>): string {
   const words = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
-  const asked = [words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label) + (choice.restart ? `\u0000${[...choice.restart].sort().join(',')}` : '') + (choice.start ? `\u0000${words(choice.start)}` : '')).sort()]
+  const asked = [words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label) + (choice.restart ? `\u0000${[...choice.restart].sort().join(',')}` : '') + (choice.handoff ? `\u0000${choice.handoff.ask}\u0000${words(choice.handoff.to)}` : '')).sort()]
   return JSON.stringify(spec.relay ? [...asked, spec.relay.threadId, spec.relay.requestId, spec.relay.questionId] : asked)
 }
 
@@ -390,20 +392,23 @@ export function questionSpecOf(args: Record<string, unknown>): BotQuestionSpec |
   return { question, choices, other, ...carded }
 }
 
-/** A choice's owner action (`BotQuestionChoice.restart`, `start`), or why not. */
-function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; start?: string } | { problem: string } {
-  if (given.restart !== undefined && given.start !== undefined) return { problem: 'A choice restarts jobs or starts work, not both.' }
+/** A choice's owner action (`BotQuestionChoice.restart`, `handoff`), or why not. */
+function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; handoff?: { ask: string; to: string } } | { problem: string } {
+  if (given.restart !== undefined && given.handoff !== undefined) return { problem: 'A choice restarts jobs or hands an ask on, not both.' }
   if (given.restart !== undefined) {
     const ids = Array.isArray(given.restart) ? given.restart.map((id) => typeof id === 'string' ? id.trim() : '') : []
     if (!ids.length || ids.some((id) => !id) || ids.length > MAX_RESTART_CHOICE_JOBS)
       return { problem: `A restart choice lists 1 to ${MAX_RESTART_CHOICE_JOBS} job ids (restart: ["job_…"]).` }
     return { restart: [...new Set(ids)] }
   }
-  if (given.start !== undefined) {
-    const line = typeof given.start === 'string' ? oneLine(given.start) : ''
-    if (!line || line.length > MAX_BOT_ITEM_TEXT_CHARS) return { problem: `A start choice names the work in one line of at most ${MAX_BOT_ITEM_TEXT_CHARS} characters (start: "…").` }
-    return { start: line }
+  if (given.handoff !== undefined) {
+    const handoff = given.handoff && typeof given.handoff === 'object' && !Array.isArray(given.handoff) ? given.handoff as Record<string, unknown> : {}
+    const ask = typeof handoff.ask === 'string' ? handoff.ask.trim() : ''
+    const to = typeof handoff.to === 'string' ? oneLine(handoff.to) : ''
+    if (!ask || !to) return { problem: 'A handoff choice names your saved ask and the bot it goes to (handoff: { ask: "ask_…", to: "<bot name>" }).' }
+    return { handoff: { ask, to } }
   }
+  if (given.start !== undefined) return { problem: 'A choice can restart jobs (restart) or hand a saved ask to another bot (handoff).' }
   return {}
 }
 

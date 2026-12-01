@@ -1775,13 +1775,30 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const saved = reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content })
     const requestKey = saved?.launch.key ?? `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: requestKey, replayed: true })
+    // A bot's message there is checked before it goes (`remoteSend`): that computer can't be asked to carry on a cut-off
+    // run exactly once, so a restart or a turn the owner did not start is refused with no effect, never sent as plain work.
+    const owner = ctx.turn.bot ? ownerAskTools(ctx) : undefined
+    if (owner) {
+      const mode = target.record ? target.record.remoteMode ?? target.record.permissionMode : undefined
+      try {
+        owner.policy.remoteSend(owner.botId, owner.activationId, threadId, { computer: target.computer, ...(mode ? { mode } : {}), ...(saved ? { key: saved.launch.key } : {}) })
+      } catch (error) {
+        if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
+        throw new RemoteThreadRefusal('mousse_scope_denied', error instanceof Error ? error.message : String(error), target.computer)
+      }
+    }
     let sent: Awaited<ReturnType<NonNullable<AppToolHost['remoteThreads']>['send']>>
     try {
       sent = await host.remoteThreads!.send(target, saved?.launch.payload ?? { content: args.content }, { clientRequestId: requestKey, actor, ...(notify ? { notify: true } : {}) })
     } catch (error) {
+      // Not known to have had no effect there: the ask's attempt stays to be checked, never started again in its place.
+      if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
       throw sendConflict(error) ?? error
     }
-    if (sent.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: sent.message })
+    if (sent.status === 'uncertain') {
+      if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
+      return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: sent.message })
+    }
     // Held there at its chain's limit (issue #2045), as on one computer: the person there decides, and this agent ends its turn.
     // Mousse follows it there: a Stop or a failed Continue comes as a note, and a notify watches the run Continue starts.
     if (sent.status === 'held')
@@ -2581,7 +2598,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         let recover = saved?.launch.operation === 'recover' ? saved.launch.after : undefined
         // A restart the owner's tap chose for this thread is one operation of that tap: its key names the thread.
         let restartKey: string | undefined
-        if (!saved && target) {
+        // The same turn asking again for a thread its tap restarted already: that one operation, replayed under its key.
+        const restarted = !saved && target && ctx.turn.bot
+          && engine.store.getReceipt(`${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}restart:${threadId}`) !== null
+        if (restarted) restartKey = `restart:${threadId}`
+        else if (!saved && target) {
           const owner = ownerAskTools(ctx)
           try {
             const unsaved = owner?.policy.unsavedSend(owner.botId, owner.activationId, threadId, target)
@@ -2598,7 +2619,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         // A personal bot's message joins the turn the thread is running, unless it asks to queue (queue: true).
         let notJoined: string | undefined
-        if (!saved && !recover && ctx.turn.bot && args.queue !== true && host.steerRun) {
+        if (!saved && !recover && !restarted && ctx.turn.bot && args.queue !== true && host.steerRun) {
           const joined = await botJoinRunning(threadId, args.content, requestKey, args, ctx)
           if ('outcome' in joined) return joined.outcome
           notJoined = joined.notJoined

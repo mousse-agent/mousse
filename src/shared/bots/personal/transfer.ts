@@ -288,10 +288,11 @@ export interface BotTransferOwnerLaunchRow {
   createdAt: string
   updatedAt: string
   /**
-   * A continuation of the ask on its thread (`OwnerAskOperation`), not a launch: kept so the destination still tells the
-   * ask's launch from the work that followed it. An older build leaves it out, and its rows read as launches.
+   * A continuation of the ask on its thread (`OwnerAskOperation`), or its handoff to another bot, not a launch: kept so
+   * the destination still tells the ask's launch from what followed it. A handoff arrives `transferred`: the bot it was
+   * handed to stays on the computer it left, which keeps that work. An older build leaves it out.
    */
-  operation?: 'continue' | 'recover'
+  operation?: 'continue' | 'recover' | 'handoff'
 }
 
 export interface BotTransferTurnUsageRow {

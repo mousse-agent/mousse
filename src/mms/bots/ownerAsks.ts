@@ -28,6 +28,39 @@ export interface OwnerAskLaunchResult {
  */
 export type OwnerAskOperation = 'continue' | 'recover'
 
+/**
+ * What an unattended event (a wake, a job's notice, a handed-on message) was issued for, fixed when it was issued and
+ * never read again from the ask's state then: its ask, the attempt current at that time (absent when the ask had no
+ * launch yet: then only its first one), the run its thread last ran then, and whether it was issued to carry that run on
+ * after a restart cut it off (`recover`). `legacy`: a wake an older build saved with the ask's id only, read as issued for
+ * the attempt current when it was set. `handoff`: the key of the handoff that assigned the ask to this bot.
+ */
+export interface OwnerAskBinding {
+  ask: string
+  attempt?: string
+  run?: string
+  recover?: true
+  legacy?: true
+  handoff?: string
+}
+
+/** Bindings as a wake keeps them (`bot_reminders.owner_asks_json`): an older build's plain ids read as `legacy`. */
+export function ownerAskBindingsOf(value: unknown): OwnerAskBinding[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry): OwnerAskBinding[] => {
+    if (typeof entry === 'string') return [{ ask: entry, legacy: true }]
+    if (!entry || typeof entry !== 'object' || typeof (entry as { ask?: unknown }).ask !== 'string') return []
+    const { ask, attempt, run, recover, handoff } = entry as Record<string, unknown>
+    return [{
+      ask: ask as string,
+      ...(typeof attempt === 'string' ? { attempt } : {}),
+      ...(typeof run === 'string' ? { run } : {}),
+      ...(recover === true ? { recover: true as const } : {}),
+      ...(typeof handoff === 'string' ? { handoff } : {})
+    }]
+  })
+}
+
 export interface OwnerAskLaunch<T = unknown> {
   ask: string
   key: string
@@ -51,17 +84,18 @@ export interface OwnerAskTarget {
 }
 
 /** A frozen payload as stored: a continuation's operation and the run it carries on beside the payload. */
-function frozenOf<T>(json: unknown): { payload: T; operation?: OwnerAskOperation; after?: string } {
+function frozenOf<T>(json: unknown): { payload: T; operation?: OwnerAskOperation; after?: string; handoff?: true } {
   const value = JSON.parse(String(json)) as Record<string, unknown>
-  if (!value || typeof value !== 'object' || (value.$op !== 'continue' && value.$op !== 'recover')) return { payload: value as T }
+  if (!value || typeof value !== 'object' || (value.$op !== 'continue' && value.$op !== 'recover')) return { payload: value as T, ...(value && typeof value === 'object' && value.$op === 'handoff' ? { handoff: true as const } : {}) }
   const { $op, $after, ...payload } = value
   return { payload: payload as T, operation: $op as OwnerAskOperation, ...(typeof $after === 'string' ? { after: $after } : {}) }
 }
 
 /** The operation a stored row of `bot_owner_ask_launches` did, from its frozen payload: undefined for a launch. */
-export function ownerAskOperationOf(payloadJson: unknown): OwnerAskOperation | undefined {
+export function ownerAskOperationOf(payloadJson: unknown): OwnerAskOperation | 'handoff' | undefined {
   try {
-    return frozenOf(payloadJson).operation
+    const frozen = frozenOf(payloadJson)
+    return frozen.operation ?? (frozen.handoff ? 'handoff' : undefined)
   } catch {
     return undefined
   }
@@ -123,11 +157,110 @@ export class OwnerAsks {
     return typeof key === 'string' ? key : undefined
   }
 
-  /** The row of the ask's newest launch or replacement attempt: its newest row that is no continuation. */
-  private launchRow(botId: string, ask: string): Record<string, unknown> | undefined {
+  /**
+   * The row of the ask's newest launch or replacement attempt: its newest row that is no continuation or handoff,
+   * whichever bot made it (an ask handed to another bot keeps one ledger: `handoff`).
+   */
+  private launchRow(_botId: string, ask: string): Record<string, unknown> | undefined {
     return this.store.get(
-      `SELECT * FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? AND json_extract(payload_json, '$."$op"') IS NULL
-       ORDER BY attempt DESC LIMIT 1`, botId, ask)
+      `SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? AND json_extract(payload_json, '$."$op"') IS NULL
+       ORDER BY attempt DESC LIMIT 1`, ask)
+  }
+
+  /** The bot whose owner saved the ask: it keeps the ask's item. */
+  homeOf(ask: string): string | undefined {
+    const id = this.store.get('SELECT bot_id FROM bot_owner_asks WHERE ask_id = ?', ask)?.bot_id
+    return typeof id === 'string' ? id : undefined
+  }
+
+  /** The ask's current handoff to another bot (`handoff`): its row, while it is the ask's assignment. */
+  private handoffRow(ask: string): Record<string, unknown> | undefined {
+    const row = this.store.get(
+      `SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? AND json_extract(payload_json, '$."$op"') = 'handoff' AND state = 'launched'
+       ORDER BY attempt DESC LIMIT 1`, ask)
+    return row
+  }
+
+  /** The bot the ask is assigned to: the bot its owner's tap handed it to (`handoff`), else the bot that saved it. */
+  assignee(ask: string): string | undefined {
+    const handed = this.handoffRow(ask)
+    if (handed) return String((JSON.parse(String(handed.payload_json)) as { to: string }).to)
+    return this.homeOf(ask)
+  }
+
+  /**
+   * The ask that bot `to`'s turn started by bot `from`'s message `messageId` was handed (`handoff`), while that handoff
+   * is still the ask's assignment: its ask and the handoff's key. Undefined for an ordinary message, which grants nothing.
+   */
+  handedBy(to: string, from: string, messageId: string): { ask: string; key: string } | undefined {
+    const row = this.store.get(
+      `SELECT ask_id, request_key FROM bot_owner_ask_launches WHERE bot_id = ? AND json_extract(payload_json, '$."$op"') = 'handoff'
+       AND json_extract(payload_json, '$.to') = ? AND json_extract(payload_json, '$.message') = ? AND state = 'launched'`, from, to, messageId)
+    if (typeof row?.ask_id !== 'string') return undefined
+    return this.handoffRow(row.ask_id)?.request_key === row.request_key ? { ask: row.ask_id, key: String(row.request_key) } : undefined
+  }
+
+  /**
+   * Hands saved ask `ask` of bot `botId` to bot `to`, for the owner's tap that approved exactly that (the caller checked
+   * it), in the transaction that delivers bot `to` the message `messageId`: one row of the ask's ledger, so the ask, its
+   * item and its ledger stay where they are and only the assignment moves. Refused while the ask is someone else's, has
+   * a launch that was not refused, or was handed on already: a handoff never races its sender's own launch. `limit`:
+   * the device the tap came from, which the recipient's work is held to.
+   */
+  handoff(input: { botId: string; ask: string; from: string; caller: string; to: string; messageId: string; limit?: PermissionMode }): string {
+    return this.store.db.transaction(() => {
+      const { botId, ask, from, caller, to, messageId, limit } = input
+      if (this.homeOf(ask) !== botId || this.assignee(ask) !== botId) throw new Error('That saved ask is not yours to hand on.')
+      const launched = this.store.get(
+        `SELECT request_key, thread_id FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' ORDER BY attempt DESC LIMIT 1`, ask)
+      if (launched) throw new Error(`That ask already has work${typeof launched.thread_id === 'string' ? ` in thread ${launched.thread_id}` : ''}, so it stays with you. Carry it on yourself.`)
+      const latest = this.store.get('SELECT MAX(attempt) AS n FROM bot_owner_ask_launches WHERE ask_id = ?', ask)?.n
+      const attempt = Number(latest ?? 0) + 1
+      const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
+      const now = this.store.now()
+      this.store.run(
+        `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'launched', ?, ?)`, ask, attempt, botId, from, caller, key, `bot:${to}`,
+        JSON.stringify({ $op: 'handoff', to, message: messageId }), limit ?? null, now, now
+      )
+      return key
+    })
+  }
+
+  /** The ask's current attempt row: its newest launch the destination did not refuse, whichever bot made it. */
+  private currentAttemptRow(ask: string): Record<string, unknown> | undefined {
+    return this.store.get(
+      `SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL
+       ORDER BY attempt DESC LIMIT 1`, ask)
+  }
+
+  /** The key of the ask's current attempt (`currentAttemptRow`): undefined while it has none. */
+  currentAttempt(ask: string): string | undefined {
+    const key = this.currentAttemptRow(ask)?.request_key
+    return typeof key === 'string' ? key : undefined
+  }
+
+  /** The attempt that was current at `at` (an older wake's time): undefined when the ask had none yet. */
+  attemptAt(ask: string, at: string): string | undefined {
+    const key = this.store.get(
+      `SELECT request_key FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL AND created_at <= ?
+       ORDER BY attempt DESC LIMIT 1`, ask, at)?.request_key
+    return typeof key === 'string' ? key : undefined
+  }
+
+  /**
+   * Whether an event bound to `binding` may still act on its ask for turn `from`: the attempt it was issued for is the
+   * ask's current one, or the turn launched the current one itself. A binding issued before the ask had any launch
+   * (`attempt` absent) holds only for its first one: a replacement started later is new work it was never given.
+   */
+  bindingHolds(binding: OwnerAskBinding, from: string): boolean {
+    const current = this.currentAttemptRow(binding.ask)
+    if (!current) return binding.attempt === undefined
+    if (binding.attempt === current.request_key || current.activation_id === from) return true
+    if (binding.attempt !== undefined) return false
+    return !this.store.get(
+      `SELECT 1 FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL AND attempt < ?`,
+      binding.ask, Number(current.attempt))
   }
 
   askForItem(botId: string, item: string): string | undefined {
@@ -140,13 +273,13 @@ export class OwnerAsks {
       .map((row) => String(row.ask_id))
   }
 
-  isCurrentThread(botId: string, ask: string, threadId: string): boolean {
-    const row = this.store.get('SELECT thread_id FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask)
+  isCurrentThread(_botId: string, ask: string, threadId: string): boolean {
+    const row = this.store.get('SELECT thread_id FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask)
     return row?.thread_id === threadId
   }
 
-  remoteRunMatches(botId: string, ask: string, threadId: string, runId: string): boolean {
-    const row = this.store.get('SELECT thread_id, run_id FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask)
+  remoteRunMatches(_botId: string, ask: string, threadId: string, runId: string): boolean {
+    const row = this.store.get('SELECT thread_id, run_id FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask)
     return row?.thread_id === threadId && row.run_id === runId
   }
 
@@ -174,11 +307,8 @@ export class OwnerAsks {
    * continuations stay in its thread). Undefined while that attempt has no thread yet, once it moved to another
    * computer, or for work.
    */
-  currentThread(botId: string, ask: string): string | undefined {
-    const row = this.store.get(
-      `SELECT thread_id, state FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL
-       ORDER BY attempt DESC LIMIT 1`, botId, ask
-    )
+  currentThread(_botId: string, ask: string): string | undefined {
+    const row = this.currentAttemptRow(ask)
     return row?.state !== 'transferred' && typeof row?.thread_id === 'string' ? row.thread_id : undefined
   }
 
@@ -190,9 +320,9 @@ export class OwnerAsks {
     return typeof row?.ask_id === 'string' ? row.ask_id : undefined
   }
 
-  workThread(botId: string, ask: string): string | undefined {
+  workThread(_botId: string, ask: string): string | undefined {
     const row = this.store.get(
-      'SELECT a.thread_id FROM bot_owner_ask_launches l JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ? AND l.ask_id = ? ORDER BY l.attempt DESC LIMIT 1', botId, ask
+      'SELECT a.thread_id FROM bot_owner_ask_launches l JOIN bot_activations a ON a.id = l.work_id WHERE l.ask_id = ? ORDER BY l.attempt DESC LIMIT 1', ask
     )
     return typeof row?.thread_id === 'string' ? row.thread_id : undefined
   }
@@ -205,14 +335,18 @@ export class OwnerAsks {
   }): OwnerAskLaunch<T> {
     return this.store.db.transaction(() => {
       const { botId, ask, from, caller, kind, destination, payload, mayStart, retryFrom, workEnded } = input
-      if (!this.item(botId, ask)) throw new Error('That saved ask is unavailable.')
+      // The ask's assignee works on it: the bot that saved it, or the one its owner's tap handed it to (`handoff`).
+      if (this.assignee(ask) !== botId) throw new Error('That saved ask is unavailable.')
       const latest = this.store.get(
-        'SELECT * FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask
+        'SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask
       )
       if (input.operation) return this.reserveContinuation(input, latest)
       // A launch or its replacement is decided against the ask's launch, never a continuation of it: the same launch asked
       // again replays it, and a replacement waits until no continuation's send is unconfirmed.
-      const previous = latest && frozenOf(latest.payload_json).operation ? this.launchRow(botId, ask) : latest
+      if (latest?.state === 'transferred') throw new Error('Check this launch on the computer that started it.')
+      // A handoff assigned the ask without launching it: the recipient's first launch follows it.
+      const marked = latest ? frozenOf(latest.payload_json) : undefined
+      const previous = latest && (marked?.operation || marked?.handoff) ? this.launchRow(botId, ask) : latest
       if (latest && previous !== latest && (latest.state === 'reserved' || latest.state === 'uncertain') && retryFrom !== undefined)
         throw new Error(`The last send of this ask (${String(latest.request_key)}) is not confirmed yet. Read the thread with thread_read to see whether it arrived before starting another attempt.`)
       if (previous) {
@@ -245,8 +379,7 @@ export class OwnerAsks {
       const attempt = Number(latest?.attempt ?? 0) + 1
       const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
       const now = this.store.now()
-      const askLimit = this.store.get('SELECT permission_limit FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.permission_limit
-      const ceiling = askLimit == null ? input.limit : narrowPermissionMode(input.limit ?? 'full', isPermissionMode(askLimit) ? askLimit : 'ask')
+      const ceiling = this.ceilingOf(ask, input.limit)
       this.store.run(
         `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), ceiling ?? null, now, now
@@ -266,6 +399,7 @@ export class OwnerAsks {
     payload: T; limit?: PermissionMode; operation?: OwnerAskOperation; after?: string
   }, previous: Record<string, unknown> | undefined): OwnerAskLaunch<T> {
     const { botId, ask, from, caller, destination, payload } = input
+    if (this.assignee(ask) !== botId) throw new Error('That saved ask is unavailable.')
     if (!previous) throw new Error('This ask has no work to continue yet. Start it with its saved ask first.')
     if (previous.state === 'transferred') throw new Error('Check this ask on the computer that started it.')
     if (input.kind !== 'send' || this.currentThread(botId, ask) !== destination)
@@ -277,8 +411,7 @@ export class OwnerAsks {
     const attempt = Number(previous.attempt) + 1
     const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
     const now = this.store.now()
-    const askLimit = this.store.get('SELECT permission_limit FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.permission_limit
-    const ceiling = askLimit == null ? input.limit : narrowPermissionMode(input.limit ?? 'full', isPermissionMode(askLimit) ? askLimit : 'ask')
+    const ceiling = this.ceilingOf(ask, input.limit)
     const stored = { ...(payload as Record<string, unknown>), $op: input.operation, ...(input.after ? { $after: input.after } : {}) }
     this.store.run(
       `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, created_at, updated_at)
@@ -287,19 +420,37 @@ export class OwnerAsks {
     return { ask, key, payload, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}) }
   }
 
+  /**
+   * The most an operation on the ask may run in: the turn's device (`limit`), held to the device the owner saved the ask
+   * from and, for an ask handed on, to the device their tap that handed it came from.
+   */
+  private ceilingOf(ask: string, limit: PermissionMode | undefined): PermissionMode | undefined {
+    let ceiling = limit
+    const narrow = (value: unknown) => {
+      if (value == null) return
+      ceiling = narrowPermissionMode(ceiling ?? 'full', isPermissionMode(value) ? value : 'ask')
+    }
+    narrow(this.store.get('SELECT permission_limit FROM bot_owner_asks WHERE ask_id = ?', ask)?.permission_limit)
+    narrow(this.handoffRow(ask)?.device_json)
+    return ceiling
+  }
+
   byKey(botId: string, key: string): string | undefined {
     const row = this.store.get('SELECT ask_id FROM bot_owner_ask_launches WHERE bot_id = ? AND request_key = ?', botId, key)
     return typeof row?.ask_id === 'string' ? row.ask_id : undefined
   }
 
-  currentLaunch(key: string): { botId: string; ask: string; activationId: string } | undefined {
+  /** The operation of key `key` while it is its ask's newest: who made it, and for a recovery the run it carries on, and where. */
+  currentLaunch(key: string): { botId: string; ask: string; activationId: string; after?: string; thread?: string } | undefined {
     const row = this.store.get(
-      `SELECT bot_id, ask_id, activation_id FROM bot_owner_ask_launches AS launch WHERE request_key = ?
+      `SELECT bot_id, ask_id, activation_id, payload_json, destination FROM bot_owner_ask_launches AS launch WHERE request_key = ?
        AND state NOT IN ('refused', 'transferred') AND attempt = (
          SELECT MAX(attempt) FROM bot_owner_ask_launches WHERE ask_id = launch.ask_id
        )`, key
     )
-    if (row) return { botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id) }
+    if (!row) return undefined
+    const after = frozenOf(row.payload_json).after
+    return { botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id), ...(after ? { after, thread: String(row.destination) } : {}) }
   }
 
   limit(botId: string, key: string): PermissionMode | undefined {

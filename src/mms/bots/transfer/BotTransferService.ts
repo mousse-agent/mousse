@@ -884,7 +884,7 @@ export class BotTransferService {
       ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
       callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
       key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
-      state: row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+      state: ownerAskOperationOf(row.payload_json) !== 'handoff' && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
       threadId: typeof row.thread_id === 'string' ? row.thread_id : null, runId: typeof row.run_id === 'string' ? row.run_id : null,
       workId: typeof row.work_id === 'string' ? row.work_id : null,
       workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
@@ -1451,8 +1451,8 @@ export class BotTransferService {
             `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
-            row.operation === 'continue' || row.operation === 'recover' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
-            row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
+            row.operation !== 'handoff' && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
             row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )
         }

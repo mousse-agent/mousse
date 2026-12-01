@@ -120,7 +120,10 @@ const questionFields = {
       label: Type.String({ description: `At most ${MAX_CHOICE_LABEL_CHARS} characters.` }),
       detail: Type.Optional(Type.String({ description: `A line more on it, at most ${MAX_CHOICE_DETAIL_CHARS} characters.` })),
       restart: Type.Optional(Type.Array(Type.String(), { description: `Chat only: the ids of your jobs (job_…, at most ${MAX_RESTART_CHOICE_JOBS}) your owner's tap on this choice restarts, even ones they stopped. Mousse shows their titles on the choice.` })),
-      start: Type.Optional(Type.String({ description: 'Chat only: one line of work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice.' }))
+      handoff: Type.Optional(Type.Object({
+        ask: Type.String({ description: 'One of your saved asks (ask_…) that is still yours and has no work started.' }),
+        to: Type.String({ description: 'The name of the bot on this computer to hand it to.' })
+      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with bot_send (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
   yesNo: Type.Optional(Type.Literal(true, { description: 'The answers are Yes and No (instead of choices).' })),
@@ -416,7 +419,8 @@ export const BOT_TOOLS: Tool[] = [
     // `thread_send`'s form (S7d4b2): the listing shows it under thread_send, and `bot_send {bot, message}` is this call.
     parameters: Type.Object({
       thread: Type.String({ description: 'bot:<name>: the bot, by the name bot_list gives.' }),
-      content: Type.String({ description: `What to tell it, at most ${MAX_BOT_MESSAGE_CHARS} characters.` })
+      content: Type.String({ description: `What to tell it, at most ${MAX_BOT_MESSAGE_CHARS} characters.` }),
+      handoff: Type.Optional(Type.String({ description: 'A saved ask of yours to hand that bot with this message, only in the turn your owner\'s tap on a handoff choice naming that ask and that bot started (question_ask, a choice with handoff: { ask, to }). The ask, its item and its ledger stay yours; that bot does its work, held to the device your owner tapped from.' }))
     })
   },
   {
@@ -1524,7 +1528,8 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (typeof args.bot !== 'string' || !args.bot.trim() || typeof message !== 'string' || !message.trim()) return error("bot_send needs the bot's name and a message.")
           try {
             // The call's key (its clientRequestId): a retry, under either name, is the same message (`sendBotMessage`).
-            const sent = await call.deps.host.bots.send(call.botId, call.activationId, { to: args.bot, message, requestKey: ctx.toolCallId })
+            const handoff = typeof args.handoff === 'string' ? args.handoff : undefined
+            const sent = await call.deps.host.bots.send(call.botId, call.activationId, { to: args.bot, message, requestKey: ctx.toolCallId, ...(handoff ? { handoff } : {}) })
             if (sent.held && sent.joined) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, replayed: true, joined: true, note: `You already sent ${sent.to} this same message, and it still waits for your owner, so this call joined it: one message. Don't send it again. ${BOT_HELD_NOTE}` })
             if (sent.held) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, ...(sent.replayed ? { replayed: true } : {}), note: `Your bots have messaged each other a lot since your owner last wrote, so this message to ${sent.to} waits for them. ${BOT_HELD_NOTE}` })
             if (!sent.replayed) call.deps.activity?.onAppResult(call.activity, BOT_SEND_TOOL, { to: sent.to })

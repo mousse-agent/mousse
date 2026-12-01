@@ -867,7 +867,8 @@ function questionOf(row: Row): BotQuestionRow {
 
 /** One one-off reminder (`bot_reminders`): a message at a time, or work started then. */
 export interface BotReminderRow {
-  ownerAsks?: readonly string[]
+  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`); an older build's are plain ids. */
+  ownerAsks?: readonly unknown[]
   id: string
   botId: string
   dueAt: string
@@ -934,7 +935,7 @@ function reminderOf(row: Row): BotReminderRow {
   const title = str(row.work_title)
   const brief = str(row.work_brief)
   return {
-    ownerAsks: jsonOf<string[]>(row.owner_asks_json) ?? [],
+    ownerAsks: jsonOf<unknown[]>(row.owner_asks_json) ?? [],
     id: row.id as string,
     botId: row.bot_id as string,
     dueAt: row.due_at as string,

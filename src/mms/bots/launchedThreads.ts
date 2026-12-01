@@ -362,7 +362,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
   // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
   const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}) }
+  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? { runId: run.runId } : {}) }
 }
 
 /**
