@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngineError } from '../../src/mms/bots/activation/BotEngine'
 import { botInstructions } from '../../src/mms/bots/instructions'
-import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
+import type { BotSandboxResolver, BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { missingPackages } from '../../src/mms/bots/sandbox/probe'
 import { sandboxInstallCommand } from '../../src/mms/bots/sandbox/install'
 import { botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxRuntime } from '../../src/shared/bots/personal/sandbox'
@@ -129,6 +129,40 @@ describe("a bot's command sandbox setting", () => {
     expect(upgradeNotices()).toHaveLength(1)
   })
 
+  it('a first write that failed at the start is made with its notice wherever the setting is next read or changed', async () => {
+    // Linux: the bot is set on, with a notice.
+    f.host.platform = 'linux'
+    const chat = (f.bots as unknown as { chat: { post: (...args: unknown[]) => unknown } }).chat
+    const failedStart = async () => {
+      f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
+      f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_sandbox_upgrade_${botId}`)
+      const post = vi.spyOn(chat, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
+      await f.bots.reconcileOnStartup()
+      post.mockRestore()
+      expect(f.store.sandboxSetting(botId)).toBeUndefined()
+    }
+    // About opened before the next start: the setting and its notice, together.
+    await failedStart()
+    expect((await f.bots.service.sandboxGet(botId)).setting).toMatchObject({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
+    expect(upgradeNotices()).toHaveLength(1)
+    // The next start finds the row and writes no second notice.
+    await f.bots.reconcileOnStartup()
+    expect(upgradeNotices()).toHaveLength(1)
+    // The owner's change before the next start: the first setting with its notice, then the change.
+    await failedStart()
+    expect((await f.bots.service.sandboxSet(botId, { network: { kind: 'open' } })).setting).toMatchObject({ sandbox: 'on', network: { kind: 'open' }, revision: 2 })
+    expect(upgradeNotices()).toHaveLength(1)
+    // While the write keeps failing, the default is read but nothing is kept, so a later read still writes both.
+    await failedStart()
+    const post = vi.spyOn(chat, 'post').mockImplementation(() => { throw new Error('disk full') })
+    expect((await f.bots.service.sandboxGet(botId)).setting).toMatchObject({ sandbox: 'on', revision: 0 })
+    expect(f.store.sandboxSetting(botId)).toBeUndefined()
+    post.mockRestore()
+    await f.bots.service.sandboxGet(botId)
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ revision: 1 })
+    expect(upgradeNotices()).toHaveLength(1)
+  })
+
   it('the owner changes it; a change made from an older view is refused and changes nothing', async () => {
     const view = await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' }, expectedRevision: 1 })
     expect(view).toMatchObject({ setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 2 }, computer: 'Laptop', policy: { kind: 'held', network: { kind: 'blocked' } } })
@@ -189,6 +223,10 @@ describe("a bot's command sandbox setting", () => {
     expect(view.runner).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
     // Reading About while the runner still can't start leaves the work waiting.
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    // Mousse restarts: what the work waits for was kept with it, so its provider starting doesn't wake it either.
+    await f.restart()
+    await f.bots.service.sandboxGet(botId)
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
     // So does another turn whose provider starts: the runner, which parked it, still can't.
     const next = await work('runner-2')
     expect(next.prepared.authority.sandbox.policy.kind).toBe('held')
@@ -205,6 +243,26 @@ describe("a bot's command sandbox setting", () => {
     support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
     expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
     expect((await f.bots.service.sandboxGet(other)).policy).toMatchObject({ kind: 'held' })
+  })
+
+  it("a bot's thread setup that finds its command rules marks only that bot: another bot on the entry stays held, and the bot itself starts once they are gone", async () => {
+    const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
+    let rules = true
+    const ruled = f.bots.filesFolder(botId)
+    support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (rules && bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
+    // The bot's turn: its Codex thread setup finds the rules and reports them as its sandbox's start failure.
+    const turn = await work('rules')
+    turn.prepared.authority.sandbox.startFailed?.({ reason: 'command_rules', provider: 'Codex', repair: 'none' })
+    // As a turn is prepared, between its probe and its start (`resolveNow`, which starts nothing).
+    const sandboxes = (f.bots as unknown as { sandboxes: BotSandboxResolver }).sandboxes
+    const entry = { instanceId: f.store.activation(turn.id)!.selection!.instanceId }
+    expect(sandboxes.resolveNow(botId, entry, 'work')).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
+    // Another bot on the same entry never reads that failure.
+    expect(sandboxes.resolveNow(other, entry, 'work')).toMatchObject({ kind: 'held' })
+    // The owner removes the rules: the bot starts again, with no probe needed to forget them.
+    rules = false
+    expect(sandboxes.resolveNow(botId, entry, 'work')).toMatchObject({ kind: 'held' })
+    await finish(f, turn.payload, 'completed', { text: 'Done.' })
   })
 
   it('only a person at a Mousse window changes it or asks for the install: never the CLI, an agent, MCP or a call through another device; reading it is open to the bot\'s Full devices', async () => {

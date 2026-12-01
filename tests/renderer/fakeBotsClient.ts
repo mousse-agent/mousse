@@ -316,7 +316,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.sandboxes[botId] = { ...before, setting, policy }
       return structuredClone(fake.sandboxes[botId]!)
     })),
-    sandboxInstall: vi.fn((botId) => record('sandboxInstall', [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
+    sandboxInstall: vi.fn((botId, entry?: string) => record('sandboxInstall', entry !== undefined ? [botId, entry] : [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
       else fake.systemText[botId] = text

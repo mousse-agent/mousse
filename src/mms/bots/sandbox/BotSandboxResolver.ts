@@ -121,6 +121,10 @@ export class BotSandboxResolver {
   startFailed(botId: string, target: BotSandboxTarget, unavailable: BotSandboxUnavailable): void {
     const support = this.deps.support(target)
     if (!support) return
+    // The owner's command rules for one bot's working folder (`command_rules`) are that bot's, not the launcher's: they
+    // are read again at each resolve for the bot's own folder (`unsupported`), so another bot on the launcher never
+    // reads them, and the bot itself reads them gone once they are.
+    if (unavailable.reason === 'command_rules') return
     const key = this.keyOf(support, this.deps.setting(botId).network)
     this.started.delete(key)
     this.failed.set(key, unavailable)

@@ -357,6 +357,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.expectedRevision !== undefined) ok(whole(p.expectedRevision, 1))
     // falls through: both need the person
     case 'bots.sandbox.install':
+      if (p.entry !== undefined) ok(text(p.entry, 200))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's command sandbox.", { details: { reason: 'person_only' } })
       break
@@ -1417,7 +1418,7 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
-    method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p))),
+    method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p), typeof p.entry === 'string' ? p.entry : undefined)),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

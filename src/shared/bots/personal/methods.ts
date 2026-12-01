@@ -250,7 +250,7 @@ export interface BotsPersonalV2Api {
    * computer, for the window to type (never run) in a terminal there. `command` is absent when no package fixes it, or
    * this computer's package manager is not known.
    */
-  'bots.sandbox.install': { params: { botId: string }; result: { command?: string } }
+  'bots.sandbox.install': { params: { botId: string; entry?: string }; result: { command?: string } }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

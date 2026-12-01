@@ -4395,9 +4395,38 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   // -- Command sandbox (docs/plans/bot-sandbox-setting.md) ---------------------------------------
 
-  /** The bot's command sandbox setting. A bot without its row yet gets its one-time default now, written once. */
+  /**
+   * The bot's command sandbox setting. A bot without its row yet gets its one-time default now, with its notice
+   * (`firstSandboxSetting`). If that write fails, the default is read without being kept, so the next read (or start)
+   * writes both.
+   */
   private sandboxSetting(botId: string): BotSandboxSetting {
-    return this.store.sandboxSetting(botId) ?? this.store.initSandboxSetting(botId, this.sandboxUpgradeDefault(botId))
+    const saved = this.store.sandboxSetting(botId)
+    if (saved) return saved
+    try {
+      return this.firstSandboxSetting(botId)
+    } catch (error) {
+      console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
+      return { ...this.sandboxUpgradeDefault(botId), revision: 0 }
+    }
+  }
+
+  /**
+   * The one write of a bot's first setting, wherever it is first read or changed (the start, About, the owner's change):
+   * the upgrade default and its one chat notice, where a command path that ran outside any sandbox before is held now, in
+   * one transaction, so a failure leaves both or neither. A row that is already there is kept, with no notice.
+   */
+  private firstSandboxSetting(botId: string): BotSandboxSetting {
+    const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
+    const setting = botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
+    const notice = botSandboxUpgradeNotice(setting, runtimes, platform, bubblewrap)
+    return this.store.db.transaction(() => {
+      const existing = this.store.sandboxSetting(botId)
+      if (existing) return existing
+      const written = this.store.initSandboxSetting(botId, setting)
+      if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
+      return written
+    })
   }
 
   /**
@@ -4408,15 +4437,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private upgradeSandboxSettings(): void {
     for (const botId of this.store.botsWithoutSandbox()) {
       try {
-        const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
-        const setting = botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
-        // One notice in its chat, where a command path that ran outside any sandbox before is held now: written in the
-        // same transaction as the setting, so a crash leaves both or neither (and the next start writes both).
-        const notice = botSandboxUpgradeNotice(setting, runtimes, platform, bubblewrap)
-        this.store.db.transaction(() => {
-          this.store.initSandboxSetting(botId, setting)
-          if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
-        })
+        this.firstSandboxSetting(botId)
       } catch (error) {
         console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
       }
@@ -4518,7 +4539,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>, entry: string): void {
     if (row.lane === 'run') {
       this.sandboxWaits.add(row.id)
-      const needs = this.sandboxNeeds.get(row.id) ?? new Set<string>()
+      const needs = this.sandboxNeeds.get(row.id) ?? new Set(this.store.sandboxNeeds(row.id))
       needs.add(entry)
       this.sandboxNeeds.set(row.id, needs)
     }
@@ -4594,7 +4615,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const before = this.sandboxSetting(botId)
-    const result = this.store.setSandboxSetting(botId, change, this.sandboxUpgradeDefault(botId))
+    const result = this.store.setSandboxSetting(botId, change, () => this.firstSandboxSetting(botId))
     if ('stale' in result) throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting: result.stale })
     if (result.changed) {
       const after = result.setting
@@ -4622,26 +4643,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let woken = 0
     for (const waiting of this.store.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox'", botId)) {
       const id = String(waiting.id)
-      // It carries on once every launcher it met unavailable starts (or the sandbox is off); one met before a restart, as
-      // its provider's.
+      // It carries on once every launcher it met unavailable starts (or the sandbox is off), as kept with it; work parked
+      // by an earlier build, which kept none, waits for its provider's.
       const row = this.store.activation(id)
-      const needs = this.sandboxNeeds.get(id) ?? new Set([row?.selection ? sandboxEntry({ instanceId: row.selection.instanceId }) : RUNNER_ENTRY])
+      const kept = this.sandboxNeeds.get(id) ?? this.store.sandboxNeeds(id)
+      const needs = kept.size ? kept : new Set([row?.selection ? sandboxEntry({ instanceId: row.selection.instanceId }) : RUNNER_ENTRY])
       if ([...needs].some((need) => this.sandboxes.resolveNow(botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').kind === 'unavailable')) continue
       woken += this.store.run("UPDATE bot_activations SET end_reason = 'sandbox_ready' WHERE id = ? AND status = 'blocked' AND end_reason = 'sandbox'", id)
       this.sandboxNeeds.delete(id)
     }
+    // What parked work waited for is kept only while it waits.
+    this.store.dropSandboxNeeds(botId)
     if (woken > 0) {
       this.changed({ botId })
       this.pumpLater(botId)
     }
   }
 
-  /** Install what's missing: the command that adds the packages the bot's sandbox misses here, for the owner's terminal. */
-  async sandboxInstallCommand(botId: string): Promise<{ command?: string }> {
+  /**
+   * Install what's missing: the command that adds the packages the bot's sandbox misses here, for the owner's terminal.
+   * `entry`: the launcher of the card it was pressed on (`BotSandboxCard.entry`), read as it is now, with the work's
+   * provider and Mousse's runner.
+   */
+  async sandboxInstallCommand(botId: string, entry?: string): Promise<{ command?: string }> {
     const view = await this.sandboxView(botId)
     if ((this.host.platform ?? process.platform) !== 'linux') return {}
-    // Every launcher that a package would start: the work's provider's, and Mousse's runner's.
-    const missing = [view.policy, view.runner].flatMap((policy) => (policy?.kind === 'unavailable' && policy.repair === 'install' ? policy.missing ?? [] : []))
+    const card = entry !== undefined ? (view.entries?.[entry] ?? await this.sandboxes.resolve(botId, sandboxTargetOf(entry), entry === RUNNER_ENTRY ? 'watcher' : 'work')) : undefined
+    // Every launcher that a package would start: the card's, the work's provider's, and Mousse's runner's.
+    const missing = [card, view.policy, view.runner].flatMap((policy) => (policy?.kind === 'unavailable' && policy.repair === 'install' ? policy.missing ?? [] : []))
     if (!missing.length) return {}
     const command = sandboxInstallCommand([...new Set(missing)])
     return command ? { command } : {}
@@ -7001,6 +7030,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           this.endWaitingInTx(row, 'question_gone', questionGoneText(this.workTitle(row)), ['running'])
         } else if (sandboxWait) {
           if (!this.park(row, 'sandbox', ['running'], 'sandbox')) return undefined
+          // Every launcher it met unavailable, kept with it: after a restart it still waits for each (`sandboxStarts`).
+          this.store.setSandboxNeeds(row.botId, row.id, [...(this.sandboxNeeds.get(row.id) ?? [])])
         } else if (noted) {
           if (hold && text?.trim()) {
             const draft: HeldChatDraft = { n: main.n, text, replyTo: this.answeredOwnerMessageOf(row.id), chips: this.drained.get(`${row.id}:${main.n}`) ?? [] }

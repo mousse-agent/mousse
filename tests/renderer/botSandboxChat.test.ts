@@ -143,6 +143,35 @@ describe("the chat's sandbox card", () => {
     expect(button('Turn off sandbox for this bot', card()!)).toBeDefined()
   })
 
+  it("with the sandbox off, a card of another provider entry settles too, though the view has no state of that entry", async () => {
+    const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    fake.sandboxes.inbox = { ...started, setting: { ...started.setting, sandbox: 'off' }, policy: { kind: 'open', revision: 4 }, entries: { claude: { kind: 'open', revision: 4 } } }
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    expect(lines().at(-1)).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
+    expect(button('Turn off sandbox for this bot', card()!)).toBeUndefined()
+  })
+
+  it("Install what's missing on a card of another provider entry asks for that entry's packages", async () => {
+    const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    // The work's entry starts; the second entry (a subagent's) misses socat.
+    fake.sandboxes.inbox = { ...started, entries: { claude: started.policy, 'claude:second': second } }
+    fake.installCommand = COMMAND
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    await click(button("Install what's missing", card()!))
+    expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:second'])
+    expect(created).toEqual([{ botId: 'inbox' }])
+  })
+
   it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
     const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
     fake.sandboxes.inbox = { ...started, runner }

@@ -252,7 +252,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
     case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
     case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
-    case 'bots.sandbox.install': return bots.sandboxInstall(botId)
+    case 'bots.sandbox.install': return bots.sandboxInstall(botId, typeof p.entry === 'string' ? p.entry : undefined)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)

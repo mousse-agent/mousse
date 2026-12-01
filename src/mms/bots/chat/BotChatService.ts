@@ -435,9 +435,9 @@ export class BotChatService {
   }
 
   /** `bots.sandbox.install`: the command that adds what the sandbox misses here, for the window to type in a terminal. */
-  async sandboxInstall(botId: string): Promise<{ command?: string }> {
+  async sandboxInstall(botId: string, entry?: string): Promise<{ command?: string }> {
     this.engine.definitionOf(botId)
-    return this.engine.sandboxInstallCommand(botId)
+    return this.engine.sandboxInstallCommand(botId, entry)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */

@@ -112,8 +112,12 @@ export function botSandboxProblem(view: Pick<BotSandboxView, 'policy' | 'runner'
   return view.runner?.kind === 'unavailable' ? view.runner : undefined
 }
 
-/** What the launcher a card was posted for runs with now: Mousse's runner for a card of the runner, else the work's. */
-export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runner' | 'entries'>, card: Pick<BotSandboxCard, 'provider' | 'entry'>): BotSandboxPolicy | undefined {
+/**
+ * What the launcher a card was posted for runs with now: Mousse's runner for a card of the runner, else the work's.
+ * With the sandbox off every card settles, whatever launcher it names (no launcher has a sandbox to start).
+ */
+export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runner' | 'entries'> & { setting?: Pick<BotSandboxSetting, 'sandbox'> }, card: Pick<BotSandboxCard, 'provider' | 'entry'>): BotSandboxPolicy | undefined {
+  if (view.setting?.sandbox === 'off') return view.policy
   // A card that names its launcher reads that launcher's own state, and stands as posted while the view has none.
   if (card.entry !== undefined) return view.entries?.[card.entry]
   return card.provider === BOT_SANDBOX_RUNNER_PROVIDER && view.runner ? view.runner : view.policy

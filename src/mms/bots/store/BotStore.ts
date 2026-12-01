@@ -1690,9 +1690,10 @@ export class BotStore {
    * The owner's change: `sandbox` and/or `network`, applied on the row as it stands. `expectedRevision`, when given, must
    * be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the revision.
    */
-  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
+  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }, first: () => BotSandboxSetting): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
     return this.db.transaction(() => {
-      const before = this.sandboxSetting(botId) ?? this.initSandboxSetting(botId, fallback)
+      // A bot without its row: its first setting, written as every first write is (`BotEngine.firstSandboxSetting`).
+      const before = this.sandboxSetting(botId) ?? first()
       if (change.expectedRevision !== undefined && change.expectedRevision !== before.revision) return { stale: before }
       const sandbox = change.sandbox ?? before.sandbox
       const network = change.network ? { kind: change.network.kind } : before.network
@@ -1700,6 +1701,26 @@ export class BotStore {
       this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), this.now(), botId)
       return { setting: this.sandboxSetting(botId)!, changed: true }
     })
+  }
+
+  /** The launchers parked work met unavailable (`BotSandboxCard.entry`), kept while it waits for the sandbox. */
+  sandboxNeeds(activationId: string): Set<string> {
+    const row = this.get('SELECT value FROM bot_memory_state WHERE key = ?', `sandbox-needs:${activationId}`)
+    try {
+      const value = row ? JSON.parse(String(row.value)) as unknown : []
+      return new Set(Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [])
+    } catch {
+      return new Set()
+    }
+  }
+
+  setSandboxNeeds(botId: string, activationId: string, entries: readonly string[]): void {
+    this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `sandbox-needs:${activationId}`, JSON.stringify(entries))
+  }
+
+  /** Drops what the bot's work no longer waits for: every kept list of work that isn't parked for the sandbox now. */
+  dropSandboxNeeds(botId: string): void {
+    this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
   // -- Grants ----------------------------------------------------------------------------------

@@ -208,7 +208,7 @@ export const BOT_METHODS = {
   // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
   'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
   'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'expectedRevision']) },
-  'bots.sandbox.install': { level: 'full', local: chat(['botId'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY]) },
+  'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 
