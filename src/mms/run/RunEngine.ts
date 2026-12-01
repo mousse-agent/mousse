@@ -2514,6 +2514,9 @@ un_time_limits). */
     if (command.restartRecovery) {
       if (source.status !== 'interrupted' || source.outcome?.interruptedBy !== 'daemon_restart') return 'continuation_not_restart'
       if (isRunAdmissionStale(this.store, source.runId)) return 'continuation_stopped'
+      // Any later run of the thread carried it on, whatever started it (an ordinary new message names no run it continues).
+      if (this.store.db.statement('SELECT 1 FROM runs WHERE thread_id = ? AND ordinal > ? LIMIT 1').get(command.threadId, source.ordinal))
+        return 'continuation_exists'
     }
     if (source.status === 'uncertain' && !command.acknowledgeUncertain) return 'uncertain_not_acknowledged'
     return null

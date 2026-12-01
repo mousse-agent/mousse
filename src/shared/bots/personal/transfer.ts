@@ -289,8 +289,9 @@ export interface BotTransferOwnerLaunchRow {
   updatedAt: string
   /**
    * A continuation of the ask on its thread (`OwnerAskOperation`), or its handoff to another bot, not a launch: kept so
-   * the destination still tells the ask's launch from what followed it. A handoff arrives `transferred`: the bot it was
-   * handed to stays on the computer it left, which keeps that work. An older build leaves it out.
+   * the destination still tells the ask's launch from what followed it. Such a row is sent `transferred` whatever its
+   * state: an older build, which reads every row as a launch, then refuses a new attempt of the ask there. An older build
+   * leaves this field out.
    */
   operation?: 'continue' | 'recover' | 'handoff'
 }

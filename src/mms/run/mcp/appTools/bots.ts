@@ -123,7 +123,8 @@ const questionFields = {
       handoff: Type.Optional(Type.Object({
         ask: Type.String({ description: 'One of your saved asks (ask_…) that is still yours and has no work started.' }),
         to: Type.String({ description: 'The name of the bot on this computer to hand it to.' })
-      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with bot_send (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' }))
+      }, { description: 'Chat only: your owner\'s tap on this choice hands that saved ask to that bot: the tap\'s turn sends it with bot_send (handoff: the ask), and that bot does its work. Mousse shows the ask and the bot on the choice.' })),
+      start: Type.Optional(Type.String({ description: 'Chat only: one line of new work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice. Not for work another bot asked of you: that bot hands its saved ask on instead.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
   yesNo: Type.Optional(Type.Literal(true, { description: 'The answers are Yes and No (instead of choices).' })),

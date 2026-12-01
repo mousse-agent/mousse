@@ -18,6 +18,7 @@ import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { BotDeviceAccessStore } from '../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
+import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
 import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
 import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
@@ -182,6 +183,38 @@ describe('personal bot transfer engine', () => {
     await finish(f, chat.payload, 'completed', { text: 'Done.' })
     await transferDirect(f, dst.fixture, botId, 'trf_askcontinues01')
     expect(dst.fixture.bots.tools.ownerAsks!.attempt(botId, saved!.ask)).toBe(launch.key)
+  })
+
+  it('moves a refused continuation as a fence, so a build that reads it as a launch never starts the ask again there', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const f = src.fixture
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Fix the login page.', clientRequestId: 'fence-to-move' })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const chat = await start(f, owner.id)
+    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const source = f.bots.tools.ownerAsks!
+    const [saved] = source.save(botId, owner.id, ['Fix the login page'], src.memory)
+    const launch = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'thread', destination: 'project', payload: { title: 'Login' } })!
+    source.settle(botId, owner.id, launch, { threadId: 'login-thread', runId: 'run-1', sent: 'Fix it.', title: 'Login' })
+    // More work for the ask, which its thread refused: the newest row is a refused continuation.
+    const more = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'send', destination: 'login-thread', payload: { content: 'Also signup.' }, target: {} })!
+    source.settle(botId, owner.id, more, { failure: 'refused' })
+    await finish(f, chat.payload, 'completed', { text: 'Done.' })
+    // The bundle as an older build decodes it: no `operation`, so every row reads as a launch.
+    let sent: Array<Record<string, unknown>> = []
+    await transferDirect(f, dst.fixture, botId, 'trf_askfence00001', {
+      rewrite: (bundle) => {
+        sent = bundle.ownerLaunches as Array<Record<string, unknown>>
+        return { ...bundle, ownerLaunches: sent.map(({ operation: _operation, ...row }) => row) }
+      }
+    })
+    expect(sent.map((row) => [row.attempt, row.state])).toEqual([[1, 'launched'], [2, 'transferred']])
+    // There, the ask's newest row fences it: no new attempt starts on that computer.
+    expect(() => new OwnerAsks(dst.fixture.store).reserve({
+      botId, ask: saved!.ask, from: 'act-dst', caller: 'caller', kind: 'thread', destination: 'project', payload: { title: 'Login' }, mayStart: true, workEnded: () => true
+    })).toThrow(/computer that started it/)
   })
 
   it("carries the owner's command sandbox setting; it starts again at revision 1 on the destination", async () => {

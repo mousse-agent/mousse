@@ -1460,11 +1460,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
     }
   }
-  const checkAssignedThread = (ctx: ToolCallContext, threadId: string) => {
+  /** `send`: a message of work, which a restart the owner's tap chose for that thread may be (`checkThread`). */
+  const checkAssignedThread = (ctx: ToolCallContext, threadId: string, send = false) => {
     const owner = ownerAskTools(ctx)
     if (!owner) return
     try {
-      owner.policy.checkThread(owner.botId, owner.activationId, threadId)
+      owner.policy.checkThread(owner.botId, owner.activationId, threadId, send ? { send: true } : undefined)
     } catch (error) {
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
     }
@@ -1481,6 +1482,17 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       return assignment !== undefined && assignment !== ask
     })
     if (stale.length) engine.inbox.markAcknowledged(stale.map((row) => row.inboxId))
+  }
+  /**
+   * The bot notes still waiting for ask `ask` on threads other than `threadId`, the thread its new attempt now works in:
+   * dropped unread, so no later turn there (a person's message, another ask's work) ever receives them.
+   */
+  const dropLeftNotes = (ask: string, threadId: string): void => {
+    for (const other of engine.inbox.listThreadsWithPending()) {
+      if (other === threadId) continue
+      const left = engine.inbox.listPending(other).filter((row) => isAgentNoteRow(row) && (row.payload as AgentNotePayload).assignment === ask)
+      if (left.length) engine.inbox.markAcknowledged(left.map((row) => row.inboxId))
+    }
   }
   /** A bot's note that may only inform its target: the thread works for an owner's ask, or this turn was not given it. */
   const passiveNoteTarget = (ctx: ToolCallContext, threadId: string): boolean => {
@@ -1783,7 +1795,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       try {
         owner.policy.remoteSend(owner.botId, owner.activationId, threadId, { computer: target.computer, ...(mode ? { mode } : {}), ...(saved ? { key: saved.launch.key } : {}) })
       } catch (error) {
-        if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
+        // Nothing was sent now. Only a row this call reserved is freed: a replay of a send that may have arrived there
+        // keeps its uncertain row and key until that computer says what became of it.
+        if (saved?.launch.fresh) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { failure: 'refused' })
         throw new RemoteThreadRefusal('mousse_scope_denied', error instanceof Error ? error.message : String(error), target.computer)
       }
     }
@@ -2554,7 +2568,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
         // Work with no saved ask goes only where the turn may act; a saved ask's (or the ask the thread works for) is
         // decided with the ask (`reserveOwnerAsk`).
-        if (args.ask === undefined && args.intent !== 'note' && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId)
+        if (args.ask === undefined && args.intent !== 'note' && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, true)
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') {
           // A note is information that grants nothing: it may reach a related thread this turn was not given, or one that
@@ -2655,7 +2669,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             sent: saved.launch.payload.content
           })
           // Another ask took the thread over: the notes still waiting there for an earlier ask's work are dropped unread.
-          if (saved && !saved.launch.operation && !sent.replayed) dropPinnedNotes(threadId, saved.launch.ask)
+          // And this ask's notes waiting on a thread it left are dropped there.
+          if (saved && !saved.launch.operation && !sent.replayed) {
+            dropPinnedNotes(threadId, saved.launch.ask)
+            dropLeftNotes(saved.launch.ask, threadId)
+          }
           const job = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
             : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx)
@@ -3260,6 +3278,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             title: created.title, project: projectName(created.projectId) ?? undefined,
             sent: saved.launch.payload.firstMessage, ...(created.firstMessage?.sent === true ? {} : { uncertain: true })
           })
+          // The ask now works in this new thread: its notes still waiting on a thread it left are dropped there.
+          if (saved && !created.replayed) dropLeftNotes(saved.launch.ask, created.threadId)
           const opened = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
             : firstSent ? botJob(created.threadId, created.title, created.projectId, args.firstMessage as string, ctx) : undefined

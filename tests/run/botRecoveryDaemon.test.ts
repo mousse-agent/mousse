@@ -54,7 +54,7 @@ describe("a bot's recovery of a run a restart cut off", () => {
     return { d, project, chat, actor, orch, settled }
   }
 
-  it.each(['recovery first', 'Continue first', 'Stop since'] as const)('continues that run at most once, with %s', async (order) => {
+  it.each(['recovery first', 'Continue first', 'new message first', 'Stop since'] as const)('continues that run at most once, with %s', async (order) => {
     const w = world()
     const target = w.d.store.createThread('Cut off', w.project.id)
     w.d.orch.setThreadModelOverride(target.id, PI)
@@ -75,6 +75,11 @@ describe("a bot's recovery of a run a restart cut off", () => {
     }
     if (order === 'Continue first') {
       await manual()
+      await expect(recover('r1')).rejects.toMatchObject({ code: 'continuation_exists' })
+    } else if (order === 'new message first') {
+      // A person's ordinary new message, which names no run it continues, is admitted after the bot read the thread and
+      // before its recovery reaches the Run Engine: the thread carried on, so the recovery is refused.
+      await w.d.orch.send('Something new.', false, { threadId: target.id, clientRequestId: 'new-message' })
       await expect(recover('r1')).rejects.toMatchObject({ code: 'continuation_exists' })
     } else {
       const recovered = await recover('r1')

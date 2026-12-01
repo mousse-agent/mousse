@@ -33,7 +33,8 @@ export type OwnerAskOperation = 'continue' | 'recover'
  * never read again from the ask's state then: its ask, the attempt current at that time (absent when the ask had no
  * launch yet: then only its first one), the run its thread last ran then, and whether it was issued to carry that run on
  * after a restart cut it off (`recover`). `legacy`: a wake an older build saved with the ask's id only, read as issued for
- * the attempt current when it was set. `handoff`: the key of the handoff that assigned the ask to this bot.
+ * the attempt current when it was set. `handoff`: the key of the handoff that assigned the ask to this bot. `thread`: the
+ * thread a thread event (a wake on it) was registered for, which this ask's attempt held then.
  */
 export interface OwnerAskBinding {
   ask: string
@@ -42,6 +43,7 @@ export interface OwnerAskBinding {
   recover?: true
   legacy?: true
   handoff?: string
+  thread?: string
 }
 
 /** Bindings as a wake keeps them (`bot_reminders.owner_asks_json`): an older build's plain ids read as `legacy`. */
@@ -50,13 +52,14 @@ export function ownerAskBindingsOf(value: unknown): OwnerAskBinding[] {
   return value.flatMap((entry): OwnerAskBinding[] => {
     if (typeof entry === 'string') return [{ ask: entry, legacy: true }]
     if (!entry || typeof entry !== 'object' || typeof (entry as { ask?: unknown }).ask !== 'string') return []
-    const { ask, attempt, run, recover, handoff } = entry as Record<string, unknown>
+    const { ask, attempt, run, recover, handoff, thread } = entry as Record<string, unknown>
     return [{
       ask: ask as string,
       ...(typeof attempt === 'string' ? { attempt } : {}),
       ...(typeof run === 'string' ? { run } : {}),
       ...(recover === true ? { recover: true as const } : {}),
-      ...(typeof handoff === 'string' ? { handoff } : {})
+      ...(typeof handoff === 'string' ? { handoff } : {}),
+      ...(typeof thread === 'string' ? { thread } : {})
     }]
   })
 }
@@ -71,6 +74,8 @@ export interface OwnerAskLaunch<T = unknown> {
   operation?: OwnerAskOperation
   /** `recover`: the run it carries on. */
   after?: string
+  /** Reserved by this call and never sent: a refusal before sending may free it. A replayed row never is. */
+  fresh?: true
 }
 
 /**
@@ -249,6 +254,17 @@ export class OwnerAsks {
   }
 
   /**
+   * The attempt of ask `ask` that worked in thread `threadId` at `at`: the proof that an older thread event (a wake on
+   * that thread, its message) was that ask's when it came. Undefined when the ask then had no attempt there.
+   */
+  attemptOnThreadAt(ask: string, threadId: string, at: string): string | undefined {
+    const row = this.store.get(
+      `SELECT request_key, thread_id FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' AND json_extract(payload_json, '$."$op"') IS NULL AND created_at <= ?
+       ORDER BY attempt DESC LIMIT 1`, ask, at)
+    return row?.thread_id === threadId && typeof row.request_key === 'string' ? row.request_key : undefined
+  }
+
+  /**
    * Whether an event bound to `binding` may still act on its ask for turn `from`: the attempt it was issued for is the
    * ask's current one, or the turn launched the current one itself. A binding issued before the ask had any launch
    * (`attempt` absent) holds only for its first one: a replacement started later is new work it was never given.
@@ -266,6 +282,12 @@ export class OwnerAsks {
   askForItem(botId: string, item: string): string | undefined {
     const id = this.store.get('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND item_id = ?', botId, item)?.ask_id
     return typeof id === 'string' ? id : undefined
+  }
+
+  /** The asks saved from the owner's message (or tapped answer) `messageId`. */
+  forMessage(botId: string, messageId: string): string[] {
+    return this.store.all('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ? AND message_id = ?', botId, messageId)
+      .map((row) => String(row.ask_id))
   }
 
   forActivation(botId: string, activationId: string): string[] {
@@ -384,7 +406,7 @@ export class OwnerAsks {
         `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), ceiling ?? null, now, now
       )
-      return { ask, key, payload }
+      return { ask, key, payload, fresh: true }
     })
   }
 
@@ -417,7 +439,7 @@ export class OwnerAsks {
       `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'reserved', ?, ?, ?)`, ask, attempt, botId, from, caller, key, destination, JSON.stringify(stored), ceiling ?? null, destination, now, now
     )
-    return { ask, key, payload, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}) }
+    return { ask, key, payload, fresh: true, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}) }
   }
 
   /**
@@ -441,7 +463,7 @@ export class OwnerAsks {
   }
 
   /** The operation of key `key` while it is its ask's newest: who made it, and for a recovery the run it carries on, and where. */
-  currentLaunch(key: string): { botId: string; ask: string; activationId: string; after?: string; thread?: string } | undefined {
+  currentLaunch(key: string): { botId: string; ask: string; activationId: string; destination: string; operation?: OwnerAskOperation; after?: string; thread?: string } | undefined {
     const row = this.store.get(
       `SELECT bot_id, ask_id, activation_id, payload_json, destination FROM bot_owner_ask_launches AS launch WHERE request_key = ?
        AND state NOT IN ('refused', 'transferred') AND attempt = (
@@ -449,8 +471,11 @@ export class OwnerAsks {
        )`, key
     )
     if (!row) return undefined
-    const after = frozenOf(row.payload_json).after
-    return { botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id), ...(after ? { after, thread: String(row.destination) } : {}) }
+    const { after, operation } = frozenOf(row.payload_json)
+    return {
+      botId: String(row.bot_id), ask: String(row.ask_id), activationId: String(row.activation_id), destination: String(row.destination),
+      ...(operation ? { operation } : {}), ...(after ? { after, thread: String(row.destination) } : {})
+    }
   }
 
   limit(botId: string, key: string): PermissionMode | undefined {
