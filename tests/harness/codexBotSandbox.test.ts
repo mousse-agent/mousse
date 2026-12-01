@@ -5,19 +5,22 @@
  *
  * Set `MOUSSE_CODEX_SANDBOX_BINARY` to a Codex executable (the pinned 0.162.1) to probe its real sandbox here as well.
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { codexBotSandboxSupport, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
-import { CODEX_BOT_PROFILE } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport, codexSandboxProbeArgs, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
+import { CODEX_BOT_PROFILE, codexBotShellEnvironment } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexConfigArgs } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import type { ProbeRun } from '../../src/mms/bots/sandbox/probe'
+import { lockedEnv } from '../../src/mms/harness/env'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import type { DriverContext } from '../../src/mms/harness/driver'
 import type { InstanceEnv } from '../../src/mms/harness/env'
 import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 
-const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, codexPackage: '/opt/codex' }
+const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, args: [], codexPackage: '/opt/codex' }
 
 /** A probe runner that answers `result`, keeping what it was asked to start and whether its folder existed then. */
 function runner(result: ProbeRun) {
@@ -72,17 +75,42 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     expect(await elevated.probe({ kind: 'blocked' })).toBeUndefined()
   })
 
+  it("reads the app-server's own config overrides as its launch passes them: config.toml's elevated sandbox an entry's -c turns off holds no block, and the probe runs under the same overrides", async () => {
+    const { run, calls } = runner({ code: 0, output: '' })
+    const elevatedFile = () => '[windows]\nsandbox = "elevated"\n'
+    const turnedOff = { ...program, args: ['--listen', 'stdio://', '-c', 'windows.sandbox="unelevated"'] }
+    expect(await codexBotSandboxSupport({ platform: 'win32', program: turnedOff, run, readConfig: elevatedFile }).probe({ kind: 'blocked' })).toMatchObject({ reason: 'network_mode' })
+    const turnedOn = { ...program, args: ['-c', 'model="gpt-x"', '--config', 'windows.sandbox="elevated"'] }
+    expect(await codexBotSandboxSupport({ platform: 'win32', program: turnedOn, run, readConfig: () => undefined }).probe({ kind: 'blocked' })).toBeUndefined()
+    // The entry's overrides come before the profile's, so the probe loads the config a bot's commands run under; a flag
+    // only the app-server takes (`--listen`) is left out.
+    expect(calls[0]!.args.slice(0, 6)).toEqual(['sandbox', '-c', 'model="gpt-x"', '-c', 'windows.sandbox="elevated"', '-P'])
+    // A change of the overrides probes again.
+    expect(codexBotSandboxSupport({ platform: 'win32', program: turnedOff }).key).not.toBe(codexBotSandboxSupport({ platform: 'win32', program }).key)
+  })
+
+  const ELEVATED = '[windows]\nsandbox = "elevated"\n'
   it.each([
-    ['[windows]\nsandbox = "elevated"\n', 'elevated'],
-    ['[windows]\nsandbox = "unelevated"\n', 'unelevated'],
-    ['[features]\nelevated_windows_sandbox = true\n', 'elevated'],
-    ['[windows]\nsandbox = "unelevated"\n[features]\nelevated_windows_sandbox = true\n', 'unelevated'],
-    ['model = "gpt-x"\n', 'unelevated'],
-    ['not toml [', 'unelevated'],
-    [undefined, 'unelevated']
-  ] as const)('the Windows sandbox an entry runs, from its config.toml %#', (text, mode) => {
+    [ELEVATED, [], 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n', [], 'unelevated'],
+    ['[features]\nelevated_windows_sandbox = true\n', [], 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n[features]\nelevated_windows_sandbox = true\n', [], 'unelevated'],
+    ['model = "gpt-x"\n', [], 'unelevated'],
+    ['not toml [', [], 'unelevated'],
+    [undefined, [], 'unelevated'],
+    // The app-server's own overrides, read as Codex reads a -c (TOML, else the text itself); a later one wins.
+    [ELEVATED, ['-c', 'windows.sandbox="unelevated"'], 'unelevated'],
+    [undefined, ['-c', 'windows.sandbox=elevated'], 'elevated'],
+    [undefined, ['--config=windows.sandbox="elevated"'], 'elevated'],
+    [undefined, ['-cwindows.sandbox="elevated"'], 'elevated'],
+    [undefined, ['-c', 'windows={ sandbox = "elevated" }'], 'elevated'],
+    [undefined, ['-c', 'features.elevated_windows_sandbox=true'], 'elevated'],
+    [undefined, ['--enable', 'elevated_windows_sandbox'], 'elevated'],
+    [ELEVATED, ['-c', 'windows.sandbox="unelevated"', '-c', 'windows.sandbox="elevated"'], 'elevated'],
+    ['not toml [', ['-c', 'windows.sandbox="elevated"'], 'unelevated']
+  ] as const)('the Windows sandbox an entry runs, from its config.toml and its app-server arguments %#', (text, args, mode) => {
     const read: string[] = []
-    expect(codexWindowsSandboxMode({ CODEX_HOME: 'C:\\codex-home' }, (path) => (read.push(path), text))).toBe(mode)
+    expect(codexWindowsSandboxMode({ CODEX_HOME: 'C:\\codex-home' }, args, (path) => (read.push(path), text))).toBe(mode)
     expect(read).toEqual([expect.stringMatching(/codex-home[\\/]config\.toml$/)])
   })
 
@@ -152,10 +180,40 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
   it('starts with the network open', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
     try {
-      const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home } }
+      const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home }, args: [] }
       expect(await codexBotSandboxSupport({ platform: process.platform, program: live }).probe({ kind: 'open' })).toBeUndefined()
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
   }, 30_000)
+
+  // What `codexBotShellEnvironment` gives a bot's thread, applied by the real Codex to a command it runs: the owner's
+  // tokens in Codex's own environment and the owner's own `set` (both forms of its filters) never reach it.
+  it.each([
+    ['its own set', 'set = { OWNER_SECRET = "owner-value" }\n'],
+    ['filters', 'set = { OWNER_SECRET = "owner-value" }\nfilters = { GH_TOKEN = "include", OWNER_SECRET = "include" }\n']
+  ])("a bot's command gets only its filtered environment, with the owner's policy using %s", (_form, policy) => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-codex-env-'))
+    try {
+      writeFileSync(join(home, 'config.toml'), `[shell_environment_policy]\n${policy}`)
+      const env = { ...process.env, CODEX_HOME: home, GH_TOKEN: 'gh-secret' }
+      const owner = policy.includes('filters') ? { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', OWNER_SECRET: 'include' } } : { set: { OWNER_SECRET: 'owner-value' } }
+      const shell = codexBotShellEnvironment(lockedEnv({ platform: process.platform, base: env, driver: 'codex', credential: 'unknown', scratch: dir }), owner)
+      const probe = codexSandboxProbeArgs({ platform: process.platform, dir, network: { kind: 'open' } })
+      const command = process.platform === 'win32' ? ['cmd.exe', '/d', '/c', 'set'] : ['env']
+      const run = spawnSync(LIVE!, ['sandbox', ...codexConfigArgs(shell), ...probe.slice(1, probe.indexOf('--')), '--', ...command], { env, encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+      const result = { code: run.status, output: `${run.stdout}\n${run.stderr}` }
+      // Read by line starts: Windows' console wraps a long line (`PATH`), never starting a wrapped part with a name and `=`.
+      const has = (name: string): boolean => new RegExp(`^${name}=`, 'mi').test(result.output)
+      expect(result.code).toBe(0)
+      expect(has('PATH')).toBe(true)
+      expect(has('GH_TOKEN')).toBe(false)
+      expect(has('OWNER_SECRET')).toBe(false)
+      expect(has('CODEX_HOME')).toBe(false)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

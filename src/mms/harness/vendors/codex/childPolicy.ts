@@ -60,12 +60,13 @@ export function codexTurnPolicy(child: ChildTurnPolicy | undefined, permissionMo
 /**
  * What a bot's grant and its sandbox policy decide about its Codex commands (`codexTurnPolicy`). `revision`: the
  * owner's setting it was read from, so a loaded thread is never reused across a change (`codexBotSandboxKey`).
- * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which).
+ * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which), or
+ *   `rules`: the owner's Codex rules files that would let a command skip the bot's approvals (`codexRulesFiles`).
  * - `open`: the sandbox is off; commands run without one, each still asking the bot's authority.
  * - `held`: in the sandbox, with the network the owner set.
  */
 export type CodexBotSandbox =
-  | { commands: 'off'; revision?: number }
+  | { commands: 'off'; revision?: number; rules?: string[] }
   | { commands: 'open'; revision: number }
   | {
       commands: 'held'
@@ -117,6 +118,21 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
   const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : [])])]
   return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [] } }
+}
+
+/**
+ * A bot's commands as `codexBotSandbox` gave them, with no command tool while the owner's Codex rules files (`rules`,
+ * from `codexRulesFiles`) are there: Codex checks a command against them before any approval, so an `allow` rule would
+ * run it without asking the bot's authority and, with the sandbox on, outside it. Already without commands: unchanged.
+ */
+export function codexBotSandboxUnderRules(sandbox: CodexBotSandbox, rules: readonly string[]): CodexBotSandbox {
+  if (sandbox.commands === 'off' || !rules.length) return sandbox
+  return { commands: 'off', revision: sandbox.revision, rules: [...rules] }
+}
+
+/** What a bot is told at the start of each turn whose commands are off for the owner's Codex rules (`codexBotSandboxUnderRules`). */
+export function codexBotRulesNote(rules: readonly string[]): string {
+  return `<mousse_note>Commands can't run on Codex here: Codex rules files on this computer (${rules.join(', ')}) let matching commands skip your approvals and your sandbox. Tell your owner, if a task needs commands; they run again once those files are gone, or on another provider. Don't try to work around it.</mousse_note>`
 }
 
 /**
@@ -349,6 +365,60 @@ function codexBotSandboxOnly(sandbox: CodexBotSandbox): Record<string, CodexConf
   }
 }
 
+/**
+ * A name no variable has: what `codexBotShellEnvironment` keeps when it has nothing to give, since Codex reads an empty
+ * keep list as "keep everything".
+ */
+const CODEX_NO_VARIABLE = 'MOUSSE_BOT_NO_VARIABLES'
+
+const isTable = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * The thread config that gives a bot's Codex commands exactly `locked`, the bot's filtered command environment
+ * (`lockedEnv`, as Pi's and Claude Code's bot commands get theirs), sandbox on or off. Codex 0.162.1 builds a command's
+ * environment from `shell_environment_policy` (config/src/shell_environment_policy.rs, protocol/src/shell_environment.rs):
+ * by default every variable of its own process, which the owner's tokens reach (`GH_TOKEN` and the like). Here it
+ * inherits only Codex's core variables (`PATH`, `HOME`, the user, locale and temporary folders: none a credential),
+ * sets `locked` over them but for `PATH`, and keeps only `locked`'s names. `PATH` comes from Codex's own process, which
+ * is the app-server's with Codex's own helper folders in front (checked on the real 0.162.1). Keeping only those names
+ * also drops what the owner's own `set` adds: thread config merges over the owner's tables key by key, so the owner's
+ * keys can't be removed, only filtered out (with `filters` when the owner's config uses them: Codex then reads only
+ * `filters` and ignores a `include_only` list). Codex's shell snapshot is
+ * filtered by the same policy. A login shell (which runs the owner's profile scripts, where tokens are often exported)
+ * and `experimental_use_profile` are off. Codex's own model sign-in is its process's, never a command's.
+ * `owner`: the owner's effective `shell_environment_policy` (`CodexUserSetup.shellEnvironmentPolicy`).
+ */
+export function codexBotShellEnvironment(locked: NodeJS.ProcessEnv, owner?: Record<string, unknown>): Record<string, CodexConfigValue> {
+  const set: Record<string, string> = {}
+  // A name with a pattern's characters can't be kept by name; no real variable has one.
+  const names: string[] = []
+  for (const [name, value] of Object.entries(locked)) {
+    if (value === undefined || /[*?[\]]/.test(name)) continue
+    names.push(name)
+    if (name.toUpperCase() !== 'PATH') set[name] = value
+  }
+  const ours = (key: string): string | undefined => names.find((name) => name.toLowerCase() === key.toLowerCase())
+  // An owner's key that is one of ours in another spelling takes our value, so neither spelling carries the owner's.
+  for (const key of isTable(owner?.set) ? Object.keys(owner.set) : []) {
+    const name = ours(key)
+    if (name !== undefined && name !== key && name.toUpperCase() !== 'PATH') set[key] = locked[name]!
+  }
+  const keep = names.length ? names : [CODEX_NO_VARIABLE]
+  const config: Record<string, CodexConfigValue> = {
+    'shell_environment_policy.inherit': 'core',
+    'shell_environment_policy.experimental_use_profile': false,
+    'shell_environment_policy.set': set,
+    allow_login_shell: false
+  }
+  if (isTable(owner?.filters)) {
+    // Codex refuses two filters that differ only in case: an owner's spelling of one of ours is kept as the owner wrote it.
+    const filters: Record<string, string> = {}
+    for (const key of Object.keys(owner.filters)) filters[key] = ours(key) !== undefined ? 'include' : 'exclude'
+    for (const name of keep) if (!Object.keys(filters).some((key) => key.toLowerCase() === name.toLowerCase())) filters[name] = 'include'
+    config['shell_environment_policy.filters'] = filters
+  } else config['shell_environment_policy.include_only'] = keep
+  return config
+}
 /** `CODEX_BOT_PROFILE`'s table: what it reads, writes and denies, and whether its commands reach the network. */
 export function codexBotProfile(profile: { base: string; readable: readonly string[]; closed: readonly string[] }, writableRoots: readonly string[], network: boolean): { filesystem: Record<string, string>; network: { enabled: boolean } } {
   const filesystem: Record<string, string> = { [profile.base]: 'read' }

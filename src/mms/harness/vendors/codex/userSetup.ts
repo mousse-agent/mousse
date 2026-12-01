@@ -1,3 +1,4 @@
+import { type Dirent, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME } from '../../../../shared/harness/mcpNames'
 import type { CodexConnection } from './CodexAppServerClient'
@@ -15,6 +16,13 @@ export interface CodexUserSetup {
   reservedMcpFiles?: Record<string, string[]>
   /** The features of the effective config (`config.features`); null when it cannot be read. */
   features: Record<string, unknown> | null
+  /**
+   * The folders of the active layers Codex loads exec-policy rules from (`<folder>/rules/*.rules`, Codex 0.162.1
+   * `load_exec_policy`): the system and user configs' folders and each trusted project's `.codex` folder.
+   */
+  ruleFolders?: string[]
+  /** The effective `shell_environment_policy` table, when the config has one. */
+  shellEnvironmentPolicy?: Record<string, unknown>
 }
 
 type ServerEntry = { enabled?: boolean | null } | null | undefined
@@ -46,8 +54,13 @@ export async function readCodexUserSetup(conn: CodexConnection, cwd: string | nu
         }
     }
     collectReserved(response.config.mcp_servers)
+    const ruleFolders: string[] = []
     for (const layer of response.layers ?? []) {
       if (layer.disabledReason) continue
+      // Codex 0.162.1 `ConfigLayerEntry::config_folder`: a system or user layer's file's folder, a project's `.codex`.
+      const kind = layer.name?.type
+      const ruleFolder = kind === 'project' ? layer.name?.dotCodexFolder : (kind === 'system' || kind === 'user') && layer.name?.file ? dirname(layer.name.file) : undefined
+      if (ruleFolder) ruleFolders.push(ruleFolder)
       for (const name of enabledServers(layer.config?.mcp_servers)) names.add(name)
       // Codex 0.162.1 ConfigLayerSource: project sources carry dotCodexFolder, user sources a file.
       const folder = layer.name?.type === 'project' ? layer.name.dotCodexFolder : undefined
@@ -57,8 +70,48 @@ export async function readCodexUserSetup(conn: CodexConnection, cwd: string | nu
       collectReserved(layer.config?.mcp_servers, file)
     }
     const features = response.config.features
-    return { mcpServers: [...names], reservedMcpServers: [...reserved], reservedMcpFiles: reservedFiles, features: features && typeof features === 'object' ? features as Record<string, unknown> : {} }
+    const shell = response.config.shell_environment_policy
+    return {
+      mcpServers: [...names], reservedMcpServers: [...reserved], reservedMcpFiles: reservedFiles,
+      features: features && typeof features === 'object' ? features as Record<string, unknown> : {},
+      ruleFolders,
+      ...(shell && typeof shell === 'object' && !Array.isArray(shell) ? { shellEnvironmentPolicy: shell as Record<string, unknown> } : {})
+    }
   } catch {
     return { mcpServers: null, features: null }
   }
+}
+
+/**
+ * The exec-policy rules files Codex would load from `folders` (each layer's `rules` folder, as Codex 0.162.1
+ * `collect_policy_files` reads it: the regular files named `*.rules` directly in it) that hold anything but blank lines
+ * and comments. A folder or file that can't be read counts too: Codex would refuse to load the thread, or load rules
+ * Mousse can't see. A rule there decides before any approval: an `allow` rule (the default decision, and what Codex's
+ * own "don't ask again" writes) runs a matching command without asking, and outside its sandbox. Codex's app-server
+ * has no switch that leaves these out of one thread (`ignore_user_and_project_exec_policy_rules` is set only by
+ * `codex exec --ignore-rules`), so a bot's commands don't run on Codex while there is one (`codexBotSandbox`).
+ */
+export function codexRulesFiles(folders: readonly string[]): string[] {
+  const found = new Set<string>()
+  for (const folder of new Set(folders)) {
+    const dir = join(folder, 'rules')
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') found.add(dir)
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.rules')) continue
+      const file = join(dir, entry.name)
+      try {
+        // A `#` ends a line's code (Starlark comments); one inside a string only hides that string's rest, never a rule.
+        if (readFileSync(file, 'utf8').split(/\r?\n/).some((line) => line.replace(/#.*/, '').trim() !== '')) found.add(file)
+      } catch {
+        found.add(file)
+      }
+    }
+  }
+  return [...found].sort()
 }
