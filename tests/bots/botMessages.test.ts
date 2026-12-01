@@ -15,11 +15,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, PI, start, type BotFixture } from './botFixture'
 
 
 let f: BotFixture
@@ -50,7 +52,7 @@ async function tool(name: string, prepared: PreparedBotTurn, threadId: string, a
 /** The owner writes to `botId`; the chat turn their message started, running. */
 async function chat(botId: string, text: string, id: string) {
   await f.bots.service.chatSend({ botId, text, clientRequestId: id })
-  const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+  const activation = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === `chat:${id}`)!
   return { activation, ...(await start(f, activation.id)) }
 }
 
@@ -104,6 +106,35 @@ describe('a message to another bot', () => {
     // Alpha's reply goes to its own chat, for the owner.
     await finish(f, got.payload, 'completed', { text: 'Plusy found a bug on the login page. I logged it.' })
     expect(chatOf(f, alpha).at(-1)).toMatchObject({ author: 'bot', kind: 'text', text: 'Plusy found a bug on the login page. I logged it.' })
+  })
+
+  it.each(['idle', 'active'] as const)('reaches the next owner turn when the receiving chat was %s', async (state) => {
+    const store = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
+    f.host.journal!.appendInTx = (tx, row) => { store.appendInTx(tx, row) }
+    f.host.context = createBotContextProvider({ store, journal: f.host.journal! })
+    f.host.chatResumes = (instanceId) => instanceId === PI.instanceId
+    const sender = await chat(plusy, 'Tell Alpha what you found.', 'sender')
+    const active = state === 'active' ? await chat(alpha, 'What is on today?', 'active') : undefined
+
+    const message = 'The violet release is blocked.\nThe failing check is checkout.'
+    await send(plusy, sender.activation.id, 'Alpha', message)
+    expect(messageRows(alpha).map(botMessageFrom)).toEqual([{ botId: plusy, name: 'Plusy', message }])
+    const notice = await messageTurn(alpha)
+    expect(notice.prepared.prompt).toContain(`<quoted from="bot Plusy">\n${message}\n</quoted>`)
+    expect(ownerChatTurn(notice.activation)).toBe(false)
+
+    if (active) {
+      expect(active.prepared.preamble).not.toContain(message)
+      await finish(f, active.payload, 'completed', { text: 'One meeting.' })
+    } else {
+      await finish(f, notice.payload, 'completed', { text: '[SILENT]' })
+    }
+
+    const next = await chat(alpha, 'What did Plusy say?', 'next')
+    expect(next.prepared.history).toBe(active ? 'thread' : 'cleared')
+    expect(next.prepared.preamble).toContain(`<quoted from="bot Plusy">\n${message}\n</quoted>`)
+    await finish(f, next.payload, 'completed', { text: 'The violet release is blocked.' })
+    if (active) await finish(f, notice.payload, 'completed', { text: '[SILENT]' })
   })
 
   it('can\'t end its own frame early', async () => {
