@@ -97,17 +97,6 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
-      "task": "fix-nightly-208-hello-ceiling",
-      "session": "Animatrix-68d827",
-      "machine": "Animatrix",
-      "branch": "fix-nightly-208-hello-ceiling",
-      "paths": [
-        "tests/bots/botHelloCeiling.test.ts"
-      ],
-      "claimedAt": "2026-12-01T07:37:51.146Z",
-      "expiresAt": "2026-12-01T09:37:51.146Z"
-    },
-    {
       "task": "fix/thread-bot-mentions",
       "session": "Animatrix-14ef8e",
       "machine": "Animatrix",
