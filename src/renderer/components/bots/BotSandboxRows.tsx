@@ -29,7 +29,10 @@ interface BotSandboxState {
   busy: Readonly<Record<string, true>>
   /** The terminal Install what's missing opened, by bot, until it ends or closes. */
   installing: Readonly<Record<string, string>>
-  /** The bot's computer gave no install command: Install isn't offered again. */
+  /**
+   * The bot's computer gave no install command for this card's launcher (`installKey`): Install isn't offered again
+   * there. Kept per card, so a stale card never hides Install on another launcher's card or in About.
+   */
   noInstall: Readonly<Record<string, true>>
   /** Reads the view again; `recheck` starts the sandbox again first. A failed read leaves what was shown. */
   load(botId: string, recheck?: boolean): Promise<void>
@@ -38,6 +41,11 @@ interface BotSandboxState {
   /** Install what's missing, on the bot's computer. */
   /** `entry`: the launcher of the card Install was pressed on (`BotSandboxCard.entry`). */
   install(botId: string, entry?: string): Promise<void>
+}
+
+/** Where Install was pressed: the bot (About), or the bot and the launcher of a card (`BotSandboxCard.entry`). */
+export function installKey(botId: string, entry?: string): string {
+  return entry === undefined ? botId : `${botId}\u0000${entry}`
 }
 
 const without = <T,>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => {
@@ -113,7 +121,7 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     }
     set((state) => ({ busy: without(state.busy, botId) }))
     if (!command) {
-      set((state) => ({ noInstall: { ...state.noInstall, [botId]: true } }))
+      set((state) => ({ noInstall: { ...state.noInstall, [installKey(botId, entry)]: true } }))
       return
     }
     const node = useBotsStore.getState().bots.find((bot) => bot.id === botId)?.lives?.node ?? null
@@ -165,7 +173,7 @@ export function BotSandboxRows({ bot, open, refresh, Row, surface = false }: { b
   const view = useBotSandbox((s) => s.views[bot.id])
   const error = useBotSandbox((s) => s.errors[bot.id])
   const busy = useBotSandbox((s) => Boolean(s.busy[bot.id]))
-  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[bot.id]))
+  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[installKey(bot.id)]))
   const blocked = botSetupBlock(bot)
   const away = Boolean(bot.lives?.offline)
   useEffect(() => { if (open && !away) void useBotSandbox.getState().load(bot.id) }, [bot.id, open, away, refresh])
@@ -206,7 +214,7 @@ export function BotSandboxCardRow({ botId, card }: { botId: string; card: BotSan
   const bot = useBotsStore((s) => s.bots.find((entry) => entry.id === botId))
   const view = useBotSandbox((s) => s.views[botId])
   const error = useBotSandbox((s) => s.errors[botId])
-  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[botId]))
+  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[installKey(botId, card.entry)]))
   const away = Boolean(bot?.lives?.offline)
   useEffect(() => { if (!away) void useBotSandbox.getState().load(botId) }, [botId, away])
   const blocked = bot ? botSetupBlock(bot) : undefined

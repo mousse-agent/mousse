@@ -9,7 +9,7 @@
  * - the sandbox here: starts, or can't (a missing package);
  * - turns: a chat turn, work (twice), the work's end.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngineError } from '../../src/mms/bots/activation/BotEngine'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import type { BotSandboxResolver, BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
@@ -139,6 +139,33 @@ describe("a bot's command sandbox setting", () => {
     await finish(f, next.payload, 'completed', { text: 'Done without it.' })
     await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
     expect(f.store.activation(turn.id)!.status).not.toBe('blocked')
+  })
+
+  it("after a restart, work parked for another entry's sandbox waits for that entry's own probe: not probed is not started", async () => {
+    // A subagent's entry (`second`) misses socat; the work's own entry and Mousse's runner start.
+    let socat = false
+    const second: BotSandboxSupport = { ...STARTING_SANDBOX, key: 'second', probe: async () => (socat ? undefined : missingPackages(['socat'], 'Claude Code')) }
+    f.host.harness.botSandbox = (instanceId) => (instanceId === 'second' ? second : support)
+    const sandboxes = () => (f.bots as unknown as { sandboxes: BotSandboxResolver }).sandboxes
+    const turn = await work('second')
+    // As a subagent's start on that entry finds it (`sandboxOf` for the subagent's launch).
+    const unavailable = await sandboxes().resolve(botId, { instanceId: 'second' }, 'subagent')
+    expect(unavailable).toMatchObject({ kind: 'unavailable', reason: 'missing_packages' })
+    ;(f.bots as unknown as { sandboxUnavailable(row: unknown, policy: unknown, entry: string): void }).sandboxUnavailable(f.store.activation(turn.id)!, unavailable, 'second')
+    await finish(f, turn.payload, 'completed', { text: "My subagent couldn't run commands." })
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    // Mousse restarts: nothing of `second` is known here, and About probes only the work's entry and the runner.
+    await f.restart()
+    expect(sandboxes().probed(botId, { instanceId: 'second' })).toBe(false)
+    await f.bots.service.sandboxGet(botId)
+    // `second` is probed for the waiting work, still misses socat, and the work waits.
+    await vi.waitFor(() => expect(sandboxes().probed(botId, { instanceId: 'second' })).toBe(true))
+    await new Promise((done) => setTimeout(done, 20))
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    // The owner installs it: the next look probes `second` again, and the work carries on.
+    socat = true
+    await f.bots.service.sandboxGet(botId)
+    await vi.waitFor(() => expect(f.store.activation(turn.id)!.status).not.toBe('blocked'))
   })
 
   it("About reads each bot's own folder: one bot's command rules on a shared entry leave another bot's sandbox alone", async () => {

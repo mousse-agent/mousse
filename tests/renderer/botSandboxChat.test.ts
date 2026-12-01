@@ -172,6 +172,30 @@ describe("the chat's sandbox card", () => {
     expect(created).toEqual([{ botId: 'inbox' }])
   })
 
+  it("Install is decided per card: a stale card whose launcher has nothing to install hides its own Install, never another card's", async () => {
+    const old: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    // The old card's launcher has no state in the view (stands as posted); the second entry still misses socat.
+    fake.sandboxes.inbox = { ...started, entries: { claude: started.policy, 'claude:second': second } }
+    fake.bots = [inbox]
+    fake.chats.inbox = [
+      { seq: 1, id: 'bm_sandbox_1', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(old, 'Ubuntu box', 'claude:old')] },
+      { seq: 2, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }
+    ]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    const cards = () => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-sandbox-card"]')]
+    // The old card's launcher was repaired already: its computer has nothing to install.
+    fake.installCommand = undefined
+    await click(button("Install what's missing", cards()[0]!))
+    expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:old'])
+    expect(button("Install what's missing", cards()[0]!)).toBeUndefined()
+    // The second card still offers it.
+    expect(button("Install what's missing", cards()[1]!)).toBeDefined()
+  })
+
   it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
     const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
     fake.sandboxes.inbox = { ...started, runner }

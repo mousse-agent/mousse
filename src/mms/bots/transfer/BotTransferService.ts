@@ -1162,8 +1162,8 @@ export class BotTransferService {
           bundle.registry.pausedReason
         )
 
-        // The owner's command sandbox setting; one from before it (format 1 or 2) gets the upgrade's held default, as a bot
-        // that existed there before the setting would. Support is checked again here when its first turn starts.
+        // The owner's command sandbox setting; one from before it (format 1 or 2) gets the default, off, as every first
+        // setting does (`BOT_SANDBOX_DEFAULT`). Support is checked again here when its first turn starts.
         const sandbox = bundle.sandbox ?? BOT_SANDBOX_DEFAULT
         store.run("INSERT INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(bot_id) DO UPDATE SET sandbox = excluded.sandbox, network_json = excluded.network_json, revision = 1, updated_at = excluded.updated_at",
           botId, sandbox.sandbox, JSON.stringify({ kind: sandbox.network.kind }), new Date(this.host.now()).toISOString())

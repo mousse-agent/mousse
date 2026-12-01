@@ -4587,15 +4587,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its card may show again later; every card when the setting changed (`entry` undefined).
     if (entry === undefined) this.sandboxCards.delete(botId)
     else this.sandboxCards.get(botId)?.delete(entry)
+    this.wakeSandboxWaiters(botId, true)
+  }
+
+  /**
+   * Work waiting for the sandbox carries on once every launcher it met unavailable starts (or the sandbox is off), as
+   * kept with it; work parked by an earlier build, which kept none, waits for its provider's. A launcher not probed here
+   * since the last start or recheck doesn't count as started, and one that failed may have been fixed since (About probes
+   * only the work's provider and Mousse's runner): with `probe`, each is probed again, and the work is looked at again
+   * once those probes end.
+   */
+  private wakeSandboxWaiters(botId: string, probe: boolean): void {
     let woken = 0
+    const unprobed = new Set<string>()
     for (const waiting of this.store.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox'", botId)) {
       const id = String(waiting.id)
-      // It carries on once every launcher it met unavailable starts (or the sandbox is off), as kept with it; work parked
-      // by an earlier build, which kept none, waits for its provider's.
       const row = this.store.activation(id)
       const kept = this.sandboxNeeds.get(id) ?? this.store.sandboxNeeds(id)
-      const needs = kept.size ? kept : new Set([row?.selection ? sandboxEntry({ instanceId: row.selection.instanceId }) : RUNNER_ENTRY])
-      if ([...needs].some((need) => this.sandboxes.resolveNow(botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').kind === 'unavailable')) continue
+      const needs = [...(kept.size ? kept : new Set([row?.selection ? sandboxEntry({ instanceId: row.selection.instanceId }) : RUNNER_ENTRY]))]
+      const notYet = needs.filter((need) => !this.sandboxes.probed(botId, sandboxTargetOf(need)) || this.sandboxes.resolveNow(botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').kind === 'unavailable')
+      if (notYet.length) {
+        for (const need of notYet) unprobed.add(need)
+        continue
+      }
       woken += this.store.run("UPDATE bot_activations SET end_reason = 'sandbox_ready' WHERE id = ? AND status = 'blocked' AND end_reason = 'sandbox'", id)
       this.sandboxNeeds.delete(id)
     }
@@ -4604,6 +4618,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (woken > 0) {
       this.changed({ botId })
       this.pumpLater(botId)
+    }
+    if (probe && unprobed.size) {
+      void Promise.all([...unprobed].map((need) => this.sandboxes.resolve(botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').catch(() => undefined)))
+        .then(() => this.wakeSandboxWaiters(botId, false))
+        .catch((error: unknown) => console.warn('waiting work could not be looked at again after its sandbox probes', { botId, error: error instanceof Error ? error.message : String(error) }))
     }
   }
 

@@ -130,6 +130,19 @@ export class BotSandboxResolver {
     this.failed.set(key, unavailable)
   }
 
+  /**
+   * Whether the launcher's state here is known: decided without a probe (off, no sandbox here), or probed since the last
+   * recheck. `resolveNow` reads an unprobed launcher as held, which only its real start may contradict; work waiting for
+   * the sandbox must not take that as started (`BotEngine.wakeSandboxWaiters`).
+   */
+  probed(botId: string, target: BotSandboxTarget): boolean {
+    const setting = this.deps.setting(botId)
+    const support = this.deps.support(target)
+    if (this.decided(botId, setting, support, 'work')) return true
+    const key = this.keyOf(support!, setting.network)
+    return this.started.has(key) || this.failed.has(key)
+  }
+
   /** Forgets every success, so the next launch probes again (Install what's missing, a recheck). */
   recheck(): void {
     this.started.clear()
