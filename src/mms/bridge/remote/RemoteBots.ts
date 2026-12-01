@@ -770,6 +770,8 @@ function refusal(error: unknown): never {
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
+  // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
+  if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)

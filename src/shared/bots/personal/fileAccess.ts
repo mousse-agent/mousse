@@ -102,6 +102,11 @@ export interface BotFileScope {
 export interface BotFileAsk {
   folder: string
   access: BotFileAccessLevel
+  /**
+   * The folder's real path when the bot asked (links and junctions followed), kept by Mousse, never given by the bot.
+   * An answer is refused when the folder leads somewhere else since; a decline holds for the folder by either path.
+   */
+  real?: string
 }
 
 /** Why `value` is not a `BotFileAccessChange`, or undefined when it is one. */

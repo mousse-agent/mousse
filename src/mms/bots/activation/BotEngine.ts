@@ -133,7 +133,7 @@ import type { BackgroundJobService } from '../../background/BackgroundJobService
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
-import { BotFileAccess, BotFileAccessError, inside as insideFolder } from '../files/BotFileAccess'
+import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
 import { botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
@@ -4639,7 +4639,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (decided.ok) return `The owner already allowed this (${folder}). Use it now.`
     if (decided.reason === 'protected') return `${folder} holds Mousse's own settings or your owner's sign-ins, so it can't be given. Carry on without it.`
     if (!existsSync(folder)) return `${folder} is not on ${this.sandboxComputer()} now. Check the path, or tell your owner.`
-    return { folder, access }
+    return { folder, access, real: realPathOf(folder) }
   }
 
   /**
@@ -4651,8 +4651,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const denied of this.store.escalations({ botId, status: 'denied' })) {
       if (!('files' in denied.permission) || !denied.answeredAt) continue
       if (this.store.ownerWroteSinceDenial(denied)) continue
-      const folder = denied.permission.files.folder
-      if (insideFolder(folder, asked.folder) || insideFolder(asked.folder, folder)) return true
+      // By the path as written and as it really is, on both sides: a link or junction to a declined folder is that folder.
+      const declined = [denied.permission.files.folder, denied.permission.files.real ?? realPathOf(denied.permission.files.folder)]
+      const wanted = [asked.folder, asked.real ?? realPathOf(asked.folder)]
+      if (declined.some((folder) => wanted.some((place) => insideFolder(folder, place) || insideFolder(place, folder)))) return true
     }
     return false
   }
@@ -4726,6 +4728,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (ask.mode === 'wall' && this.store.activation(ask.activationId)?.status === 'running')
         throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
       if (!('add' in change) || change.add.path !== ask.permission.files.folder) throw new BotEngineError('invalid_answer', 'Answer with the folder the bot asked for.')
+      // A link or junction that leads to another folder since the bot asked: the card no longer shows what Allow gives.
+      const asked = ask.permission.files
+      const now = realPathOf(asked.folder)
+      if (asked.real !== undefined && !(insideFolder(asked.real, now) && insideFolder(now, asked.real)))
+        throw new BotEngineError('ask_changed', `${asked.folder} leads to another folder since the bot asked. Choose Don't allow, then let it ask again.`)
     }
     let result: ReturnType<BotFileAccess['change']>
     try {
@@ -6468,7 +6475,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       raised = this.store.db.transaction(() => {
         const open = this.store.openAsk(row.botId, fingerprint)
         if (open) return { askId: open.id, created: false }
-        if (this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
+        // A folder ask is held by the owner's next message alone (`fileAskDeclined`), in both lanes, never by the cooldown.
+        if (!('files' in permission) && this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
         // Never for a skill or MCP tool that is not here.
         if (!this.askable(permission)) return { refused: BOT_ASK_UNKNOWN_TEXT }
         if (this.repeatedAsk(row.botId, permission)) return { refused: BOT_ASK_DUPLICATE_TEXT }

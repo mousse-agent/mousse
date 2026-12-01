@@ -32,7 +32,11 @@ interface BotFileAccessState {
   answer(botId: string, askId: string, folder: string, scope: BotFileAskScope, access: BotFileAccessLevel): Promise<string | undefined>
 }
 
-const codeOf = (cause: unknown) => (cause as { code?: unknown } | null)?.code
+/** The refusal's code: this window's own, or the reason another computer's refusal carries (`conflict`, `details.reason`). */
+const codeOf = (cause: unknown) => {
+  const value = cause as { code?: unknown; details?: { reason?: unknown } } | null
+  return value?.code === 'conflict' && typeof value.details?.reason === 'string' ? value.details.reason : value?.code
+}
 
 const without = <T,>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => {
   const { [key]: _gone, ...rest } = record
