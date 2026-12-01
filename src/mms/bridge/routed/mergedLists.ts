@@ -1133,6 +1133,7 @@ export class MergedLists implements RemoteListsPort {
   /**
    * A row a bot's thread here started there (`startedFrom.agent` from this computer, not as a subagent) names that bot,
    * so the bot's "See all", the Bots filter and the thread's "Started by" read it as they read the bot's threads here.
+   * It names this computer (`node`): a row of another computer that names no computer names a bot of that computer.
    */
   private withBot(row: Thread): Thread {
     const agent = row.startedFrom?.agent
@@ -1140,7 +1141,7 @@ export class MergedLists implements RemoteListsPort {
     if (!agent || agent.subagent || !self || row.startedFrom?.node !== self || !this.options.botOf) return row
     try {
       const bot = this.options.botOf(agent.thread)
-      if (bot) row.startedByBot = { botId: bot.botId, name: bot.name }
+      if (bot) row.startedByBot = { botId: bot.botId, name: bot.name, node: self }
     } catch {
       // Without its bot the row is listed as it came.
     }
