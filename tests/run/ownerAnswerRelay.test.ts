@@ -375,20 +375,47 @@ describe('the tool row of a relayed question_ask', () => {
     sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId, summary: 'The tool returned successfully.', ...named, response })
   }
 
-  it('keeps a fixed line, never the words, whatever runtime reported it and however it spelled the tool; any other result stays as it was', () => {
+  const outputOf = (messages: ReturnType<typeof transcriptSink>['messages'], index: number) => (messages[index]!.activity as { output?: string } | undefined)?.output
+
+  it('keeps a fixed line for Mousse\'s question_ask, never the words, in each runtime\'s spelling of it', () => {
     const { sink, messages } = transcriptSink()
     call(sink, 'pi', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, relayed)
     call(sink, 'claude', { title: 'mcp__mousse__question_ask', details: [] }, relayed)
-    // ACP names a Mousse tool by its title, and reports the result as the row's output, streamed or at the end.
+    // ACP names a Mousse tool by its title, and reports the result as the row's output.
     const acp = { title: 'question_ask (mousse MCP Server)', details: [] }
     sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'acp', summary: '', ...acp, activity: { toolName: acp.title } })
-    sink.tool({ kind: 'mcp_tool_call', phase: 'update', callId: 'acp', summary: '', ...acp, activity: { output: relayed } })
     sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId: 'acp', summary: 'The tool returned successfully.', ...acp, activity: { output: relayed } })
-    call(sink, 'plain', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, JSON.stringify({ db: 'pg' }, null, 2))
-    const outputs = messages.map((message) => (message.activity as { output?: string } | undefined)?.output)
-    expect(outputs).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, JSON.stringify({ db: 'pg' }, null, 2)])
+    expect([0, 1, 2].map((index) => outputOf(messages, index))).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT])
     expect(JSON.stringify(messages)).not.toContain('staging')
     // Cut to its head, as a runtime cuts a long result, it still says it was relayed.
-    expect(keptToolOutput(relayed.slice(0, 40))).toBe(RELAYED_RESULT_KEPT)
+    expect(keptToolOutput('question_ask', relayed.slice(0, 120))).toBe(RELAYED_RESULT_KEPT)
+  })
+
+  it('a relayed result streamed in pieces is never kept, before it is known or after', () => {
+    const { sink, messages } = transcriptSink()
+    const acp = { title: 'question_ask (mousse MCP Server)', details: [] }
+    const cut = relayed.indexOf('"answers"')
+    sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'acp', summary: '', ...acp, activity: { toolName: acp.title } })
+    sink.tool({ kind: 'mcp_tool_call', phase: 'update', callId: 'acp', summary: '', ...acp, activity: { output: relayed.slice(0, cut) } })
+    expect(outputOf(messages, 0)).toBe(RELAYED_RESULT_KEPT)
+    // The answers stream after it is known: they never join it.
+    sink.tool({ kind: 'mcp_tool_call', phase: 'update', callId: 'acp', summary: '', ...acp, activity: { output: relayed.slice(cut) } })
+    expect(outputOf(messages, 0)).toBe(RELAYED_RESULT_KEPT)
+    // A completion that carries only the last piece keeps the fixed line too.
+    sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId: 'acp', summary: 'The tool returned successfully.', ...acp, activity: { output: relayed.slice(cut) } })
+    expect(outputOf(messages, 0)).toBe(RELAYED_RESULT_KEPT)
+    expect(JSON.stringify(messages)).not.toContain('staging')
+  })
+
+  it('keeps every other output as it was: another tool\'s with a relayed field, another Mousse tool\'s, a plain answer', () => {
+    const { sink, messages } = transcriptSink()
+    const plain = JSON.stringify({ db: 'pg' }, null, 2)
+    const lookalike = JSON.stringify({ relayed: { db: 'yes' }, answers: { db: OWNER_TEXT } }, null, 2)
+    call(sink, 'github', { title: 'mcp__github__get_issue', details: [] }, relayed)
+    call(sink, 'thread_read', { title: 'mcp__mousse__thread_read', details: [] }, relayed)
+    call(sink, 'relay-tool', { title: 'mcp__mousse-relay__question_ask', details: [] }, relayed)
+    call(sink, 'lookalike', { title: 'mcp__mousse__question_ask', details: [] }, lookalike)
+    call(sink, 'plain', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, plain)
+    expect([0, 1, 2, 3, 4].map((index) => outputOf(messages, index))).toEqual([relayed, relayed, relayed, lookalike, plain])
   })
 })

@@ -49,6 +49,11 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
     {thread && <p className="bot-question-settled">
       {'Asked in '}<button type="button" className="bot-question-thread" title="Open this thread" onClick={() => openThread(thread.threadId)}>{thread.title}</button>
     </p>}
+    {/* The thread's options that can't be buttons, each label exactly as written: plain text, never Markdown, every
+        space and line break kept. */}
+    {thread?.options && <ol className="bot-question-options" aria-label="Options">
+      {thread.options.map((label, index) => <li key={index} style={{ whiteSpace: 'pre-wrap' }}>{label}</li>)}
+    </ol>}
     {defaulted && <p className="bot-question-settled">{`No answer · ${went}`}</p>}
     <div className="bot-ask-buttons" role="group" aria-label="Answers">
       {question.choices.map((choice) => (

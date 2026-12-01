@@ -2,6 +2,7 @@
  * An owner's answer a bot relays to a question of a thread it started (docs/plans/owner-answer-relay.md). The owner's
  * words are the saved message of their chat with the bot, exactly; the bot only passes them on. Browser-safe.
  */
+import { mousseToolOfName } from './cuaActivity'
 
 /** How the owner answered: their own words (typed), or a tap on one of the question's options. */
 export type OwnerRelayKind = 'typed' | 'option'
@@ -73,13 +74,18 @@ export function relayedResultText(answers: unknown, relayed: Record<string, unkn
 /** What a tool row keeps of a relayed `question_ask` result: never the words, which only the answered row holds. */
 export const RELAYED_RESULT_KEPT = 'The user answered in their chat with their bot. Their answer is in the row that says so, which Forget reaches.'
 
-const RELAYED_RESULT = /^\s*\{\s*"relayed"\s*:\s*\{/
+/**
+ * The head of a relayed `question_ask` result (`relayedResultText`, pretty-printed), exactly: `relayed` first, then its
+ * first question's note, which opens with who answered and how they got there. A result cut to its head still matches.
+ */
+const RELAYED_RESULT = /^\{\n {2}"relayed": \{\n {4}"(?:[^"\\\n]|\\.)*": \{\n {6}"from": "user",\n {6}"via": "their bot /
 
 /**
  * A tool row's output as Mousse keeps it: a relayed `question_ask` result is `RELAYED_RESULT_KEPT`, anything else as is.
- * Known by its shape alone, never by the tool's name: each runtime spells that its own way
- * (`mcp__mousse__question_ask`, `question_ask (mousse MCP Server)`, …), and a name missed would keep the words.
+ * Only a call of Mousse's own `question_ask`, in any runtime's spelling (`mousseToolOfName`: `mcp__mousse__question_ask`,
+ * `question_ask (mousse MCP Server)`, Pi's bare `question_ask`, …), and only a result of exactly the relayed shape: any
+ * other tool's output, a `relayed` field in it included, is kept as it is.
  */
-export function keptToolOutput(output: string): string {
-  return RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
+export function keptToolOutput(toolName: string | undefined, output: string): string {
+  return mousseToolOfName(toolName) === 'question_ask' && RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
 }

@@ -51,8 +51,9 @@ export interface BotQuestionRelay {
 
 /**
  * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
- * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise the
- * options are listed in the question's words, and the owner answers in their own words. "Other…" is always offered.
+ * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
+ * the bubble lists the options as plain text from `relay.options` (`threadOptionsOf`), and the owner answers in their
+ * own words. "Other…" is always offered.
  */
 export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
   const { prompt, ...kept } = relay
@@ -60,20 +61,15 @@ export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string })
   const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
     && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
     && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
-  return { question: fits || !labels.length ? prompt : `${prompt}\n\nOptions:\n${listedOptions(labels)}`, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
 }
 
 /**
- * The thread's options as the question lists them, each label exactly as the thread wrote it. Plain labels (one line,
- * no spacing a chat would fold) are a list; otherwise each is quoted in a code block, where every space, tab and line
- * break shows, so two labels that differ only there never read the same.
+ * The thread's option labels a bubble lists as plain text, exactly as the thread wrote them: those of a thread question
+ * whose options are not its buttons. Undefined for any other question.
  */
-function listedOptions(labels: readonly string[]): string {
-  if (labels.every((label) => label === label.trim() && !/\s\s|[^\S ]/.test(label))) return labels.map((label) => `- ${label}`).join('\n')
-  const lines = labels.map((label, index) => `${index + 1}. ${JSON.stringify(label)}`)
-  const longest = Math.max(0, ...lines.map((line) => Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length))))
-  const fence = '`'.repeat(Math.max(3, longest + 1))
-  return `${fence}\n${lines.join('\n')}\n${fence}`
+export function threadOptionsOf(spec: Pick<BotQuestionSpec, 'choices' | 'relay'>): string[] | undefined {
+  return spec.relay?.options.length && !spec.choices.length ? spec.relay.options.map((option) => option.label) : undefined
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
@@ -146,7 +142,15 @@ export interface BotChatQuestion {
   /** A later nudge carries the question's answers while it waits: this row (its bubble, or an earlier nudge) shows none. */
   nudged?: true
   /** The question is one of the owner's threads' (`BotQuestionSpec.relay`): the bubble names that thread. */
-  thread?: { threadId: string; title: string }
+  thread?: {
+    threadId: string
+    title: string
+    /**
+     * The thread's options, each label exactly as the thread wrote it, when they can't be buttons (`threadQuestionSpec`):
+     * drawn as plain text that keeps every space and line break, never as Markdown.
+     */
+    options?: string[]
+  }
 }
 
 export const MAX_QUESTION_CHARS = 600

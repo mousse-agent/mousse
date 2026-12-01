@@ -20,7 +20,7 @@ import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { relayAnsweringLine } from '../../src/mms/bots/chat/BotChatService'
-import { threadQuestionSpec } from '../../src/shared/bots/personal/questions'
+import { threadOptionsOf, threadQuestionSpec } from '../../src/shared/bots/personal/questions'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
@@ -105,16 +105,16 @@ describe('a thread question shown in the bot chat', () => {
       .toEqual([{ threadId: 'job-1', requestId: 'req-1' }, { threadId: 'job-2', requestId: 'req-2' }])
   })
 
-  it('lists the thread\'s options in the question when they can\'t be buttons', () => {
-    const options = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((label) => ({ id: label.toLowerCase(), label }))
-    const many = threadQuestionSpec({ ...THREAD_QUESTION, options })
-    expect(many).toMatchObject({ question: 'Which database?\n\nOptions:\n- One\n- Two\n- Three\n- Four\n- Five\n- Six', choices: [], other: true })
-    const long = threadQuestionSpec({ ...THREAD_QUESTION, options: [{ id: 'a', label: 'A'.repeat(41) }, { id: 'b', label: 'B' }] })
-    expect(long.question).toContain(`- ${'A'.repeat(41)}\n- B`)
+  it('gives the bubble the thread\'s exact option labels as its own data when they can\'t be buttons; its words stay the thread\'s', async () => {
+    const labels = ['run  tests', 'run tests', 'run\ntests', '**all** of `them`', 'x'.repeat(41), 'Six']
+    f.host.ownerRelayQuestion = () => ({ ...THREAD_QUESTION, options: labels.map((label, index) => ({ id: `o${index}`, label })) })
+    expect(threadQuestionSpec({ ...THREAD_QUESTION, options: labels.map((label, index) => ({ id: `o${index}`, label })) })).toMatchObject({ question: 'Which database?', choices: [], other: true })
+    const { bubble } = await shown()
+    expect(bubble.text.slice(0, bubble.plainFrom)).toBe('Which database?')
+    expect(bubble.question).toMatchObject({ choices: [], other: true, thread: { threadId: 'job-1', title: 'Fix login', options: labels } })
+    // Options that fit as buttons are buttons, and nothing is listed.
     expect(threadQuestionSpec(THREAD_QUESTION)).toMatchObject({ question: 'Which database?', choices: [{ label: 'Postgres' }, { label: 'SQLite' }] })
-    // Labels that differ only in their spacing or line breaks are listed exactly, so they never read the same.
-    const spaced = threadQuestionSpec({ ...THREAD_QUESTION, options: [{ id: 'a', label: 'run  tests' }, { id: 'b', label: 'run tests' }, { id: 'c', label: 'run\ntests' }, { id: 'd', label: 'x'.repeat(41) }] })
-    expect(spaced.question).toBe(`Which database?\n\nOptions:\n\`\`\`\n1. "run  tests"\n2. "run tests"\n3. "run\\ntests"\n4. "${'x'.repeat(41)}"\n\`\`\``)
+    expect(threadOptionsOf(threadQuestionSpec(THREAD_QUESTION))).toBeUndefined()
   })
 
   it('is refused when the host refuses it, or when the bot adds words of its own', async () => {

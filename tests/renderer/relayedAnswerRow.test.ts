@@ -112,4 +112,16 @@ describe('a thread question in the bot chat', () => {
     act(() => root.render(createElement(BotQuestionReplies, { question: question({ choices: [] }), onAnswer: async () => true, onOther: () => undefined })))
     expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Reply…'])
   })
+
+  it('lists options that can\'t be buttons as the thread wrote them: plain text, spacing and line breaks kept, no Markdown', () => {
+    const labels = ['run  tests', 'run tests', 'run\ntests', '**all** of `them` [here](mousse://x)']
+    act(() => root.render(createElement(BotQuestionReplies, { question: question({ choices: [], thread: { threadId: 't1', title: 'Fix login', options: labels } }), onAnswer: async () => true, onOther: () => undefined })))
+    const items = [...host.querySelectorAll<HTMLElement>('.bot-question-options li')]
+    expect(items.map((item) => item.textContent)).toEqual(labels)
+    expect(items.every((item) => item.style.whiteSpace === 'pre-wrap')).toBe(true)
+    // Markdown punctuation stays text: nothing is drawn bold, as code, or as a link.
+    expect(host.querySelector('.bot-question-options strong, .bot-question-options code, .bot-question-options a')).toBeNull()
+    // Buttons stay what they were: the thread's title and Reply.
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Reply…'])
+  })
 })

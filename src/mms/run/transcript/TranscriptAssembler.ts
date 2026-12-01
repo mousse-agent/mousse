@@ -13,7 +13,7 @@ import {
   type ActivityStatus,
   type AgentActivityItem
 } from '../../../shared/agentActivity'
-import { keptToolOutput } from '../../../shared/ownerRelay'
+import { keptToolOutput, RELAYED_RESULT_KEPT } from '../../../shared/ownerRelay'
 import { subagentToolName } from '../../../shared/subagentTools'
 import { parseProviderToolCall } from '../../../shared/toolCallDisplay'
 import type { ChatMessage, TurnPhase } from '../../../shared/types'
@@ -531,7 +531,7 @@ export class TranscriptAssembler {
   /** A repeated start of a running call: its arguments or typed fields arrived after it started. */
   private refillOpenTool(open: ChatMessage, event: StreamingLlmToolEvent): void {
     let activity = open.activity
-    if (activity && event.activity) activity = withKeptOutput(mergeActivityPatch(activity, withoutOutcome(event.activity)))
+    if (activity && event.activity) activity = withKeptOutput(mergeActivityPatch(activity, withoutOutcome(event.activity)), open.activity)
     if (activity && event.input && activity.kind === 'generic' && !event.activity?.input) {
       activity = { ...activity, input: capRecord({ ...activity.input, ...event.input }) }
     }
@@ -557,7 +557,7 @@ export class TranscriptAssembler {
     const messageId = event.callId ? this.state.activeToolCallMessageIds.get(event.callId) : undefined
     const existing = messageId ? this.hooks.getMessage(messageId) : undefined
     if (!messageId || !existing?.activity || !event.activity) return
-    const activity = withKeptOutput(mergeActivityPatch(existing.activity, withoutOutcome(event.activity), 'append'))
+    const activity = withKeptOutput(mergeActivityPatch(existing.activity, withoutOutcome(event.activity), 'append'), existing.activity)
     const updated: ChatMessage = { ...existing, activity }
     this.hooks.updateMessage(updated)
     const stream = this.streams.get(messageId) ?? { lastEmit: 0, lastCheckpoint: Date.now() }
@@ -602,7 +602,7 @@ export class TranscriptAssembler {
     if (event.input && item.kind === 'generic' && !patch?.input) {
       item = { ...item, input: capRecord({ ...item.input, ...event.input }) }
     }
-    item = withKeptOutput(item)
+    item = withKeptOutput(item, started)
     if (patch?.status === 'interrupted') {
       const by = patch.interruptedBy ?? 'stop'
       return settleInterrupted(item, by, patch.summary ?? INTERRUPTED_SUMMARY[by], endedAt)
@@ -864,9 +864,11 @@ export class TranscriptAssembler {
  * An item as the thread keeps it: an owner's answer a bot relayed (a relayed `question_ask` result) is kept in its
  * answered row only, where Forget reaches it, never in a tool row's output (docs/plans/owner-answer-relay.md).
  */
-function withKeptOutput<T extends AgentActivityItem>(item: T): T {
+function withKeptOutput<T extends AgentActivityItem>(item: T, before?: AgentActivityItem): T {
   if (!('output' in item) || typeof item.output !== 'string') return item
-  const kept = keptToolOutput(item.output)
+  // Once a streamed result was known as relayed, what streams after it (the answers) is never kept either.
+  const known = before && 'output' in before && before.output === RELAYED_RESULT_KEPT
+  const kept = known ? RELAYED_RESULT_KEPT : keptToolOutput(item.toolName, item.output)
   if (kept === item.output) return item
   const { outputBytes: _bytes, outputTruncated: _truncated, ...rest } = item as T & { outputBytes?: number; outputTruncated?: boolean }
   return { ...rest, output: kept } as unknown as T
