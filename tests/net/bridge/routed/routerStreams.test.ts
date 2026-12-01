@@ -116,11 +116,14 @@ describe('a thread in view', () => {
     ])
     expect(mine.map((event) => event.data.message?.id)).toEqual(['m1', 'm2', 'm3', undefined])
     expect(mine[3].data).toEqual({ threadId: id })
+    const beforeSnapshot = t.caller.protocolSequence()
     const after = await t.dispatch('thread.snapshot', { threadId: id })
     expect(after.messages.map((row: { id: string }) => row.id)).toEqual(['m1', 'm2', 'm3'])
     expect(after.activeTurn).toMatchObject({ active: true })
-    // Events up to the revision are in the snapshot; nothing the ring pushed later is.
-    expect(after.revision).toBe(t.caller.protocolSequence())
+    // Events up to the revision are in the snapshot; `snapshot` itself pushes `thread.freshness` after capturing it (#2519).
+    expect(after.revision).toBe(beforeSnapshot)
+    expect(t.caller.protocolSequence()).toBe(after.revision + 1)
+    expect(t.events.at(-1)).toMatchObject({ type: 'thread.freshness', threadId: id, data: { threadId: id, cached: false } })
     // No event named a thread of the owner by its own id.
     for (const event of t.events.slice(from)) expect(JSON.stringify(event)).not.toContain(`"${thread.id}"`)
   }, 60_000)

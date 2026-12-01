@@ -11,7 +11,7 @@
  * - actors: the owner's change at a stale revision, two devices answering one card, Don't allow then asking again
  *   (same, inside, wider) before and after the owner writes, a plain Allow from an older window.
  */
-import { linkSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotFileAccess, BotFileAccessError } from '../../src/mms/bots/files/BotFileAccess'
@@ -127,9 +127,12 @@ describe('the decision, by the real path of what is opened', () => {
 
   it('a folder removed, or another folder made at its path, is unavailable; the whole computer reaches the rest', () => {
     add(join(base, 'docs'), 'read')
+    // Make the replacement while `docs` still exists so it cannot reuse the freed inode on ext4.
+    const replacement = join(base, 'replacement')
+    mkdirSync(replacement)
     rmSync(join(base, 'docs'), { recursive: true })
     expect(service.decide('b', join(base, 'docs', 'a.txt'), 'read')).toMatchObject({ ok: false, reason: 'unavailable' })
-    mkdirSync(join(base, 'docs'))
+    renameSync(replacement, join(base, 'docs'))
     expect(service.decide('b', join(base, 'docs', 'a.txt'), 'read')).toMatchObject({ ok: false, reason: 'unavailable' })
     expect(service.entries('b', {})).toMatchObject([{ kind: 'folder', unavailable: true }])
     add(base, 'read', 'wholeComputer')
