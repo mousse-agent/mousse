@@ -90,23 +90,6 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
-      "task": "fix-thread-links-carry-computer",
-      "session": "Animatrix-cc4343",
-      "machine": "Animatrix",
-      "branch": "fix-thread-links-carry-computer",
-      "paths": [
-        "src/shared/threadLink.ts",
-        "src/mms/run/mcp/appTools",
-        "src/mms/orchestrator/RemoteLaunchedThreads.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/bridge/routed",
-        "src/mms/protocol/remoteComputersPort.ts",
-        "src/renderer/lib/threadReference.ts"
-      ],
-      "claimedAt": "2026-12-01T03:33:43.830Z",
-      "expiresAt": "2026-12-01T08:29:34.380Z"
-    },
-    {
       "task": "fix/thread-bot-mentions",
       "session": "Animatrix-14ef8e",
       "machine": "Animatrix",
@@ -183,25 +166,6 @@
       ],
       "claimedAt": "2026-12-01T05:50:08.971Z",
       "expiresAt": "2026-12-01T07:50:08.971Z"
-    },
-    {
-      "task": "provider-cli-rollback",
-      "session": "Animatrix-14ab96",
-      "machine": "Animatrix",
-      "branch": "provider-cli-rollback",
-      "paths": [
-        "src/mms/harness/agents/install.ts",
-        "src/mms/harness/vendors/codex/installation.ts",
-        "src/mms/harness/acp/presets/antigravity",
-        "src/mms/harness/gateway.ts",
-        "src/mms/harness/workedVersions.ts",
-        "src/mms/harness/driver.ts",
-        "src/mms/harness/drivers",
-        "src/renderer/components/providers/CliSections.tsx",
-        "src/shared/harness/status.ts"
-      ],
-      "claimedAt": "2026-11-30T04:44:21.649Z",
-      "expiresAt": "2026-11-30T06:44:21.649Z"
     },
     {
       "task": "side-panel-bot-threads-subagents",
