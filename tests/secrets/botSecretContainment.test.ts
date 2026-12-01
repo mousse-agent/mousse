@@ -24,7 +24,8 @@ import { secretTools, type SecretToolHost } from '../../src/mms/run/mcp/appTools
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { onChildPath } from '../../src/mms/bots/sandbox/probe'
-import { runWithSecrets } from '../../src/mms/secrets/runWithSecrets'
+import { runWithSecrets, secretSandboxFailure } from '../../src/mms/secrets/runWithSecrets'
+import { maskCommandOutput, secretMasker } from '../../src/mms/secrets/secretMasking'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
@@ -149,6 +150,25 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     const result = await runWithSecrets({ command: 'echo ran > ran.txt', cwd: files, secrets: [], mask: (text) => text, scratchRoot: join(base, 'run'), baseEnv: { PATH: join(base, 'nothing') }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform })
     expect(result.sandboxFailed).toMatchObject(platform === 'linux' ? { reason: 'missing_packages', missing: ['bubblewrap'], repair: 'install' } : { reason: 'start_failed' })
     expect(existsSync(join(files, 'ran.txt'))).toBe(false)
+  })
+
+  it("a sandbox that failed to start keeps what it printed only masked: the owner's card never shows the secret", async () => {
+    const mask = secretMasker([{ name: 'API_TOKEN', value: VALUE }])!
+    // What runWithSecrets reads once the output is masked: the failure is still the sandbox's, its detail masked.
+    const failed = secretSandboxFailure({ platform: 'linux', code: 1, maskedOutput: maskCommandOutput(`bwrap: Can't bind mount ${VALUE}: No such file or directory`, mask) })
+    expect(failed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
+    expect(failed!.detail).toContain('[secret API_TOKEN hidden]')
+    expect(failed!.detail).not.toContain(VALUE)
+  })
+
+  it.skipIf(WINDOWS)('held, where the sandbox prints the secret while failing to start: the failure it reports has it masked', async () => {
+    // A stand-in for bubblewrap on PATH that fails as bubblewrap does, quoting the command's environment.
+    const bin = join(base, 'fake-bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'bwrap'), ['#!/bin/sh', 'echo "bwrap: Can not bind mount $API_TOKEN: No such file or directory" >&2', 'exit 1', ''].join(String.fromCharCode(10)), { mode: 0o755 })
+    const result = await runWithSecrets({ command: 'true', cwd: files, secrets: [{ name: 'API_TOKEN', value: VALUE, as: 'env' }], mask: secretMasker([{ name: 'API_TOKEN', value: VALUE }])!, scratchRoot: join(base, 'run'), baseEnv: { PATH: `${bin}:/usr/bin:/bin` }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform: 'linux' })
+    expect(result.sandboxFailed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
+    expect(JSON.stringify(result)).not.toContain(VALUE)
   })
 
   it.runIf(HELD_HERE)('held: its secret and none of the owner\'s files or ambient credentials; it writes only its folders', async () => {

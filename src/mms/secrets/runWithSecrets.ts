@@ -34,6 +34,14 @@ export interface SecretRunResult {
   sandboxFailed?: BotSandboxUnavailable
 }
 
+/**
+ * Whether a held secret command's sandbox failed to start, read from its output already masked (`maskCommandOutput`),
+ * so what the failure keeps (`detail`, shown on the owner's card) never holds a secret.
+ */
+export function secretSandboxFailure(input: { platform: NodeJS.Platform; code: number | null; maskedOutput: string; spawnError?: string }): BotSandboxUnavailable | undefined {
+  return heldStartFailure({ platform: input.platform, code: input.code, output: input.maskedOutput.slice(0, 2_000), provider: 'Mousse', ...(input.spawnError ? { spawnError: input.spawnError } : {}) })
+}
+
 /** A bot's secret command: its sandbox policy (open or held), its folders and its scratch (`runWithSecrets`). */
 export interface BotSecretContain {
   scratch: string
@@ -149,9 +157,9 @@ export async function runWithSecrets(input: {
         settled = true
         clearTimeout(timer)
         input.signal?.removeEventListener('abort', onAbort)
-        // The sandbox's own failure to start, read from what it printed before any of the command's output.
-        const sandboxFailed = held && !timedOut && !stopped ? heldStartFailure({ platform, code: exitCode, output: Buffer.concat(chunks).subarray(0, 2_000).toString('utf8'), provider: 'Mousse', ...(spawnError ? { spawnError } : {}) }) : undefined
+        // Masked before anything reads it: the sandbox's failure keeps what it printed, for the owner's card.
         let output = maskCommandOutput(Buffer.concat(chunks).toString('utf8'), input.mask)
+        const sandboxFailed = held && !timedOut && !stopped ? secretSandboxFailure({ platform, code: exitCode, maskedOutput: output, ...(spawnError ? { spawnError } : {}) }) : undefined
         // A cut can leave the start of a secret at the very end, too short to match: drop as much as the longest form.
         if (truncated) output = `${output.slice(0, Math.max(0, output.length - longestForm))}\n...[output cut]`
         if (extra) output = `${output}${output ? '\n' : ''}${extra}`
