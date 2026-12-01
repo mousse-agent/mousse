@@ -12,10 +12,11 @@ import type { Duplex } from 'node:stream'
  * reading what goes through (TLS stays end to end, so Go tools such as `gh` verify certificates as usual), and forwards
  * plain `http://` requests. `allows` decides each host: every host for now, a list of sites later.
  *
- * It reaches public internet addresses only (`refusedAddress`), whatever name leads there: never this computer's
- * loopback, any address of its own interfaces (read at each check), the owner's private network (`10/8`, `172.16/12`,
- * `192.168/16`, `fc00::/7`), carrier-grade NAT, link-local addresses such as cloud metadata, multicast or reserved
- * ranges. A sandboxed command can't use it to reach Mousse, another program on this computer, or another device on
+ * It reaches ordinary public unicast addresses only (`refusedAddress`), whatever name leads there. It refuses every
+ * block of IANA's IPv4 and IPv6 special-purpose address registries (`REFUSED`: loopback, the owner's private network,
+ * carrier-grade NAT, link-local addresses such as cloud metadata, documentation, benchmarking, reserved and anycast
+ * service ranges), multicast, IPv6 outside global unicast, and any address of this computer's own interfaces (read at
+ * each check). A sandboxed command can't use it to reach Mousse, another program on this computer, or another device on
  * the owner's network. Each name is looked up once, every address it leads to is checked, and the connection goes to
  * the address checked, so a name that changes its answer between the check and the connection gains nothing.
  *
@@ -46,35 +47,17 @@ export function connectTarget(target: string | undefined): { host: string; port:
   return { host: match[1]!.replace(/^\[|\]$/g, ''), port }
 }
 
-/** An IPv4 address as a number, or undefined. */
-function ipv4(address: string): number | undefined {
-  const parts = address.split('.')
-  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return undefined
-  return parts.reduce((value, part) => value * 256 + Number(part), 0)
+/** An IP address as a number: 32 bits for IPv4, 128 for IPv6. */
+interface Ip {
+  v6: boolean
+  value: bigint
 }
 
-/** IPv4 ranges that are not the public internet: `[first address, prefix length]`. */
-const NOT_PUBLIC_IPV4: ReadonlyArray<readonly [string, number]> = [
-  ['0.0.0.0', 8], // this network, unspecified
-  ['10.0.0.0', 8], // private
-  ['100.64.0.0', 10], // carrier-grade NAT
-  ['127.0.0.0', 8], // loopback
-  ['169.254.0.0', 16], // link-local, cloud metadata
-  ['172.16.0.0', 12], // private
-  ['192.0.0.0', 24], // protocol assignments
-  ['192.0.2.0', 24], // documentation
-  ['192.88.99.0', 24], // 6to4 relay
-  ['192.168.0.0', 16], // private
-  ['198.18.0.0', 15], // benchmarking
-  ['198.51.100.0', 24], // documentation
-  ['203.0.113.0', 24], // documentation
-  ['224.0.0.0', 4], // multicast
-  ['240.0.0.0', 4] // reserved, broadcast
-]
-
-/** Whether an IPv4 address (as a number) is outside the public internet (`NOT_PUBLIC_IPV4`). */
-function notPublicIpv4(value: number): boolean {
-  return NOT_PUBLIC_IPV4.some(([first, bits]) => Math.floor(value / 2 ** (32 - bits)) === Math.floor(ipv4(first)! / 2 ** (32 - bits)))
+/** An IPv4 address as a number, or undefined. */
+function ipv4(address: string): bigint | undefined {
+  const parts = address.split('.')
+  if (parts.length !== 4 || parts.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return undefined
+  return parts.reduce((value, part) => value * 256n + BigInt(part), 0n)
 }
 
 /** The eight groups of a valid IPv6 address, an IPv4 part at its end read as two groups. */
@@ -82,7 +65,7 @@ function ipv6Groups(address: string): number[] {
   let text = address
   const dotted = /(\d+\.\d+\.\d+\.\d+)$/.exec(text)
   if (dotted) {
-    const value = ipv4(dotted[1]!) ?? 0
+    const value = Number(ipv4(dotted[1]!) ?? 0n)
     text = `${text.slice(0, dotted.index)}${Math.floor(value / 65_536).toString(16)}:${(value % 65_536).toString(16)}`
   }
   const [head, tail] = text.includes('::') ? (text.split('::') as [string, string]) : [text, undefined]
@@ -92,57 +75,152 @@ function ipv6Groups(address: string): number[] {
   return tail === undefined ? first : [...first, ...new Array<number>(Math.max(0, 8 - first.length - last.length)).fill(0), ...last]
 }
 
-/** An IP address read once: IPv4 as a number; IPv6 as its groups, with the IPv4 address it carries, if any. */
-type ReadAddress = { v4: number } | { v6: number[]; carries?: number }
-
-function readAddress(address: string): ReadAddress | undefined {
+/** An IP address (IPv6 may come in brackets or with a zone, `%eth0`) as a number, or undefined. */
+function parseIp(address: string): Ip | undefined {
   const text = address.toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '')
   const family = isIP(text)
-  if (family === 4) return { v4: ipv4(text)! }
+  if (family === 4) return { v6: false, value: ipv4(text)! }
   if (family !== 6) return undefined
   const groups = ipv6Groups(text)
   if (groups.length !== 8) return undefined
-  const tail = groups[6]! * 65_536 + groups[7]!
-  const zeros = (from: number, to: number) => groups.slice(from, to).every((group) => group === 0)
-  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses are IPv4 (:: and ::1 stay IPv6).
-  if (zeros(0, 5) && groups[5] === 0xffff) return { v4: tail }
-  if (zeros(0, 6) && tail > 1) return { v4: tail }
-  // NAT64 (64:ff9b::a.b.c.d) and 6to4 (2002:aabb:ccdd::) lead to the IPv4 address they carry.
-  if (groups[0] === 0x64 && groups[1] === 0xff9b && zeros(2, 6)) return { v6: groups, carries: tail }
-  if (groups[0] === 0x2002) return { v6: groups, carries: groups[1]! * 65_536 + groups[2]! }
-  return { v6: groups }
+  return { v6: true, value: groups.reduce((value, group) => (value << 16n) | BigInt(group), 0n) }
 }
 
-/** Whether a read IPv6 address is outside the public internet: anything but global unicast (`2000::/3`), less its
- * documentation, benchmarking and Teredo ranges; NAT64 and 6to4 by the IPv4 address they carry. */
+/** A range of addresses: its first address and prefix length. */
+interface Cidr extends Ip {
+  bits: number
+}
+
+function cidr(text: string): Cidr {
+  const [address, bits] = text.split('/') as [string, string]
+  return { ...parseIp(address)!, bits: Number(bits) }
+}
+
+/** Whether `ip` lies in `range`. */
+function within(ip: Ip, range: Cidr): boolean {
+  if (ip.v6 !== range.v6) return false
+  const shift = BigInt((ip.v6 ? 128 : 32) - range.bits)
+  return ip.value >> shift === range.value >> shift
+}
+
+/**
+ * Every block of IANA's special-purpose address registries (RFC 6890), IPv4 and IPv6, both as updated 2025-10-09,
+ * row by row: the proxy refuses them all. The rows the registry marks not globally reachable (False or N/A) are refused
+ * as it says. The few it marks globally reachable are refused too: anycast addresses answered by the nearest server,
+ * which can be the owner's own router or network (PCP, TURN, DNS-SD registration), DNS and multicast infrastructure
+ * (AS112, AMT), and identifiers that are not routed as addresses (ORCHIDv2, drone DETs). A command has nothing to
+ * reach there through this proxy. Three rows carry an IPv4 address and are judged by it instead (`readAddress`):
+ * IPv4-mapped `::ffff:0:0/96`, NAT64 `64:ff9b::/96` and 6to4 `2002::/16`. Outside the registries the proxy also
+ * refuses IPv4 multicast and, for IPv6, everything outside global unicast `2000::/3` (multicast `ff00::/8` included).
+ */
+const REFUSED: readonly Cidr[] = [
+  // IPv4 special-purpose registry.
+  '0.0.0.0/8', // "This network", RFC 791
+  '0.0.0.0/32', // "This host on this network", RFC 1122
+  '10.0.0.0/8', // Private-Use, RFC 1918
+  '100.64.0.0/10', // Shared Address Space (carrier-grade NAT), RFC 6598
+  '127.0.0.0/8', // Loopback, RFC 1122
+  '169.254.0.0/16', // Link Local (cloud metadata), RFC 3927
+  '172.16.0.0/12', // Private-Use, RFC 1918
+  '192.0.0.0/24', // IETF Protocol Assignments, RFC 6890
+  '192.0.0.0/29', // IPv4 Service Continuity Prefix, RFC 7335
+  '192.0.0.8/32', // IPv4 dummy address, RFC 7600
+  '192.0.0.9/32', // Port Control Protocol Anycast, RFC 7723 (globally reachable)
+  '192.0.0.10/32', // Traversal Using Relays around NAT Anycast, RFC 8155 (globally reachable)
+  '192.0.0.170/32', // NAT64/DNS64 Discovery, RFC 8880, RFC 7050
+  '192.0.0.171/32', // NAT64/DNS64 Discovery, RFC 8880, RFC 7050
+  '192.0.2.0/24', // Documentation (TEST-NET-1), RFC 5737
+  '192.31.196.0/24', // AS112-v4, RFC 7535 (globally reachable)
+  '192.52.193.0/24', // AMT, RFC 7450 (globally reachable)
+  '192.88.99.0/24', // Deprecated (6to4 Relay Anycast), RFC 7526
+  '192.88.99.2/32', // 6a44-relay anycast address, RFC 6751
+  '192.168.0.0/16', // Private-Use, RFC 1918
+  '192.175.48.0/24', // Direct Delegation AS112 Service, RFC 7534 (globally reachable)
+  '198.18.0.0/15', // Benchmarking, RFC 2544
+  '198.51.100.0/24', // Documentation (TEST-NET-2), RFC 5737
+  '203.0.113.0/24', // Documentation (TEST-NET-3), RFC 5737
+  '240.0.0.0/4', // Reserved, RFC 1112
+  '255.255.255.255/32', // Limited Broadcast, RFC 8190, RFC 919
+  // IPv4 multicast, outside the special-purpose registry.
+  '224.0.0.0/4', // Multicast, RFC 5771
+  // IPv6 special-purpose registry.
+  '::1/128', // Loopback Address, RFC 4291
+  '::/128', // Unspecified Address, RFC 4291
+  '::ffff:0:0/96', // IPv4-mapped Address, RFC 4291 (judged by its IPv4 address)
+  '64:ff9b::/96', // IPv4-IPv6 Translation, RFC 6052 (globally reachable; judged by its IPv4 address)
+  '64:ff9b:1::/48', // IPv4-IPv6 Translation (local use), RFC 8215
+  '100::/64', // Discard-Only Address Block, RFC 6666
+  '100:0:0:1::/64', // Dummy IPv6 Prefix, RFC 9780
+  '2001::/23', // IETF Protocol Assignments, RFC 2928
+  '2001::/32', // TEREDO, RFC 4380, RFC 8190
+  '2001:1::1/128', // Port Control Protocol Anycast, RFC 7723 (globally reachable)
+  '2001:1::2/128', // Traversal Using Relays around NAT Anycast, RFC 8155 (globally reachable)
+  '2001:1::3/128', // DNS-SD Service Registration Protocol Anycast, RFC 9665 (globally reachable)
+  '2001:2::/48', // Benchmarking, RFC 5180
+  '2001:3::/32', // AMT, RFC 7450 (globally reachable)
+  '2001:4:112::/48', // AS112-v6, RFC 7535 (globally reachable)
+  '2001:10::/28', // Deprecated (previously ORCHID), RFC 4843
+  '2001:20::/28', // ORCHIDv2, RFC 7343 (globally reachable)
+  '2001:30::/28', // Drone Remote ID Protocol Entity Tags (DETs), RFC 9374 (globally reachable)
+  '2001:db8::/32', // Documentation, RFC 3849
+  '2002::/16', // 6to4, RFC 3056 (judged by its IPv4 address)
+  '2620:4f:8000::/48', // Direct Delegation AS112 Service, RFC 7534 (globally reachable)
+  '3fff::/20', // Documentation, RFC 9637
+  '5f00::/16', // Segment Routing (SRv6) SIDs, RFC 9602
+  'fc00::/7', // Unique-Local, RFC 4193, RFC 8190
+  'fe80::/10' // Link-Local Unicast, RFC 4291
+].map(cidr)
+
+/** The only IPv6 addresses the proxy reaches lie in global unicast. */
+const GLOBAL_UNICAST_V6 = cidr('2000::/3')
+const IPV4_MAPPED = cidr('::ffff:0:0/96')
+const NAT64 = cidr('64:ff9b::/96')
+const SIX_TO_FOUR = cidr('2002::/16')
+
+/** An IP address read once, with the IPv4 address it carries, if any. */
+interface ReadAddress {
+  ip: Ip
+  carries?: Ip
+}
+
+function readAddress(address: string): ReadAddress | undefined {
+  const ip = parseIp(address)
+  if (!ip) return undefined
+  const low = (value: bigint): Ip => ({ v6: false, value: value & 0xffff_ffffn })
+  // An IPv4-mapped address (::ffff:a.b.c.d) is that IPv4 address.
+  if (within(ip, IPV4_MAPPED)) return { ip: low(ip.value) }
+  // NAT64 (64:ff9b::a.b.c.d) and 6to4 (2002:aabb:ccdd::) lead to the IPv4 address they carry.
+  if (within(ip, NAT64)) return { ip, carries: low(ip.value) }
+  if (within(ip, SIX_TO_FOUR)) return { ip, carries: low(ip.value >> 80n) }
+  return { ip }
+}
+
+/** Whether a read address is outside the public internet: in `REFUSED`, or IPv6 outside global unicast. An address
+ * that carries an IPv4 address is judged by that address. */
 function notPublic(read: ReadAddress): boolean {
-  if ('v4' in read) return notPublicIpv4(read.v4)
-  const [first, second, third] = read.v6 as [number, number, number]
-  if (read.carries !== undefined) return notPublicIpv4(read.carries)
-  if ((first & 0xe000) !== 0x2000) return true
-  return first === 0x2001 && (second === 0 || second === 0x0db8 || (second === 2 && third === 0))
+  const ip = read.carries ?? read.ip
+  if (ip.v6 && !within(ip, GLOBAL_UNICAST_V6)) return true
+  return REFUSED.some((range) => within(ip, range))
 }
 
 /** One key per address, so the same address written two ways compares equal. */
-function addressKey(read: ReadAddress): string {
-  return 'v4' in read ? `4:${read.v4}` : `6:${read.v6.join(':')}`
+function addressKey(ip: Ip): string {
+  return `${ip.v6 ? 6 : 4}:${ip.value}`
 }
 
 /** This computer's own addresses, on every interface (`os.networkInterfaces()`). */
 export type ProxyInterfaces = () => ReturnType<typeof networkInterfaces>
 
 /**
- * Whether the proxy refuses to reach `address` (an IP address): anything not on the public internet (`notPublic`:
- * loopback, unspecified, private `10/8`, `172.16/12` and `192.168/16`, carrier-grade NAT `100.64/10`, link-local
- * `169.254/16` where cloud metadata lives and `fe80::/10`, unique local `fc00::/7`, multicast, documentation and
- * reserved ranges), and every address of this computer's own interfaces, read at each check, so a public address of
- * this computer is refused as well. IPv4 inside IPv6 (`::ffff:a.b.c.d`, NAT64, 6to4) is read as that IPv4 address.
- * Anything that is not an IP address is refused.
+ * Whether the proxy refuses to reach `address` (an IP address): every block of IANA's special-purpose address
+ * registries and anything else outside public unicast (`notPublic`, `REFUSED`), and every address of this computer's
+ * own interfaces, read at each check, so a public address of this computer is refused as well. IPv4 inside IPv6
+ * (`::ffff:a.b.c.d`, NAT64, 6to4) is judged as that IPv4 address. Anything that is not an IP address is refused.
  */
 export function refusedAddress(address: string, interfaces: ProxyInterfaces = networkInterfaces): boolean {
   const read = readAddress(address)
   if (!read || notPublic(read)) return true
-  const keys = new Set([addressKey(read), ...('carries' in read && read.carries !== undefined ? [addressKey({ v4: read.carries })] : [])])
+  const keys = new Set([read.ip, ...(read.carries ? [read.carries] : [])].map(addressKey))
   let own: ReturnType<typeof networkInterfaces>
   try {
     own = interfaces()
@@ -152,7 +230,7 @@ export function refusedAddress(address: string, interfaces: ProxyInterfaces = ne
   for (const entries of Object.values(own))
     for (const entry of entries ?? []) {
       const mine = readAddress(entry.address)
-      if (mine && keys.has(addressKey(mine))) return true
+      if (mine && keys.has(addressKey(mine.ip))) return true
     }
   return false
 }
