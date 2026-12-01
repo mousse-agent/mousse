@@ -60,7 +60,7 @@ it('a continuation of bot work is not told the thread\'s permission mode changed
       prompt: payload.dispatchN === 1 ? 'Create 30 note files, one at a time.' : '[Mousse] You reached the most steps one turn may take; what you did so far is kept. Continue.',
       selection: { instanceId: 'claude', model: 'opus' },
       policy: { approvals: 'grants', approve: 'host', tools: { allow: ['read', 'edit'] }, authority: { kind: 'bot', digest: 'd' } },
-      authority: { time: { signal: time.signal }, appTools: new Set<string>(), check: () => ({ ok: true }) } as never,
+      authority: { time: { signal: time.signal }, appTools: new Set<string>(), check: () => ({ ok: true }), sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'Laptop', runner: async () => ({ kind: 'open', revision: 1 }) } } as never,
       scratch,
       skills: [],
       history: payload.dispatchN === 1 ? 'none' : 'thread'

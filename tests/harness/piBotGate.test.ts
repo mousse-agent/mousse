@@ -319,10 +319,19 @@ describe("a bot's bash runs as its command sandbox says (Pi RPC engine, real chi
   }, 120_000)
 
   it.runIf(HELD_HERE)('held: it changes its own folder, and nothing outside its folders', async () => {
-    const ran = await turnUnder(() => sandboxOf({ kind: 'held', revision: 3, network: { kind: 'blocked' } }), ({ root }) => `echo made > made.txt; touch "${join(root, '..', 'outside.txt')}"; echo exit=$?`)
+    let outside = ''
+    const ran = await turnUnder(
+      () => sandboxOf({ kind: 'held', revision: 3, network: { kind: 'blocked' } }),
+      ({ root }) => {
+        // A sibling folder outside the bot's own folders (not mounted into bwrap's private `/tmp`, and not writable under Seatbelt).
+        outside = join(root, '..', 'outside')
+        mkdirSync(outside, { recursive: true })
+        return `echo made > made.txt; touch "${join(outside, 'outside.txt')}"; echo exit=$?`
+      }
+    )
     expect(ran.bash).toMatch(/exit=[1-9]/)
     expect(readFileSync(join(ran.files, 'made.txt'), 'utf8')).toBe('made\n')
-    expect(existsSync(join(ran.root, '..', 'outside.txt'))).toBe(false)
+    expect(existsSync(join(outside, 'outside.txt'))).toBe(false)
   }, 120_000)
 
   it.runIf(BWRAP !== undefined)("held, the sandbox fails to start: the owner's card (startFailed), and the model is told it did not run", async () => {
@@ -383,6 +392,7 @@ describe("a bot's bash, by its turn's sandbox (the extension's decision)", () =>
 
   it.each([
     ['bubblewrap refuses user namespaces', async (_w: unknown, onData: (data: Buffer) => void) => { onData(Buffer.from('bwrap: setting up uid map: Permission denied\n')); return { exitCode: 1 } }, 'userns_blocked'],
+    ['bubblewrap exits before the gate group is recorded', async (_w: unknown, onData: (data: Buffer) => void) => { onData(Buffer.from("bwrap: Can't find source path /gone: No such file or directory\n")); throw Object.assign(new Error('unverified group'), { exitCode: 1 }) }, 'start_failed'],
     ['bubblewrap is not there', async () => { throw Object.assign(new Error('The shell did not start'), { code: 'ENOENT' }) }, 'missing_packages']
   ] as const)('held, %s: a start failure reported to Mousse, never the command\'s', async (_name, heldRun, reason) => {
     const ops = operations(held, heldRun)
