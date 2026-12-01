@@ -12972,6 +12972,10 @@ export class OrchestratorService extends EventEmitter {
       const limit = opts?.permissionMode ? strictestMode(current?.permissionMode, opts.permissionMode) : undefined
       const anonymousEdit = patch.content !== undefined && !opts?.sentFrom && !opts?.localSender
       const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(limit ? { permissionMode: limit } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
+      // The message keeps the run it was queued with: the computer that edited it is recorded on that run before the
+      // edit is saved (and the queue lock lets no drain claim it in between), or the edit is refused and the message
+      // stays as it was.
+      if (opts?.sentFrom?.node && result.item.runId) this.requireRunSentFrom(threadId, result.item.runId, opts.sentFrom.node)
       edited = result.item
       droppedRun = takesOver ? current?.runId : undefined
       return result.items
@@ -15474,6 +15478,24 @@ export class OrchestratorService extends EventEmitter {
       return [...new Set(rows.map((row) => row.node).filter((node): node is string => typeof node === 'string' && node.length > 0))]
     } catch {
       return undefined
+    }
+  }
+
+  /**
+   * `run.sent_from` for `node` on run `runId`, written now unless the run records it already. Throws when it can't be
+   * read or written: what that computer's person may reach from the run depends on it.
+   */
+  private requireRunSentFrom(threadId: string, runId: string, node: string): void {
+    const engine = this.runEngine
+    if (!engine) return
+    try {
+      const nodes = this.runSentFromNodes(threadId, runId)
+      if (!nodes) throw new Error('the log of the run could not be read')
+      if (nodes.includes(node)) return
+      engine.store.appendEvent({ threadId, runId, type: 'run.sent_from', payload: { node } })
+    } catch (error) {
+      logDebug('OrchestratorService', 'the computer that edited a queued message could not be recorded on its run', error, { threadId, runId })
+      throw knownAppError({ code: 'queue_edit_not_recorded', message: 'The edit could not be saved. Nothing changed: try again.' }, { category: 'unavailable', retryable: true })
     }
   }
 

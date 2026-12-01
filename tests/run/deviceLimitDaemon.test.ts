@@ -78,6 +78,45 @@ describe('turns from another computer', () => {
     expect(daemon.engine.store.db.statement("SELECT 1 AS found FROM thread_events WHERE run_id = ? AND type = 'run.sent_from'").get(own.runId)).toBeUndefined()
   })
 
+  it("record the computer that edits the owner's queued message on the run it keeps, before the edit is saved, or refuse the edit", async () => {
+    const gate = deferred()
+    daemon = phase6Daemon(home!, [piAdapter(async (input) => (input.prompt === 'first' ? (await gate.promise, 'one') : 'done'))])
+    const thread = daemon.store.createThread('Edited')
+    daemon.orch.setThreadModelOverride(thread.id, PI)
+    const first = await daemon.orch.send('first', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack', localSender: true })
+    await waitFor(() => daemon!.engine.bindingForRun(first.runId!) !== undefined, 'the first turn to bind')
+    // The owner's own message here waits with a run that records no other computer.
+    const queued = await daemon.orch.send('second', false, { threadId: thread.id, source: 'gui', localSender: true })
+    expect(queued.queued).toBe(true)
+    const runId = queued.runId!
+    const writers = () => (daemon!.orch as unknown as { runSentFromNodes(threadId: string, runId: string): string[] | undefined }).runSentFromNodes(thread.id, runId)
+    expect(writers()).toEqual([])
+    // The best-effort note when the queue drains is never written.
+    ;(daemon.orch as unknown as { recordRunSentFrom: () => void }).recordRunSentFrom = vi.fn()
+
+    // The write fails: the edit is refused, and the owner's message and its run stay as they were.
+    const store = daemon.engine.store
+    const append = store.appendEvent.bind(store)
+    const failing = vi.spyOn(store, 'appendEvent').mockImplementation((event) => {
+      if (event.type === 'run.sent_from') throw new Error('SQLITE_BUSY: database is locked')
+      return append(event)
+    })
+    expect(() => daemon!.orch.editQueuedItem(thread.id, queued.queueItem!.id, { content: 'device text' }, { permissionMode: 'accept_edits', sentFrom: { node: 'nod_laptop' } })).toThrow(expect.objectContaining({ code: 'queue_edit_not_recorded' }))
+    expect(daemon.orch.listQueue(thread.id).find((item) => item.id === queued.queueItem!.id)).toMatchObject({ content: 'second', runId })
+    expect(writers()).toEqual([])
+    failing.mockRestore()
+
+    // It is written: the run the message keeps names that computer, so its turn never counts as this computer's own.
+    const edited = daemon.orch.editQueuedItem(thread.id, queued.queueItem!.id, { content: 'device text' }, { permissionMode: 'accept_edits', sentFrom: { node: 'nod_laptop' } })
+    expect(edited).toMatchObject({ content: 'device text', runId, sentFrom: { node: 'nod_laptop' } })
+    expect(writers()).toEqual(['nod_laptop'])
+    gate.resolve()
+    await waitFor(() => daemon!.engine.listRuns(thread.id).every((run) => run.status === 'completed'), 'both turns to finish')
+    expect(daemon.engine.listRuns(thread.id).map((run) => run.runId)).toEqual(expect.arrayContaining([first.runId, runId]))
+    const rows = daemon.engine.store.db.statement("SELECT 1 AS found FROM thread_events WHERE run_id = ? AND type = 'run.sent_from'").all(runId)
+    expect(rows).toHaveLength(1)
+  })
+
   /** A thread at Full access whose first turn is held, so the test decides what the turn reads. */
   async function holdingThread() {
     const gate = deferred()
