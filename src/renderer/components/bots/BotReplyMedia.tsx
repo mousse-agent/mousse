@@ -13,6 +13,7 @@ import { copyImage } from '../../lib/copyImage'
 import { pictureFailureLine } from '../../lib/pictureLoad'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { remoteBotOriginalUrl, remoteBotPictureUrl, useRemoteBotPicture } from './remoteBotPictures'
+import { useHeldShape, type PictureShape } from './heldShape'
 // The app's shared row menu, which the picture's right-click menu is.
 import '../integrations/rowMenu.css'
 
@@ -103,12 +104,12 @@ const CAROUSEL_WIDTH = { min: 120, max: 340 }
  * size the picture is fitted into (`is-unsized`), and still nothing moves.
  */
 /** How wide the box is, in CSS pixels: its picture is drawn that wide. */
-function boxWidth(info: PictureInfo | undefined, single: boolean): number {
+function boxWidth(info: PictureShape | undefined, single: boolean): number {
   const width = pictureBoxStyle(info, single)?.width
   return typeof width === 'number' ? width : single ? SINGLE_BOUNDS.maxWidth : CAROUSEL_WIDTH.max
 }
 
-export function pictureBoxStyle(info: PictureInfo | undefined, single: boolean): CSSProperties | undefined {
+export function pictureBoxStyle(info: PictureShape | undefined, single: boolean): CSSProperties | undefined {
   if (!info) return undefined
   if (!single) return { width: Math.max(CAROUSEL_WIDTH.min, Math.min(CAROUSEL_WIDTH.max, Math.round((CAROUSEL_HEIGHT * info.width) / info.height))) }
   const box = pictureBox(info, SINGLE_BOUNDS)
@@ -136,12 +137,14 @@ function Picture({ image, images, single, infoOf, onMenu }: { image: ReplyImage;
  */
 function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { image: ReplyImage; remote: string; images: readonly ReplyImage[]; single: boolean; infoOf(image: ReplyImage): PictureInfo | undefined; onMenu(at: MenuAt): void }) {
   const info = infoOf(image)
+  // The box keeps its shape while it shows (`useHeldShape`), and so does the width it is read at.
+  const shape = useHeldShape(image.key, info)
   const host = useBotFiles()
   const [box, setBox] = useState<HTMLElement | null>(null)
   // The reply's pictures as one: a picture a carousel scrolls out of sight sideways is read with the ones in it.
   const near = useNearViewport(box?.closest<HTMLElement>('.bot-reply-media') ?? box)
   // Drawn as wide as its box by the bot's computer: a few pages, not the whole file.
-  const state = useRemoteBotPicture(host?.botId ?? '', remote, near, boxWidth(info, single))
+  const state = useRemoteBotPicture(host?.botId ?? '', remote, near, boxWidth(shape, single))
   const why = state.step === 'failed' ? pictureFailureLine(state.reason, host?.computer ?? UNKNOWN_COMPUTER_NAME) : undefined
   return <PictureButton image={image} images={images} single={single} info={info} infoOf={infoOf} boxRef={setBox} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} why={why} />
 }
@@ -149,6 +152,8 @@ function RemotePicture({ image, remote, images, single, infoOf, onMenu }: { imag
 function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, url, hidden = false, why }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; info?: PictureInfo; infoOf?: (image: ReplyImage) => PictureInfo | undefined; boxRef?: (element: HTMLElement | null) => void; onMenu(at: MenuAt): void; url?: string; hidden?: boolean; why?: string }) {
   const gallery = useImageGallery()
   const botId = useBotFiles()?.botId
+  // Its shape when it first drew, kept through a description that comes later; its colour as described now.
+  const shape = useHeldShape(image.key, info)
   const open = () => {
     if (!url || !gallery) return
     const set = lightboxSet(images, botId, infoOf)
@@ -162,7 +167,7 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
     onMenu({ image, url, x: box.left + 12, y: box.top + 12 })
   }
   if (hidden) return null
-  const box = pictureBoxStyle(info, single)
+  const box = pictureBoxStyle(shape, single)
   const sized = `${single ? ' is-single' : ''}${box ? ' is-sized' : ' is-unsized'}`
   // Until it is drawn, the box has the picture's colour.
   const style = !url && info?.color ? { ...box, backgroundColor: info.color } : box

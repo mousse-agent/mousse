@@ -174,8 +174,9 @@ export const BotMarkdown = memo(function BotMarkdown({ text, className, streamin
   // message shows.
   const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
   const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
-  // What the message says its pictures are, so each box has the picture's size before its bytes come.
-  const sized = pictures ? <BotPicturesContext.Provider value={pictures}>{markdown}</BotPicturesContext.Provider> : markdown
+  // What the message says its pictures are, so each box has the picture's size before its bytes come. Always there,
+  // described or not, so a description that comes later keeps the pictures drawn (and their boxes) where they are.
+  const sized = <BotPicturesContext.Provider value={pictures}>{markdown}</BotPicturesContext.Provider>
   return source ? <BotWebPictureContext.Provider value={source}>{sized}</BotWebPictureContext.Provider> : sized
 })
 

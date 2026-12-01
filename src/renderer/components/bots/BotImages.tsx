@@ -17,6 +17,7 @@ import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent
 import { asPictureInfo, pictureBox, type PictureInfo } from '../../../shared/pictureInfo'
 import { localImagePath } from '../../../shared/replyImages'
 import { useNearViewport } from '../../lib/nearViewport'
+import { useHeldShape, type PictureShape } from './heldShape'
 
 export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileImageCache'
 
@@ -41,10 +42,10 @@ const INLINE_BOUNDS = { maxWidth: 320, maxHeight: 320 }
  * An inline picture's box from what its message says it is, with the picture's colour until it is drawn (`--picture`);
  * undefined keeps the fixed box (`is-inline`).
  */
-function inlineBox(info: PictureInfo | undefined): CSSProperties | undefined {
-  if (!info) return undefined
-  const box = pictureBox(info, INLINE_BOUNDS)
-  return { width: box.width, height: box.height, ...(info.color ? { '--picture': info.color } as CSSProperties : {}) }
+function inlineBox(shape: PictureShape | undefined, info: PictureInfo | undefined): CSSProperties | undefined {
+  if (!shape) return undefined
+  const box = pictureBox(shape, INLINE_BOUNDS)
+  return { width: box.width, height: box.height, ...(info?.color ? { '--picture': info.color } as CSSProperties : {}) }
 }
 
 /** How the chat's preview names a picture from the web of a bot's message. */
@@ -131,7 +132,8 @@ function FileThumb({ path, name, className, info }: { path: string; name: string
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
   const image = useFileImage(path || undefined, near)
-  return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} style={className === 'is-inline' ? inlineBox(info) : undefined} boxRef={setBox} />
+  const shape = useHeldShape(path, info)
+  return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} style={className === 'is-inline' ? inlineBox(shape, info) : undefined} boxRef={setBox} />
 }
 
 /**
@@ -141,7 +143,8 @@ function FileThumb({ path, name, className, info }: { path: string; name: string
 function RemoteThumb({ botId, remote, name, computer, info }: { botId: string; remote: string; name: string; computer: string; info?: PictureInfo }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
-  const style = inlineBox(info)
+  // Its shape when it first drew, kept while it shows (`useHeldShape`), and the width it is read at with it.
+  const style = inlineBox(useHeldShape(`remote:${remote}`, info), info)
   // Drawn as wide as its box by the bot's computer; the preview reads the picture as its file is.
   const state = useRemoteBotPicture(botId, remote, near, typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth)
   const why = state.step === 'failed' ? pictureFailureLine(state.reason, computer) : undefined
@@ -157,7 +160,7 @@ function RemoteThumb({ botId, remote, name, computer, info }: { botId: string; r
 function WebThumb({ botId, messageId, src, name, computer, info }: { botId: string; messageId: string; src: string; name?: string; computer: string; info?: PictureInfo }) {
   const [box, setBox] = useState<HTMLElement | null>(null)
   const near = useNearViewport(box)
-  const style = inlineBox(info)
+  const style = inlineBox(useHeldShape(botWebPictureId(messageId, src), info), info)
   // Drawn as wide as its box by the computer that keeps it; the preview reads the picture as it is.
   const drawn = pictureRequestWidth(typeof style?.width === 'number' ? style.width : INLINE_BOUNDS.maxWidth)
   const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src, drawn), near)
