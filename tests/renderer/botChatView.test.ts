@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 
@@ -153,6 +154,8 @@ it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat 
 })
 
 beforeEach(() => {
+  // Bot chat navigation here exercises the pane mode. Side-panel navigation is covered in sideChatsPanel.test.ts.
+  setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   fake = fakeBots()
@@ -170,6 +173,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   setBotsClient(null)
