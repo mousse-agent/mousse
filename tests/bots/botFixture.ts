@@ -289,8 +289,10 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platfo
     automationRuns.close()
     store.close()
     runDb.close()
-    // On Windows a stopped background command's shell and runner can hold its folder a moment after the command itself ends.
-    rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
+    // On Windows a stopped background command's shell can still hold its folder a moment after the command ends,
+    // and Node's rmSync throws EPERM without retrying.
+    try { rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }) }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error }
   }
   return fixture
 }

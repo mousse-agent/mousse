@@ -65,7 +65,8 @@ const TEXT_FIELD_BORDERS = new Set([
   '.start-from-pr-input:focus',
   '.scheduled-input:focus-visible',
   '.thread-filter-field:focus-visible',
-  '.threads-sidebar-rename-input:focus'
+  '.threads-sidebar-rename-input:focus',
+  '.secform-name:focus'
 ])
 
 const where = (rule: FocusRule) => `${rule.file}:${rule.line} ${rule.selectors.join(', ')}`

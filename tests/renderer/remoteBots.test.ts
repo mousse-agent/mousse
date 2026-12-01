@@ -342,7 +342,7 @@ describe('the chat of a bot of another computer', () => {
       fake.chats['n_laptop:b_inbox'] = [message(1, { author: 'owner', text: 'Hi' }), message(2, { text: 'Hello!' })]
       await open(remote({ lives: { ...LAPTOP, level: 'full' } }), fake.chats['n_laptop:b_inbox'])
       await type(box()!, '/')
-      expect(options().length).toBe(10)
+      expect(options().length).toBe(11)
       expect(options().filter((option) => option.getAttribute('aria-disabled') === 'true')).toEqual([])
       await press('Escape')
       await run('/clear')

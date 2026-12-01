@@ -280,7 +280,7 @@ export function heldToolEnv(toolHome: string | undefined): Array<readonly [strin
   if (!toolHome) return []
   const at = (name: string) => posix.join(toolHome, name)
   return [
-    ['GH_CONFIG_DIR', at('gh')], ['GIT_CONFIG_GLOBAL', at('gitconfig')], ['XDG_CONFIG_HOME', at('config')], ['XDG_CACHE_HOME', at('cache')],
+    ['GH_CONFIG_DIR', posix.join(toolHome, 'gh')], ['GIT_CONFIG_GLOBAL', at('gitconfig')], ['XDG_CONFIG_HOME', at('config')], ['XDG_CACHE_HOME', at('cache')],
     ['npm_config_cache', at('npm')], ['npm_config_userconfig', at('npmrc')], ['PIP_CACHE_DIR', at('pip')], ['PIP_CONFIG_FILE', '/dev/null']
   ]
 }

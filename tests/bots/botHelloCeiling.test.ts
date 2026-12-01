@@ -44,7 +44,10 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // Codex and Pi has it without a lookup) adds about 650: the chat lane on Codex and Pi says hello in about 62,665 characters.
 // Thread links carrying their computer (#2516, remote_thread_not_found and remote_thread_gone explanations in REMOTE_REACH)
 // add about 566 across the core thread tools: the chat lane on Codex and Pi says hello in about 63,231 characters.
-const CEILING = { codexPi: 63_300, claude: 26_700 } as const
+// Continuing an owner ask under assigned work (#2546), `#` thread tags (#2535), local server asks (#2538), Keep allowing
+// allowances and public web tools (#2536), and `/secform` guidance (#2539) bring the chat lane on Codex and Pi to about
+// 64,186 characters.
+const CEILING = { codexPi: 64_300, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {

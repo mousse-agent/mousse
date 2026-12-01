@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LineageSection } from '../../src/renderer/components/sideCard/LineageSection'
 import { findSubagentEntry, isSubagentStartingOptimistically } from '../../src/renderer/components/subagentStatus'
 import { isNewEmptyThread } from '../../src/renderer/lib/newThread'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { getDefaultSettings } from '../../src/shared/settings'
 import type { SubagentSummary } from '../../src/shared/subagents'
@@ -163,6 +164,8 @@ describe('clicking a starting subagent in Nest', () => {
   }
 
   beforeEach(() => {
+    // Subagent opening here exercises the full-pane OrchestratorChat view; side-panel opening is covered in sideChatsPanel.test.ts.
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     window.matchMedia = ((query: string) => ({
       matches: false,
@@ -199,6 +202,7 @@ describe('clicking a starting subagent in Nest', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
     useAppStore.setState(useAppStore.getInitialState())
     vi.unstubAllGlobals()
   })

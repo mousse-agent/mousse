@@ -132,7 +132,8 @@ export function forwardChangeProblem(value: unknown): string | undefined {
  */
 export function forwardUrl(forward: Pick<BotLocalForward, 'id' | 'hostPort' | 'browser'>): string {
   if (!forward.browser) return `http://127.0.0.1:${forward.hostPort}/`
-  return `http://f${forward.id.replace(/[^0-9a-z]/gi, '').slice(0, 8).toLowerCase()}.localhost:${forward.hostPort}/`
+  const host = `f${forward.id.replace(/[^0-9a-z]/gi, '').slice(0, 8).toLowerCase()}.localhost`
+  return `http://${host}:${forward.hostPort}/`
 }
 
 /** A forward's row in the dialog: its title and where it goes. */
