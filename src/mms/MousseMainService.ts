@@ -421,7 +421,11 @@ export class MousseMainService extends MmsProfileServices {
             const text = secretShareNote(share)
             const bot = share.botId ? services.personalBots?.service : undefined
             // A bot's chat keeps a quiet line the bot reads next turn, drawn as the chip there.
-            if (share.botId && bot) bot.postSecretShare(share.botId, share.shareId, text)
+            // The values are kept already: a line that could not be written must not read as a failed save (a retry would share twice).
+            if (share.botId && bot) {
+              try { bot.postSecretShare(share.botId, share.shareId, text) }
+              catch (error) { console.warn('the bot could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) }) }
+            }
             // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
             if (share.threadId !== usableIn || !share.botId) {
               services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
