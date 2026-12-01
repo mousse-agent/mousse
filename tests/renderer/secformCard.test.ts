@@ -3,7 +3,7 @@
  * `/secform`'s form and chip as a person uses them: named fields from the composer, Add field, show/hide, Save
  * securely with names and values, and the chip's states with Revoke.
  */
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SecformCard, type SecformSave } from '../../src/renderer/components/secrets/SecformCard'
@@ -121,4 +121,12 @@ it('Revoke takes them back', async () => {
   const { view, revoke } = chip(base)
   await act(async () => button(view, 'Revoke').click())
   expect(revoke).toHaveBeenCalledWith('s1')
+})
+
+it('opens with its fields in Strict Mode, as the development app mounts it', () => {
+  const view = mount(createElement(StrictMode, null, createElement(SecformCard, {
+    fields: parseSecform('/secform 3')!.fields, audiences: [], onSave: vi.fn(), onCancel: vi.fn()
+  })))
+  expect(view.querySelectorAll('input[aria-label="Name"]')).toHaveLength(3)
+  expect(button(view, 'Save securely').disabled).toBe(true)
 })

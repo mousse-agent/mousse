@@ -61,7 +61,7 @@ function valuePlaceholder(row: Pick<Row, 'masked' | 'label'>): string {
 
 /**
  * The form `/secform` opens (asks i121, i125): named secret fields, when they expire, who may use them and whether
- * each is used once. Values live only in this card's state and are sent once, to the computer that keeps them; they
+ * each is used once. Values live only in this card's state (gone when it closes) and are sent once, to the computer that keeps them; they
  * never go into the composer, the chat or a model.
  */
 export function SecformCard({ fields, audiences, storedOn, onSave, onCancel }: SecformCardProps) {
@@ -82,14 +82,11 @@ export function SecformCard({ fields, audiences, storedOn, onSave, onCancel }: S
     firstEmpty.current?.focus({ preventScroll: true })
   }, [])
 
-  // The values live only here: gone when the card closes.
-  useEffect(() => () => setRows([]), [])
-
   const update = (key: number, change: Partial<Row>): void => setRows((current) => current.map((row) => (row.key === key ? { ...row, ...change } : row)))
   const remove = (key: number): void => setRows((current) => (current.length > 1 ? current.filter((row) => row.key !== key) : current))
   const add = (): void => setRows((current) => (current.length >= SECFORM_MAX_FIELDS ? current : [...current, makeRow({ label: '', name: '', masked: true })]))
 
-  const complete = rows.every((row) => cleanName(row.name) && row.value)
+  const complete = rows.length > 0 && rows.every((row) => cleanName(row.name) && row.value)
 
   const save = async (): Promise<void> => {
     const names = rows.map((row) => cleanName(row.name))
