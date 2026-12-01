@@ -65,6 +65,18 @@
       "expiresAt": "2026-12-01T10:09:45.857Z"
     },
     {
+      "task": "enable-pair-with-ip",
+      "session": "Animatrix-bd50e0",
+      "machine": "Animatrix",
+      "branch": "enable-pair-with-ip",
+      "paths": [
+        "native/net-helper/ENGINE_COMMIT",
+        "tests/netEngine/fixtures/direct-address.json"
+      ],
+      "claimedAt": "2026-12-01T09:44:38.005Z",
+      "expiresAt": "2026-12-01T11:44:38.005Z"
+    },
+    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
