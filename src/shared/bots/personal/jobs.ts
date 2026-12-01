@@ -287,8 +287,3 @@ export function threadMessageInput(input: { threadId: string; title: string; mes
     'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
   ])
 }
-
-/** The quiet line in the chat above the bot's words on a thread's message: "Fix login" sent you a message. */
-export function threadMessageLabel(title: string): string {
-  return `"${jobLine(title, 80)}" sent you a message`
-}

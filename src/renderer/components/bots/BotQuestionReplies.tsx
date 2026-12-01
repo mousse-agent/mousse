@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import type { BotChatQuestion } from '../../../shared/bots/personal/chat'
 import { botGroupTime } from './messageGroups'
-import { openThread } from './BotSteps'
 
 /**
  * A bot's question as a messenger's quick replies under its bubble (issue #1123), in the ask's look (`BotAskReplies`):
@@ -46,9 +45,6 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
   const goesAt = question.status === 'open' && question.default && question.defaultAt ? botGroupTime(question.defaultAt) : ''
   const thread = question.thread
   return <div className={`bot-ask-replies bot-question-replies${detailed ? ' has-details' : ''}`} data-status={question.status}>
-    {thread && <p className="bot-question-settled">
-      {'Asked in '}<button type="button" className="bot-question-thread" title="Open this thread" onClick={() => openThread(thread.threadId)}>{thread.title}</button>
-    </p>}
     {/* The thread's options that can't be buttons, each label exactly as written: plain text, never Markdown, every
         space and line break kept. */}
     {thread?.options && <ol className="bot-question-options" aria-label="Options">

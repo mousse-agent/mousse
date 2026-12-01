@@ -115,8 +115,15 @@ export interface BotActionCard {
   forgotten?: true
 }
 
+/** The agent thread whose words the chat is showing. */
+export interface BotThreadSender {
+  threadId: string
+  title?: string
+}
+
 /** One row of a bot's chat (`bot_messages`). */
 export interface BotChatMessage {
+  fromThread?: BotThreadSender
   action?: BotActionCard
   /** Only an expired held call of a schedule; adjacent ones fold in chat, rows remain stored. */
   expiredActionSchedule?: string
