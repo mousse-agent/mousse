@@ -68,22 +68,6 @@
       "expiresAt": "2026-12-01T16:42:12.887Z"
     },
     {
-      "task": "fix-routed-folder-approval",
-      "session": "Animatrix-063128",
-      "machine": "Animatrix",
-      "branch": "fix-routed-folder-approval",
-      "paths": [
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/mms/net/sync/rpcDispatcher.ts",
-        "src/mms/net/contracts.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "tests/netEngine/checks/botRouter.test.ts"
-      ],
-      "claimedAt": "2026-12-01T11:24:00.546Z",
-      "expiresAt": "2026-12-01T13:24:00.546Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
