@@ -65,6 +65,8 @@ describe('a bot uses what a thread\'s agent can', () => {
     const role = options.role ?? 'activation'
     const authority = createBotAuthority({
       activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
+      // The bot's command sandbox off: its commands run like the owner's own.
+      sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'this computer', runner: async () => ({ kind: 'open', revision: 1 }) },
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
     const threads = new Map<string, Thread>([

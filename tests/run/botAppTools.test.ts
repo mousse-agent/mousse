@@ -106,7 +106,7 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
   const tools = new Map(botTools(() => deps).map((tool) => [tool.name, tool]))
   const ctx = (threadId = 'home', activationId = 'a1', appTools: readonly string[] = []): ToolCallContext => ({
     caller: { threadId, runId: 'r1', provider: 'pi', accessLevel: 'lineage' },
-    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools), tools: new Set(lane === 'run' ? ['shell'] : []), check: () => ({ ok: true }) } as unknown as BotAuthority } as ToolCallContext['turn'],
+    turn: { threadId, bot: { role: 'activation', activationId, appTools: new Set(appTools), tools: new Set(lane === 'run' ? ['shell'] : []), check: () => ({ ok: true }), sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'this computer', runner: async () => ({ kind: 'open', revision: 1 }) } } as unknown as BotAuthority } as ToolCallContext['turn'],
     toolCallId: 'call-1',
     signal: new AbortController().signal,
     transport: 'mcp'
@@ -570,7 +570,7 @@ describe('background commands', () => {
     const bots = fakeBots()
     const started = await bots.call('watch_start', { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 })
     expect(started.value).toMatchObject({ watcherId: 'rem_w1', stopsBy: expect.any(String) })
-    expect(bots.watched).toEqual([{ from: 'a1', input: { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 } }])
+    expect(bots.watched).toEqual([{ from: 'a1', input: { sandbox: { kind: 'open', revision: 1 }, command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 } }])
     expect((await bots.call('watch_list', {})).value).toEqual([expect.objectContaining({ id: 'rem_w1', command: 'gh run watch 123', stopsBy: expect.any(String) })])
     expect((await bots.call('watch_stop', { watcherId: 'rem_w1' })).value).toEqual({ stopped: true })
     expect(await bots.call('watch_stop', { watcherId: 'rem_w9' })).toMatchObject({ isError: true, text: expect.stringContaining('watch_list') })

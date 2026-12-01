@@ -226,6 +226,8 @@ describe('the turn-kind matrix through registered dispatch', () => {
     asking.prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'To help in your threads.' })
     await finish(f, asking.payload, 'completed', { text: 'Asked.' })
     for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+    // Its command sandbox off, so a background command starts on any computer (Windows has no Mousse sandbox).
+    await f.bots.setSandbox(botId, { sandbox: 'off' })
     await flush()
   })
   afterEach(() => f.close())
