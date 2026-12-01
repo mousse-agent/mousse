@@ -163,6 +163,8 @@ describe('a relayed owner answer through the real profile', () => {
     expect(outcome).toMatchObject({ ok: false, reason: 'protected_value' })
     expect(w.services.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([asked.requestId])
     expect(w.relayRows()).toEqual([])
+    // Still waiting: the profile's shutdown ends it.
+    asked.answered.catch(() => undefined)
   })
 
   it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {
