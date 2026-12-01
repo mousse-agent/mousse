@@ -149,6 +149,7 @@ describe('# in a thread\'s composer', () => {
     expect(rows().map((row) => row.name)).toEqual([
       'Pair with IP: helper protocol', 'Pairing code screen copy', 'Pairing v1', 'Pair test on the laptop', 'Pairing notes (private)'
     ])
+    expect(rows().at(-1)).toMatchObject({ disabled: true })
     await settle(200)
     expect(search).toHaveBeenCalledWith('pair', expect.any(Number), { titlesOnly: true })
     expect(rows()).toEqual([
@@ -156,9 +157,10 @@ describe('# in a thread\'s composer', () => {
       { name: 'Pairing code screen copy', detail: 'Mac mini', disabled: false },
       { name: 'Pairing v1', detail: 'mousse · Archived', disabled: false },
       { name: 'Pair test on the laptop', detail: 'Laptop · offline', disabled: false },
-      { name: 'Pairing notes (private)', detail: 'Private · only a private thread can tag it', disabled: true },
       // Found by the title search on the Mac mini, after the listed ones.
-      { name: 'Pairing over QR (old)', detail: 'mousse · Mac mini · Archived', disabled: false }
+      { name: 'Pairing over QR (old)', detail: 'mousse · Mac mini · Archived', disabled: false },
+      // One this chat can't point at comes last, greyed with why.
+      { name: 'Pairing notes (private)', detail: 'Private · only a private thread can tag it', disabled: true }
     ])
     expect(footer()).toBe('Not searched: Laptop (offline)')
   })
@@ -177,12 +179,21 @@ describe('# in a thread\'s composer', () => {
     await type('Compare with #pair')
     await settle(200)
     const options = () => [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Threads to tag"] [role="option"]')]
-    await act(async () => { options()[4]!.click() })
-    expect(chips()).toEqual([])
     await act(async () => { options()[5]!.click() })
+    expect(chips()).toEqual([])
+    await act(async () => { options()[4]!.click() })
     await settle()
     expect(chips()).toEqual(['Pairing over QR (old) · Mac mini'])
     expect(await send()).toBe('Compare with mousse://thread/nod_mmmmmmmmmmmmmmmmmmmmmmmmmm:t9')
+  })
+
+  it('a greyed thread never takes the highlight: Enter picks the first one that can be tagged, even when the greyed one is newest', async () => {
+    await mount()
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.setState({ threads: useAppStore.getState().threads.map((thread) => (thread.id === 'thread-p' ? { ...thread, updatedAt: at(59) } : thread)) }))
+    await type('Compare with #pair')
+    await key('Enter')
+    expect(chips()).toEqual(['Pair with IP: helper protocol'])
   })
 
   it('in a private thread, another computer\'s threads are greyed, and its own private threads can be tagged', async () => {

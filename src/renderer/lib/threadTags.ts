@@ -47,7 +47,8 @@ const titleOf = (name: string) => name.trim() || 'Untitled thread'
 
 /**
  * The rows for `query`: the threads this window lists whose title holds it, newest first, then what the search found
- * that they don't hold. Found rows only ever come after, so the highlighted row stays put as they arrive.
+ * that they don't hold, and last the ones that can't be tagged here. Found rows only ever come after the first rows, so
+ * the highlighted row stays put as they arrive.
  */
 export function threadTagRows(query: string, sources: ThreadTagSources, limit = THREAD_TAG_ROW_LIMIT): ThreadTagRow[] {
   const needle = query.trim().toLowerCase()
@@ -90,7 +91,8 @@ export function threadTagRows(query: string, sources: ThreadTagSources, limit = 
       state: result.archived ? 'archived' : null
     })
   }
-  return rows
+  // A greyed row never takes the highlight Enter picks: rows that can't be tagged here go last.
+  return [...rows.filter((row) => !row.refused), ...rows.filter((row) => row.refused)]
 }
 
 /** A row's second line: "<project> · <computer>", then its state, or why it can't be tagged. */
