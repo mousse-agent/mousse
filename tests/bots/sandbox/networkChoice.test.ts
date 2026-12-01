@@ -1,0 +1,88 @@
+/**
+ * The owner's network choice for a bot's sandboxed commands (Blocked, Public web, Direct, and `open` as saved before the
+ * choice was split), as each launcher's resolver result gives it: what a launch runs with, and the choices a launcher
+ * can't give, which are unavailable rather than swapped for a wider or narrower one. The probes are hand-authored
+ * starts that succeed; they prove Mousse's side only.
+ *
+ * The inputs (test-the-claim §4):
+ * - launchers: Claude Code (Mousse's public-only proxy), Codex (its own network switch), Mousse's runner;
+ * - choices: blocked, public, direct, and a saved `open`;
+ * - changes between choices, for what stops running commands (tighter) and what doesn't (wider).
+ */
+import { describe, expect, it } from 'vitest'
+import { BotSandboxResolver, type BotSandboxSupport } from '../../../src/mms/bots/sandbox/BotSandboxResolver'
+import { claudeSandboxSupport } from '../../../src/mms/bots/sandbox/claudeSupport'
+import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
+import { bubblewrapArgs } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { codexBotSandboxSupport, type CodexSandboxProgram } from '../../../src/mms/harness/vendors/codex/botSandbox'
+import { botSandboxNetworkWidens, type BotSandboxNetwork, type BotSandboxPolicy } from '../../../src/shared/bots/personal/sandbox'
+import { commandsWithin } from '../../../src/shared/bots/personal/subagentHold'
+
+const ok = async () => ({ code: 0, output: '' })
+const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, args: [], codexPackage: '/opt/codex' }
+const LAUNCHERS: Record<string, BotSandboxSupport> = {
+  claude: claudeSandboxSupport({ platform: 'darwin', env: { PATH: '/usr/bin' }, run: ok, proxy: async () => ({ port: 1 }) }),
+  codex: codexBotSandboxSupport({ platform: 'darwin', program, run: ok }),
+  runner: mousseRunnerSupport({ platform: 'darwin', env: { PATH: '/usr/bin' }, run: ok })
+}
+
+async function resolve(launcher: string, network: BotSandboxNetwork): Promise<BotSandboxPolicy> {
+  const resolver = new BotSandboxResolver({ setting: () => ({ sandbox: 'on', network, revision: 4 }), support: () => LAUNCHERS[launcher] })
+  return resolver.resolve('bot-1', { runner: 'mousse' }, 'work')
+}
+
+const held = (kind: 'blocked' | 'public' | 'direct') => ({ kind: 'held', network: { kind } })
+const cannot = (provider: string, network: 'public' | 'direct') => ({ kind: 'unavailable', reason: 'network_mode', provider, network, repair: 'none' })
+
+describe('what each launcher gives for the network chosen', () => {
+  it.each<[string, BotSandboxNetwork['kind'], object]>([
+    ['claude', 'blocked', held('blocked')],
+    ['claude', 'public', held('public')],
+    // Its sandbox reaches the network only through a proxy: never this computer's network in its place.
+    ['claude', 'direct', cannot('Claude Code', 'direct')],
+    // Saved before the split: what it meant there, the public web through Mousse's proxy.
+    ['claude', 'open', held('public')],
+    ['codex', 'blocked', held('blocked')],
+    // No proxy route: never the whole network in place of the public web.
+    ['codex', 'public', cannot('Codex', 'public')],
+    ['codex', 'direct', held('direct')],
+    ['codex', 'open', held('direct')],
+    ['runner', 'blocked', held('blocked')],
+    ['runner', 'public', cannot('Mousse', 'public')],
+    ['runner', 'direct', held('direct')],
+    ['runner', 'open', held('direct')]
+  ])('%s, %s', async (launcher, kind, expected) => {
+    expect(await resolve(launcher, { kind })).toMatchObject({ revision: 4, ...expected })
+  })
+
+  it("the runner's own launch never opens this computer's network for anything but Direct", () => {
+    const folders = { cwd: '/home/me/bot', writable: ['/home/me/bot'], readOnly: [] }
+    expect(bubblewrapArgs('true', { ...folders, network: { kind: 'public' } }, { exists: () => false, link: () => undefined })).toContain('--unshare-net')
+    expect(bubblewrapArgs('true', { ...folders, network: { kind: 'direct' } }, { exists: () => false, link: () => undefined })).not.toContain('--unshare-net')
+  })
+
+  it('a subagent on this computer\'s network is never within work held to the public web', () => {
+    const publicWeb = LAUNCHERS.claude!.reach({ kind: 'public' })
+    const direct = LAUNCHERS.codex!.reach({ kind: 'direct' })
+    expect(commandsWithin({ ...direct, reads: 0 }, { ...publicWeb, reads: 1 })).toBe(false)
+    expect(commandsWithin({ ...publicWeb, reads: 0 }, { ...direct, reads: 1 })).toBe(true)
+  })
+})
+
+describe('which changes of the network stop what runs under the old one', () => {
+  it.each<[BotSandboxNetwork['kind'], BotSandboxNetwork['kind'], boolean]>([
+    ['blocked', 'public', true],
+    ['blocked', 'direct', true],
+    ['public', 'direct', true],
+    ['public', 'blocked', false],
+    ['direct', 'public', false],
+    ['direct', 'blocked', false],
+    // A saved `open` is the public web on one launcher and Direct on another: only Direct widens it everywhere.
+    ['open', 'direct', true],
+    ['open', 'public', false],
+    ['open', 'blocked', false],
+    ['blocked', 'open', true]
+  ])('%s to %s widens: %s', (before, after, widens) => {
+    expect(botSandboxNetworkWidens(before, after)).toBe(widens)
+  })
+})

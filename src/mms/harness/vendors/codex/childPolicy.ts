@@ -140,7 +140,7 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   if (bot.tools?.has('shell') !== true || !policy || policy.kind === 'unavailable') return { commands: 'off', ...(policy ? { revision: policy.revision } : {}) }
   if (policy.kind === 'open') return { commands: 'open', revision: policy.revision }
   if (!workspace) return { commands: 'off', revision: policy.revision }
-  const network = policy.network.kind === 'open'
+  const network = policy.network.kind === 'direct'
   const mine = [...(workspace.files !== undefined ? [workspace.files] : []), workspace.scratch]
   const writeRoots = workspace.writeRoots ?? (workspace.access === 'write' ? workspace.roots : [])
   const writableRoots = [...new Set([...writeRoots, ...mine])]

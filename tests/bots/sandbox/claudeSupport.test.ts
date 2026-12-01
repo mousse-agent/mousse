@@ -10,10 +10,10 @@ import type { ProbeRun } from '../../../src/mms/bots/sandbox/probe'
 import { claudeCodeDriver } from '../../../src/mms/harness/drivers/claudeCode'
 import { decodeInstanceConfig } from '../../../src/mms/harness/driver'
 import { instanceEnv } from '../../../src/mms/harness/env'
-import type { BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
+import type { BotSandboxGivenNetwork } from '../../../src/shared/bots/personal/sandbox'
 
-const BLOCKED: BotSandboxNetwork = { kind: 'blocked' }
-const OPEN: BotSandboxNetwork = { kind: 'open' }
+const BLOCKED: BotSandboxGivenNetwork = { kind: 'blocked' }
+const OPEN: BotSandboxGivenNetwork = { kind: 'public' }
 
 /** A Linux computer whose PATH is `/usr/bin` and whose programs are `files`. */
 function linux(files: string[], options: { run?: ProbeRun; wsl1?: boolean; proxy?: () => Promise<unknown>; windowsDrive?: boolean } = {}) {
@@ -32,7 +32,7 @@ function linux(files: string[], options: { run?: ProbeRun; wsl1?: boolean; proxy
 }
 
 describe('claudeSandboxSupport: what a probe finds', () => {
-  const rows: Array<{ name: string; files: string[]; network: BotSandboxNetwork; run?: ProbeRun; wsl1?: boolean; windowsDrive?: boolean; proxy?: () => Promise<unknown>; expected: Record<string, unknown> | undefined; started?: boolean; proxied?: boolean }> = [
+  const rows: Array<{ name: string; files: string[]; network: BotSandboxGivenNetwork; run?: ProbeRun; wsl1?: boolean; windowsDrive?: boolean; proxy?: () => Promise<unknown>; expected: Record<string, unknown> | undefined; started?: boolean; proxied?: boolean }> = [
     { name: 'WSL 1', files: ['/usr/bin/bwrap', '/usr/bin/socat'], network: BLOCKED, wsl1: true, expected: { reason: 'wsl1', provider: 'Claude Code', repair: 'none' }, started: false },
     // WSL 2 with a Windows drive mounted: Claude Code's sandbox fails every command there (checked by hand).
     { name: 'WSL 2 with a Windows drive mounted', files: ['/usr/bin/bwrap', '/usr/bin/socat'], network: OPEN, windowsDrive: true, expected: { reason: 'start_failed', detail: CLAUDE_WSL_WINDOWS_DRIVE }, started: false, proxied: false },
@@ -91,8 +91,8 @@ describe('claudeSandboxSupport: what a probe finds', () => {
   })
 
   it('reach and key: what a held command reaches here, and a new PATH or program probes again', () => {
-    expect(claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' } }).reach(OPEN)).toEqual({ reads: 0, writes: 0, network: true, sharedTemp: true })
-    expect(claudeSandboxSupport({ platform: 'darwin', env: { PATH: '/usr/bin' } }).reach(BLOCKED)).toEqual({ reads: 1, writes: 0, network: false })
+    expect(claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' } }).reach(OPEN)).toEqual({ reads: 0, writes: 0, network: true, publicOnly: true, sharedTemp: true })
+    expect(claudeSandboxSupport({ platform: 'darwin', env: { PATH: '/usr/bin' } }).reach(BLOCKED)).toEqual({ reads: 1, writes: 0, network: false, publicOnly: true })
     const keys = new Set([
       claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin' } }).key,
       claudeSandboxSupport({ platform: 'linux', env: { PATH: '/usr/bin:/usr/local/bin' } }).key,

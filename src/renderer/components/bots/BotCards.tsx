@@ -7,7 +7,7 @@ import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
 import { BotAutomationRow, BotWatcherRow } from './BotStartedCards'
 import { BotOfferRow } from './BotOfferCard'
-import { BotSandboxCardRow } from './BotSandboxRows'
+import { BotSandboxCardRow } from './BotSandboxSettings'
 
 /**
  * The cards on a bot's message (`show_card`, issue #1123), each drawn from the app's own components: the bot sends text

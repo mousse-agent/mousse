@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * The card Mousse posts in a bot's chat when its command sandbox can't start (docs/plans/bot-sandbox-setting.md): why,
- * that the work waits, what the sandbox printed, Turn off sandbox for this bot, and Install what's missing, which opens
+ * that the work waits, what the sandbox printed, Turn off this limit, and Repair, which opens
  * the owner's terminal on the bot's computer with the command typed but not run, and checks again when it ends.
  */
 import { act, createElement, Fragment } from 'react'
@@ -41,7 +41,7 @@ const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { useBotTerminals } = await import('../../src/renderer/stores/botTerminalsStore')
-const { useBotSandbox } = await import('../../src/renderer/components/bots/BotSandboxRows')
+const { useBotSandbox } = await import('../../src/renderer/stores/botSandboxStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 
@@ -140,7 +140,7 @@ describe("the chat's sandbox card", () => {
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await settle()
     expect(lines().at(-1)).toBe("This bot's work is waiting. Mousse checks again on the next turn.")
-    expect(button('Turn off sandbox for this bot', card()!)).toBeDefined()
+    expect(button('Turn off this limit', card()!)).toBeDefined()
   })
 
   it("with the sandbox off, a card of another provider entry settles too, though the view has no state of that entry", async () => {
@@ -152,11 +152,11 @@ describe("the chat's sandbox card", () => {
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await settle()
-    expect(lines().at(-1)).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
-    expect(button('Turn off sandbox for this bot', card()!)).toBeUndefined()
+    expect(lines().at(-1)).toBe('The sandbox is off now. Commands run like your own threads.')
+    expect(button('Turn off this limit', card()!)).toBeUndefined()
   })
 
-  it("Install what's missing on a card of another provider entry asks for that entry's packages", async () => {
+  it("Repair on a card of another provider entry asks for that entry's packages", async () => {
     const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
     // The work's entry starts; the second entry (a subagent's) misses socat.
     fake.sandboxes.inbox = { ...started, entries: { claude: started.policy, 'claude:second': second } }
@@ -167,7 +167,7 @@ describe("the chat's sandbox card", () => {
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await settle()
-    await click(button("Install what's missing", card()!))
+    await click(button('Repair', card()!))
     expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:second'])
     expect(created).toEqual([{ botId: 'inbox' }])
   })
@@ -230,7 +230,7 @@ describe("the chat's sandbox card", () => {
       'Mousse has no command sandbox on Windows.',
       "This bot's work is waiting. Mousse checks again on the next turn."
     ])
-    expect(button('Turn off sandbox for this bot', card()!)).toBeDefined()
+    expect(button('Turn off this limit', card()!)).toBeDefined()
   })
 
   it('says why, that the work waits, and what the sandbox printed; Turn off turns it off and the card says what holds now', async () => {
@@ -241,12 +241,12 @@ describe("the chat's sandbox card", () => {
       'Claude Code needs socat to start sandboxed commands.',
       "This bot's work is waiting. Mousse checks again on the next turn."
     ])
-    expect(card()!.querySelector('details pre')?.textContent).toBe('bwrap: setting up uid map: Permission denied')
-    expect(button("Install what's missing", card()!)).toBeTruthy()
-    await click(button('Turn off sandbox for this bot', card()!))
+    expect(card()!.querySelector('details .bot-sandbox-detail-text')?.textContent).toBe('bwrap: setting up uid map: Permission denied')
+    expect(button('Repair', card()!)).toBeTruthy()
+    await click(button('Turn off this limit', card()!))
     expect(fake.calls.filter(([name]) => name === 'setSandbox')).toEqual([['setSandbox', 'inbox', { sandbox: 'off' }]])
-    expect(lines().at(-1)).toBe('Commands run like they do in your own threads. Bot permissions and approvals still apply.')
-    expect(button('Turn off sandbox for this bot', card()!)).toBeUndefined()
+    expect(lines().at(-1)).toBe('The sandbox is off now. Commands run like your own threads.')
+    expect(button('Turn off this limit', card()!)).toBeUndefined()
   })
 
   it("offers Turn off alone where no package fixes it", async () => {
@@ -255,21 +255,21 @@ describe("the chat's sandbox card", () => {
     await open(inbox, wsl1)
     expect(lines()[1]).toBe('This computer uses WSL 1. The sandbox needs WSL 2.')
     expect(card()!.querySelector('details')).toBeNull()
-    expect(button('Turn off sandbox for this bot', card()!)).toBeTruthy()
-    expect(button("Install what's missing", card()!)).toBeUndefined()
+    expect(button('Turn off this limit', card()!)).toBeTruthy()
+    expect(button('Repair', card()!)).toBeUndefined()
   })
 
-  it("Install what's missing opens a terminal on the bot's computer with the command typed but not run, and checks again when it ends", async () => {
+  it("Repair opens a terminal on the bot's computer with the command typed but not run, and checks again when it ends", async () => {
     const there = summary('n_ubuntu:inbox', { name: 'Inbox helper', lives: { node: MAC, name: 'Ubuntu box', level: 'full' } })
     fake.sandboxes[there.id] = waiting
     fake.installCommand = COMMAND
     await open(there)
-    await click(button("Install what's missing", card()!))
+    await click(button('Repair', card()!))
     expect(fake.calls).toContainEqual(['sandboxInstall', there.id])
     expect(created).toEqual([{ botId: there.id, node: MAC }])
     // Its tab comes to the front of the side panel.
     expect(tabs()).toEqual(['Terminal · Ubuntu box'])
-    expect(button("Install what's missing", card()!)!.disabled).toBe(true)
+    expect(button('Repair', card()!)!.disabled).toBe(true)
     // Typed once the shell shows its prompt, without Enter: the owner runs it and signs in to sudo there.
     expect(written).toEqual([])
     await act(async () => output?.({ ptyId: 'pty-1', data: 'me@ubuntu:~$ ' }))
@@ -282,20 +282,20 @@ describe("the chat's sandbox card", () => {
     await act(async () => exited?.({ ptyId: 'pty-1' }))
     await settle()
     expect(fake.calls.filter(([name]) => name === 'sandbox').at(-1)).toEqual(['sandbox', there.id, true])
-    expect(lines().at(-1)).toBe('Commands can change files only in allowed folders.')
-    expect(button("Install what's missing", card()!)).toBeUndefined()
+    expect(lines().at(-1)).toBe('The sandbox starts now.')
+    expect(button('Repair', card()!)).toBeUndefined()
   })
 
   it('closing the install terminal before it ends checks again too', async () => {
     fake.sandboxes.inbox = waiting
     fake.installCommand = COMMAND
     await open()
-    await click(button("Install what's missing", card()!))
+    await click(button('Repair', card()!))
     expect(created).toEqual([{ botId: 'inbox' }])
     expect(tabs()).toEqual(['Terminal'])
     await click(button('Close Terminal'))
     expect(fake.calls.filter(([name]) => name === 'sandbox').at(-1)).toEqual(['sandbox', 'inbox', true])
     // Still missing: the card offers it again.
-    expect(button("Install what's missing", card()!)!.disabled).toBe(false)
+    expect(button('Repair', card()!)!.disabled).toBe(false)
   })
 })

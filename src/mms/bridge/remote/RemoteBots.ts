@@ -12,7 +12,7 @@ import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
-import { isBotSandboxNetwork, type BotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
+import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -356,7 +356,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', 'Only a person at a Mousse window reads or edits this.', { details: { reason: 'person_only' } })
       break
-    // About → Can use → Sandbox commands: a person at a Mousse window only, as for the system instructions.
+    // About → Sandbox: a person at a Mousse window only, as for the system instructions.
     case 'bots.sandbox.set':
       if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
       if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
@@ -382,6 +382,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.slots !== undefined) ok(modelRowsProblem(p.slots, { all: true }) === undefined)
       if (p.image !== undefined) ok(imagePickOf(p.image))
       if (p.access !== undefined) ok(botDeviceAccessProblem(p.access) === undefined)
+      if (p.sandbox !== undefined) ok(isNewBotSandbox(p.sandbox))
       break
     case 'bots.update':
       ok(p.name !== undefined || p.look !== undefined || p.description !== undefined)
@@ -1466,6 +1467,7 @@ export function remoteBotMethods(options: {
         clientRequestId: p.clientRequestId as string,
         ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
         ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
+        ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
         access
       })
       remember(context.execution, bot.id)

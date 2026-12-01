@@ -500,7 +500,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-sandbox-state.is-bad { color: var(--danger, var(--text-secondary)); }
 .bot-sandbox-detail { margin-top: 4px; color: var(--text-secondary); }
 .bot-sandbox-detail > summary { cursor: pointer; width: fit-content; }
-.bot-sandbox-detail > pre { margin: 4px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 11.5px; }
+.bot-sandbox-detail-text { margin: 4px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .bot-sandbox-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
 /* Asking for something, inside the bot's message; the approval look (#590). */
@@ -659,13 +659,28 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-about-value { font-size: var(--settings-fs-small); white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-primary); }
 .bot-about-permission.is-off .settings-item-lead, .bot-about-permission.is-off .settings-item-title { opacity: .55; }
 .bot-about-permission .settings-item-desc { -webkit-line-clamp: 1; }
-/* Sandbox commands and its network switch: the whole line, a warning when commands can't start, then its buttons. */
-.bot-about .bot-sandbox-row .settings-item-desc { display: flex; flex-direction: column; gap: 2px; -webkit-line-clamp: unset; }
-.bot-sandbox-line.is-warn { color: var(--warning); }
-.bot-sandbox-line.is-bad { color: var(--danger, var(--warning)); }
-.bot-sandbox-line.is-dimmed, .bot-sandbox-row.is-off .settings-item-lead, .bot-sandbox-row.is-off .settings-item-title { opacity: .55; }
-.bot-about .bot-sandbox-actions { margin-top: var(--space-4); }
-.bot-about .bot-sandbox-actions .settings-btn { height: var(--settings-control-h); padding: 0 var(--space-8); border-radius: var(--ui-control-radius); font-size: 12px; }
+/* About's one Sandbox row: its state on the right, opening the Sandbox dialog. */
+.bot-sandbox-open { display: inline-flex; align-items: center; gap: 4px; height: var(--settings-control-h, 28px); padding: 0 6px 0 var(--space-8, 8px); border-radius: 7px; font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); white-space: nowrap; transition: color .15s, background-color .15s; }
+.bot-sandbox-open:hover, .bot-sandbox-open:focus-visible { color: var(--text-primary); background: var(--ui-hover); }
+.bot-sandbox-open .is-warn { color: var(--warning); }
+
+/* The Sandbox dialog, on the modal surface: rows flat on it (no inner surface), one quiet heading before the summary.
+   Portaled to the body, so it carries the settings tokens itself (.settings-scope's values). */
+.bot-sandbox-dialog .modal { width: 560px; }
+.bot-sandbox-dialog, .bot-new-sandbox { --space-4: 4px; --space-8: 8px; --space-12: 12px; --space-16: 16px; --space-24: 24px; --settings-row-y: 10px; --settings-control-h: 28px; --settings-fs-row: 13.5px; --settings-fs-small: 12.5px; }
+.modal-body > p.bot-sandbox-where, .bot-sandbox-where { margin: -4px 0 8px; font-size: 12.5px; color: var(--text-secondary); }
+.bot-sandbox-section > .settings-item:first-child { border-top: 0; }
+.bot-sandbox-item .settings-item-title { font-size: 13.5px; }
+.bot-sandbox-item.is-dimmed :is(.settings-item-title, .bot-sandbox-value) { opacity: .55; }
+.bot-sandbox-item .settings-item-control { min-width: 0; }
+.bot-sandbox-value { font-size: 12.5px; color: var(--text-secondary); text-align: right; white-space: pre-line; overflow-wrap: anywhere; }
+.bot-sandbox-value.is-warn { color: var(--warning); }
+.modal-body > h4.bot-sandbox-heading { margin: 20px 0 2px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.bot-sandbox-dialog .bot-sandbox-actions { margin-top: 12px; }
+.bot-sandbox-actions .settings-btn { height: 28px; padding: 0 10px; border-radius: var(--ui-control-radius, 8px); font-size: 12px; }
+.modal-body > p.bot-sandbox-error { margin: 8px 0 0; font-size: 12.5px; color: var(--danger); }
+.modal-body > p.bot-sandbox-problem { margin: 12px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+.bot-new-sandbox .bot-sandbox-where { margin: 0 0 4px; }
 
 /* Context: the composer's context bar and breakdown, laid open. */
 .bot-about .bot-about-context { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: var(--space-8); }

@@ -115,9 +115,9 @@ describe('a subagent on another runtime, through the real drivers', () => {
 
   it("the drivers say how far a bot's held commands reach here: Claude Code's Seatbelt on macOS reads all but the home folder, Codex's profile only the system's and the bot's", () => {
     expect(harness.botSandbox('claude')).toMatchObject({ runtime: 'claude' })
-    expect(harness.botSandbox('claude')!.reach({ kind: 'blocked' })).toEqual({ reads: 1, writes: 0, network: false })
+    expect(harness.botSandbox('claude')!.reach({ kind: 'blocked' })).toEqual({ reads: 1, writes: 0, network: false, publicOnly: true })
     expect(harness.botSandbox('codex')).toMatchObject({ runtime: 'codex' })
-    expect(harness.botSandbox('codex')!.reach({ kind: 'open' })).toEqual({ reads: 0, writes: 0, network: true })
+    expect(harness.botSandbox('codex')!.reach({ kind: 'direct' })).toEqual({ reads: 0, writes: 0, network: true })
     expect(harness.botSandbox('claude:unknown')).toBeUndefined()
   })
 

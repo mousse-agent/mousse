@@ -136,7 +136,7 @@ import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } fro
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxNetworkWidens, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -4562,7 +4562,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (runner) entries[RUNNER_ENTRY] = runner
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
     const provider = support ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : instanceId ? (this.host.providerLabel?.(instanceId) ?? 'This provider') : 'Mousse'
-    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries }
+    // How far held commands reach, for the Sandbox dialog's summary: what the subagent rule measures, in its words.
+    const reachOf = (held: BotSandboxPolicy | undefined, of: BotSandboxTarget): BotSandboxReach | undefined => {
+      if (held?.kind !== 'held') return undefined
+      const hold = this.sandboxes.reach(botId, of)
+      return hold ? { reads: hold.reads, servers: hold.network && !hold.publicOnly } : undefined
+    }
+    const work = reachOf(policy, target)
+    const runs = runner ? reachOf(runner, { runner: 'mousse' }) : undefined
+    const reach = work || runs ? { ...(work ? { work } : {}), ...(runs ? { runner: runs } : {}) } : undefined
+    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}) }
   }
 
   /**
@@ -4579,7 +4588,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if ('stale' in result) throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting: result.stale })
     if (result.changed) {
       const after = result.setting
-      const tighter = (before.sandbox === 'off' && after.sandbox === 'on') || (after.sandbox === 'on' && before.network.kind === 'open' && after.network.kind === 'blocked')
+      const tighter = (before.sandbox === 'off' && after.sandbox === 'on') || (after.sandbox === 'on' && !botSandboxNetworkWidens(before.network.kind, after.network.kind))
       this.sandboxCards.delete(botId)
       this.sandboxes.recheck()
       this.releaseChatProcess(botId)
@@ -10706,15 +10715,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Publish a new bot and set up its home thread and files folder. Pressing Create bot approves
    * the starter grant. Built-in bots wait for an owner message and start with an empty chat.
    */
-  createBot(definition: BotDefinition, firstTurn?: { key: string; input: string }): void {
+  createBot(definition: BotDefinition, firstTurn?: { key: string; input: string }, sandbox?: Omit<BotSandboxSetting, 'revision'>): void {
     if (this.store.registry(definition.id)) throw new BotEngineError('bot_exists', 'A bot with that id exists already.')
     const revision = this.definitionCall(() => this.host.definitions.publishRevision(definition))
     this.host.definitions.save(revision)
     this.store.db.transaction(() => {
       this.store.ensureRegistry(definition.id)
-      // A new bot's commands run as its owner's own threads' do until the owner turns the sandbox on
+      // New bot's Sandbox step (`sandbox`), else off, running commands as its owner's own threads do
       // (docs/plans/bot-sandbox-setting.md, "Defaults").
-      this.store.initSandboxSetting(definition.id, BOT_SANDBOX_DEFAULT)
+      this.store.initSandboxSetting(definition.id, sandbox ?? BOT_SANDBOX_DEFAULT)
       this.store.setPublished(definition.id, revision.revision!)
       if (!isBuiltInBot(revision)) {
         if (firstTurn) this.store.recordCreation(definition.id, firstTurn.key, firstTurn.input)

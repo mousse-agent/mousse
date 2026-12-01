@@ -7,7 +7,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
-import type { BotSandboxNetwork, BotSandboxView } from './sandbox'
+import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -82,6 +82,8 @@ export interface BotRunsOnChoices {
    * which refuses the key, so the app sends none there.
    */
   reachOnCreate?: true
+  /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
+  sandboxOnCreate?: true
   /**
    * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
    * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
@@ -226,9 +228,10 @@ export interface BotsPersonalV2Api {
    * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
    * saved before the bot is listed anywhere; sent only to a service whose choices carry `reachOnCreate`. Absent, or
    * `all` from an older app, this computer alone. `node` (a window only): made on that other computer of the owner's,
-   * New bot's "Lives on", routed there; it always reaches this computer too.
+   * New bot's "Lives on", routed there; it always reaches this computer too. `sandbox`: New bot's Sandbox step, written with
+   * the bot so its first turn already runs under it; sent only to a service whose choices carry `sandboxOnCreate`.
    */
-  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; node?: string }; result: { bot: BotSummary } }
+  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }; result: { bot: BotSummary } }
   'bots.get': { params: { botId: string }; result: BotDetail }
   /**
    * Renames the bot, changes its look, or (`description`) edits its prompt in About: the description it works under from
