@@ -2,6 +2,24 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-file-access",
+      "session": "Animatrix-9ab3af",
+      "machine": "Animatrix",
+      "branch": "bot-file-access",
+      "paths": [
+        "src/mms/bots/files",
+        "src/mms/bots/authority",
+        "src/shared/bots/personal/escalation.ts",
+        "src/shared/bots/personal/walls.ts",
+        "src/shared/bots/personal/askText.ts",
+        "src/mms/bots/instructions.ts",
+        "src/mms/bridge/remote/botFiles.ts",
+        "src/shared/bots/personal/fileAccess.ts"
+      ],
+      "claimedAt": "2026-12-01T03:33:13.797Z",
+      "expiresAt": "2026-12-01T05:33:13.797Z"
+    },
+    {
       "task": "bot-quiet-turn-guidance",
       "session": "Animatrix-022127",
       "machine": "Animatrix",
