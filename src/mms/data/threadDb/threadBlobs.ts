@@ -244,7 +244,9 @@ export function collectBlobs(dir: string, referenced: Set<string>, minAgeMs: num
       const unused = name.startsWith('.') ? name.endsWith('.tmp') : !referenced.has(name)
       if (!unused) continue
       try {
-        if (statSync(path).mtimeMs > cutoff) continue
+        // Whole milliseconds, as the cutoff is: a sub-millisecond mtime would otherwise make a blob written this
+        // millisecond look newer than a cutoff of now.
+        if (Math.floor(statSync(path).mtimeMs) > cutoff) continue
         rmSync(path, { force: true })
         removed += 1
       } catch {
