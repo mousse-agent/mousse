@@ -153,7 +153,6 @@ import { usePendingSecretRequests } from '../hooks/usePendingSecretRequests'
 import { createSecretsClient } from '../services/secretsClient'
 import { SecformCard, type SecformAudienceOption } from './secrets/SecformCard'
 import { SecretSharesContext, useSecretShares } from './secrets/SecretShareChip'
-import { useBotsStore } from '../stores/botsStore'
 import type { SecformField } from '../../shared/secform'
 
 /** The chat's custom tool rows: drafts and run reports, and a secret request's row (#595). */
