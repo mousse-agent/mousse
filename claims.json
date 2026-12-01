@@ -51,6 +51,23 @@
       "expiresAt": "2026-12-01T05:35:52.027Z"
     },
     {
+      "task": "compact-update-countdown",
+      "session": "Animatrix-3c1fce",
+      "machine": "Animatrix",
+      "branch": "mousse/compact-labels-live-countdown",
+      "paths": [
+        "src/renderer/components/updates",
+        "src/renderer/lib/updateEverywhere.ts",
+        "src/renderer/styles/updates.css",
+        "src/mms/updates/rollout.ts",
+        "src/mms/updates/remoteUpdates.ts",
+        "src/shared/updateRollout.ts",
+        "src/shared/remoteUpdates.ts"
+      ],
+      "claimedAt": "2026-12-01T14:42:12.887Z",
+      "expiresAt": "2026-12-01T16:42:12.887Z"
+    },
+    {
       "task": "fix-routed-folder-approval",
       "session": "Animatrix-063128",
       "machine": "Animatrix",
