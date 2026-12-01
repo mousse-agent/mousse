@@ -165,25 +165,24 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
   }
   const to = formatVersion(version) ?? version
   return (
-    <Modal open={open} title={`Update ${computersCount(count)} to ${to}?`} onClose={cancel} className="update-prompt update-everywhere" footer={<>
-      <button type="button" className="btn btn-ghost" onClick={cancel}>Cancel</button>
+    <Modal open={open} title={`Update ${computersCount(count)}?`} onClose={cancel} className="update-prompt update-everywhere" footer={
       <button type="button" className="btn btn-primary" disabled={!rollout || count === 0} onClick={install}>Update {computersCount(count)}</button>
-    </>}>
+    }>
+      <p className="update-prompt-target">Mousse {to}</p>
       {/* Read only while open: the dialog stays mounted closed, from before the window's profile is bound. */}
       {open && <RolloutComputerRows version={version} service={rollout?.rows ?? plan} />}
       {error && <p className="rollout-error" role="alert">{error}</p>}
       <p className="update-prompt-line" title={OTHER_PROCESSES_DETAIL}>{turns > 0
-        ? `${turns} running agent turn${turns === 1 ? '' : 's'} on these computers ${turns === 1 ? 'is' : 'are'} stopped and marked interrupted.`
-        : 'Running agent turns on these computers are stopped and marked interrupted.'}</p>
+        ? `Updating will interrupt ${turns} running agent turn${turns === 1 ? '' : 's'}.`
+        : 'Updating will interrupt any running agent turns.'}</p>
     </Modal>
   )
 }
 
-/** Update everywhere's row for each computer: its version change and how it updates, or why not. */
+/** What happens on each computer. The update list shows which version each computer currently runs. */
 function RolloutComputerRows({ version, service }: { version: string; service?: readonly RolloutRow[] }) {
   const rows = useComputerUpdateRows(version, service).filter((row) => row.state !== 'up-to-date')
   const byNode = new Map((service ?? []).map((row) => [row.node, row]))
-  const to = formatVersion(version) ?? version
   return (
     <ul className="rollout-rows" aria-label="Computers">
       {rows.map((row) => {
@@ -191,9 +190,8 @@ function RolloutComputerRows({ version, service }: { version: string; service?: 
         const updates = row.state === 'available'
         const failed = updates && live?.phase === 'failed'
         return (
-          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
+          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : undefined} title={(failed ? live?.error : row.detail) || undefined}>
             <span className="rollout-row-name">{row.name}</span>
-            <span className="rollout-row-version">{updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
             <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
             {failed && live && rowReason(live) && <span className="rollout-row-reason">{rowReason(live)}</span>}
           </li>
