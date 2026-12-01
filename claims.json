@@ -240,6 +240,21 @@
       ],
       "claimedAt": "2026-11-30T03:19:50.640Z",
       "expiresAt": "2026-11-30T06:06:16.264Z"
+    },
+    {
+      "task": "worktree-cleanup-on-merge-archive-idle",
+      "session": "Animatrix-9e6b0e",
+      "machine": "Animatrix",
+      "branch": "worktree-cleanup-on-merge-archive-idle",
+      "paths": [
+        "src/mms/lifecycle",
+        "src/mms/git",
+        "src/mms/worktree",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "docs"
+      ],
+      "claimedAt": "2026-12-01T05:54:47.004Z",
+      "expiresAt": "2026-12-01T07:54:47.004Z"
     }
   ]
 }
