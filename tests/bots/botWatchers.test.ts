@@ -504,6 +504,28 @@ describe("a held background command whose sandbox can't start", () => {
   })
 })
 
+describe("a held background command whose sandbox's program is gone", () => {
+  beforeEach(async () => {
+    f.close()
+    // Linux, where bubblewrap was there when the sandbox was probed and is gone when the command starts: the spawn fails
+    // with ENOENT, before anything ran.
+    f = botFixture({ platform: 'linux', spawnWatcher: (_program, options) => spawn(join(dir, 'no-such-bwrap'), [], { ...options, shell: false }) })
+    await f.bots.reconcileOnStartup()
+    botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+    sandboxOn(f.store, botId)
+  })
+
+  it("never ran, so it is kept for the owner's card", async () => {
+    await allowCommands()
+    const turn = await chat('Watch the build', 'm-gone')
+    const held: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'open' } }
+    const { watcherId } = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: held, command: 'make test', brief: 'Tell them how the build went.' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when it's done." })
+    await until(() => chatOf(f, botId).some((message) => message.cards?.some((card) => card.type === 'sandbox' && card.launch?.id === watcherId)))
+    expect(f.store.reminder(watcherId)).toMatchObject({ status: 'waiting', event: { held: true } })
+  })
+})
+
 /**
  * Mousse's command runner (docs/plans/bot-command-runner.md) keeps a background command the sandbox can't start, for the
  * owner's card, and checks the setting at the moment it starts one. Real engine, real `bots.db`, real processes, and the
@@ -588,6 +610,36 @@ describe("a background command the sandbox can't start waits on the owner's card
       expect((await start(f, wakeTurn(launch.id)!.id)).prepared.prompt).toContain(`for a background command ended without it: ${wakeEndWords(reason)}.`)
     }
     await expect(answer(launch.id, 'allow_once', f.store.sandboxSetting(botId).revision)).rejects.toMatchObject({ code: 'launch_gone' })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('Keep allowing that the owner overrides before it starts (the sandbox on again) starts nothing; the newer choice stands', async () => {
+    const { launch, pidFile } = await kept()
+    // The answer saves Off; the owner's On lands while that answer is still finishing.
+    const answered = f.bots.service.sandboxLaunch(botId, launch.id, 'keep_allowing', 1).then(() => 'started', (error: unknown) => error)
+    await f.bots.service.sandboxSet(botId, { sandbox: 'on' })
+    expect(await answered).toMatchObject({ code: 'stale' })
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 3 })
+    expect(f.bots.tools.watchers!.list(botId)).toEqual([])
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('a card whose wake was cancelled changes nothing: Keep allowing leaves the sandbox on and starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    expect(f.bots.tools.reminders!.cancel(botId, launch.id)).toBe(true)
+    await expect(answer(launch.id, 'keep_allowing')).rejects.toMatchObject({ code: 'launch_gone' })
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 1 })
+    expect(existsSync(pidFile)).toBe(false)
+  })
+
+  it('Run commands switched off drops a kept command; switched on again, the card still starts nothing', async () => {
+    const { launch, pidFile } = await kept()
+    const row = f.bots.service.get(botId).permissions.find((item) => item.title === 'run commands')!
+    f.bots.service.setPermission(botId, row.id, false)
+    await until(() => Boolean(f.store.reminder(launch.id)?.fired))
+    expect(f.store.reminder(launch.id)?.fired).toEqual({ kind: 'ended', reason: 'held_unpermitted' })
+    f.bots.service.setPermission(botId, row.id, true)
+    await expect(answer(launch.id, 'allow_once')).rejects.toMatchObject({ code: 'launch_gone' })
     expect(existsSync(pidFile)).toBe(false)
   })
 

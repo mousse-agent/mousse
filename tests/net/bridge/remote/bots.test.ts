@@ -795,6 +795,13 @@ describe('the bot level of the calling device', () => {
     level = 'use'
     await expect(Promise.resolve().then(() => pause.handle(params['bots.personal.pause'], context))).rejects.toMatchObject({ details: { reason: 'bots_full_needed' } })
   })
+
+  it("a kept command's card answered where it is no longer kept is a plain refusal, never an uncertain outcome", async () => {
+    const gone = Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
+    const port = new Proxy({}, { get: (_target, key) => (key === 'sandboxLaunch' ? () => Promise.reject(gone) : key === 'then' ? undefined : () => ({})) }) as RemoteBotsPort
+    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => 'full', canReach: () => true } })
+    await expect(call(methods, 'bots.sandbox.launch', params['bots.sandbox.launch'])).rejects.toMatchObject({ code: 'conflict', details: { reason: 'launch_gone' } })
+  })
 })
 
 describe('Full bot access never widens thread access', () => {

@@ -187,6 +187,12 @@ export class BotCommandRunner<T> {
     return [...this.held.values()].filter((launch) => launch.botId === botId).map((launch) => launch.id)
   }
 
+  /** The bots with commands waiting for their owner. */
+  bots(): string[] {
+    this.prune()
+    return [...new Set([...this.held.values()].map((launch) => launch.botId))]
+  }
+
   /**
    * The owner's answer takes a held command, once: it must be the bot's, still held, and read under the setting the
    * owner saw (`revision`), which must still be the bot's. A stale one is dropped.

@@ -778,6 +778,8 @@ function refusal(error: unknown): never {
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
+  // A kept background command no longer waiting (answered on another device, dropped): nothing started.
+  if (code === 'launch_gone') throw new NetError('conflict', message, { details: { reason: 'launch_gone' } })
   // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
   if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
@@ -1478,7 +1480,15 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
-    method('bots.sandbox.launch', async (p, port) => port.sandboxLaunch(botId(p), p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)),
+    // The owner's answer to a kept command: one no longer kept (answered elsewhere, dropped) or from an older view is refused,
+    // before anything starts.
+    method('bots.sandbox.launch', async (p, port) => {
+      try {
+        return await port.sandboxLaunch(botId(p), p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

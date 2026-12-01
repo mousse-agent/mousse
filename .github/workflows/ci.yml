@@ -217,6 +217,8 @@ jobs:
           TMP: ${{ runner.temp }}
         run: >-
           npx vitest run
+          tests/bots/sandbox/commandRunner.test.ts
+          tests/bots/botWatchers.test.ts
           tests/browserWindowsSandboxPermissions.test.ts
           tests/cliWindowsConsoleTty.test.ts
           tests/gitSpawnWorker.test.ts

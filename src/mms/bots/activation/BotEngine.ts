@@ -1423,7 +1423,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ended = event.activationId ? this.store.activation(event.activationId) : undefined
     if (ended && ENDED_ACTIVATION_STATUSES.has(ended.status)) this.postScheduleCompleted(ended)
     // A change may take "run commands" away (a Remove, a switch): background commands stop with it.
-    if (this.watchers?.size && !this.checkingWatchers) {
+    if ((this.watchers?.size || this.runner?.bots().length) && !this.checkingWatchers) {
       this.checkingWatchers = true
       try {
         this.stopUnheldWatchers()
@@ -11352,6 +11352,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!reminder || reminder.botId !== botId) return false
         const cancelled = this.store.settleReminder(reminderId, 'cancelled')
         if (cancelled) {
+          // A background command kept for the owner's card goes with its wake: the card no longer lets it through.
+          this.runner.drop(reminderId)
           if (reminder.snoozedFrom) {
             const original = this.store.reminder(reminder.snoozedFrom)
             if (original?.messageId) this.chat.republish(original.messageId)
@@ -12435,13 +12437,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.dropHeldWatcher(launchId, 'held_unpermitted')
       throw new BotEngineError('permission_required', this.holdsCommands(botId) ? 'This command needs Full commands, which this bot no longer has, so it was dropped.' : 'This bot no longer has Run commands, so the command was dropped.')
     }
+    // Its wake must still wait for it (a cancelled one does not): checked before Keep allowing changes anything.
+    if (this.store.reminder(launchId)?.status !== 'waiting')
+      throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
     // Keep allowing: the sandbox off, saved like the owner's own switch (a newer revision than the card's fails as stale).
+    let revision = expectedRevision
     if (answer === 'keep_allowing') {
       try {
-        await this.setSandbox(botId, { sandbox: 'off', expectedRevision })
+        revision = (await this.setSandbox(botId, { sandbox: 'off', expectedRevision })).setting.revision
       } catch (error) {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw error
+      }
+      // Another change while this one was saved (the owner turned it on again): that one stands, and nothing starts.
+      const now = this.sandboxSetting(botId)
+      if (now.sandbox !== 'off' || now.revision !== revision) {
+        this.dropHeldWatcher(launchId, 'held_changed')
+        throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now })
       }
     }
     const event = this.store.reminder(launchId)?.event
@@ -12451,7 +12463,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.store.rearmWake(launchId, { ...waiting, allowed: answer === 'allow_once' ? 'once' : 'kept', startedAt }, new Date(this.now() + held.start.minutes * 60_000 + 2 * 60_000).toISOString()))
       throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
     try {
-      this.spawnWatcher(botId, launchId, held.start, { kind: 'open', revision: this.sandboxSetting(botId).revision }, 'runner')
+      // Started at once, with nothing awaited since the revision was checked.
+      this.spawnWatcher(botId, launchId, held.start, { kind: 'open', revision }, 'runner')
     } catch (error) {
       this.store.rearmWake(launchId, { ...waiting, held: true }, startedAt)
       this.dropHeldWatcher(launchId, 'held_failed')
@@ -12554,7 +12567,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * started on Full commands, once the bot no longer holds those.
    */
   private stopUnheldWatchers(): void {
-    for (const botId of new Set(this.watchers.list().map((view) => view.botId))) {
+    // Bots with commands running, and those with commands kept for their owner's card.
+    for (const botId of new Set([...this.watchers.list().map((view) => view.botId), ...this.runner.bots()])) {
       if (this.holdsCommands(botId)) {
         const onFull = this.watchers.list(botId).filter((view) => this.fullWatchers.has(view.id))
         if (!onFull.length || this.holdsFullCommands(botId)) continue
@@ -12619,7 +12633,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string, card = true): BotSandboxUnavailable | undefined {
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
-    const spawnError = end.kind === 'failed' ? /(E[A-Z]+)/.exec(end.message)?.[1] : undefined
+    const spawnError = end.kind === 'failed' ? /\b(E[A-Z]+)\b/.exec(end.message)?.[1] : undefined
     if (end.kind !== 'exit' && !spawnError) return undefined
     const failure = heldStartFailure({ platform, code: end.kind === 'exit' ? end.code : null, output: tail.slice(0, 2_000), provider: 'Mousse', ...(spawnError ? { spawnError } : {}) })
     if (!failure) return undefined
