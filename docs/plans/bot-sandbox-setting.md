@@ -46,11 +46,13 @@ Codex with the sandbox off keeps the command grant gate and read-only children: 
   - Network open: Mousse's own small local HTTP proxy, named in the sandbox's `network.httpProxyPort`. It listens only on `127.0.0.1`, tunnels `CONNECT` without reading the traffic (so `gh` verifies certificates as usual), and allows every host for now. A list of sites can be added there later. The pinned Claude Code refuses a bare `*` in its list of hosts, which is why Mousse runs this proxy.
   - Windows has no Claude Code sandbox: unavailable while On.
 - **Codex**: the named `mousse-bot` profile on macOS and Linux, `workspace-write` on Windows, with `network.enabled` / `network_access` from the setting. On Windows, About adds "They can still read other files." The setting's revision is part of the key that decides when a Codex process is reused.
-- **Mousse's own runner** (background commands, secret commands): one shared launcher.
+- **Mousse's own runner** (background commands, secret commands, Pi's `bash`): one shared launcher.
   - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked.
   - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
   - Windows: no Mousse sandbox, so unavailable while On.
-- **Pi and Antigravity** have no command sandbox. While On, their commands are unavailable (never faked); their chat and other tools keep working.
+- **Pi** has no command sandbox of its own: its `bash` runs on Mousse's runner, so it is held on Linux and macOS and unavailable on Windows.
+- **Antigravity** has no command sandbox. While On, its commands are unavailable (never faked); its chat and other tools keep working.
+- A held command whose sandbox fails to start, on any launcher, makes the sandbox unavailable and shows the card.
 
 ## Subagents
 
@@ -77,7 +79,7 @@ A subagent reads the bot's setting and revision, is resolved against its own ent
 
 ## Transfer
 
-The setting travels in the bot's bundle (bundle format 2). The destination checks support again. An older destination that can't keep it refuses the transfer before the source moves.
+The setting travels in the bot's bundle (bundle format 3). The destination checks support again. An older destination that can't keep it refuses the transfer before the source moves.
 
 ## Defaults
 
@@ -135,5 +137,5 @@ The setting travels in the bot's bundle (bundle format 2). The destination check
 ## Revisit when
 
 - Claude Code accepts an allow-all network rule itself: drop Mousse's proxy.
-- Antigravity or Pi gains a command sandbox.
+- Antigravity gains a command sandbox, or Pi one of its own.
 - Owners ask for a list of sites per bot.

@@ -133,7 +133,7 @@ import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WA
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
-import { mousseHeldSpawn } from '../sandbox/mousseRunner'
+import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
@@ -11871,6 +11871,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch (error) {
       this.store.settleReminder(watcherId, 'cancelled')
       rmSync(scratch, { recursive: true, force: true })
+      // The sandbox's own program is missing: the owner's card, as for any held start that fails.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (input.sandbox.kind === 'held' && code) this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '')
       throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
     }
     keepMousseCard(from, { type: 'watcher', watcherId, title, command })
@@ -11989,6 +11992,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     rmSync(join(this.store.directory, 'scratch', `watch-${spec.id}`), { recursive: true, force: true })
     this.fullWatchers.delete(spec.id)
     if (end.kind === 'stopped') return
+    if (spec.program) this.watcherSandboxFailed(spec.botId, end, tail)
     const fired: BotWakeFired = {
       kind: 'watcher',
       title: spec.title,
@@ -12001,6 +12005,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.store.fireWake(spec.id, fired, new Date(this.now()).toISOString())) {
       this.changed({ botId: spec.botId })
       this.armDue()
+    }
+  }
+
+  /**
+   * A held background command whose sandbox failed to start, before the command ran (`heldStartFailure`): the sandbox is
+   * unavailable until it starts again, and the owner gets the card. Its wake still fires with how it ended.
+   */
+  private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string): void {
+    const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
+    const spawnError = end.kind === 'failed' ? /(E[A-Z]+)/.exec(end.message)?.[1] : undefined
+    if (end.kind !== 'exit' && !spawnError) return
+    const failure = heldStartFailure({ platform, code: end.kind === 'exit' ? end.code : null, output: tail.slice(0, 2_000), provider: 'Mousse', ...(spawnError ? { spawnError } : {}) })
+    if (!failure) return
+    try {
+      this.sandboxes.startFailed(botId, { runner: 'mousse' }, failure)
+      const policy = this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')
+      if (policy.kind === 'unavailable') this.sandboxCard(botId, policy)
+    } catch (error) {
+      console.warn("a bot's sandbox failure could not be recorded", { botId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 

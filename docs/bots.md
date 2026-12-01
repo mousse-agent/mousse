@@ -174,30 +174,32 @@ A piece of work can split its job among subagents: helpers that each do one part
 
 ### How each runtime holds a subagent
 
-A subagent is never held less tightly than its work (`subagentHold` in `src/shared/bots/personal/subagentHold.ts`, `BotEngine.holdOf`). For the work's entry and the subagent's entry on this computer, each power the work's turn holds is compared by what each driver says about how it holds a bot here now (`HarnessDriver.botHold`: Claude Code's sandbox read with the entry's own PATH, as each turn reads it; Codex; Pi), using the facts of Run commands above:
+A subagent is never held less tightly than its work (`subagentHold` in `src/shared/bots/personal/subagentHold.ts`, `BotEngine.holdOf`). For the work's entry and the subagent's entry on this computer, each power the work's turn holds is compared by how each runtime holds this bot here now (`BotEngine.runtimeHold`): the bot's command sandbox as the resolver has it for that entry (Command sandbox, below), and how far that runtime's sandbox reaches (`HarnessDriver.botSandbox`'s `reach`), using the facts of Run commands above:
 
 - **Held at least as tightly there:** the subagent has it as the work does.
 - **Held less tightly, and the runtime runs without it:** the subagent is compiled without it (no tool for it, and every call of it refused), its system text says so in one line, and the work is told in `subagent_start`'s result, so it can keep that part of the job or pick another entry.
 - **Held less tightly, and the runtime can't run without it:** `subagent_start` is refused for that entry, with why and the entries that would do, and nothing starts.
 
-The same entry is always the same, and so is another entry on the same runtime (two Claude Code entries differ only when one's PATH lacks bubblewrap or socat). A runtime whose driver says nothing is taken to hold nothing. Files (only the bot's own folders; each runtime's gate checks every path), the browser, the owner's MCP tools and skills (Mousse's own tools on every runtime) are held the same everywhere. The web differs only for a work without it: Codex's hosted web search is switched off for every bot turn without the web (`web_search = "disabled"`, `codexBotWebOff`, read on the real binaries), so no runtime reaches the web then; a runtime that searched whatever the bot holds would refuse such a subagent. Commands differ, and every runtime runs without them, so they are withheld, never refused. How far a bot's commands reach (`commandHold`), from tightest: reads the system's and the bot's folders only, everything but the home folder, everything; writes the bot's folders only, everything; with or without the network:
+The same entry is always the same. Files (only the bot's own folders; each runtime's gate checks every path), the browser, the owner's MCP tools and skills (Mousse's own tools on every runtime) are held the same everywhere. The web differs only for a work without it: Codex's hosted web search is switched off for every bot turn without the web (`web_search = "disabled"`, `codexBotWebOff`, read on the real binaries), so no runtime reaches the web then; a runtime that searched whatever the bot holds would refuse such a subagent. Commands differ, and every runtime runs without them, so they are withheld, never refused. How far a bot's commands reach (`BotCommandHold`), from tightest: reads the system's and the bot's folders only, everything but the home folder, everything; writes the bot's folders only, everything; with or without the network. The network is the bot's setting, the same for every entry. With the sandbox off, every entry's commands reach everything (`BOT_COMMANDS_OPEN`), as the work's do, so nothing is withheld. With it on:
 
 | Runtime, platform | Commands |
 |---|---|
-| Claude Code in its sandbox, Linux | system's and bot's folders, plus `/tmp`; writes bot's; no network |
-| Claude Code in its sandbox, macOS | everything but the home folder; writes bot's; no network |
-| Claude Code without its sandbox (Windows; Linux without bubblewrap or socat) | everything; writes everything; network |
-| Codex, Linux and macOS | system's and bot's folders; writes bot's; no network |
-| Codex, Windows | everything; writes bot's; no network |
-| Pi | everything; writes everything; network |
+| Claude Code, Linux and WSL 2 | system's and bot's folders, plus a shared `/tmp`; writes bot's |
+| Claude Code, macOS | everything but the home folder; writes bot's |
+| Codex, Linux and macOS | system's and bot's folders; writes bot's |
+| Codex, Windows | everything; writes bot's |
+| Pi (Mousse's runner), Linux | system's and bot's folders; writes bot's |
+| Pi (Mousse's runner), macOS | everything but the home folder; writes bot's |
+| A runtime whose sandbox is unavailable here (Claude Code and Pi on Windows, Antigravity) | none |
 
-So a subagent runs without commands, though its work has them, in these pairings (work → subagent); every other pairing keeps them:
+So, with the sandbox on, a subagent runs without commands, though its work has them, in these pairings (work → subagent); every other pairing keeps them:
 
 | Platform | Pairings |
 |---|---|
-| Linux | Claude Code (sandboxed) or Codex → Pi, or → Claude Code without its sandbox; Codex → sandboxed Claude Code (its `/tmp` is readable) |
-| macOS | Claude Code → Pi; Codex → Claude Code or Pi |
+| Linux | Codex or Pi → Claude Code (its `/tmp` is shared) |
+| macOS | Codex → Claude Code or Pi |
 | Windows | Codex → Claude Code or Pi |
+| Any | anything → Antigravity, or → an entry whose sandbox can't start |
 
 `tests/bots/botSubagentHold.test.ts` holds this table, and `tests/harness/botSubagentHoldReal.test.ts` checks the hold itself on the real binaries on Linux: a subagent on Codex under work on Claude Code, keeps commands that read nothing of the home folder outside the bot's folders; one on Claude Code under work on Codex runs without commands because Claude Code opens `/tmp`.
 
@@ -1033,7 +1035,7 @@ NULL `owner_set` means set before v10 (or by an older writer) and preserves toda
 | Instructions | `src/mms/bots/instructions.ts` |
 | Bot app tools | `src/mms/run/mcp/appTools/bots.ts`, `src/mms/run/mcp/appTools/botMemory.ts` |
 | Work and reminders | `BotEngine` (`startWork`, `listWork`, `noteWork`, `addReminder`, `deliverDueReminders`), `src/mms/bots/grants/compile.ts` (`frontDeskManifest`) |
-| Subagents of work | `BotEngine` (`startSubagent`, `compileSubagent`, `holdOf`, `prepareSubagent`, `settleSubagent`, `acknowledgeReportStops`), `src/shared/bots/personal/subagentHold.ts` (the hold rule), `HarnessDriver.botHold`, `src/mms/bots/grants/compile.ts` (`subagentManifest`), `subagent_*` in `src/mms/run/mcp/appTools/bots.ts` |
+| Subagents of work | `BotEngine` (`startSubagent`, `compileSubagent`, `holdOf`, `prepareSubagent`, `settleSubagent`, `acknowledgeReportStops`), `src/shared/bots/personal/subagentHold.ts` (the hold rule), `HarnessDriver.botSandbox`, `src/mms/bots/grants/compile.ts` (`subagentManifest`), `subagent_*` in `src/mms/run/mcp/appTools/bots.ts` |
 | Messages between bots (`bot_list`, `bot_send`) | `src/shared/bots/personal/botMessages.ts`, `BotEngine.sendBotMessage`, `receiveBotMessage`, `otherBots` and `unownedChainOf`, `BotStore.botMessageRowAfter`, `botMessageRowSince`, `botMessagesReceivedAfter`; other computers' bots: `src/mms/bridge/routed/otherComputersBots.ts`, `src/mms/protocol/otherComputersBotsPort.ts`, `RemoteBotRegistry`'s `FeedState` |
 | Offered messages (`bot_offer`) | `src/shared/bots/personal/offers.ts`, `BotEngine.offerBotMessage`, `offerCardFor` in `RemoteBots.ts`, `BotRouter.offerSend` and `offerState`, `BotChatService.keepOffered`, `src/mms/bots/definitions/BotOfferAccessStore.ts`, the card's `BotOfferCard.tsx`; what the Mac hears: `BotEngine.recordOfferOutcome`, `BotRouter.tellOutcome`; Allow for this chat: `src/mms/bridge/routed/chatGrants.ts`, `BotRouter.grantOpen`, `grantEnd`, `grantState` and `observed` |
 | Questions (`question_ask`, taps, moving on, work that waits on one) | `src/shared/bots/personal/questions.ts`, `BotEngine.askOwner`, `askFromWork`, `postReply`, `parkForQuestion`, `answerWorkInTx` and `relayAnswer`, `BotChatService.answerQuestion`, `answerWork` and `send`, `src/renderer/components/bots/BotQuestionReplies.tsx` |

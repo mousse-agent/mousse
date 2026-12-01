@@ -9,6 +9,7 @@
  * a restart. Refusals: no "run commands", a match that could run long, too many at once.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -455,5 +456,30 @@ describe('what a match may be', () => {
     const found = watcherMatchProblem(pattern)
     if (problem) expect(found).toMatch(problem)
     else expect(found).toBeUndefined()
+  })
+})
+
+describe("a held background command whose sandbox can't start", () => {
+  beforeEach(async () => {
+    f.close()
+    // Linux, where the runner is bubblewrap: the process the watcher starts stands in for it, failing as bubblewrap
+    // does on a computer that blocks user namespaces, before the command runs.
+    f = botFixture({
+      platform: 'linux',
+      spawnWatcher: (_program, options) => spawn(process.execPath, ['-e', "process.stderr.write('bwrap: setting up uid map: Permission denied'); process.exit(1)"], { ...options, shell: false })
+    })
+    await f.bots.reconcileOnStartup()
+    botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+  })
+
+  it("makes the sandbox unavailable and shows the owner's card, not a command that failed", async () => {
+    await allowCommands()
+    const turn = await chat('Watch the build', 'm-held')
+    const held: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'open' } }
+    f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: held, command: 'make test', brief: 'Tell them how the build went.' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when it's done." })
+    const cards = () => chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((card) => card.type === 'sandbox')
+    await until(() => cards().length > 0)
+    expect(cards()).toEqual([expect.objectContaining({ type: 'sandbox', reason: 'userns_blocked', repair: 'none' })])
   })
 })

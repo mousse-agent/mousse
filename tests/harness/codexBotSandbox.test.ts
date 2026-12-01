@@ -114,7 +114,6 @@ describe("the Codex driver's sandbox for an entry", () => {
     expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
     expect(support.key).toContain('/opt/codex/bin/codex')
     expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'open' })).toMatchObject({ reason: 'start_failed' })
-    expect(driver.botHold).toBeUndefined()
   })
 })
 
