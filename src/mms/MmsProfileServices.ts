@@ -1212,6 +1212,8 @@ export class MmsProfileServices {
       }
     }
     this.personalBots = opened?.engine ?? null
+    // `/secform` for a bot, from a window here or on another device (`bots.secrets.*`), kept in the profile's secret store.
+    this.personalBots?.service.setSecretShares(() => this.secretShares)
     // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
     this.personalBots?.tellings.setQuiet((botId) => {
       const marks = this.botMarks.get(botId)

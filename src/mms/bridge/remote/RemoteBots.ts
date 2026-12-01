@@ -34,6 +34,7 @@ import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
 import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
+import { SECFORM_MAX_FIELDS } from '../../../shared/secform'
 import { pictureInfos, pictureThumbs } from '../../pictures/PictureInfos'
 import type { BotStaging } from './botStaging'
 import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
@@ -206,6 +207,22 @@ function checked(check: () => void): void {
   } catch {
     throw new NetError('bad_request')
   }
+}
+
+/** `/secform`'s rows: only a call the device's router marked as a window's (`BOT_PERSON_KEY`) is a person's. */
+function secretsPerson(p: Record<string, unknown>): void {
+  if (p[BOT_PERSON_KEY] !== 'person')
+    throw new NetError('forbidden', 'Share secrets from a Mousse window.', { details: { reason: 'person_only' } })
+}
+
+/**
+ * What the request ledger matches a retry of `name` on: its params without the keys that hold secret values (the row's
+ * `secret`), so the ledger keeps not even a hash of a value. Absent for a row with none: all of them.
+ */
+export function remoteBotLedgerMatch(name: RemoteBotMethod): ((params: unknown) => unknown) | undefined {
+  const secret = remoteBotMethod(name).secret
+  if (!secret?.length) return undefined
+  return (params) => (params && typeof params === 'object' && !Array.isArray(params) ? Object.fromEntries(Object.entries(params).filter(([key]) => !secret.includes(key))) : params)
 }
 
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
@@ -411,6 +428,21 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.askId !== undefined) ok(text(p.askId, 200))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's file access.", { details: { reason: 'person_only' } })
+      break
+    // `/secform` for the bot: a person at a Mousse window only. The names come in `fields`, their values apart in `values`,
+    // as many of each; the values themselves are checked where they are kept, in words that never repeat them.
+    case 'bots.secrets.share':
+      ok(Array.isArray(p.fields) && Array.isArray(p.values) && p.fields.length > 0 && p.fields.length === p.values.length && p.fields.length <= SECFORM_MAX_FIELDS)
+      ok(typeof p.expiry === 'string')
+      if (p.singleUse !== undefined) ok(typeof p.singleUse === 'boolean')
+      secretsPerson(p)
+      break
+    case 'bots.secrets.revoke':
+      ok(text(p.shareId, 256))
+      secretsPerson(p)
+      break
+    case 'bots.secrets.list':
+      secretsPerson(p)
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -1015,6 +1047,8 @@ export function remoteBotMethods(options: {
     ...REMOTE_BOT_METHODS[name],
     // A read's result is the chat itself: it is never kept in the request ledger on disk.
     ...(REMOTE_BOT_METHODS[name].mutating ? {} : { ephemeral: true }),
+    // A secret value (`/secform`) is no part of what a retry is matched on.
+    ...(remoteBotLedgerMatch(name) ? { ledgerMatch: remoteBotLedgerMatch(name) } : {}),
     validate: (value) => validateRemoteBotParams(name, value),
     authorize: (value, context) => known(value, context, name),
     authorizeResult: (execution, caller) => savedResult(execution, caller, name),
@@ -1522,6 +1556,10 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
     ),
+    // `/secform` for the bot from a window of another device: kept in this computer's secret store, for the bot's chat.
+    method('bots.secrets.share', async (p, port) => refusing(() => port.secretsShare(botId(p), { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse }))),
+    method('bots.secrets.list', async (p, port) => port.secretsList(botId(p))),
+    method('bots.secrets.revoke', async (p, port) => refusing(() => port.secretsRevoke(botId(p), p.shareId as string))),
     // About → System instructions, as the owner's window here reads and saves them; the bot's computer keeps the edit.
     method('bots.systemInstructions.get', async (p, port) => port.systemInstructionsGet(botId(p))),
     method('bots.systemInstructions.set', async (p, port) => port.systemInstructionsSet(botId(p), p.text as string | null)),

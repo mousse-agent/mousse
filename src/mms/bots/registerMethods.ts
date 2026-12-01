@@ -18,6 +18,7 @@ import { localBotMethod, localBotMethods } from '../../shared/bots/personal/meth
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
 import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
+import { SECFORM_MAX_FIELDS } from '../../shared/secform'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -89,6 +90,9 @@ function attachments(value: unknown): BotChatAttachment[] {
 
 function validate(method: BotsPersonalV2Method, value: unknown): Params {
   const keys = localBotMethod(method).keys
+  // `/secform`'s unknown fields are refused without naming them: even a malformed form may hold a value there.
+  if (method === 'bots.secrets.share' && value && typeof value === 'object' && Object.keys(value).some((key) => key !== 'profileId' && !keys.includes(key)))
+    throw new DomainRpcError('invalid_params', 'Fill in the form again.')
   const p = domainObject(value ?? {}, ['profileId', ...keys])
   if (keys.includes('botId') && !isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
   if (keys.includes('clientRequestId') && (typeof p.clientRequestId !== 'string' || !REQUEST_ID.test(p.clientRequestId)))
@@ -238,6 +242,17 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.servers !== undefined && !isBotSandboxServers(p.servers)) throw new DomainRpcError('invalid_params', 'servers is inside or ask')
       if (p.sandbox === undefined && p.network === undefined && p.servers === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network or servers')
       break
+    // `/secform`: the names in `fields`, their values apart in `values`, as many of each. The values themselves are checked
+    // where they are kept (`SecretShares`), in words that never repeat them.
+    case 'bots.secrets.share':
+      if (!Array.isArray(p.fields) || !Array.isArray(p.values) || p.fields.length === 0 || p.fields.length !== p.values.length || p.fields.length > SECFORM_MAX_FIELDS)
+        throw new DomainRpcError('invalid_params', 'Fill in the form again.')
+      if (typeof p.expiry !== 'string') throw new DomainRpcError('invalid_params', 'Choose when it expires.')
+      if (p.singleUse !== undefined && typeof p.singleUse !== 'boolean') throw new DomainRpcError('invalid_params', 'singleUse is true or false')
+      break
+    case 'bots.secrets.revoke':
+      if (!text(p.shareId, 256)) throw new DomainRpcError('invalid_params', 'A share id is required')
+      break
     case 'bots.sandbox.forward': {
       const problem = forwardChangeProblem(p.change)
       if (problem) throw new DomainRpcError('invalid_params', problem)
@@ -283,6 +298,9 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.fileAccess.get': return bots.fileAccessGet(botId)
     case 'bots.fileAccess.set': return bots.fileAccessSet(botId, p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
     case 'bots.sandbox.launch': return bots.sandboxLaunch(botId, p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
+    case 'bots.secrets.share': return bots.secretsShare(botId, { fields: p.fields, values: p.values, expiry: p.expiry, singleUse: p.singleUse })
+    case 'bots.secrets.list': return bots.secretsList(botId)
+    case 'bots.secrets.revoke': return bots.secretsRevoke(botId, p.shareId as string)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)
