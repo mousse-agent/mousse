@@ -17,7 +17,8 @@ const context = {
   groupOf: (id: string) => (id === 'p1-mac' ? 'p1' : id),
   projectName: (id: string) => ({ p1: 'mousse', 'p1-mac': 'mousse', p2: 'smiletrack' } as Record<string, string>)[id],
   botName: (id: string) => (id === 'b1' ? 'alpha' : undefined),
-  computerName: (node: string | undefined) => (node === 'mac' ? "Avarnic's Mac mini" : node ? 'Work Linux' : 'This computer')
+  computerName: (node: string | undefined) => (node === 'mac' ? "Avarnic's Mac mini" : node ? 'Work Linux' : 'This computer'),
+  self: 'here'
 }
 
 describe('which threads the filter keeps', () => {
@@ -32,6 +33,12 @@ describe('which threads the filter keeps', () => {
     ['a bot: its hidden thread, whatever Show says', { ...alpha, hidden: true }, { botId: 'b1' }, true],
     ['a bot: a thread of another bot', { startedByBot: { botId: 'b2', name: 'Beta' } }, { botId: 'b1', show: 'all' }, false],
     ['a bot: a thread of mine', {}, { botId: 'b1', show: 'all' }, false],
+    // A row of another computer names its bot by its id there; the Bots list names that bot `<node>:<botId>`.
+    ['a bot of another computer: its thread there', { ...alpha, node: 'mac' }, { botId: 'mac:b1' }, true],
+    ['a bot of another computer: a thread there of the bot with its id here', { ...alpha, node: 'mac' }, { botId: 'b1', show: 'all' }, false],
+    ['a bot of another computer: its thread here', { startedByBot: { botId: 'b1', name: 'Alpha', node: 'mac' } }, { botId: 'mac:b1' }, true],
+    ['a bot here: a thread of another computer it started', { startedByBot: { botId: 'b1', name: 'Alpha', node: 'here' }, node: 'mac' }, { botId: 'b1' }, true],
+    ['a bot of another computer: a Quick chat there answered as it', { ...quickChat, node: 'mac' }, { botId: 'mac:b1' }, true],
     ['a project: its thread on another computer', { projectId: 'p1-mac' }, { projectId: 'p1' }, true],
     ['a project: another project\'s thread', { projectId: 'p2' }, { projectId: 'p1' }, false],
     ['a project: a thread of no project', { projectId: undefined }, { projectId: 'p1' }, false],

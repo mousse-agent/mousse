@@ -37,7 +37,7 @@ import { ArchivedList } from './sidebar/ArchivedList'
 import { ThreadFilterBar, type BotOption, type ComputerOption, type ProjectOption } from './sidebar/ThreadFilterBar'
 import { useThreadFilterStore } from '../stores/threadFilterStore'
 import { useBotsStore } from '../stores/botsStore'
-import { filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
+import { answeredBotIdHere, filterNarrows, lastUsedBy, LOCAL_COMPUTER_ID, queryWords, startedBotIdHere, threadInFilter, type ThreadFilter } from '../lib/threadFilter'
 import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
@@ -993,6 +993,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     hasRemoteProjects || hasRemoteThreads || filterComputerIds.some((id) => id !== LOCAL_COMPUTER_ID)
   )
   const hasOtherComputers = hasRemoteProjects || hasRemoteThreads || Object.keys(computers).length > 0
+  // A thread's bot is named as the Bots list names it: a bot of another computer by `<node>:<botId>`.
+  const selfNode = devices.find((device) => device.self)?.node
   // What is typed also finds the threads whose messages hold it.
   const messageMatches = useThreadMessageMatches(filterQuery)
   const inFilter = useMemo(() => {
@@ -1005,10 +1007,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       computerName: hasOtherComputers
         ? (node: string | undefined) => (node ? (computers[node]?.name ?? UNKNOWN_COMPUTER_NAME) : 'This computer')
         : undefined,
-      messageMatches
+      messageMatches,
+      self: selfNode
     }
     return (thread: Thread) => threadInFilter(thread, filter, context)
-  }, [filter, projects, bots, groupOf, computers, hasOtherComputers, messageMatches])
+  }, [filter, projects, bots, groupOf, computers, hasOtherComputers, messageMatches, selfNode])
 
   // Subagent threads sit under their parent, not beside it: the list holds the threads people started. A thread one of
   // the owner's bots keeps out of the sidebar (`Thread.hidden`, how a bot's threads start) is listed in its chat instead,
@@ -1095,9 +1098,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }, [threads, projectGroups, groupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
     // A bot is used by the threads it starts and those answered as it (a Quick chat).
-    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId || thread.answeredAs?.botId)
+    const lastUsed = lastUsedBy(threads, (thread) => startedBotIdHere(thread, selfNode) ?? answeredBotIdHere(thread, selfNode))
     return bots.map((bot) => ({ id: bot.id, name: bot.name, look: bot.look, lastUsed: lastUsed.get(bot.id) }))
-  }, [threads, bots])
+  }, [threads, bots, selfNode])
   const computerOptions = useMemo((): ComputerOption[] => {
     const nodes = new Set<string>()
     for (const thread of listedThreads) if (thread.node && !agentThreadIds.has(thread.id)) nodes.add(thread.node)
