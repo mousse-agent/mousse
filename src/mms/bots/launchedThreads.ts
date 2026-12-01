@@ -24,6 +24,8 @@ export interface LaunchedThreadMeta {
   archivedAt?: string
   /** `Thread.lineage`: set on a subagent's thread, naming the thread that started it. */
   lineage?: ThreadLineage
+  /** `Thread.setupFailure`: why its last message could not start (a job's notice says it). */
+  setupFailure?: Thread['setupFailure']
 }
 
 /** How a thread's last run ended, when none runs now: finished, failed, stopped (or cut off), or it never ran. */
@@ -355,7 +357,10 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
   const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined
   const asks = listed.status === 'needs_input' ? profile.pending?.(threadId).map(threadAsk) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}) }
+  // That run never started: its worktree could not be set up, and the thread keeps why for that run (a Retry clears it).
+  const failure = listed.status === 'failed' && run && thread.setupFailure?.runId === run.runId ? thread.setupFailure : undefined
+  const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
+  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}) }
 }
 
 /**

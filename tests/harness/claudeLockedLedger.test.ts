@@ -13,6 +13,7 @@ import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { ClaudeLockedGate, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -27,7 +28,7 @@ function fixture(options: { tools?: NeutralTool[]; appTools?: string[]; charge?:
   mkdirSync(root)
   mkdirSync(scratch)
   const charge = vi.fn(() => (options.charge === 'refused' ? { ok: false as const, count: 3, limit: 3 } : { ok: true as const, count: 1 }))
-  const authority = createBotAuthority({
+  const authority = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: {

@@ -18,7 +18,7 @@ import { BotFace } from './face/BotFace'
 import { BotDevicesRow } from './BotDevices'
 import { memorySplitText } from './BotMemoryDialog'
 import { BotSystemInstructions } from './BotSystemInstructions'
-import { BotSandboxRows } from './BotSandboxRows'
+import { BotSandboxRow, FULL_COMMANDS_ROW } from './BotSandboxSettings'
 import { BotPrompt } from './BotPrompt'
 import { promptCacheState, shortDuration, useMinuteClock } from '../../lib/promptCache'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
@@ -445,8 +445,8 @@ function doingText(bot: BotSummary, now: number): string {
 /** What "Allow everything" gives and what still holds, for its tooltip. */
 const FULL_TRUST_TIP = 'Every tool and permission a bot can be given, without asking. What you switch off here, Settings and Labs still apply, and tools that ask first still ask.'
 
-/** The permission rows the sandbox rows go under: Run commands, and Run full commands beside it. */
-const COMMANDS_ROW = /^run (full )?commands$/i
+/** The permission row the Sandbox row goes under: Run commands. */
+const COMMANDS_ROW = /^run commands$/i
 
 function permissionsSummary(detail: BotDetail | undefined): string | undefined {
   if (!detail) return undefined
@@ -502,9 +502,12 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
   const runs = detail?.runs ?? []
   const reminders = detail?.reminders ?? []
   const permissionsOpen = open.includes('permissions')
-  // Sandbox commands and its network switch, under the commands rows (at the end without one).
-  const sandbox = (surface = false) => <BotSandboxRows bot={bot} open={permissionsOpen} refresh={detail} Row={Row} surface={surface} />
-  const commandsAt = (detail?.permissions ?? []).reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
+  // The Sandbox row, under Run commands (at the end without one); its dialog holds Approvals, Full commands' switch.
+  const sandbox = (surface = false) => surface
+    ? <div className="settings-group-rows bot-about-surface"><BotSandboxRow bot={bot} open={permissionsOpen} refresh={detail} detail={detail} /></div>
+    : <BotSandboxRow bot={bot} open={permissionsOpen} refresh={detail} detail={detail} />
+  const permissions = (detail?.permissions ?? []).filter((item) => !FULL_COMMANDS_ROW.test(item.title))
+  const commandsAt = permissions.reduce((at, item, index) => (COMMANDS_ROW.test(item.title) ? index : at), -1)
 
   // What the bot may use and which devices reach it are changed here: while the panel is open a theme's CSS is off
   // (its colors stay), so it cannot relabel them.
@@ -547,7 +550,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
                 else void store().setPermission(bot.id, BOT_FULL_TRUST_PERMISSION, false)
               }} /></span>
             </Row>}
-            {detail.permissions.map((item, index) => {
+            {permissions.map((item, index) => {
               const off = item.mark ?? (item.gone ? 'Gone from Mousse' : undefined)
               return <Fragment key={item.id}><Row icon={permissionIcon(item)} className={`bot-about-permission${item.enabled === false ? ' is-off' : ''}${item.under ? ' indent' : ''}`}
                 title={capital(item.title)} titleTip={item.note || undefined}

@@ -95,6 +95,8 @@ const COMMANDS_GUIDANCE = [
   'Before you start a server or another long-running command (with watch_start, or in work), check what already runs in your folders: the turn\'s "Running now" note, or running_list. Reuse a running server and its address instead of starting another copy; restart it only when your owner asks or when it has to.'
 ].join('\n')
 
+const FILES_GUIDANCE = 'Read, list and write files by full path; use them for folders your owner allowed.'
+
 const YOU_GUIDANCE = [
   "When the owner asks you to think harder or be quicker from now on, use set_depth with always; say \"I'll take more time\" or \"I'll be quicker\" only when its answer says something changed, and otherwise say what it tells you.",
   'In the chat, use use_model only when the owner names a model; you may repeat their words, and if it isn\'t available, say so plainly. In work, you may switch your own run to another model model_list offers with use_model and scope now, when the job needs it.',
@@ -178,6 +180,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
     tools: ['watch_start', 'watch_list', 'watch_stop', 'running_list'],
     guidance: COMMANDS_GUIDANCE
   },
+  { id: 'files', line: 'read, list and write files by full path', tools: ['files_read', 'files_list', 'files_write'], guidance: FILES_GUIDANCE },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'save owner asks, list or forget memory', tools: ['memory_list', 'memory_forget', 'asks_save'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },

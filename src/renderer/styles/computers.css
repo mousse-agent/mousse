@@ -87,6 +87,17 @@
   white-space: nowrap;
 }
 
+/* A bar that names a cached copy wraps instead of cutting its end; the icon and Retry keep their size. */
+.thread-computer-bar[data-cached] .thread-computer-bar-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.thread-computer-bar[data-cached] > svg,
+.thread-computer-bar[data-cached] .thread-computer-bar-retry {
+  flex: none;
+}
+
 .thread-computer-bar-retry {
   display: inline-flex;
   align-items: center;

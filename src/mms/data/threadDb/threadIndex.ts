@@ -77,6 +77,49 @@ function isDamage(error: unknown): boolean {
   return code === 11 /* SQLITE_CORRUPT */ || code === 26 /* SQLITE_NOTADB */
 }
 
+/**
+ * The threads a search may match, in result order, keyed by id so each match finds its thread with one lookup. It
+ * is a temporary table: it lives only in this connection, is emptied after every search, and is never in the file.
+ */
+export const SEARCH_SCOPE_TABLE = 'CREATE TEMP TABLE IF NOT EXISTS search_scope(id TEXT PRIMARY KEY, ord INTEGER NOT NULL) WITHOUT ROWID'
+
+/**
+ * The query a search runs: the scoped threads' messages that contain the text, in the threads' order and then
+ * transcript order. A query of 3 characters or more uses the trigram index and looks up each match's thread in the
+ * scope; a shorter one reads the lowercased text of the scoped threads only, thread by thread.
+ */
+export function searchSql(options: { trigram: boolean; perThread: boolean }): string {
+  const columns = 'SELECT m.thread_id AS threadId, m.message_id AS messageId, m.body AS body'
+  // One row per thread: with a single min() in the query, SQLite takes the bare columns from the row that holds
+  // it, the thread's first match. `s.ord` is the same on every row of a thread.
+  const select = options.perThread ? `${columns}, min(m.ord) AS first` : columns
+  const page = options.perThread
+    ? 'GROUP BY m.thread_id ORDER BY s.ord LIMIT ? OFFSET ?'
+    : 'ORDER BY s.ord, m.ord, m.rid LIMIT ? OFFSET ?'
+  return options.trigram
+    ? `${select} FROM msg_fts JOIN msg m ON m.id = msg_fts.rowid JOIN temp.search_scope s ON s.id = m.thread_id WHERE msg_fts MATCH ? ${page}`
+    // CROSS JOIN keeps the scope outside, so one thread's search reads that thread's rows, not every row.
+    : `${select} FROM temp.search_scope s CROSS JOIN msg m ON m.thread_id = s.id WHERE instr(m.folded, ?) > 0 ${page}`
+}
+
+/** Runs a search on an open index: fills the scope, runs the query and empties the scope again. */
+export function searchRows(db: DatabaseSync, request: IndexSearchRequest): IndexHit[] {
+  const query = request.query
+  const trigram = [...query].length >= 3
+  db.exec(SEARCH_SCOPE_TABLE)
+  db.exec('DELETE FROM temp.search_scope')
+  try {
+    // A thread listed twice keeps its first place.
+    db.prepare('INSERT OR IGNORE INTO temp.search_scope(id, ord) SELECT value, key FROM json_each(?)')
+      .run(JSON.stringify(request.threads.map((thread) => thread.id)))
+    const rows = db.prepare(searchSql({ trigram, perThread: request.perThread === true }))
+      .all(trigram ? `"${query.replace(/"/g, '""')}"` : query, request.limit, request.offset ?? 0)
+    return (rows as unknown as IndexHit[]).map(({ threadId, messageId, body }) => ({ threadId, messageId, body }))
+  } finally {
+    db.exec('DELETE FROM temp.search_scope')
+  }
+}
+
 export class ThreadIndex {
   private db?: DatabaseSync
   private path?: string
@@ -260,24 +303,7 @@ export class ThreadIndex {
     const known = this.withIndex(profileHome, (db) => this.indexedStamps(db))
     const stale = request.threads.filter((thread) => known.get(thread.id) !== stampOf(thread.dir))
     if (stale.length) this.update(profileHome, stale.map((thread) => ({ threadId: thread.id, dir: thread.dir })))
-    return this.withIndex(profileHome, (db) => {
-      const threads = JSON.stringify(request.threads.map((thread, order) => ({ id: thread.id, order })))
-      const scope = 'WITH scope AS (SELECT json_extract(value, \'$.id\') AS id, json_extract(value, \'$.order\') AS ord FROM json_each(?))'
-      const columns = 'SELECT m.thread_id AS threadId, m.message_id AS messageId, m.body AS body'
-      // One row per thread: with a single min() in the query, SQLite takes the bare columns from the row that holds
-      // it, the thread's first match. `s.ord` is the same on every row of a thread.
-      const select = request.perThread ? `${columns}, min(m.ord) AS first` : columns
-      const page = request.perThread
-        ? 'GROUP BY m.thread_id ORDER BY s.ord LIMIT ? OFFSET ?'
-        : 'ORDER BY s.ord, m.ord, m.rid LIMIT ? OFFSET ?'
-      const offset = request.offset ?? 0
-      const rows = [...query].length >= 3
-        ? db.prepare(`${scope} ${select} FROM msg_fts JOIN msg m ON m.id = msg_fts.rowid JOIN scope s ON s.id = m.thread_id WHERE msg_fts MATCH ? ${page}`)
-          .all(threads, `"${query.replace(/"/g, '""')}"`, request.limit, offset)
-        : db.prepare(`${scope} ${select} FROM msg m JOIN scope s ON s.id = m.thread_id WHERE instr(m.folded, ?) > 0 ${page}`)
-          .all(threads, query, request.limit, offset)
-      return (rows as unknown as IndexHit[]).map(({ threadId, messageId, body }) => ({ threadId, messageId, body }))
-    })
+    return this.withIndex(profileHome, (db) => searchRows(db, request))
   }
 
   /** Thread ids the index holds, with the sequence each was indexed at (for tests and the storage status). */

@@ -42,6 +42,7 @@ export function antigravityBotSandbox(platform: NodeJS.Platform = process.platfo
   const none: BotSandboxUnavailable = { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(platform), repair: 'none' }
   return {
     runtime: 'antigravity',
+    networks: { gives: [], open: 'direct' },
     key: platform,
     unsupported: () => none,
     probe: async () => none,

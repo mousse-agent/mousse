@@ -46,7 +46,7 @@ describe('a subagent on another entry is never held less tightly than its work',
   const own = { pick: { ...PI }, name: { name: 'Some Model', entry: 'OpenRouter' } }
   /** How each entry sandboxes the bot's commands here: its runtime and how far a held command reaches. */
   const support = (runtime: BotSandboxSupport['runtime'], reach: Omit<BotCommandHold, 'network'>, hostedSearch?: BotSandboxSupport['hostedSearch']): BotSandboxSupport =>
-    ({ runtime, key: runtime, probe: async () => undefined, reach: (network) => ({ ...reach, network: network.kind === 'open' }), ...(hostedSearch ? { hostedSearch } : {}) })
+    ({ runtime, key: runtime, networks: { gives: ['blocked', 'public', 'direct'], open: 'direct' }, probe: async () => undefined, reach: (network) => ({ ...reach, network: network.kind !== 'blocked' }), ...(hostedSearch ? { hostedSearch } : {}) })
   /** Claude Code's sandbox on Linux: the system's folders and the bot's; and an entry whose commands read everything. */
   const TIGHT = support('claude', { reads: 0, writes: 0, sharedTemp: true })
   const LOOSE = support('pi', { reads: 3, writes: 0 })

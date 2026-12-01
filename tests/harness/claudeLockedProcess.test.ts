@@ -22,6 +22,7 @@ import { lockedEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const BINARY = process.env.MOUSSE_CLAUDE_EVIDENCE_BINARY
   || join(process.cwd(), 'node_modules', '@anthropic-ai', `claude-agent-sdk-${process.platform}-${process.arch}`, process.platform === 'win32' ? 'claude.exe' : 'claude')
@@ -184,7 +185,7 @@ describe('locked Claude Code against the real pinned CLI', () => {
       failed: (id) => { rows[Number(id)].status = 'failed' }
     }
     const charge = vi.fn(options.charge ?? (() => ({ ok: true as const, count: 1 })))
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
       permissions: { tools: options.commandsOff ? ['read', 'search', 'shell'] : ['read', 'search'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch } },
       waiting: () => false, counters: { charge: charge as never },

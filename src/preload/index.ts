@@ -30,6 +30,7 @@ import type { ThreadBackgroundWork } from '../shared/backgroundWork'
 import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
+  ThreadFreshness,
   BrowserBounds,
   BrowserState,
   ChatMessage,
@@ -1121,6 +1122,15 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, work: ThreadBackgroundWork) => cb(work)
       ipcRenderer.on('threads:backgroundWork', handler)
       return () => ipcRenderer.removeListener('threads:backgroundWork', handler)
+    },
+    /**
+     * A thread of another computer shows a copy that may be out of date (`cached`): since when it was last known
+     * current (`since`, ms) and whether it is being read again (`refreshing`); `cached: false` once it is current.
+     */
+    onFreshness: (cb: (freshness: ThreadFreshness) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, freshness: ThreadFreshness) => cb(freshness)
+      ipcRenderer.on('threads:freshness', handler)
+      return () => ipcRenderer.removeListener('threads:freshness', handler)
     },
     /**
      * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a

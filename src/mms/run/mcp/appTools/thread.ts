@@ -1183,6 +1183,41 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
   }
   /**
+   * A retry of a personal bot's `thread_create` whose first reply was lost: the job that first call opened on the thread,
+   * so the retry names the same job. Nothing when the ledger is not here or kept none.
+   */
+  const launchedJob = (threadId: string, ctx: ToolCallContext): { job: { jobId: string; next: string } } | undefined => {
+    const deps = bots?.()
+    const activation = deps?.host.activationOf(ctx.caller.threadId)
+    if (!deps?.host.jobs?.launched || !activation) return undefined
+    try {
+      const found = deps.host.jobs.launched(activation.botId, threadId)
+      return found ? { job: { jobId: found.jobId, next: BOT_JOB_NEXT } } : undefined
+    } catch {
+      return undefined
+    }
+  }
+  /**
+   * The first run of a thread a personal bot started, which job `jobId` of its ledger follows: the bot is answered without
+   * waiting for the thread's folder to be set up, and a worktree that could not be set up for that run ends the job as
+   * failed with why (`jobs.setupFailed`), once. False when the ledger can't take it: the caller waits for setup instead.
+   */
+  const followJobSetup = (threadId: string, sent: { runId?: string; queued?: boolean; replayed?: boolean }, jobId: string, ctx: ToolCallContext): boolean => {
+    const deps = bots?.()
+    const jobs = deps?.host.jobs
+    const activation = deps?.host.activationOf(ctx.caller.threadId)
+    if (!jobs?.setupFailed || !activation || !host.waitForSetup) return false
+    // As `setupOf`: only a run that started now has a setup to follow.
+    if (!sent.runId || sent.queued || sent.replayed) return true
+    void host.waitForSetup(threadId, sent.runId).then((setup) => {
+      const failure = setup.status === 'failed' ? setup.failure : undefined
+      if (failure) jobs.setupFailed!(activation.botId, jobId, { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable })
+    }).catch((error: unknown) => {
+      console.warn('a bot thread\'s setup could not be followed', { threadId, error: error instanceof Error ? error.message : String(error) })
+    })
+    return true
+  }
+  /**
    * The parent `message_parent` reaches from `threadId`: a subagent's parent thread, or the personal bot that started the
    * thread. Nothing else is a parent: a thread another agent launched with thread_create has none to message.
    */
@@ -2982,6 +3017,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
           : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         if (saved?.launch.threadId) return json({
+          ...launchedJob(saved.launch.threadId, ctx),
           threadId: saved.launch.threadId, link: linkOf(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
         })
         let created: AgentCreatedThread
@@ -3008,11 +3044,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             title: created.title, project: projectName(created.projectId) ?? undefined,
             sent: saved.launch.payload.firstMessage, ...(created.firstMessage?.sent === true ? {} : { uncertain: true })
           })
-          const job = saved
+          const opened = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
             : firstSent ? botJob(created.threadId, created.title, created.projectId, args.firstMessage as string, ctx) : undefined
+          // A retry of the call names the job the first call opened.
+          const job = opened ?? (created.replayed ? launchedJob(created.threadId, ctx) : undefined)
           const told = job ?? (notify && firstSent ? await botNotify(created.threadId, created.title, args.firstMessage as string, ctx) : {})
-          const setup = firstSent && created.firstMessage?.sent === true ? await setupOf(host, created.threadId, created.firstMessage) : {}
+          // A job the ledger keeps is the answer: the bot hears of a worktree that could not be set up in its job's notice.
+          const followed = firstSent && job && created.firstMessage?.sent === true && followJobSetup(created.threadId, created.firstMessage, job.job.jobId, ctx)
+          const setup = firstSent && created.firstMessage?.sent === true && !followed ? await setupOf(host, created.threadId, created.firstMessage) : {}
           return json({
             ...told,
             ...setup,

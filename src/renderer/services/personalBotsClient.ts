@@ -10,6 +10,7 @@ import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
+import type { NewBotSandbox } from '../../shared/bots/personal/sandbox'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11) over the host's profile-bound
@@ -55,7 +56,7 @@ export interface PersonalBotsClient {
    * step (this computer alone when it is not shown), sent only to a service whose choices carry `reachOnCreate`.
    * `node`: made on that other computer (New bot's "Lives on"); its answer names the bot by a qualified id.
    */
-  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; node?: string }): Promise<BotSummary>
+  create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }): Promise<BotSummary>
   get(botId: string): Promise<BotDetail>
   /** `description`: the bot's prompt, as the owner edits it in About; null resets it. An older service refuses it. */
   update(botId: string, change: { name?: string; look?: BotLook; description?: string | null }): Promise<BotSummary>
@@ -149,6 +150,10 @@ export interface PersonalBotsClient {
   setSandbox(botId: string, change: Omit<BotsPersonalV2Params<'bots.sandbox.set'>, 'botId'>): Promise<BotsPersonalV2Result<'bots.sandbox.set'>>
   /** The command that adds what the sandbox misses on the bot's computer, for a terminal there. */
   sandboxInstall(botId: string, entry?: string): Promise<BotsPersonalV2Result<'bots.sandbox.install'>>
+  /** The bot's file access on its computer, and what its commands reach (Sandbox settings → Files). */
+  fileAccess(botId: string): Promise<BotsPersonalV2Result<'bots.fileAccess.get'>>
+  /** The owner's change of the bot's file access, or their answer to a folder ask's card (`askId`). */
+  setFileAccess(botId: string, change: BotsPersonalV2Params<'bots.fileAccess.set'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.fileAccess.set'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -166,14 +171,16 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
-    create: async ({ look, name, description, clientRequestId, model, slots, image, access, node }) =>
-      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })).bot,
+    create: async ({ look, name, description, clientRequestId, model, slots, image, access, sandbox, node }) =>
+      (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
     systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
     setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
     sandbox: (botId, recheck) => call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }),
     setSandbox: (botId, change) => call('bots.sandbox.set', { botId, ...change }),
     sandboxInstall: (botId, entry) => call('bots.sandbox.install', { botId, ...(entry !== undefined ? { entry } : {}) }),
+    fileAccess: (botId) => call('bots.fileAccess.get', { botId }),
+    setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

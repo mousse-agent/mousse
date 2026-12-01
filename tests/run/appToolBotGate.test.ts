@@ -12,6 +12,7 @@ import { botTurnOffers } from '../../src/shared/bots/personal/walls'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 let fx: DelegationFixture | undefined
 afterEach(() => {
@@ -19,7 +20,7 @@ afterEach(() => {
   fx = undefined
 })
 
-const bot = (appTools: string[]) => createBotAuthority({
+const bot = (appTools: string[]) => createBotAuthority({ files: NO_FILE_SCOPE,
   activationId: 'act-1',
   role: 'activation',
   permissions: { tools: [], appTools, mcp: [], skills: [], workspace: null },

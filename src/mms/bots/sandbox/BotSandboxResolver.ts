@@ -1,5 +1,5 @@
 import type { BotCommandHold } from '../../../shared/bots/personal/subagentHold'
-import { BOT_SANDBOX_RUNTIME_NAMES, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxRuntime, type BotSandboxSetting, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_RUNTIME_NAMES, type BotSandboxGivenNetwork, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxRuntime, type BotSandboxSetting, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 
 /**
  * How a runtime runs a bot's commands in a sandbox on this computer (`HarnessDriver.botSandbox`, and Mousse's own runner
@@ -8,17 +8,22 @@ import { BOT_SANDBOX_RUNTIME_NAMES, type BotSandboxLaunch, type BotSandboxNetwor
 export interface BotSandboxSupport {
   runtime: BotSandboxRuntime
   /**
+   * The networks it gives held commands (`gives`), and which of them a saved `open` means here (`open`). The resolver
+   * makes any other choice unavailable (`network_mode`), and hands the probe, `reach` and the launch only what it gives.
+   */
+  networks: { gives: readonly BotSandboxNetworkKind[]; open: Exclude<BotSandboxNetworkKind, 'blocked'> }
+  /**
    * A real start of the sandbox here with `network`, through the launcher's own program, PATH and environment: undefined
    * when it started, else why not. Must not throw.
    */
-  probe(network: BotSandboxNetwork): Promise<BotSandboxUnavailable | undefined>
+  probe(network: BotSandboxGivenNetwork): Promise<BotSandboxUnavailable | undefined>
   /**
    * Why it can't hold commands here at all, without starting anything (the OS, the runtime, the owner's settings for the
    * bot's own work: Codex's command rules): undefined when it might.
    */
-  unsupported?(network: BotSandboxNetwork, bot?: BotSandboxBot): BotSandboxUnavailable | undefined
+  unsupported?(network: BotSandboxGivenNetwork, bot?: BotSandboxBot): BotSandboxUnavailable | undefined
   /** How far a held command reaches here (for the subagent hold rule). */
-  reach(network: BotSandboxNetwork): BotCommandHold
+  reach(network: BotSandboxGivenNetwork): BotCommandHold
   /** Held commands can still read other files (Codex on Windows). */
   readsAll?: boolean
   /**
@@ -61,7 +66,7 @@ export class BotSandboxResolver {
     folder?(botId: string): string | undefined
   }) {}
 
-  private keyOf(support: BotSandboxSupport, network: BotSandboxNetwork): string {
+  private keyOf(support: BotSandboxSupport, network: BotSandboxGivenNetwork): string {
     return `${support.runtime}\u0000${support.key}\u0000${network.kind}`
   }
 
@@ -71,11 +76,12 @@ export class BotSandboxResolver {
     const support = this.deps.support(target)
     const early = this.decided(botId, setting, support, launch)
     if (early) return early
-    const key = this.keyOf(support!, setting.network)
+    const network = givenNetwork(setting.network, support!)
+    const key = this.keyOf(support!, network)
     if (!this.started.has(key)) {
       let probe = this.probing.get(key)
       if (!probe) {
-        probe = support!.probe(setting.network).catch((error: unknown) => ({ reason: 'start_failed', provider: BOT_SANDBOX_RUNTIME_NAMES[support!.runtime], repair: 'none', detail: error instanceof Error ? error.message : String(error) }) as BotSandboxUnavailable)
+        probe = support!.probe(network).catch((error: unknown) => ({ reason: 'start_failed', provider: BOT_SANDBOX_RUNTIME_NAMES[support!.runtime], repair: 'none', detail: error instanceof Error ? error.message : String(error) }) as BotSandboxUnavailable)
         this.probing.set(key, probe)
         void probe.finally(() => this.probing.delete(key))
       }
@@ -100,18 +106,24 @@ export class BotSandboxResolver {
     const support = this.deps.support(target)
     const early = this.decided(botId, setting, support, launch)
     if (early) return early
-    const failure = this.failed.get(this.keyOf(support!, setting.network))
+    const network = givenNetwork(setting.network, support!)
+    const failure = this.failed.get(this.keyOf(support!, network))
     if (failure) return { kind: 'unavailable', revision: setting.revision, ...failure }
-    return { kind: 'held', revision: setting.revision, network: { ...setting.network }, ...(support!.readsAll ? { readsAll: true as const } : {}) }
+    return { kind: 'held', revision: setting.revision, network, ...(support!.readsAll ? { readsAll: true as const } : {}) }
   }
 
-  /** Off, or a launcher with no sandbox here: decided without a probe. */
+  /** Off, a launcher with no sandbox here, or a network it can't give: decided without a probe. */
   private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch): BotSandboxPolicy | undefined {
     if (setting.sandbox === 'off') return { kind: 'open', revision: setting.revision }
     if (!support) return { kind: 'unavailable', revision: setting.revision, reason: 'start_failed', provider: 'This provider', repair: 'none' }
     const folder = this.deps.folder?.(botId)
-    const unsupported = support.unsupported?.(setting.network, folder !== undefined ? { folder } : {})
-    return unsupported ? { kind: 'unavailable', revision: setting.revision, ...unsupported } : undefined
+    const network = givenNetwork(setting.network, support)
+    const unsupported = support.unsupported?.(network, folder !== undefined ? { folder } : {})
+    if (unsupported) return { kind: 'unavailable', revision: setting.revision, ...unsupported }
+    // Never a wider or narrower network in place of the one chosen.
+    if (!support.networks.gives.includes(network.kind))
+      return { kind: 'unavailable', revision: setting.revision, reason: 'network_mode', provider: BOT_SANDBOX_RUNTIME_NAMES[support.runtime], network: network.kind, repair: 'none' }
+    return undefined
   }
 
   /**
@@ -125,7 +137,7 @@ export class BotSandboxResolver {
     // are read again at each resolve for the bot's own folder (`unsupported`), so another bot on the launcher never
     // reads them, and the bot itself reads them gone once they are.
     if (unavailable.reason === 'command_rules') return
-    const key = this.keyOf(support, this.deps.setting(botId).network)
+    const key = this.keyOf(support, givenNetwork(this.deps.setting(botId).network, support))
     this.started.delete(key)
     this.failed.set(key, unavailable)
   }
@@ -139,7 +151,7 @@ export class BotSandboxResolver {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
     if (this.decided(botId, setting, support, 'work')) return true
-    const key = this.keyOf(support!, setting.network)
+    const key = this.keyOf(support!, givenNetwork(setting.network, support!))
     return this.started.has(key) || this.failed.has(key)
   }
 
@@ -150,6 +162,12 @@ export class BotSandboxResolver {
 
   /** How far a held command of `target` reaches here, for the subagent hold rule; undefined for an unknown launcher. */
   reach(botId: string, target: BotSandboxTarget): BotCommandHold | undefined {
-    return this.deps.support(target)?.reach(this.deps.setting(botId).network)
+    const support = this.deps.support(target)
+    return support?.reach(givenNetwork(this.deps.setting(botId).network, support))
   }
+}
+
+/** The network `support` is asked to give for the owner's choice: a saved `open` is what it meant there. */
+export function givenNetwork(network: BotSandboxNetwork, support: Pick<BotSandboxSupport, 'networks'>): BotSandboxGivenNetwork {
+  return { kind: network.kind === 'open' ? support.networks.open : network.kind }
 }

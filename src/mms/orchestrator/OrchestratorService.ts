@@ -11191,6 +11191,12 @@ export class OrchestratorService extends EventEmitter {
       rmSync(claimed, { force: true })
     }
     if (typeof kept.content !== 'string' || !kept.content) throw new DomainRpcError('nothing_to_retry', 'The message to send again could not be read.', { threadId })
+    // Whoever follows the failed run reads why before it is cleared (a bot's job, when a restart lost its earlier read).
+    try {
+      this.emit('setup-retry', { threadId })
+    } catch (error) {
+      console.warn('a setup retry could not be told', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
     this.threadStore.setThreadSetupFailure(threadId, undefined)
     const input: OrchestratorSendRequest = {
       content: kept.content,

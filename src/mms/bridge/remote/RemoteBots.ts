@@ -12,7 +12,8 @@ import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
-import { isBotSandboxNetwork, type BotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
+import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -356,7 +357,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', 'Only a person at a Mousse window reads or edits this.', { details: { reason: 'person_only' } })
       break
-    // About → Can use → Sandbox commands: a person at a Mousse window only, as for the system instructions.
+    // About → Sandbox: a person at a Mousse window only, as for the system instructions.
     case 'bots.sandbox.set':
       if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
       if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
@@ -370,6 +371,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.sandbox.get':
       if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
       break
+    // The bot's Sandbox settings → Files, or a folder ask's card: a person at a Mousse window only.
+    case 'bots.fileAccess.set':
+      ok(fileAccessChangeProblem(p.change) === undefined)
+      ok(whole(p.expectedRevision, 0))
+      if (p.askId !== undefined) ok(text(p.askId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's file access.", { details: { reason: 'person_only' } })
+      break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
       ok(text(p.choice, MAX_CHOICE_LABEL_CHARS))
@@ -382,6 +391,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.slots !== undefined) ok(modelRowsProblem(p.slots, { all: true }) === undefined)
       if (p.image !== undefined) ok(imagePickOf(p.image))
       if (p.access !== undefined) ok(botDeviceAccessProblem(p.access) === undefined)
+      if (p.sandbox !== undefined) ok(isNewBotSandbox(p.sandbox))
       break
     case 'bots.update':
       ok(p.name !== undefined || p.look !== undefined || p.description !== undefined)
@@ -760,6 +770,8 @@ function refusal(error: unknown): never {
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
   if (code === 'stale') throw new NetError('conflict', message, { details: { reason: 'stale' } })
+  // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
+  if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
@@ -1449,6 +1461,15 @@ export function remoteBotMethods(options: {
       }
     }),
     method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p), typeof p.entry === 'string' ? p.entry : undefined)),
+    method('bots.fileAccess.get', async (p, port) => port.fileAccessGet(botId(p))),
+    // A change from a view that is no longer current is refused as `stale`, before anything changes.
+    method('bots.fileAccess.set', async (p, port) => {
+      try {
+        return await port.fileAccessSet(botId(p), p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
@@ -1466,6 +1487,7 @@ export function remoteBotMethods(options: {
         clientRequestId: p.clientRequestId as string,
         ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}),
         ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}),
+        ...(p.sandbox !== undefined ? { sandbox: p.sandbox as NewBotSandbox } : {}),
         access
       })
       remember(context.execution, bot.id)

@@ -263,6 +263,23 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-ask-buttons button:disabled { opacity: .5; }
 .bot-ask-details { padding: 2px 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--text-secondary); }
 .bot-ask-details p { margin: 0 0 3px; overflow-wrap: anywhere; }
+/* A folder ask: the bot's reason, how far (a quiet chip), then Read only / Read and write / Don't allow. */
+.bot-file-ask-note { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-file-ask-scope { align-self: flex-start; max-width: 100%; }
+.bot-file-ask-refused { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--warning); }
+
+/* Sandbox settings → Files: flat rows (the dialog is the surface), then Add, what commands reach, and one line on a change. */
+.bot-file-access > .settings-item:first-child { border-top: 0; }
+.bot-file-access .settings-item { padding: var(--settings-row-y, 10px) 0; min-height: calc(var(--settings-control-h, 28px) + 2 * var(--settings-row-y, 10px)); }
+.bot-file-access .settings-item-title { font-size: var(--settings-fs-row, 13.5px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bot-file-access-row.is-unavailable .settings-item-title { opacity: .55; }
+.bot-file-access-value { font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); white-space: nowrap; }
+.bot-file-access-value.is-warn { color: var(--warning); }
+.bot-file-access > .bot-file-access-add { justify-content: flex-start; column-gap: var(--space-8, 8px); }
+.bot-file-access-add .settings-btn { display: inline-flex; align-items: center; gap: 6px; height: var(--settings-control-h, 28px); padding: 0 10px; border-radius: var(--ui-control-radius, 8px); font-size: 12px; }
+.bot-file-access-commands { padding-top: var(--space-4, 4px); }
+.bot-file-access-commands p, .bot-file-access-note { margin: 0; font-size: var(--settings-fs-small, 12.5px); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-file-access-note { margin-top: var(--space-8, 8px); color: var(--warning); }
 /* A bot's question: its answers as the ask's quick replies; answers with a detail stack, one per line, the detail under
    the label. The one being sent is lit by its background. Moved past, the buttons stay, quieter. */
 .bot-question-replies.has-details .bot-ask-buttons { flex-direction: column; align-items: flex-start; }
@@ -500,7 +517,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-sandbox-state.is-bad { color: var(--danger, var(--text-secondary)); }
 .bot-sandbox-detail { margin-top: 4px; color: var(--text-secondary); }
 .bot-sandbox-detail > summary { cursor: pointer; width: fit-content; }
-.bot-sandbox-detail > pre { margin: 4px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 11.5px; }
+.bot-sandbox-detail-text { margin: 4px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .bot-sandbox-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
 /* Asking for something, inside the bot's message; the approval look (#590). */
@@ -659,13 +676,28 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-about-value { font-size: var(--settings-fs-small); white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--text-primary); }
 .bot-about-permission.is-off .settings-item-lead, .bot-about-permission.is-off .settings-item-title { opacity: .55; }
 .bot-about-permission .settings-item-desc { -webkit-line-clamp: 1; }
-/* Sandbox commands and its network switch: the whole line, a warning when commands can't start, then its buttons. */
-.bot-about .bot-sandbox-row .settings-item-desc { display: flex; flex-direction: column; gap: 2px; -webkit-line-clamp: unset; }
-.bot-sandbox-line.is-warn { color: var(--warning); }
-.bot-sandbox-line.is-bad { color: var(--danger, var(--warning)); }
-.bot-sandbox-line.is-dimmed, .bot-sandbox-row.is-off .settings-item-lead, .bot-sandbox-row.is-off .settings-item-title { opacity: .55; }
-.bot-about .bot-sandbox-actions { margin-top: var(--space-4); }
-.bot-about .bot-sandbox-actions .settings-btn { height: var(--settings-control-h); padding: 0 var(--space-8); border-radius: var(--ui-control-radius); font-size: 12px; }
+/* About's one Sandbox row: its state on the right, opening the Sandbox dialog. */
+.bot-sandbox-open { display: inline-flex; align-items: center; gap: 4px; height: var(--settings-control-h, 28px); padding: 0 6px 0 var(--space-8, 8px); border-radius: 7px; font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); white-space: nowrap; transition: color .15s, background-color .15s; }
+.bot-sandbox-open:hover, .bot-sandbox-open:focus-visible { color: var(--text-primary); background: var(--ui-hover); }
+.bot-sandbox-open .is-warn { color: var(--warning); }
+
+/* The Sandbox dialog, on the modal surface: rows flat on it (no inner surface), one quiet heading before the summary.
+   Portaled to the body, so it carries the settings tokens itself (.settings-scope's values). */
+.bot-sandbox-dialog .modal { width: 560px; }
+.bot-sandbox-dialog, .bot-new-sandbox { --space-4: 4px; --space-8: 8px; --space-12: 12px; --space-16: 16px; --space-24: 24px; --settings-row-y: 10px; --settings-control-h: 28px; --settings-fs-row: 13.5px; --settings-fs-small: 12.5px; }
+.modal-body > p.bot-sandbox-where, .bot-sandbox-where { margin: -4px 0 8px; font-size: 12.5px; color: var(--text-secondary); }
+.bot-sandbox-section > .settings-item:first-child { border-top: 0; }
+.bot-sandbox-item .settings-item-title { font-size: 13.5px; }
+.bot-sandbox-item.is-dimmed :is(.settings-item-title, .bot-sandbox-value) { opacity: .55; }
+.bot-sandbox-item .settings-item-control { min-width: 0; }
+.bot-sandbox-value { font-size: 12.5px; color: var(--text-secondary); text-align: right; white-space: pre-line; overflow-wrap: anywhere; }
+.bot-sandbox-value.is-warn { color: var(--warning); }
+.modal-body > h4.bot-sandbox-heading { margin: 20px 0 2px; font-size: 13px; font-weight: 600; color: var(--text-primary); }
+.bot-sandbox-dialog .bot-sandbox-actions { margin-top: 12px; }
+.bot-sandbox-actions .settings-btn { height: 28px; padding: 0 10px; border-radius: var(--ui-control-radius, 8px); font-size: 12px; }
+.modal-body > p.bot-sandbox-error { margin: 8px 0 0; font-size: 12.5px; color: var(--danger); }
+.modal-body > p.bot-sandbox-problem { margin: 12px 0 0; font-size: 12.5px; color: var(--text-secondary); }
+.bot-new-sandbox .bot-sandbox-where { margin: 0 0 4px; }
 
 /* Context: the composer's context bar and breakdown, laid open. */
 .bot-about .bot-about-context { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: var(--space-8); }
@@ -1059,3 +1091,4 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 /* Move bot dialog: destination picker sits cleanly above the confirmation copy. */
 .bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .bot-transfer-row .ui-select { width: 100%; }
+.bot-sandbox-approvals { display: inline-flex; align-items: center; gap: 4px; }

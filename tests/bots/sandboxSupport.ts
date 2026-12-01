@@ -2,14 +2,16 @@ import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxRes
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
 
 /**
- * A provider entry whose command sandbox starts here (hand-authored): what the bot tests' harness answers for every
- * entry, so a bot with the sandbox on runs commands held, as on a computer where the sandbox starts.
+ * A provider entry whose command sandbox starts here with any network (hand-authored): what the bot tests' harness
+ * answers for every entry, so a bot with the sandbox on runs commands held, as on a computer where the sandbox starts.
+ * A saved `open` is the public web on it, as on Claude Code.
  */
 export const STARTING_SANDBOX: BotSandboxSupport = Object.freeze({
   runtime: 'claude',
   key: 'test',
+  networks: Object.freeze({ gives: Object.freeze(['blocked', 'public', 'direct'] as const), open: 'public' as const }),
   probe: async () => undefined,
-  reach: (network) => ({ reads: 0, writes: 0, network: network.kind === 'open' })
+  reach: (network) => ({ reads: 0, writes: 0, network: network.kind !== 'blocked' })
 })
 
 /**

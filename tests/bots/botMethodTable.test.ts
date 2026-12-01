@@ -99,9 +99,11 @@ describe('the bot method table', () => {
       // About → System instructions: setting the bot up, from a person's window only.
       'bots.systemInstructions.get': 'full',
       'bots.systemInstructions.set': 'full',
-      // About → Can use → Sandbox commands: setting the bot up; changes from a person's window only.
+      // About → Sandbox: setting the bot up; changes from a person's window only.
       'bots.sandbox.get': 'full',
       'bots.sandbox.set': 'full',
+      'bots.fileAccess.get': 'full',
+      'bots.fileAccess.set': 'full',
       'bots.sandbox.install': 'full',
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',

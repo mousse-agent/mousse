@@ -113,9 +113,11 @@ export function bubblewrapArgs(
   input: MousseRunnerFolders & { network: BotSandboxNetwork },
   fs: { exists(path: string): boolean; link(path: string): string | undefined } = { exists: existsSync, link: symbolicLink }
 ): string[] {
-  const args = ['--die-with-parent', '--new-session', ...(input.network.kind === 'blocked' ? ['--unshare-net'] : []), '--unshare-pid', '--unshare-ipc', '--unshare-uts']
+  // This computer's network only for Direct (or a saved `open`, which is Direct here): anything else gets none.
+  const host = input.network.kind === 'direct' || input.network.kind === 'open'
+  const args = ['--die-with-parent', '--new-session', ...(host ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--unshare-uts']
   const special = new Set(['/proc', '/dev', '/sys', '/tmp'])
-  for (const folder of [...LINUX_SYSTEM_FOLDERS.filter((path) => !special.has(path)), ...LINUX_RUN_KEPT_OPEN, ...(input.network.kind === 'open' ? LINUX_RESOLVER_FOLDERS : [])]) {
+  for (const folder of [...LINUX_SYSTEM_FOLDERS.filter((path) => !special.has(path)), ...LINUX_RUN_KEPT_OPEN, ...(host ? LINUX_RESOLVER_FOLDERS : [])]) {
     if (!fs.exists(folder)) continue
     const target = fs.link(folder)
     if (target !== undefined) args.push('--symlink', target, folder)
@@ -169,7 +171,7 @@ export function seatbeltProfile(input: { writable: readonly string[]; readable: 
     ...(mine.length ? [`(allow file-read* ${mine.map((path) => `(subpath ${sbString(path)})`).join(' ')})`] : []),
     '(deny file-write*)',
     `(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/")${input.writable.map((path) => ` (subpath ${sbString(path)})`).join('')})`,
-    ...(input.network.kind === 'blocked' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : [])
+    ...(input.network.kind !== 'direct' && input.network.kind !== 'open' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : [])
   ]
   return lines.join('\n')
 }

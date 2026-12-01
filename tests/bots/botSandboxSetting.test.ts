@@ -81,8 +81,8 @@ describe("a bot's command sandbox setting", () => {
 
   it("each turn's commands run as the setting says, and the bot is told which", async () => {
     const held = await work('held')
-    expect(held.prepared.authority.sandbox).toMatchObject({ computer: 'Laptop', policy: { kind: 'held', network: { kind: 'open' } } })
-    expect(held.prepared.instructions).toContain('Your command sandbox is on. Commands can change files only in allowed folders and can use the network.')
+    expect(held.prepared.authority.sandbox).toMatchObject({ computer: 'Laptop', policy: { kind: 'held', network: { kind: 'public' } } })
+    expect(held.prepared.instructions).toContain('Your command sandbox is on. Commands can change files only in allowed folders and can reach public internet sites only.')
     await finish(f, held.payload, 'completed', { text: 'Done.' })
     await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
     const open = await work('open')
@@ -238,6 +238,33 @@ describe("a bot's command sandbox setting", () => {
     expect(await call('bots.sandbox.set', { botId, sandbox: 'on', network: { kind: 'blocked' }, expectedRevision: 2, window: 'person' })).toMatchObject({ setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 3 } })
     await expect(call('bots.sandbox.set', { botId, sandbox: 'off', expectedRevision: 2, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'stale' } })
     expect(await call('bots.sandbox.get', { botId })).toMatchObject({ setting: { revision: 3 } })
+  })
+
+  it("New bot's Sandbox step is written with the bot, before its first turn, here and from another device; an old `open` or a stray key is refused", async () => {
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const window = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType: 'gui' } } as unknown as HandlerContext
+    const create = (key: string, sandbox: unknown) => domains.dispatch(window, 'bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Watch the build.', clientRequestId: key, sandbox }) as Promise<{ bot: { id: string } }>
+    const made = await create('sb-1', { sandbox: 'on', network: { kind: 'direct' } })
+    expect(f.store.sandboxSetting(made.bot.id)).toEqual({ sandbox: 'on', network: { kind: 'direct' }, revision: 1 })
+    // Its first turn reads it: the chat turn that says hello already runs under it.
+    const first = f.store.listActivations(made.bot.id).find((activation) => activation.lane === 'chat')!
+    expect((await start(f, first.id)).prepared.authority.sandbox.policy).toMatchObject({ kind: 'held', network: { kind: 'direct' }, revision: 1 })
+    for (const sandbox of [{ sandbox: 'on', network: { kind: 'open' } }, { sandbox: 'on' }, { sandbox: 'on', network: { kind: 'public' }, extra: 1 }])
+      await expect(create(`sb-bad-${JSON.stringify(sandbox)}`, sandbox)).rejects.toMatchObject({ code: 'invalid_params' })
+
+    // Another device's New bot: its step reaches the bot's computer as it was set (the devices it reaches are not this test's).
+    const service = f.bots.service
+    const port = new Proxy(service, { get: (target, key) => key === 'create' ? (input: Parameters<typeof service.create>[0]) => { const { access: _access, ...rest } = input; return service.create(rest) } : Reflect.get(target, key, target) })
+    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => 'full', canReach: () => true } })
+    const row = methods.find((each) => each.method === 'bots.create')!
+    const caller = { caller: { node: 'n_laptop', user: 'u' } } as unknown as RpcContext
+    const params = row.validate!({ look: { colour: 'teal', accessory: 'cap' }, description: 'Watch the build.', clientRequestId: 'sb-remote', sandbox: { sandbox: 'on', network: { kind: 'blocked' } } })
+    row.authorize?.(params, caller)
+    await row.authorizeNew?.(params, caller)
+    const remote = await row.handle(params, caller) as { bot: { id: string } }
+    expect(f.store.sandboxSetting(remote.bot.id.split(':').at(-1)!)).toMatchObject({ sandbox: 'on', network: { kind: 'blocked' } })
+    expect(() => row.validate!({ look: { colour: 'teal', accessory: 'cap' }, description: 'x', clientRequestId: 'sb-r2', sandbox: { sandbox: 'on', network: { kind: 'open' } } })).toThrow()
   })
 
   it('Install what is missing: the distribution\'s own package manager, for the packages missing; none where none is known', () => {

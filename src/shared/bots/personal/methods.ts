@@ -7,7 +7,8 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
-import type { BotSandboxNetwork, BotSandboxView } from './sandbox'
+import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
+import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -82,6 +83,8 @@ export interface BotRunsOnChoices {
    * which refuses the key, so the app sends none there.
    */
   reachOnCreate?: true
+  /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
+  sandboxOnCreate?: true
   /**
    * The owner's other devices (phones too), for New bot's Devices step, which shows only when there is at least one: a
    * new bot reaches this computer alone plus the ones ticked there. Absent when there are none, from `bots.model.get`,
@@ -166,7 +169,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
-  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install'] as const
+  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -226,9 +229,10 @@ export interface BotsPersonalV2Api {
    * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
    * saved before the bot is listed anywhere; sent only to a service whose choices carry `reachOnCreate`. Absent, or
    * `all` from an older app, this computer alone. `node` (a window only): made on that other computer of the owner's,
-   * New bot's "Lives on", routed there; it always reaches this computer too.
+   * New bot's "Lives on", routed there; it always reaches this computer too. `sandbox`: New bot's Sandbox step, written with
+   * the bot so its first turn already runs under it; sent only to a service whose choices carry `sandboxOnCreate`.
    */
-  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; node?: string }; result: { bot: BotSummary } }
+  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; node?: string }; result: { bot: BotSummary } }
   'bots.get': { params: { botId: string }; result: BotDetail }
   /**
    * Renames the bot, changes its look, or (`description`) edits its prompt in About: the description it works under from
@@ -260,6 +264,14 @@ export interface BotsPersonalV2Api {
    * this computer's package manager is not known.
    */
   'bots.sandbox.install': { params: { botId: string; entry?: string }; result: { command?: string } }
+  /** The Files section of the bot's Sandbox settings: its file access on its computer, and what its commands reach. */
+  'bots.fileAccess.get': { params: { botId: string }; result: BotFileAccessView }
+  /**
+   * The owner's change of the bot's file access, from a Mousse window or a person on another device. `expectedRevision`:
+   * the revision shown; a newer one answers `stale` and changes nothing. `askId`: the folder ask this answers (its card),
+   * settled with the change.
+   */
+  'bots.fileAccess.set': { params: { botId: string; change: BotFileAccessChange; expectedRevision: number; askId?: string }; result: BotFileAccessView }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

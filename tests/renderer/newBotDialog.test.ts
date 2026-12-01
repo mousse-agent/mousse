@@ -264,7 +264,28 @@ describe('New bot', () => {
     await click(createButton())
     await act(async () => {})
     expect(creates()[0]![1]).not.toHaveProperty('access')
+    expect(creates()[0]![1]).not.toHaveProperty('sandbox')
   })
+
+  it('with a home that takes it, a Sandbox step after Runs on: off at first, and what is set there goes with the create', async () => {
+    vi.mocked(fake.client.modelChoices).mockImplementation(async () => ({ models: [{ model: 'sonnet', label: 'Claude · sonnet' }], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], sandboxOnCreate: true }))
+    await open([])
+    await toRunsOn('Remind me to water the plants.')
+    expect(stepLabels()).toEqual(['Look', 'What it does', 'Runs on', 'Sandbox'])
+    await click(nextButton())
+    expect(stepNow()).toBe('sandbox')
+    const sandbox = () => dialog()!.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Limit commands"]')!
+    const choice = (name: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('[data-testid="bot-sandbox-network"] [role="radio"]')].find((element) => element.textContent === name)!
+    expect(sandbox().getAttribute('aria-checked')).toBe('false')
+    expect(choice('Public web').getAttribute('aria-checked')).toBe('true')
+    expect(choice('Blocked').disabled).toBe(true)
+    await click(sandbox())
+    await click(choice('Blocked'))
+    await click(createButton())
+    await act(async () => {})
+    expect(creates()[0]![1]).toMatchObject({ sandbox: { sandbox: 'on', network: { kind: 'blocked' } } })
+  })
+
 
   it('says so on Runs on when the picked model is gone by Create bot, and shows it as not available now', async () => {
     await open([])

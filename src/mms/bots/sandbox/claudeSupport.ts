@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxPackage, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { botSandboxOsName, type BotSandboxGivenNetwork, type BotSandboxPackage, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxSupport } from './BotSandboxResolver'
 import { sharedBotConnectProxy } from './connectProxy'
 import { SANDBOX_EXEC } from './mousseRunner'
@@ -37,7 +37,7 @@ export function windowsDriveMounted(read: () => string = () => readFileSync('/pr
  * bot-sandbox-setting.md): Seatbelt on macOS, bubblewrap and socat on Linux and WSL 2, none on Windows. The probe
  * starts what Claude Code starts, with the entry's own PATH (Claude Code looks `bwrap` and `socat` up there, never in
  * the extra folders Mousse searches for programs): a harmless command in bubblewrap, or under `sandbox-exec`. With the
- * network open it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's `network.httpProxyPort`
+ * public web it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's `network.httpProxyPort`
  * names. `lockedEvidence`: a locked entry holds commands in the sandbox only with evidence for the Claude Code version
  * it runs here.
  */
@@ -59,8 +59,8 @@ export function claudeSandboxSupport(input: {
   const run = input.run ?? runProbe
   const proxy = input.proxy ?? sharedBotConnectProxy
   /** The proxy of an open network starts, or why the sandbox can't use it. */
-  const proxyStarts = async (network: BotSandboxNetwork): Promise<BotSandboxUnavailable | undefined> => {
-    if (network.kind !== 'open') return undefined
+  const proxyStarts = async (network: BotSandboxGivenNetwork): Promise<BotSandboxUnavailable | undefined> => {
+    if (network.kind !== 'public') return undefined
     try {
       await proxy()
       return undefined
@@ -70,6 +70,8 @@ export function claudeSandboxSupport(input: {
   }
   return {
     runtime: 'claude',
+    // Its sandbox reaches the network only through a proxy: Mousse's, which takes public addresses only.
+    networks: { gives: ['blocked', 'public'], open: 'public' },
     key: `${platform}\u0000${env.PATH ?? env.Path ?? ''}\u0000${input.cliPath ?? ''}`,
     unsupported: () => (platform === 'linux' || platform === 'darwin' ? undefined : { reason: 'unsupported_os', provider: CLAUDE_SANDBOX_PROVIDER, os: botSandboxOsName(platform), repair: 'none' }),
     probe: async (network) => {
@@ -92,8 +94,8 @@ export function claudeSandboxSupport(input: {
     },
     // Linux: the system's folders and the bot's are readable, and /tmp is shared; macOS: everything but the home folder.
     reach: (network) => platform === 'linux'
-      ? { reads: 0, writes: 0, network: network.kind === 'open', sharedTemp: true }
-      : { reads: 1, writes: 0, network: network.kind === 'open' }
+      ? { reads: 0, writes: 0, network: network.kind !== 'blocked', publicOnly: true, sharedTemp: true }
+      : { reads: 1, writes: 0, network: network.kind !== 'blocked', publicOnly: true }
   }
 }
 

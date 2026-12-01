@@ -1,4 +1,5 @@
-import type { BotSandboxNetwork, BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
@@ -454,6 +455,18 @@ export class BotChatService {
     return this.engine.sandboxInstallCommand(botId, entry)
   }
 
+  /** `bots.fileAccess.get`: the bot's file access on this computer and what its commands reach (`BotEngine.fileAccessView`). */
+  fileAccessGet(botId: string): BotFileAccessView {
+    this.engine.definitionOf(botId)
+    return this.engine.fileAccessView(botId)
+  }
+
+  /** `bots.fileAccess.set`: the owner's change, or their answer to a folder ask's card (`BotEngine.setFileAccess`). */
+  async fileAccessSet(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
+    this.engine.definitionOf(botId)
+    return this.engine.setFileAccess(botId, change, expectedRevision, askId)
+  }
+
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */
   list(): { bots: BotSummary[] } {
     return { bots: this.engine.botIds().map((botId) => this.summaryOf(botId)) }
@@ -488,9 +501,10 @@ export class BotChatService {
    * before rows sends one `model` by name (on every row), and one from before picks none (by usage).
    * `access`: which devices reach it (New bot's Devices step, or the device that made it). Absent, this computer alone;
    * an older app's Everywhere (`all`) is this computer alone too. It is saved before the bot is published, so a device
-   * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing.
+   * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
+   * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; model?: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox }): Promise<{ bot: BotSummary }> {
     const access = input.access ? newBotAccessOf(input.access) : DEFAULT_BOT_DEVICE_ACCESS
     if (input.access) {
       const problem = botDeviceAccessProblem(access)
@@ -557,7 +571,7 @@ export class BotChatService {
     // which the next start takes off (`BotDeviceAccessStore.dropBots`); a retry makes the bot under a new id.
     const held = this.holdNewBot(botId, access)
     try {
-      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen) })
+      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen) }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
     } catch (error) {
       // Not published: its choice goes too. Published but a later step failed: the choice stays with the bot.
       if (held && !this.store.registry(botId)) {
@@ -1355,7 +1369,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, devices: _devices, ...offered } = choices
+    const { last: _last, reachOnCreate: _reach, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)), images: this.options.images.usage(botId) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -1406,6 +1420,7 @@ export class BotChatService {
       ...imageChoices,
       ...(last ? { last: { talk: offeredNow(last.talk), light: offeredNow(last.light), medium: offeredNow(last.medium), hard: offeredNow(last.hard) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
+      sandboxOnCreate: true,
       ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
       computers: this.computerChoices('new')

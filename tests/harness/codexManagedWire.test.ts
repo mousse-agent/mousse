@@ -32,6 +32,7 @@ import { FakeIssuer, plainCodec } from './chatgpt/fakeIssuer'
 import { signIn } from './chatgpt/signInFlow'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const root = resolve(__dirname, '..', '..')
 const pinHome = join(root, '.cache', 'codex-pin')
@@ -677,7 +678,7 @@ assistant: ${text}`),
       const files = join(dir, 'bot', 'files')
       const scratch = join(dir, 'bot', 'scratch')
       for (const folder of [files, scratch]) mkdirSync(folder, { recursive: true })
-      const bot = createBotAuthority({
+      const bot = createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-wire', role: 'activation',
         permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [], scratch, files } },
         waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
