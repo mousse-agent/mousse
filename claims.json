@@ -2,6 +2,22 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-chat-agent-sender",
+      "session": "Animatrix-90aeeb",
+      "machine": "Animatrix",
+      "branch": "bot-chat-agent-sender",
+      "paths": [
+        "src/shared/bots/personal/chat.ts",
+        "src/mms/bots/chat/projection.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/MmsProfileServices.ts",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/styles/bots.css"
+      ],
+      "claimedAt": "2026-12-01T06:15:08.137Z",
+      "expiresAt": "2026-12-01T08:15:08.137Z"
+    },
+    {
       "task": "bot-chat-show-more",
       "session": "Animatrix-e28ee6",
       "machine": "Animatrix",
