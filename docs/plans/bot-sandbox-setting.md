@@ -47,7 +47,7 @@ Codex with the sandbox off keeps the command grant gate and read-only children: 
   - Windows has no Claude Code sandbox: unavailable while On.
 - **Codex**: the named `mousse-bot` profile on macOS and Linux, `workspace-write` on Windows, with `network.enabled` / `network_access` from the setting. On Windows, About adds "They can still read other files." The setting's revision is part of the key that decides when a Codex process is reused.
 - **Mousse's own runner** (background commands, secret commands, Pi's `bash`): one shared launcher.
-  - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked.
+  - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked. With the network open it uses this computer's network as is, so it reaches services on this computer and the local network, which Claude Code's proxy refuses.
   - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
   - Windows: no Mousse sandbox, so unavailable while On.
 - **Pi** has no command sandbox of its own: its `bash` runs on Mousse's runner, so it is held on Linux and macOS and unavailable on Windows.
@@ -73,7 +73,7 @@ A subagent reads the bot's setting and revision, is resolved against its own ent
 
 ## Unavailable
 
-- Nothing is blocked silently. Work that needs commands waits once, and Mousse (not the model) posts one card per reason in the bot's chat. About shows the same state.
+- Nothing is blocked silently. Work that needs commands waits once, and Mousse (not the model) posts one card per reason in the bot's chat. About shows the same state. A card names the launcher that failed, and stays open until that launcher starts or the sandbox is off.
 - **Install what's missing** shows only where a package fixes it (Linux or WSL 2 without `socat` or `bubblewrap`). It opens an owner's terminal on the bot's computer with the package manager's command typed (`apt-get`, `dnf`, `pacman` or `zypper`, read from `/etc/os-release`). The owner signs in to `sudo` there. When the terminal closes, Mousse checks again and resumes. Mousse ships no helper programs.
 - WSL 1, blocked user namespaces, and an OS or provider with no sandbox get no Install button.
 
@@ -84,9 +84,9 @@ The setting travels in the bot's bundle (bundle format 3). The destination check
 ## Defaults
 
 - **Existing bots**, written once when this version first starts, after which no code reads "unset":
-  - Off where every command path already ran outside a sandbox: Claude Code on Windows, Pi, Antigravity.
-  - On with the network blocked for anything held, mixed or uncertain, including a Linux bot whose sandbox failed to start. It now shows the card with **Turn off sandbox for this bot** instead of failing every command.
-  - On with the network open for a bot on Codex on Windows: Codex's Windows sandbox blocks the network only through proxy settings a command can skip, so it never held a block, and asking for one would only show the card.
+  - Off only where every command path already ran outside a sandbox: Claude Code on Windows; Pi and Antigravity, except on Linux with bubblewrap, where their secret commands already ran in it without the network.
+  - On with the network blocked for everything else, Codex on Windows included, and a Linux bot whose sandbox failed to start. It now shows the card with **Turn off sandbox for this bot** instead of failing every command.
+  - A bot set On gets one plain notice in its chat naming the paths that ran outside a sandbox before and are held now (background commands, secret commands where bubblewrap didn't hold them, Pi's commands), or, on Windows, that they can't run while it's on.
 - **New bots**: On with the network open. Where that can't start, the card shows.
 
 ## Words
