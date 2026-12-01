@@ -13,6 +13,7 @@ import {
   type ActivityStatus,
   type AgentActivityItem
 } from '../../../shared/agentActivity'
+import { keptToolOutput } from '../../../shared/ownerRelay'
 import { subagentToolName } from '../../../shared/subagentTools'
 import { parseProviderToolCall } from '../../../shared/toolCallDisplay'
 import type { ChatMessage, TurnPhase } from '../../../shared/types'
@@ -600,6 +601,14 @@ export class TranscriptAssembler {
     }
     if (event.input && item.kind === 'generic' && !patch?.input) {
       item = { ...item, input: capRecord({ ...item.input, ...event.input }) }
+    }
+    // An owner's answer a bot relayed is kept in its answered row only, where Forget reaches it (docs/plans/owner-answer-relay.md).
+    if ('output' in item && typeof item.output === 'string') {
+      const kept = keptToolOutput(item.toolName, item.output)
+      if (kept !== item.output) {
+        const { outputBytes: _bytes, outputTruncated: _truncated, ...rest } = item as typeof item & { outputBytes?: number; outputTruncated?: boolean }
+        item = { ...rest, output: kept } as AgentActivityItem
+      }
     }
     if (patch?.status === 'interrupted') {
       const by = patch.interruptedBy ?? 'stop'

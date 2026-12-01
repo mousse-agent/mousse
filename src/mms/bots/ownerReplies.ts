@@ -50,6 +50,9 @@ export class OwnerReplies implements OwnerReplyBindings {
     if (!message || message.botId !== botId || message.author !== 'owner') return { refused: 'Your owner\'s answer to that question is gone. Nothing was sent.' }
     // The exact row this turn received: an answer is passed on only by the turn it started (or joined).
     if (message.activationId !== activationId) return { refused: 'Pass your owner\'s answer on in the turn their answer started. Nothing was sent.' }
+    // One that joined the turn while it ran counts once the turn has read it (its note applied, `answeredOwnerMessageOf`).
+    if (this.store.get('SELECT 1 FROM bot_work_notes WHERE from_message = ? AND activation_id = ? AND applied_at IS NULL', message.id, activationId))
+      return { refused: 'Your owner\'s answer reached this turn after it started, and you have not read it yet. Read it first; nothing was sent.' }
     if (this.forgotten(botId, message.id)) return { refused: FORGOTTEN }
     const target = { threadId: relay.threadId, requestId: relay.requestId, questionId: relay.questionId }
     const botName = this.botName(botId) ?? botId

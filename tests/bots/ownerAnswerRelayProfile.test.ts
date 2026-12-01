@@ -6,7 +6,7 @@
  * reply posts it.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -97,13 +97,20 @@ async function world() {
     }))
     return { message: store.message(message.id)!, activation, runId, threadId }
   }
-  /** The chat turn shows the thread's question; its bubble posted as the turn's reply posts it. */
-  const show = (activationId: string, requestId: string) => {
+  /** The chat turn ends, as its run ending ends it: the owner's next message starts a turn of its own. */
+  const end = async (turn: { activation: { id: string }; runId: string }) => {
+    services.runEngine.markTerminal(turn.runId, 'completed')
+    await vi.waitFor(() => expect(store.activation(turn.activation.id)!.status).not.toBe('running'))
+  }
+  /** The chat turn shows the thread's question; its bubble posted as the turn's reply posts it, and the turn ends. */
+  const show = async (turn: { activation: { id: string }; runId: string }, requestId: string) => {
+    const activationId = turn.activation.id
     const shown = bots.askThreadQuestion(BOT, activationId, requestId)
     expect(shown).toMatchObject({ asked: true })
     const questionId = shown.questionIds![0]!
     const question = store.question(questionId)!
     const bubble = bots.chat.post({ botId: BOT, author: 'bot', kind: 'text', text: question.spec.question, questionId, activationId, lane: 'chat' })
+    await end(turn)
     return { questionId, bubble }
   }
   const call = (name: string, args: Record<string, unknown>, threadId: string, runId: string) => {
@@ -115,7 +122,7 @@ async function world() {
     return services.orchestrator.mcpToolRegistry().call(name, args, request)
   }
   const relayRows = () => services.orchestrator.getMessagesForPersistence(job.id).filter((message) => message.ownerRelay)
-  return { services, bots, store, job, ask, ownerWrites, show, call, relayRows }
+  return { home, services, bots, store, job, ask, ownerWrites, show, end, call, relayRows }
 }
 
 describe('a relayed owner answer through the real profile', () => {
@@ -123,7 +130,7 @@ describe('a relayed owner answer through the real profile', () => {
     const w = await world()
     const asked = w.ask()
     const turn = await w.ownerWrites('What does the login thread need?', 'c1')
-    const { questionId, bubble } = w.show(turn.activation.id, asked.requestId)
+    const { questionId, bubble } = await w.show(turn, asked.requestId)
     expect(w.store.question(questionId)!.spec).toMatchObject({ question: 'Which database?', relay: { threadId: w.job.id, requestId: asked.requestId, questionId: 'db' } })
 
     const answer = await w.ownerWrites(OWNER_TEXT, 'a1', bubble.id)
@@ -140,20 +147,64 @@ describe('a relayed owner answer through the real profile', () => {
     w.bots.service.memoryForget(BOT, `j${seq}`)
     expect(w.relayRows()[0]!.ownerRelay).toMatchObject({ forgotten: true })
     expect(JSON.stringify(w.services.orchestrator.getMessagesForPersistence(w.job.id))).not.toContain('staging')
+    // Saved at once, before the binding is marked done: a crash now finds no words on disk.
+    expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
+  })
+
+  it('refuses the relay while the secret store can\'t be read', async () => {
+    const w = await world()
+    const asked = w.ask()
+    const turn = await w.ownerWrites('What does the login thread need?', 'c1')
+    const { questionId, bubble } = await w.show(turn, asked.requestId)
+    const answer = await w.ownerWrites('Postgres, plainly', 'a1', bubble.id)
+    mkdirSync(join(w.home, 'secrets'), { recursive: true })
+    writeFileSync(join(w.home, 'secrets', 'refs.json'), '{ not json')
+    const outcome = JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)
+    expect(outcome).toMatchObject({ ok: false, reason: 'protected_value' })
+    expect(w.services.questions.listPendingForThread(w.job.id).map((entry) => entry.requestId)).toEqual([asked.requestId])
+    expect(w.relayRows()).toEqual([])
+  })
+
+  it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {
+    const w = await world()
+    const delivered = async (key: string) => {
+      const asked = w.ask()
+      const turn = await w.ownerWrites('Anything waiting?', `c-${key}`)
+      const { questionId, bubble } = await w.show(turn, asked.requestId)
+      const answer = await w.ownerWrites(`the staging one ${key}`, `a-${key}`, bubble.id)
+      expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: key }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: true })
+      await w.end(answer)
+      return answer
+    }
+    const first = await delivered('k1')
+    await w.services.trashThread(w.job.id)
+    const seq = w.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${first.message.id}`)!.seq as number
+    w.bots.service.memoryForget(BOT, `j${seq}`)
+    // In the trash, its row can't be reached: it stays to do, so a restore can't bring the words back.
+    expect(w.bots.ownerReplies.forgottenDeliveries().rows).toHaveLength(1)
+    await w.services.restoreThread(w.job.id)
+    expect(w.bots.ownerReplies.forgottenDeliveries().rows).toEqual([])
+    expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
+
+    await delivered('k2')
+    expect(JSON.stringify(w.services.orchestrator.getMessagesForPersistence(w.job.id))).toContain('staging one k2')
+    await w.bots.resetBot(BOT)
+    expect(w.relayRows().map((row) => row.ownerRelay!.forgotten)).toEqual([true, true])
+    expect(JSON.stringify(w.services.threads.loadThreadData(w.job.id).messages)).not.toContain('staging')
   })
 
   it('closes the bubble once the thread no longer waits, and a history wipe takes delivered words out of the thread', async () => {
     const w = await world()
     const first = w.ask()
     const turn = await w.ownerWrites('Anything waiting?', 'c1')
-    const shown = w.show(turn.activation.id, first.requestId)
+    const shown = await w.show(turn, first.requestId)
     // The owner answers in the thread itself: the copy in the chat says it is no longer needed.
     expect(w.services.questions.settle(first.requestId, { db: 'sqlite' }, { kind: 'user', via: 'gui' })).toEqual({ ok: true })
     expect(w.store.question(shown.questionId)!.status).toBe('withdrawn')
 
     const second = w.ask()
     const again = await w.ownerWrites('And now?', 'c2')
-    const next = w.show(again.activation.id, second.requestId)
+    const next = await w.show(again, second.requestId)
     const answer = await w.ownerWrites('Postgres, the staging one', 'a2', next.bubble.id)
     expect(JSON.parse((await w.call('request_answer', { requestId: second.requestId, ownerReply: next.questionId, clientRequestId: 'k2' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: true })
     expect(w.relayRows().at(-1)!.ownerRelay).toMatchObject({ text: 'Postgres, the staging one' })

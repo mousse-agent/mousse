@@ -1496,10 +1496,13 @@ export class OrchestratorService extends EventEmitter {
    * thread had that were removed or changed while it ran.
    */
   private storeMasker?: (threadId: string) => SecretMasker | undefined
-  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
+  /** Whether the secret files can be read now (`SecretVault.readable`); the maskers read an unreadable one as empty. */
+  private secretsReadable?: () => boolean
+  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; readable?(): boolean; copies?: SecretCopyControl } | undefined): void {
     this.secretTools = secrets?.tools
     this.secretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId) : undefined
     this.storeMasker = secrets?.storeMasker ? (threadId) => secrets.storeMasker!(threadId) : undefined
+    this.secretsReadable = secrets?.readable ? () => secrets.readable!() : undefined
     this.secretCopies = secrets?.copies
   }
 
@@ -5664,9 +5667,15 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
-   * would mask. A masker that fails says yes: forwarding fails closed.
+   * would mask. A masker that fails, or secret files that can't be read (the maskers would read them as empty), say yes:
+   * forwarding fails closed.
    */
   private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
+    try {
+      if (this.secretsReadable && !this.secretsReadable()) return true
+    } catch {
+      return true
+    }
     const maskers = threadIds.flatMap((threadId) => {
       try {
         return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
@@ -5700,10 +5709,11 @@ export class OrchestratorService extends EventEmitter {
   private addOwnerRelayRow(threadId: string, row: OwnerRelayRow): string {
     const session = this.getOrCreateSession(threadId)
     const message: ChatMessage = { id: uuidv4(), role: 'system', content: ownerRelayLine(row.botName), timestamp: new Date().toISOString(), ownerRelay: row }
+    // Saved at once, as the receipt that names it is: the binding's later Forget must find it where it is kept.
     this.sessionAls.run(session, () => {
       this.messages.push(message)
       this.emitMessageAdded(message)
-      this.persist()
+      this.persist(true)
     })
     return message.id
   }
@@ -5711,7 +5721,8 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Forget reached owner answers a bot relayed: each row (`ownerRelay`) loses the owner's words and reads as forgotten.
    * Mousse's own copy only: a model that already read them keeps them in its provider's session. Returns the rows done
-   * with: blanked, blanked before, or gone with their thread; a row whose thread can't be read now is left for later.
+   * with: blanked and saved, blanked before, or gone with their thread for good. A row whose thread can't be read now,
+   * or that is in the trash (a restore would bring it back), is left for later: a restore tries again.
    */
   forgetOwnerRelays(rows: ReadonlyArray<{ threadId: string; rowId: string }>): Array<{ threadId: string; rowId: string }> {
     const done: Array<{ threadId: string; rowId: string }> = []
@@ -5719,7 +5730,8 @@ export class OrchestratorService extends EventEmitter {
     for (const row of rows) {
       try {
         if (!this.threadStore.getThread(row.threadId)) {
-          done.push(row)
+          const lifecycle = this.threadStore.lifecycleStore.get(row.threadId)
+          if (!lifecycle || lifecycle.state === 'purged') done.push(row)
           continue
         }
         const session = this.getOrCreateSession(row.threadId)
@@ -5728,9 +5740,10 @@ export class OrchestratorService extends EventEmitter {
         if (message && relay && !relay.forgotten) {
           const { text: _text, option: _option, ...kept } = relay
           message.ownerRelay = { ...kept, forgotten: true }
+          // Saved now, not on the timer: the binding is marked done once this returns, and is never tried again.
           this.sessionAls.run(session, () => {
             this.emitMessageUpdated(message)
-            this.persist()
+            this.persist(true)
           })
         }
         done.push(row)
@@ -9466,7 +9479,11 @@ export class OrchestratorService extends EventEmitter {
         const sourceRun = engine.getRun(String(fork.payload.sourceRunId ?? ''))
         const sourceRef = sourceRun?.activeAttemptId ? engine.store.getAttempt(sourceRun.activeAttemptId)?.providerRef ?? null : null
         let branched: ProviderRef | null = null
-        if (forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.provider === to.provider) {
+        // A branched provider session would hand the fork an owner's answer a bot relayed into the source, which only its
+        // own thread holds (docs/plans/owner-answer-relay.md); the adapters branch the whole session, so any such answer
+        // makes the fork portable.
+        const relayed = this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
+        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.provider === to.provider) {
           try {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true

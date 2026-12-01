@@ -14,7 +14,7 @@ import {
 } from './types'
 import type { UserQuestionAttachments } from '../../../../shared/types'
 import { ownList } from '../../../orchestrator/questionAttachments'
-import { relayedNote, type OwnerRelaySource } from '../../../../shared/ownerRelay'
+import { keptToolOutput, relayedNote, relayedResultText, type OwnerRelaySource } from '../../../../shared/ownerRelay'
 
 type Question = { id: string; prompt: string; options: Array<{ id: string; label: string }>; allowMultiple?: boolean }
 
@@ -110,7 +110,7 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
         // The pi loop's questions keep the service's default wait; its stop dismisses them below.
         : { onAttachments, onOwnerRelay })
       const text = relayed
-        ? JSON.stringify({ answers, relayed: Object.fromEntries(Object.entries(relayed).map(([id, source]) => [id, relayedNote(source)])) }, null, 2)
+        ? relayedResultText(answers, Object.fromEntries(Object.entries(relayed).map(([id, source]) => [id, relayedNote(source)])))
         : JSON.stringify(answers, null, 2)
       return { text, isError: false, ...(images.length ? { images } : {}) }
     } catch (err) {
@@ -135,7 +135,8 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
       title: 'Question tool question_ask',
       summary: result.isError ? 'The question tool returned an error.' : 'The question tool returned successfully.',
       details: ['Tool: question_ask'],
-      response: truncateForDisplay(result.text)
+      // A relayed answer's words stay in its answered row only (docs/plans/owner-answer-relay.md).
+      response: truncateForDisplay(keptToolOutput('question_ask', result.text))
     }, 'complete')
     return result
   }

@@ -61,3 +61,21 @@ export function relayedNote(source: OwnerRelaySource): { from: 'user'; via: stri
 export function ownerRelayLine(botName: string): string {
   return `Answered by the user in their chat with ${botName}.`
 }
+
+/**
+ * `question_ask`'s result when the answers were relayed: `relayed` first, so a result cut to its head still says so.
+ * The asking model reads it whole; Mousse keeps it only as `RELAYED_RESULT_KEPT` (`keptToolOutput`).
+ */
+export function relayedResultText(answers: unknown, relayed: Record<string, unknown>): string {
+  return JSON.stringify({ relayed, answers }, null, 2)
+}
+
+/** What a tool row keeps of a relayed `question_ask` result: never the words, which only the answered row holds. */
+export const RELAYED_RESULT_KEPT = 'The user answered in their chat with their bot. Their answer is in the row that says so, which Forget reaches.'
+
+const RELAYED_RESULT = /^\s*\{\s*"relayed"\s*:\s*\{/
+
+/** A tool row's output as Mousse keeps it: a relayed `question_ask` result is `RELAYED_RESULT_KEPT`, anything else as is. */
+export function keptToolOutput(toolName: string | undefined, output: string): string {
+  return toolName && /question_ask$/i.test(toolName) && RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
+}

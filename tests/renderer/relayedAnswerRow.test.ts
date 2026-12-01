@@ -15,6 +15,7 @@ import { MessageList } from '../../src/renderer/chat/components/agent-elements/m
 import { BotQuestionReplies } from '../../src/renderer/components/bots/BotQuestionReplies'
 import { takeBotMessage } from '../../src/renderer/lib/botMessageLink'
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
+import { classifyLink, routeLink } from '../../src/renderer/utils/chatLinks'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -89,9 +90,16 @@ describe('a relayed owner answer in the thread', () => {
     expect(row.textContent).toContain('Answered by you in your chat with alpha')
   })
 
-  it('links to the exact message of the bot chat', () => {
+  it('links to the exact message of the bot chat, also where the asking agent cites the link in its reply', () => {
     expect(parseBotMessageLink(botMessageLink('b1', 'bm_1'))).toEqual({ botId: 'b1', messageId: 'bm_1' })
     expect(parseBotMessageLink('mousse://bot/b1')).toBeNull()
+    expect(classifyLink(botMessageLink('b1', 'bm_1'))).toEqual({ kind: 'bot', botId: 'b1', messageId: 'bm_1' })
+    expect(classifyLink('mousse://bot/b1')).toEqual({ kind: 'bot', botId: 'b1' })
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    expect(routeLink(botMessageLink('b1', 'bm_2'))).toBe(true)
+    expect(openBot).toHaveBeenCalledWith('b1')
+    expect(takeBotMessage('b1')).toBe('bm_2')
   })
 })
 

@@ -472,6 +472,26 @@ describe('thread fork (SPEC §16.2)', () => {
     expect(markers[0]).toMatchObject({ content: 'Forked from Source', contextHandoff: { transfer: 'fork', strategy: 'native_resume' } })
   })
 
+  it('a source holding an owner answer a bot relayed never branches its provider session: the fork is portable', async () => {
+    const pi = piAdapter((input) => `reply to ${input.prompt}`, { fork: 'native' }, 'session-1')
+    const forkSession = vi.fn(async (ref: Parameters<NonNullable<typeof pi.forkSession>>[0]) => ({ ...ref, sessionId: 'forked-session' }))
+    pi.forkSession = forkSession
+    const d = (daemon = phase6Daemon(plainHome(), [pi]))
+    const source = d.store.createThread('Source')
+    d.orch.setThreadModelOverride(source.id, PI)
+    await d.orch.send('Start', false, { threadId: source.id, clientRequestId: 'rf-1' })
+    // docs/plans/owner-answer-relay.md: the relayed words are in the source's provider session too.
+    d.orch.recordAgentDefinitionMessages(source.id, [{
+      id: 'relay-1', role: 'system', content: 'Answered by the user in their chat with alpha.', timestamp: new Date().toISOString(),
+      ownerRelay: { kind: 'typed', botId: 'b1', botName: 'alpha', messageId: 'bm_1', prompt: 'Which database?', text: 'the staging one' }
+    }])
+    const forked = await d.engine.forkThread({ sourceThreadId: source.id, clientRequestId: 'relay-fork' })
+    await d.orch.send('Continue in the fork', false, { threadId: forked.threadId, clientRequestId: 'rf-2' })
+    expect(forkSession).not.toHaveBeenCalled()
+    expect(d.engine.transfers.get(forked.transferId)).toMatchObject({ status: 'consumed', payload: { forkStrategy: 'portable' } })
+    expect(JSON.stringify(d.orch.getMessages(forked.threadId))).not.toContain('staging')
+  })
+
   /** A fork whose first turn is stopped before it commits anything, then a second turn that completes. */
   const stoppedFirstTurn = async () => {
     const adapter = new StoppableAdapter(['reply', 'wait', 'reply'])

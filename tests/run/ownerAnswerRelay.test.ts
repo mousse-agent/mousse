@@ -23,7 +23,8 @@ import type { ApprovalTag } from '../../src/mms/orchestrator/UserQuestionService
 import type { McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { OwnerReplyBinding, OwnerReplyBindings, OwnerReplyState } from '../../src/shared/bots/personal/authority'
-import { botMessageLink, ownerRelayLine } from '../../src/shared/ownerRelay'
+import { botMessageLink, keptToolOutput, ownerRelayLine, RELAYED_RESULT_KEPT, relayedResultText } from '../../src/shared/ownerRelay'
+import { transcriptSink } from '../support/transcriptSink'
 import type { UserQuestion } from '../../src/shared/types'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
@@ -326,5 +327,35 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     expect(blank!.ownerRelay).toEqual({ kind: 'typed', botId: 'b1', botName: 'alpha', messageId: 'bm_words', prompt: 'Which database?', forgotten: true })
     expect(JSON.stringify(w.d.orch.getMessagesForPersistence(w.job.id))).not.toContain('staging')
     expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }])).toHaveLength(1)
+  })
+
+  it('an unreadable secret store refuses the relay, though the maskers read it as empty', async () => {
+    const w = await world()
+    w.d.orch.setSecrets({ tools: {} as never, masker: () => undefined, storeMasker: () => undefined, readable: () => false })
+    const asked = await w.ask()
+    w.bind('unread', asked.requestId, { kind: 'typed', text: 'nothing secret here' })
+    expect(await w.relay('unread', asked.requestId)).toMatchObject({ ok: false, reason: 'protected_value' })
+    expect(w.bindings.get('unread')!.state).toBeUndefined()
+    expect(w.relayRows()).toEqual([])
+  })
+})
+
+describe('the tool row of a relayed question_ask', () => {
+  const relayed = relayedResultText({ db: OWNER_TEXT }, { db: { from: 'user', via: 'their bot alpha' } })
+  const call = (sink: ReturnType<typeof transcriptSink>['sink'], callId: string, named: { title: string; details: string[] }, response: string) => {
+    sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId, summary: '', ...named })
+    sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId, summary: 'The tool returned successfully.', ...named, response })
+  }
+
+  it('keeps a fixed line, never the words, whatever runtime reported it; any other result stays as it was', () => {
+    const { sink, messages } = transcriptSink()
+    call(sink, 'pi', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, relayed)
+    call(sink, 'claude', { title: 'mcp__mousse__question_ask', details: [] }, relayed)
+    call(sink, 'plain', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, JSON.stringify({ db: 'pg' }, null, 2))
+    const outputs = messages.map((message) => (message.activity as { output?: string } | undefined)?.output)
+    expect(outputs).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, JSON.stringify({ db: 'pg' }, null, 2)])
+    expect(JSON.stringify(messages)).not.toContain('staging')
+    // Cut to its head, as a runtime cuts a long result, it still says it was relayed.
+    expect(keptToolOutput('question_ask', relayed.slice(0, 40))).toBe(RELAYED_RESULT_KEPT)
   })
 })

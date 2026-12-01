@@ -1631,6 +1631,7 @@ export class MmsProfileServices {
     this.orchestrator.setSecrets({
       masker: (threadId) => vault.maskerFor(threadId),
       storeMasker: (threadId) => vault.maskerForStore(threadId),
+      readable: () => vault.readable(),
       copies: { allow: (threadId) => vault.allowCopies(threadId, true), hold: (threadIds) => vault.holdCopies(threadIds) },
       tools: createSecretToolHost({ vault, requests: this.secretRequests, scratchRoot: join(homeDir, 'secrets', 'run') })
     })
@@ -2446,7 +2447,11 @@ export class MmsProfileServices {
       expectedGeneration
     })
     // Its delete is over: the consent recorded for it can never be used again.
-    if (record.state === 'active') this.threadDeletes.forgetIntent(taskId)
+    if (record.state === 'active') {
+      this.threadDeletes.forgetIntent(taskId)
+      // Owner answers a bot relayed into it and forgotten while it was in the trash leave it now.
+      this.personalBots?.forgetRelayedAnswers()
+    }
     return record
   }
 

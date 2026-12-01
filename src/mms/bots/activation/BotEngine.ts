@@ -5713,10 +5713,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   readonly ownerReplies: OwnerReplies
 
   /**
-   * Carries a Forget over to the threads a relayed owner answer reached: their rows lose the words (`forgetOwnerRelays`).
-   * After every Forget and at startup, so one Mousse stopped in the middle of is finished. Never throws.
-   */
-  /**
    * The bot's chat or history is going (a wipe of its history, a reset, a purge): every answer of its owner it relayed
    * leaves the threads it reached, and no binding not used yet can be used. True when none is left to remove (a thread
    * that could not be read now keeps its row until the next Forget or startup tries again).
@@ -5752,6 +5748,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * Carries a Forget over to the threads a relayed owner answer reached: their rows lose the words (`forgetOwnerRelays`).
+   * After every Forget, a reset, a restore from the trash and at startup, so one Mousse stopped in the middle of is
+   * finished. Never throws.
+   */
   forgetRelayedAnswers(): void {
     if (!this.host.forgetOwnerRelays) return
     try {
@@ -10636,6 +10637,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async resetBot(botId: string): Promise<void> {
     this.entry(botId)
+    // The answers of the owner's it relayed leave the threads they reached, and none not used yet can be used: their
+    // source, the chat, is going. One a thread can't take now stays marked, and the next Forget, restore or start takes it.
+    this.forgetAllRelayedAnswers(botId)
     await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', () => {
       this.store.withdrawAsks(botId)
       this.stopWatchersOf(botId)

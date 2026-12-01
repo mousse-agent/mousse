@@ -51,8 +51,8 @@ export interface BotQuestionRelay {
 
 /**
  * A thread question as the bubble asks it: the thread's own words, and its options as choices when they fit as buttons
- * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise none,
- * and the owner answers in their own words. "Other…" is always offered.
+ * (one line of at most `MAX_CHOICE_LABEL_CHARS` each, at most `MAX_QUESTION_CHOICES`, each different); otherwise the
+ * options are listed in the question's words, and the owner answers in their own words. "Other…" is always offered.
  */
 export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string }): BotQuestionSpec {
   const { prompt, ...kept } = relay
@@ -60,7 +60,8 @@ export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string })
   const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
     && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
     && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
-  return { question: prompt, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+  const listed = !fits && labels.length ? `${prompt}\n\nOptions:\n${labels.map((label) => `- ${label.replace(/\s+/g, ' ').trim()}`).join('\n')}` : prompt
+  return { question: listed, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */
@@ -153,11 +154,13 @@ export const QUESTION_DUPLICATE_TEXT = "duplicate_ask: You already asked this an
 
 /**
  * A question's identity for repeat checks: its words (case and spacing ignored, without a trailing question mark) and
- * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question.
+ * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question. A
+ * thread's question is also its request's: two threads asking the same words are two questions.
  */
-export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choices'>): string {
+export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choices' | 'relay'>): string {
   const words = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase()
-  return JSON.stringify([words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label)).sort()])
+  const asked = [words(spec.question).replace(/[?？]+$/, '').trim(), spec.choices.map((choice) => words(choice.label)).sort()]
+  return JSON.stringify(spec.relay ? [...asked, spec.relay.threadId, spec.relay.requestId, spec.relay.questionId] : asked)
 }
 
 /** `question_ask`'s answer once the question is kept: it shows under the reply. */

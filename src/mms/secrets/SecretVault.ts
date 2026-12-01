@@ -135,6 +135,23 @@ export class SecretVault {
     return listProfileKeyNames(this.options.profileRoot).includes(name)
   }
 
+  /**
+   * Whether the store and the threads' secrets can be read now: each file is absent, or reads as a plain object. The
+   * maskers treat an unreadable file as empty; a check that must fail closed (an owner's words relayed into a thread,
+   * docs/plans/owner-answer-relay.md) asks this first.
+   */
+  readable(): boolean {
+    for (const file of ['secrets/refs.json', 'secrets/meta.json']) {
+      try {
+        const parsed: unknown = JSON.parse(readFileSync(join(this.options.profileRoot, file), 'utf8'))
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
+      }
+    }
+    return true
+  }
+
   /** A fresh value must never inherit authority approved for a deleted value. Existing bound values stay refused. */
   private prepareUnbound(name: string): void {
     // A deleted guard cannot identify a stale entry in unreadable JSON, so new stores wait until it can be read.

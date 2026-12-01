@@ -20,6 +20,7 @@ import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { relayAnsweringLine } from '../../src/mms/bots/chat/BotChatService'
+import { threadQuestionSpec } from '../../src/shared/bots/personal/questions'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
@@ -93,6 +94,26 @@ describe('a thread question shown in the bot chat', () => {
     expect(f.store.question(questionId)).toMatchObject({ follow: null, spec: { relay: { requestId: 'req-1', questionId: 'db' } } })
   })
 
+  it('two threads asking the same words are two questions, each bound to its own request', async () => {
+    const other = { ...THREAD_QUESTION, threadId: 'job-2', title: 'Fix signup', requestId: 'req-2' }
+    f.host.ownerRelayQuestion = (_botId, requestId) => (requestId === 'req-1' ? THREAD_QUESTION : requestId === 'req-2' ? other : { refused: 'no' })
+    const turn = await chatTurn('What do the threads need?', 'two')
+    const first = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: 'req-1' })).text) as { questionId: string }
+    const second = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: 'req-2' })).text) as { questionId: string }
+    expect(second.questionId).not.toBe(first.questionId)
+    expect([f.bots.ownerReplies.targetOf(botId, first.questionId), f.bots.ownerReplies.targetOf(botId, second.questionId)])
+      .toEqual([{ threadId: 'job-1', requestId: 'req-1' }, { threadId: 'job-2', requestId: 'req-2' }])
+  })
+
+  it('lists the thread\'s options in the question when they can\'t be buttons', () => {
+    const options = ['One', 'Two', 'Three', 'Four', 'Five', 'Six'].map((label) => ({ id: label.toLowerCase(), label }))
+    const many = threadQuestionSpec({ ...THREAD_QUESTION, options })
+    expect(many).toMatchObject({ question: 'Which database?\n\nOptions:\n- One\n- Two\n- Three\n- Four\n- Five\n- Six', choices: [], other: true })
+    const long = threadQuestionSpec({ ...THREAD_QUESTION, options: [{ id: 'a', label: 'A'.repeat(41) }, { id: 'b', label: 'B' }] })
+    expect(long.question).toContain(`- ${'A'.repeat(41)}\n- B`)
+    expect(threadQuestionSpec(THREAD_QUESTION)).toMatchObject({ question: 'Which database?', choices: [{ label: 'Postgres' }, { label: 'SQLite' }] })
+  })
+
   it('is refused when the host refuses it, or when the bot adds words of its own', async () => {
     const turn = await chatTurn('Show me', 'r1')
     expect(await tool('question_ask', turn.prepared, turn.payload.threadId, { threadRequest: 'req-other' })).toMatchObject({ isError: true, text: expect.stringContaining('Only a question of a thread you started') })
@@ -117,6 +138,15 @@ describe('the owner\'s answer as a binding', () => {
     expect(saved).toBe(OWNER_TEXT.trim())
     // Only the turn that received it passes it on.
     expect(f.bots.ownerReplies.resolve(botId, 'another-activation', questionId)).toMatchObject({ refused: expect.stringContaining('the turn their answer started') })
+  })
+
+  it('a reply that joined a running turn binds nothing until that turn has read it', async () => {
+    const { questionId, bubble } = await shown()
+    const running = await chatTurn('Hi again', 'h1')
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Postgres', clientRequestId: 'joined', replyTo: bubble.id })
+    expect(f.store.message(message.id)!.activationId).toBe(running.activation.id)
+    expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answerMessage: message.id })
+    expect(f.bots.ownerReplies.resolve(botId, running.activation.id, questionId)).toMatchObject({ refused: expect.stringContaining('have not read it yet') })
   })
 
   it('a tap binds the option of that label, never the label as words', async () => {
@@ -196,7 +226,7 @@ describe('Forget', () => {
     expect(replies.resolve(botId, answer.activation.id, questionId)).toMatchObject({ refused: expect.stringContaining('forget') })
   })
 
-  it('a wipe, reset or purge takes every delivered answer out of the threads and closes every binding not used yet; a wipe keeps where each stands', async () => {
+  it('forgetting all a bot relayed takes every delivered answer out of the threads and closes every binding not used yet; a memory wipe keeps where each stands', async () => {
     const delivered = await shown()
     await finish(f, (await chatTurn('Postgres', 'a1', delivered.bubble.id)).payload, 'completed', { text: 'Done.' })
     const unused = await shown('show-2')
