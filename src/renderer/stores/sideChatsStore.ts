@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { ChatMessage, Thread } from '../../shared/types'
 import { isDefaultThreadName } from '../../shared/threadTitle'
+import { isQualifiedId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
 import { reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
@@ -52,9 +53,7 @@ function rowsBefore(messages: readonly ChatMessage[], cursor: string): ChatMessa
   return at < 0 ? undefined : messages.slice(0, at)
 }
 
-/** Reads `threadId`'s transcript and follows it from now on. */
-export async function loadSideChat(threadId: string): Promise<void> {
-  const profileId = useAppStore.getState().profileId
+function startTranscript(threadId: string): void {
   useSideChatsStore.setState((state) => {
     const hasError = threadId in state.loadErrors
     const hasTranscript = Boolean(state.transcripts[threadId])
@@ -65,6 +64,12 @@ export async function loadSideChat(threadId: string): Promise<void> {
       loadErrors
     }
   })
+}
+
+/** Reads `threadId`'s transcript and follows it from now on. */
+export async function loadSideChat(threadId: string): Promise<void> {
+  const profileId = useAppStore.getState().profileId
+  startTranscript(threadId)
   try {
     const messages = await window.mousse.orchestrator.getMessages(threadId)
     if (useAppStore.getState().profileId !== profileId) return
@@ -175,6 +180,28 @@ export function watchSideChats(): () => void {
       // Not followed from here on: a panel shown again reads them afresh.
       useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
     }
+  }
+}
+
+/** Watches a transcript before acquiring its window lease, then reads what was already there. */
+export function followSideThread(threadId: string): () => void {
+  const unwatch = watchSideChats()
+  const profileId = useAppStore.getState().profileId
+  startTranscript(threadId)
+  let open = true
+  const load = () => {
+    if (open && useAppStore.getState().profileId === profileId) void loadSideChat(threadId)
+  }
+  // Register the side panel with main before reading. On another computer, wait for the event stream to open.
+  const focused = window.mousse.threads.focus(threadId, true).catch(() => undefined)
+  if (isQualifiedId(threadId)) void focused.then(load)
+  else load()
+  const offReconnect = window.mousse.app.onWindowReconnected(load)
+  return () => {
+    open = false
+    offReconnect()
+    unwatch()
+    void window.mousse.threads.focus(threadId, false).catch(() => undefined)
   }
 }
 

@@ -35,7 +35,6 @@ import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
 import { deletedThreadIds, useAppStore } from '../stores/appStore'
-import { holdModelPick, isSupersededModelPick, modelPickSaved, settleModelPick, withSavedModel } from '../lib/modelPicks'
 import { useCommand } from '../commands/commandRegistry'
 import {
   ChatComposer,
@@ -96,7 +95,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
-import { openingThreadForSend } from '../lib/threadActions'
+import { openingThreadForSend, saveThreadModel, storeSavedModel } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
@@ -117,7 +116,7 @@ import { EarlierMessagesBar } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
 import { providerRollbackAction } from '../lib/providerRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
 import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
@@ -192,13 +191,6 @@ const EMPTY_COMPOSER_MEDIA: ComposerMediaDraft = { files: [], voice: [] }
 
 /** Counts visits to chats, to tell voice chat's conversations apart (`chatVisit`). */
 let chatVisits = 0
-
-/** A saved model pick reaches the thread's row as it is now: only the model and the settings revision change (`withSavedModel`). */
-function storeSavedModel(threadId: string, saved: Thread): void {
-  const store = useAppStore.getState()
-  const row = store.threads.find((entry) => entry.id === threadId)
-  store.upsertThread(row ? withSavedModel(row, saved) : saved)
-}
 
 function composerMediaKey(threadId: string | null): string {
   return threadId ?? '__blank__'
@@ -933,7 +925,6 @@ export function OrchestratorChat() {
   // The newest read of the shown model (or pick) decides the picker: an older read that answers late changes nothing.
   const selectionRequestRef = useRef(0)
   // Saves of model picks run one after another, in the order picked.
-  const modelSaveRef = useRef<Promise<void>>(Promise.resolve())
   const refreshSelection = useCallback(async () => {
     if (!profileReady) return
     const selectionRequest = ++selectionRequestRef.current
@@ -1019,9 +1010,7 @@ export function OrchestratorChat() {
   useEffect(() => {
     if (!remoteNode || !remoteOptions.loaded) return
     const own = pickedModel ?? remoteThreadModel
-    const remote = remoteDefaultRef.current
-    const known = remote?.llmProvider ? { ...remote, llmProvider: remote.llmProvider } : undefined
-    const pick = own ?? (known && pickerOffers(known, providersRef.current) ? known : fallbackModel(providersRef.current))
+    const pick = remoteComposerSelection(own, remoteDefaultRef.current, providersRef.current)
     const context = `${remoteNode}\u0000${remoteDraft}\u0000${own ? JSON.stringify(own) : ''}`
     const applied = remoteAppliedRef.current
     if (applied?.context === context && applied.shown !== shownSelectionRef.current) return
@@ -2180,48 +2169,7 @@ export function OrchestratorChat() {
       return
     }
 
-    // Optimistic local meta so the composer badge updates before IPC returns. It is held until the newest pick is
-    // saved: a thread list that arrives meanwhile keeps it (`setThreads`), and picks are saved in the order made.
-    const threadId = activeThreadId
-    const override = { ...instance, ...pick }
-    const current = useAppStore.getState().threads.find((t) => t.id === threadId)
-    const ticket = current ? holdModelPick(current, override) : 0
-    if (current) {
-      useAppStore.getState().upsertThread({
-        ...current,
-        modelOverride: override,
-        updatedAt: new Date().toISOString()
-      })
-    }
-
-    const save = async (): Promise<void> => {
-      // Picked again before this one's turn: only the newest pick is sent.
-      if (current && isSupersededModelPick(threadId, ticket)) return
-      try {
-        const updated = await window.mousse.threads.setModel(threadId, override)
-        if (!current) {
-          if (updated) useAppStore.getState().upsertThread(updated)
-          return
-        }
-        modelPickSaved(threadId, updated ?? undefined)
-        if (settleModelPick(threadId, ticket).latest && updated) storeSavedModel(threadId, updated)
-      } catch (error) {
-        if (!current) {
-          setSendError(sendErrorLine(error), error)
-          return
-        }
-        // The daemon refused: show the model the thread really has, and why. A newer pick decides its own outcome.
-        const { latest, baseline } = settleModelPick(threadId, ticket)
-        if (!latest) return
-        // Only the model goes back: the rest of the row may have changed since the pick (title, status).
-        const row = useAppStore.getState().threads.find((t) => t.id === threadId)
-        if (baseline && row) useAppStore.getState().upsertThread({ ...row, modelOverride: baseline.modelOverride })
-        setSendError(sendErrorLine(error), error)
-      }
-    }
-    const saved = modelSaveRef.current.then(save)
-    modelSaveRef.current = saved
-    await saved
+    await saveThreadModel(activeThreadId, { ...instance, ...pick }, (error) => setSendError(sendErrorLine(error), error))
   }
 
   // The projects the toolbar offers: this computer's, or the picked computer's, which it lists with its own.

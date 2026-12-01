@@ -1694,7 +1694,7 @@ export function registerGuiIpc(
   })
 
   // A window's replacement connection (after a daemon restart or a dropped connection) shows the daemon its thread again.
-  guiMms.setShownThreadSource?.((senderId) => presentationForSender(senderId).getActiveThreadId())
+  guiMms.setShownThreadSource?.((senderId) => presentationForSender(senderId).getShownThreadIds())
 
   /**
    * Shows a thread as the service has it: its transcript, queue, agents, tasks, open questions and turn. Opening a
@@ -2910,20 +2910,15 @@ export function registerGuiIpc(
   const selectThread = async (threadId: string): Promise<void> => {
     assertCanSelectThread(guiMms.getCurrentSenderId())
     const gen = ++selectGeneration
-    const previous = currentPresentation().getActiveThreadId()
-    currentPresentation().setActiveThreadId(threadId)
+    const presentation = currentPresentation()
+    const previous = presentation.getActiveThreadId()
+    presentation.setActiveThreadId(threadId)
     // Publish selection immediately so the sidebar/highlight updates before the
     // (potentially large) thread.snapshot round-trip completes.
     broadcast('thread:selected', { id: threadId })
 
-    // A thread on another computer is followed only while a window shows it: let go of the one left
-    // behind, and hold the new one before reading it. Plain ids of this computer ask for nothing.
-    if (previous && previous !== threadId && isQualifiedId(previous)) {
-      void guiMms.request('threads.focus', { threadId: previous, focused: false }).catch(() => undefined)
-    }
-    // A thread of this computer the window shows stays loaded in the daemon; the one left behind may be released
-    // once idle. Nothing waits for these.
-    if (previous && previous !== threadId && !isQualifiedId(previous)) {
+    // A shown thread stays loaded locally or keeps its stream from another computer. Let go only once neither pane shows it.
+    if (previous && previous !== threadId && !presentation.showsSideThread(previous)) {
       void guiMms.request('threads.focus', { threadId: previous, focused: false }).catch(() => undefined)
     }
     if (!isQualifiedId(threadId)) void guiMms.request('threads.focus', { threadId, focused: true }).catch(() => undefined)
@@ -3153,11 +3148,13 @@ export function registerGuiIpc(
     return { threadId: forked.threadId }
   })
 
-  // A window shows a thread of another computer that is not its selected one (an open side chat): its live events reach
-  // this computer only while a window holds it (`threads.focus`), as selecting a thread does. A thread of this computer
-  // reaches every window anyway.
+  // A thread in the side panel is also shown in this window. It gets live events and keeps the same daemon lease
+  // as the selected thread while either pane shows it.
   registerHandler('threads:focus', async (_e, threadId: string, focused: boolean) => {
-    if (!isQualifiedId(threadId)) return
+    if (typeof threadId !== 'string' || threadId.length === 0) return
+    const presentation = currentPresentation()
+    presentation.setSideThreadFocused(threadId, focused === true)
+    if (presentation.getActiveThreadId() === threadId) return
     await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
 

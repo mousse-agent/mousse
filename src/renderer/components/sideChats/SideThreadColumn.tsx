@@ -4,18 +4,18 @@ import type { Thread } from '../../../shared/types'
 import { isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../../shared/types'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { pickedSelection, pickerModelId } from '../../../shared/modelSelection'
-import type { LlmProviderOption } from '../../../shared/settings'
+import type { MousseSettings, LlmProviderOption } from '../../../shared/settings'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../../mms/protocol/types'
 import { useAppStore } from '../../stores/appStore'
 import { useBotsStore } from '../../stores/botsStore'
-import { dropSentPrompt, loadSideChat, showSentPrompt, sideChatMessages, useSideChatsStore, watchSideChats } from '../../stores/sideChatsStore'
+import { dropSentPrompt, followSideThread, loadSideChat, showSentPrompt, sideChatMessages, useSideChatsStore } from '../../stores/sideChatsStore'
 import { ArrowUpRight, X } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sendErrorLine } from '../../lib/errorText'
 import { stopThreadNow } from '../../lib/stopThread'
-import { setThreadHidden } from '../../lib/threadActions'
+import { saveThreadModel, setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
 import { composerFilePaths, fileAttachments, prestageImages, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../../lib/composerFilePaths'
 import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteComputers'
@@ -27,7 +27,7 @@ import { QUEUE_DRAFT_MOVED_NOTICE, useThreadQueue, type RecoveredQueueDraft } fr
 import { lostImagesLine, restoreQueuedDraft } from '../../lib/queuedDraftRecovery'
 import { turnTakesSteer, withSteersOnTheWay } from '../../lib/steersOnTheWay'
 import { useAttachmentPreparation } from '../../hooks/useAttachmentPreparation'
-import { pickerIdFor, pickerProviders, projectScope, useProviderSnapshots } from '../../lib/providerSnapshots'
+import { composerSelection, pickerIdFor, pickerProviders, projectScope, remoteComposerSelection, useProviderSnapshots } from '../../lib/providerSnapshots'
 import { MousseAgentChatShell } from '../../chat/components/MousseAgentChatShell'
 import { chatStatusFromTurn, mousseToUIMessages, reuseUIMessages } from '../../chat/adapters/mousseToUI'
 import { usePermissionRequests } from '../../hooks/usePermissionRequests'
@@ -79,10 +79,8 @@ function chatTurnPhase(phase: TurnPhase | undefined): TurnPhase | undefined {
  * opened beside their parent thread, and bot-started threads opened beside a bot chat.
  */
 export function SideThreadColumn({ threadId, thread: providedThread, kind, fallbackTitle, subtitle, onOpenFull, onClose }: SideThreadColumnProps) {
-  useEffect(() => watchSideChats(), [])
-
   const listedThread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
-  const thread = providedThread ?? listedThread
+  const thread = listedThread ?? providedThread
   // A thread on another computer may be opened by qualified id before its row arrives in the store.
   const remoteNode = (thread?.node ?? parseQualifiedId(threadId)?.node) as NodeId | undefined
   const bots = useBotsStore((state) => state.bots)
@@ -105,21 +103,6 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   const loaded = useSideChatsStore((state) => state.loaded[threadId] === true)
   const loadError = useSideChatsStore((state) => state.loadErrors[threadId])
 
-  useEffect(() => {
-    if (!remoteNode) {
-      void loadSideChat(threadId)
-      return
-    }
-    // A thread on another computer streams to this one only while a window holds it, as the selected thread does:
-    // held before it is read, so nothing said in between is missed, and let go when the column closes.
-    let shown = true
-    void window.mousse.threads.focus(threadId, true).catch(() => undefined).then(() => (shown ? loadSideChat(threadId) : undefined)).catch(() => undefined)
-    return () => {
-      shown = false
-      void window.mousse.threads.focus(threadId, false).catch(() => undefined)
-    }
-  }, [threadId, remoteNode])
-
   const messages = useMemo(
     () => (kind === 'sideChat' ? sideChatMessages(transcript ?? []) : [...(transcript ?? [])]),
     [kind, transcript]
@@ -134,7 +117,8 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
   const setError = useCallback((message: string | null, cause?: unknown) => setFailure(message === null ? null : composerFailure(message, cause)), [])
 
-  const permissionRequests = usePermissionRequests(threadId, setError, describeAnswerOutcome)
+  useEffect(() => followSideThread(threadId), [threadId])
+  const permissionRequests = usePermissionRequests(threadId, setError, describeAnswerOutcome, true)
   const [question, setQuestion] = usePendingQuestions(threadId)
   let lastPrompt: (typeof messages)[number] | undefined
   for (let index = messages.length - 1; index >= 0; index--) {
@@ -185,12 +169,17 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
 
   // The model and mode this thread runs on; on another computer, models and modes are that computer's.
   const [catalog, setCatalog] = useState<LlmProviderOption[]>([])
-  const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE)
+  const [settings, setSettings] = useState<MousseSettings>()
   useEffect(() => {
-    let current = true
-    void window.mousse.settings.getOptions().then((options) => { if (current) setCatalog(options.llmProviders) }).catch(() => undefined)
-    void window.mousse.settings.get().then((settings) => { if (current) setDefaultMode(normalizePermissionMode(settings.permissions?.defaultMode)) }).catch(() => undefined)
-    return () => { current = false }
+    let active = true
+    let refreshed = false
+    void window.mousse.settings.getOptions().then((options) => { if (active) setCatalog(options.llmProviders) }).catch(() => undefined)
+    const offSettings = window.mousse.settings.onChanged((next) => {
+      refreshed = true
+      setSettings(next)
+    })
+    void window.mousse.settings.get().then((next) => { if (active && !refreshed) setSettings(next) }).catch(() => undefined)
+    return () => { active = false; offSettings() }
   }, [])
   const remoteOptions = useComputerComposerOptions(remoteNode)
   const remoteComputer = useComputer(remoteNode)
@@ -202,25 +191,25 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   const remoteMode = remoteNode
     ? remotePermissionView({ threadMode: thread?.permissionMode, permission: remoteOptions.loaded ? remoteOptions.permission : undefined })
     : undefined
+  const defaultMode = normalizePermissionMode(settings?.permissions?.defaultMode ?? DEFAULT_PERMISSION_MODE)
   const permission = remoteMode
     ? { mode: remoteMode.mode, ...remotePermissionCeiling(undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME) }
     : { mode: normalizePermissionMode(thread?.permissionMode ?? defaultMode) }
-  const model = thread?.modelOverride
+  const model = remoteNode
+    ? remoteComposerSelection(thread?.modelOverride, remoteOptions.defaultModel, providers)
+    : thread?.modelOverride ?? (settings?.provider ? composerSelection({ threadModel: undefined, profileDefault: settings.provider, providers }) : undefined)
   const selectedProviderId = model ? pickerIdFor({ instanceId: model.instanceId, llmProvider: model.llmProvider }, providers) : ''
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   const [contextOpen, setContextOpen] = useState(false)
   const [showingInSidebar, setShowingInSidebar] = useState(false)
 
   // The picker stays open on a model click; a level or speed in it closes it (`modelPickerRunSettings`).
-  const selectModel = async (providerId: string, modelId: string) => {
+  const selectModel = (providerId: string, modelId: string) => {
     const provider = providers.find((entry) => entry.id === providerId)
-    const instance = provider ? { ...(provider.instanceId ? { instanceId: provider.instanceId } : {}), llmProvider: provider.llmProvider } : { llmProvider: providerId }
-    try {
-      const updated = await window.mousse.threads.setModel(threadId, { ...instance, ...pickedSelection(modelId) })
-      if (updated) useAppStore.getState().upsertThread(updated)
-    } catch (caught) {
-      setError(sendErrorLine(caught), caught)
-    }
+    if (!provider) return
+    const { instanceId, llmProvider } = provider
+    void saveThreadModel(threadId, { instanceId, llmProvider, ...pickedSelection(modelId) },
+      (error) => setError(sendErrorLine(error), error))
   }
   const selectMode = async (mode: PermissionMode) => {
     try {
@@ -419,7 +408,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
                     selectedModelId: model ? pickerModelId(model) : '',
                     modelMenuOpen,
                     onModelMenuOpenChange: setModelMenuOpen,
-                    onModelSelect: (providerId, modelId) => void selectModel(providerId, modelId),
+                    onModelSelect: selectModel,
                     onOpenSettings: () => openSettingsSection('providers'),
                     contextUsage: NO_CONTEXT,
                     contextOpen,

@@ -114,6 +114,27 @@ beforeEach(async () => {
 })
 
 describe('background subagent and thread IPC filtering in main', () => {
+  it('forwards transcript and approval events only while an unselected thread is open in the panel', async () => {
+    const question = { requestId: 'approval-1', questions: [], approval: { action: 'tool' } }
+    await invoke('threads:focus', 'sub-1', true)
+    pushWindowEvent('thread.message', { message: msg('m1', 'started') }, 'sub-1')
+    pushWindowEvent('thread.message-updated', { message: msg('m1', 'streamed') }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'sub-1')
+    pushWindowEvent('questions.cleared', { requestId: question.requestId }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'bg-1')
+    expect(sent.map(({ channel }) => channel)).toEqual([
+      'orchestrator:thread-message', 'orchestrator:thread-message-updated',
+      'orchestrator:questionsPending', 'orchestrator:questionsCleared'
+    ])
+    expect(sent[2]?.data).toMatchObject({ threadId: 'sub-1', requestId: question.requestId })
+
+    sent.length = 0
+    await invoke('threads:focus', 'sub-1', false)
+    pushWindowEvent('thread.message-updated', { message: msg('m1', 'still running') }, 'sub-1')
+    pushWindowEvent('questions.pending', question, 'sub-1')
+    expect(sent).toEqual([])
+  })
+
   it('drops streaming transcript updates for unselected subagents and background threads, while forwarding selected, side-chat, bot, and replace updates', () => {
     pushWindowEvent('thread.message', { message: msg('m1', 'subagent new') }, 'sub-1')
     pushWindowEvent('thread.message-updated', { message: msg('m1', 'subagent delta') }, 'sub-1')

@@ -816,7 +816,7 @@ export function pickerIdFor(selection: { instanceId?: string; llmProvider: strin
     const byInstance = providers.find((provider) => provider.instanceId === selection.instanceId)
     if (byInstance) return byInstance.id
   }
-  return selection.llmProvider
+  return selection.llmProvider || selection.instanceId || ''
 }
 
 /** A model the composer can start on, in the shape `threads.setModel` takes. */
@@ -887,6 +887,17 @@ export function composerSelection<T extends PickerSelection>(input: {
   if (input.threadModel?.model) return input.threadModel
   const auto = composerAutoModel({ remote: false, threadModel: undefined, profileDefault: input.profileDefault, providers: input.providers })
   return auto ?? (input.profileDefault.model ? input.profileDefault : undefined)
+}
+
+/** Another computer's thread model, or the default its own picker offers. */
+export function remoteComposerSelection<T extends PickerSelection>(
+  threadModel: T | undefined,
+  remoteDefault: { instanceId?: string; llmProvider?: string; model: string; effort?: string } | null | undefined,
+  providers: readonly PickerProvider[]
+): T | (PickerSelection & { effort?: string }) | undefined {
+  if (threadModel) return threadModel
+  const known = remoteDefault && { ...remoteDefault, llmProvider: remoteDefault.llmProvider ?? '' }
+  return known && pickerOffers(known, providers) ? known : fallbackModel(providers)
 }
 
 /** Model ids hidden or starred per instance, from device snapshots (prefs are not per project). */

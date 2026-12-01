@@ -102,11 +102,11 @@ describe("a window's own service connection", () => {
     await vi.waitFor(() => expect(events).toContain('threads.row'))
   })
 
-  it('holds the thread the window shows again on the new connection, a thread of another computer too', async () => {
+  it("holds both panes' threads again on a new connection, including a thread of another computer", async () => {
     // The service lets go of what a lost connection held. Unheld, another computer's thread stops streaming
     // here after a while, and the window keeps its old transcript.
-    const shown = qualifyId(newId('node'), 'thread-on-pc')
-    gui.setShownThreadSource((senderId) => (senderId === 903 ? shown : null))
+    const shown = ['main-thread', qualifyId(newId('node'), 'thread-on-pc')]
+    gui.setShownThreadSource((senderId) => (senderId === 903 ? shown : []))
     const sent: Array<{ client: LocalMmsClient; method: string; params: unknown }> = []
     const request = LocalMmsClient.prototype.request
     vi.spyOn(LocalMmsClient.prototype, 'request').mockImplementation(function (this: LocalMmsClient, method: string, params?: unknown) {
@@ -123,8 +123,9 @@ describe("a window's own service connection", () => {
     await vi.waitFor(() => expect(reopened).toHaveBeenCalledWith({ senderId: 903 }), { timeout: 5_000 })
     const second = internals.windowSessions.get(903)!.client
     const focused = (client: LocalMmsClient) => sent.filter((call) => call.client === client && call.method === 'threads.focus').map((call) => call.params)
-    expect(focused(first)).toEqual([{ threadId: shown, focused: true }])
-    expect(focused(second)).toEqual([{ threadId: shown, focused: true }])
+    const expected = shown.map((threadId) => ({ threadId, focused: true }))
+    expect(focused(first)).toEqual(expected)
+    expect(focused(second)).toEqual(expected)
     vi.restoreAllMocks()
     gui.setShownThreadSource(null)
   })
