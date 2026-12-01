@@ -3314,7 +3314,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       const before = ctx.mms.threads.getThread(threadId)
       if (!before) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      await ctx.mms.threads.warmThread?.(threadId)
+      await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
       const messages = ctx.mms.orchestrator.getMessages(threadId)
       const title = await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
       if (!title) throw new DomainRpcError('title_unavailable', 'The title model returned an empty title.')

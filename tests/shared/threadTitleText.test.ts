@@ -208,8 +208,11 @@ describe('the title from the message alone', () => {
     expect(heuristicTitle('Hi! Can you fix the OAuth callback loop? It started yesterday.')).toBe('Fix the OAuth callback loop')
   })
 
-  it('names nothing for "continue" or a paste alone, and falls back to the command or a file', () => {
+  it('names nothing for "continue", punctuated greetings or a paste alone, and falls back to the command or a file', () => {
     expect(heuristicTitle('continue')).toBe('')
+    expect(heuristicTitle('Hello there.')).toBe('')
+    expect(heuristicTitle('Good morning!')).toBe('')
+    expect(heuristicTitle('Hello, fix the OAuth redirect.')).toBe('Fix the OAuth redirect')
     expect(heuristicTitle(stackTrace + '\n' + stackTrace)).toBe('')
     expect(heuristicTitle('/end-session')).toBe('End session')
     expect(heuristicTitle('[Attached files: budget.xlsx]')).toBe('budget.xlsx')
@@ -287,6 +290,13 @@ describe('what a title is made from', () => {
       images: 1
     })
     expect(heuristicTitleFromContext(context!)).toBe('Also check dark mode')
+
+    const withSkill = titleContextOf([
+      { role: 'user', content: '', images: [{} as never] },
+      { role: 'user', content: '/review' }
+    ])
+    expect(withSkill).toEqual({ request: '', later: ['/review'], images: 1 })
+    expect(heuristicTitleFromContext(withSkill!)).toBe('Review')
   })
 
   it('falls back to the first message only when every user message is a bare greeting or continuation', () => {

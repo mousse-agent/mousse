@@ -302,13 +302,11 @@ const GENERIC_OPENERS = /^(?:(?:help(?:ing)? with|assist(?:ance)? with|question 
 
 /** Whether cleaned text names nothing on its own ("hi", "continue", "fix this", "ok"). */
 export function isVagueTitleText(text: string): boolean {
-  const plain = text
-    .replace(COURTESY, '')
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return !plain || CONTINUATIONS.has(plain) || GREETINGS.has(plain)
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+  const raw = normalize(text)
+  if (!raw || CONTINUATIONS.has(raw) || GREETINGS.has(raw)) return true
+  const stripped = normalize(text.replace(/[.!?]+$/g, '').replace(COURTESY, ''))
+  return !stripped || CONTINUATIONS.has(stripped) || GREETINGS.has(stripped)
 }
 
 function capitalizeFirst(text: string): string {
@@ -323,7 +321,9 @@ function capitalizeFirst(text: string): string {
 export function heuristicTitle(content: string): string {
   const { text, hints } = cleanTitleText(content)
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-    const plain = sentence.replace(COURTESY, '').replace(GENERIC_OPENERS, '').replace(/[.!?]+$/, '').trim()
+    const trimmed = sentence.replace(/[.!?]+$/, '').trim()
+    if (isVagueTitleText(trimmed)) continue
+    const plain = trimmed.replace(COURTESY, '').replace(GENERIC_OPENERS, '').trim()
     if (!isVagueTitleText(plain)) return fitTitle(capitalizeFirst(plain))
   }
   if (hints.skill) return fitTitle(capitalizeFirst(hints.skill.replace(/[:._-]+/g, ' ')))
@@ -417,7 +417,7 @@ export function titleContextOf(messages: readonly TitleMessage[]): TitleContext 
   const reply = messages.slice(primaryAt + 1).find((message) => message.role === 'assistant' && conversational(message))
   const later = requestTexts
     .slice(primaryIndex + 1)
-    .filter((text) => !isVagueTitleText(cleanTitleText(text, LATER_BUDGET).text))
+    .filter((text) => Boolean(heuristicTitle(text)) || !isVagueTitleText(cleanTitleText(text, LATER_BUDGET).text))
     .slice(-2)
   return {
     request: requestTexts[primaryIndex]!,
