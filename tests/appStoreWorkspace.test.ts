@@ -91,11 +91,13 @@ describe("each thread's side panel", () => {
     expect(panel().open).toBe(false)
     setActiveThreadId('C')
     expect(panel()).toEqual({ open: false, view: 'terminal' })
-    // The new-thread screen keeps the panel as the thread left it, and the thread keeps its own.
-    setActiveThreadId(null)
-    expect(panel()).toEqual({ open: false, view: 'terminal' })
-    setMainAreaOpen(true)
+    // A blank composer and the thread it creates start with the panel closed.
     setActiveThreadId('A')
+    expect(panel().open).toBe(true)
+    setActiveThreadId(null)
+    expect(panel().open).toBe(false)
+    setActiveThreadId('new')
+    expect(panel().open).toBe(false)
     setActiveThreadId('C')
     expect(panel()).toEqual({ open: false, view: 'terminal' })
   })

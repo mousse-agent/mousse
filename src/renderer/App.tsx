@@ -45,6 +45,7 @@ import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
 import { isSessionClosing } from './lib/errorText'
 import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
+import { watchThreadTranscripts } from './stores/threadTranscriptEvents'
 import { createMessageUpdateBatcher } from './stores/messageUpdateBatcher'
 import { applyStreamedUpdates, landMessage } from './stores/liveTextStore'
 import { useViewSwap } from './lib/motion'
@@ -420,53 +421,55 @@ export default function App() {
     }
 
     const unsubs = [
-      window.mousse.orchestrator.onThreadMessage(({ threadId, message }) => {
-        if (!isSelectedThread(threadId)) {
-          // A thread being opened keeps what arrives before its view; the view may be older (see openingThreadId).
-          if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
-          return
-        }
-        // Held updates first, then a thought it follows hands its live text to the transcript, then the message (see liveTextStore).
-        landMessage(message, messageUpdates.flush)
-      }),
-      window.mousse.orchestrator.onThreadMessageUpdated(({ threadId, message }) => {
-        if (!isSelectedThread(threadId)) {
-          if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
-          return
-        }
-        messageUpdates.push(threadId, message)
-      }),
-      // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
-      window.mousse.orchestrator.onThreadMessages((snapshot) => {
-        if (!isCurrentProfile()) return
-        // The rows a turn changed land like single messages: never the transcript a thread being opened waits for.
-        if (snapshot.partial) {
-          if (!isSelectedThread(snapshot.threadId)) {
-            for (const message of snapshot.messages) useAppStore.getState().holdOpeningMessage(snapshot.threadId, message)
+      watchThreadTranscripts({
+        message: ({ threadId, message }) => {
+          if (!isSelectedThread(threadId)) {
+            // A thread being opened keeps what arrives before its view; the view may be older (see openingThreadId).
+            if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
             return
           }
-          messageUpdates.flush()
+          // Held updates first, then a thought it follows hands its live text to the transcript, then the message (see liveTextStore).
+          landMessage(message, messageUpdates.flush)
+        },
+        update: ({ threadId, message }) => {
+          if (!isSelectedThread(threadId)) {
+            if (isCurrentProfile()) useAppStore.getState().holdOpeningMessage(threadId, message)
+            return
+          }
+          messageUpdates.push(threadId, message)
+        },
+        // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
+        snapshot: (snapshot) => {
+          if (!isCurrentProfile()) return
+          // The rows a turn changed land like single messages: never the transcript a thread being opened waits for.
+          if (snapshot.partial) {
+            if (!isSelectedThread(snapshot.threadId)) {
+              for (const message of snapshot.messages) useAppStore.getState().holdOpeningMessage(snapshot.threadId, message)
+              return
+            }
+            messageUpdates.flush()
+            startTransition(() => applyThreadMessages(snapshot, profileId))
+            return
+          }
+          // The whole transcript of the thread being opened (a thread of another computer sends it as soon as its stream
+          // has it) shows that thread now; its agents and tasks come with the rest of its view.
+          if (snapshot.replace && useAppStore.getState().openingThreadId === snapshot.threadId) {
+            // It replaces what the window kept of the thread first, as for any thread not shown, so a row it no longer
+            // has (an undo elsewhere, a reconnect) is not shown again from that copy.
+            applyThreadMessages(snapshot, profileId)
+            showView({ threadId: snapshot.threadId, messages: snapshot.messages, ...(snapshot.earlier ? { earlier: snapshot.earlier } : {}) })
+            return
+          }
+          const selected = isSelectedThread(snapshot.threadId)
+          if (selected) messageUpdates.flush()
+          // Restore events replace retired rows; hydration snapshots retain a live tail.
+          // The store checks selection/profile atomically, including a switch in flight.
           startTransition(() => applyThreadMessages(snapshot, profileId))
-          return
-        }
-        // The whole transcript of the thread being opened (a thread of another computer sends it as soon as its stream
-        // has it) shows that thread now; its agents and tasks come with the rest of its view.
-        if (snapshot.replace && useAppStore.getState().openingThreadId === snapshot.threadId) {
-          // It replaces what the window kept of the thread first, as for any thread not shown, so a row it no longer
-          // has (an undo elsewhere, a reconnect) is not shown again from that copy.
-          applyThreadMessages(snapshot, profileId)
-          showView({ threadId: snapshot.threadId, messages: snapshot.messages, ...(snapshot.earlier ? { earlier: snapshot.earlier } : {}) })
-          return
-        }
-        const selected = isSelectedThread(snapshot.threadId)
-        if (selected) messageUpdates.flush()
-        // Restore events replace retired rows; hydration snapshots retain a live tail.
-        // The store checks selection/profile atomically, including a switch in flight.
-        startTransition(() => applyThreadMessages(snapshot, profileId))
-        if (selected) {
-          hydrationReceived = true
-          finishHydration()
-        }
+          if (selected) {
+            hydrationReceived = true
+            finishHydration()
+          }
+        },
       }),
       // Combined select/resnapshot payload: one store update for messages + agents + tasks.
       window.mousse.threads.onView(showView),

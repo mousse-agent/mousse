@@ -1,3 +1,4 @@
+import { watchThreadQuestions } from './watchThreadQuestions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { UIMessage } from 'ai'
 import type { PendingUserQuestions, QuestionAnswerOutcome, ThreadApprovalRequest } from '../../shared/types'
@@ -84,48 +85,21 @@ export function usePermissionRequests(
     refresh()
     const orchestrator = window.mousse?.orchestrator
     if (!orchestrator) return
-    const belongsHere = (id: string | undefined) => id === threadId || (!id && !readWaiting)
-    // While a side panel's read is in flight, keep the newer events for each request it returns.
-    let changes: Map<string, PendingUserQuestions | null> | undefined
-    const offPending = orchestrator.onQuestionsPending((payload) => {
-      if (!belongsHere(payload.threadId) || !permissionRequestOptions(payload)) return
-      changes?.set(payload.requestId, payload)
-      setWaiting((current) => [...current.filter((entry) => entry.requestId !== payload.requestId), payload])
-      refresh()
-    })
-    const offCleared = orchestrator.onQuestionsCleared((payload) => {
-      if (!belongsHere(payload.threadId)) return
-      changes?.set(payload.requestId, null)
-      setWaiting((current) => current.filter((entry) => entry.requestId !== payload.requestId))
-      refresh()
-    })
-    const read = () => {
-      if (!threadId) return
-      const duringRead = new Map<string, PendingUserQuestions | null>()
-      changes = duringRead
-      void orchestrator.pendingQuestions(threadId).then((pending) => {
-        if (changes !== duringRead) return
-        const waiting = new Map(pending.filter((entry) => belongsHere(entry.threadId) && permissionRequestOptions(entry))
-          .map((entry) => [entry.requestId, entry]))
-        for (const [id, entry] of duringRead) {
-          if (entry) waiting.set(id, entry)
-          else waiting.delete(id)
-        }
-        setWaiting([...waiting.values()])
+    return watchThreadQuestions(threadId, {
+      pending: (question) => {
+        if (!permissionRequestOptions(question)) return
+        setWaiting((current) => [...current.filter((entry) => entry.requestId !== question.requestId), question])
         refresh()
-      }).catch(() => undefined).finally(() => {
-        if (changes === duringRead) changes = undefined
-      })
-    }
-    // Selecting a main thread already replays its pending questions; the side panel reads its own.
-    const offReconnect = readWaiting ? window.mousse.app.onWindowReconnected(read) : undefined
-    if (readWaiting) read()
-    return () => {
-      changes = undefined
-      offPending()
-      offCleared()
-      offReconnect?.()
-    }
+      },
+      cleared: ({ requestId }) => {
+        setWaiting((current) => current.filter((entry) => entry.requestId !== requestId))
+        refresh()
+      },
+      snapshot: (pending) => {
+        setWaiting(pending.filter(permissionRequestOptions))
+        refresh()
+      }
+    }, readWaiting)
   }, [threadId, refresh, readWaiting])
 
   const answer = useCallback(

@@ -21,8 +21,9 @@ import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { openBotThread } from '../../src/renderer/lib/botThread'
 import { selectThread } from '../../src/renderer/lib/threadActions'
+import { getDefaultSettings } from '../../src/shared/settings'
 import { newId } from '../../src/shared/net'
-import type { PendingUserQuestions, QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
+import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -86,11 +87,14 @@ beforeEach(() => {
       queueListeners.add(listener)
       return () => queueListeners.delete(listener)
     } },
-    orchestrator: { getMessages, sendToThread },
+    orchestrator: { getMessages, sendToThread, pendingQuestions: async () => [] },
+    settings: { get: async () => getDefaultSettings(), getOptions: async () => ({ llmProviders: [] }) },
     platformRequest: { request: platformRequest }
   })
   useAppStore.setState({
     activeThreadId: 'parent',
+    profileReady: true,
+    workspaceReady: true,
     threads: [
       thread('parent', 'Fix the build'),
       thread('mine', 'Why is CI slow', sideOf('parent'), { lastReply: 'The cache misses.' } as Partial<Thread>),
@@ -146,6 +150,34 @@ it('opens a subagent chip beside its parent and restores full navigation when sw
   expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
 })
 
+it('streams a reply in the open side thread while the parent transcript stays in place', async () => {
+  type Event = { threadId: string; message: ChatMessage }
+  let added!: (value: Event) => void
+  let updated!: (value: Event) => void
+  window.mousse = bridge({
+    threads: { focus },
+    orchestrator: {
+      getMessages,
+      pendingQuestions: async () => [],
+      onThreadMessage: (listener: typeof added) => { added = listener; return () => undefined },
+      onThreadMessageUpdated: (listener: typeof updated) => { updated = listener; return () => undefined }
+    }
+  }) as typeof window.mousse
+  getMessages.mockResolvedValue([])
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(SideChatsPanel)))
+  const reply: ChatMessage = { id: 'live', role: 'assistant', content: 'Reading the log', timestamp: ASKED.timestamp, streaming: true }
+  await act(async () => added({ threadId: 'mine', message: reply }))
+  expect(host.textContent).toContain('Reading the log')
+  await act(async () => {
+    updated({ threadId: 'mine', message: { ...reply, content: 'Reading the log for errors' } })
+    await new Promise<void>((done) => requestAnimationFrame(() => done()))
+  })
+  expect(host.textContent).toContain('Reading the log for errors')
+  expect(useAppStore.getState().messages).toEqual([ASKED])
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+})
+
 it('answers an approval already waiting when the side chat opens and drops one cleared elsewhere', async () => {
   const pending = (requestId: string): PendingUserQuestions => ({
     requestId,
@@ -199,15 +231,18 @@ it('shows the default model of a side chat and keeps a different pick in that ch
   const provider = { id: 'codex', instanceId: 'codex', label: 'Codex', models: [
     { id: 'first', label: 'First Model' }, { id: 'second', label: 'Second Model' }
   ] }
-  const setModel = vi.fn(async (_id: string, model: Thread['modelOverride']) => ({ ...current, modelOverride: model }))
+  let saved!: (thread: Thread) => void
+  const setModel = vi.fn((_id: string, _model: Thread['modelOverride']) => new Promise<Thread>((done) => { saved = done }))
   window.mousse = bridge({
     threads: { focus, setModel },
-    orchestrator: { getMessages },
+    orchestrator: { getMessages, sendToThread, pendingQuestions: async () => [] },
+    queue: { list: listQueue },
     settings: {
-      get: async () => ({ provider: { instanceId: 'codex', llmProvider: 'codex', model: 'first' } }),
+      get: async () => ({ ...getDefaultSettings(), provider: { instanceId: 'codex', llmProvider: 'codex', model: 'first' } }),
       getOptions: async () => ({ llmProviders: [provider] })
     }
   }) as typeof window.mousse
+  getMessages.mockResolvedValue([ASKED])
   useSideChatsStore.getState().open('parent', 'mine')
   await act(async () => root.render(createElement(SideChatsPanel)))
   const modelButton = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Model:"]')!
@@ -218,6 +253,16 @@ it('shows the default model of a side chat and keeps a different pick in that ch
   await act(async () => { second!.click() })
   expect(setModel).toHaveBeenCalledExactlyOnceWith('mine', { instanceId: 'codex', llmProvider: 'codex', model: 'second' })
   expect(modelButton().getAttribute('aria-label')).toBe('Model: Second Model')
+  await act(async () => {
+    useAppStore.getState().setComposerDraft('mine', 'Check the log')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  const send = host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!
+  expect(send).not.toBeNull()
+  await act(async () => { send.click() })
+  expect(sendToThread).not.toHaveBeenCalled()
+  await act(async () => { saved({ ...current, modelOverride: { instanceId: 'codex', llmProvider: 'codex', model: 'second' } }) })
+  await vi.waitFor(() => expect(sendToThread).toHaveBeenCalledWith('mine', expect.objectContaining({ content: 'Check the log' })))
   expect(useAppStore.getState().activeThreadId).toBe('parent')
 })
 
@@ -329,9 +374,9 @@ describe('the Side chats panel', () => {
     expect(text(host.querySelector('[role="alert"]'))).toBe('Nothing to fork yet: send this thread a message first.')
   })
 
-  it('hides the permission chip while a side chat turn is running or awaiting input, and restores it when stopped', () => {
+  it('hides the permission chip while a side chat turn is running or awaiting input, and restores it when stopped', async () => {
     useSideChatsStore.setState({ openByParent: { parent: 'mine' }, transcripts: { mine: [ASKED] } })
-    render()
+    await act(async () => root.render(createElement(SideChatsPanel)))
     expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
     // Main knows the side chat is shown while its transcript is open.
     expect(getMessages).toHaveBeenCalledWith('mine')

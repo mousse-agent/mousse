@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { isTurnActivePhase } from '../../../shared/types'
 import { sideChatsOf } from '../../../shared/threadLineage'
 import { useAppStore } from '../../stores/appStore'
-import { sideChatTitle, useOpenSideChat, useSideChatsStore, watchSideChats } from '../../stores/sideChatsStore'
+import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../../stores/sideChatsStore'
 import { MessagesSquare, Plus } from '../../lib/icons'
 import { formatAgo } from '../../lib/formatAgo'
 import { errorCodeOf } from '../../lib/threadSetup'
@@ -22,7 +22,6 @@ export function SideChatsPanel() {
   const parent = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId))
   const parentId = parent?.id ?? null
   const open = useOpenSideChat(parentId)
-  useEffect(() => watchSideChats(), [])
   if (!parent) return <div className="side-chats-panel"><p className="side-chats-note">Open a thread to ask on the side.</p></div>
   return (
     <div className="side-chats-panel">

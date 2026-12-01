@@ -400,7 +400,7 @@ export interface ThreadViewSnapshot {
   earlier?: EarlierMessages
 }
 
-interface AppState {
+export interface AppState {
   /** Trusted daemon profile id whose personal renderer state is loaded. */
   profileId: string
   profileReady: boolean

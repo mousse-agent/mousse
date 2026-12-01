@@ -20,7 +20,7 @@ export const MAX_SAVED_THREAD_PANELS = 300
 
 /**
  * Completes an update that switches threads: the thread being left keeps its panel as it was, and the thread
- * being opened gets back the panel it had. A thread never opened before starts with its panel closed.
+ * being opened gets back the panel it had. A thread never opened before and the blank composer start with the panel closed.
  * Fields the update sets itself (opening a thread straight into a panel tab) win over
  * the saved ones, and an update that brings a different `panelByThread` (a saved workspace restored) is left alone.
  */
@@ -39,7 +39,7 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
   }
   const saved = (entering === null ? undefined : before.panelByThread[entering])
     ?? (before.mainView === 'subagent' ? { open: false, view: 'browser' as const }
-      : entering !== null && leaving !== null ? { open: false, view: before.mainView } : undefined)
+      : leaving !== null ? { open: false, view: before.mainView } : undefined)
   // An update that spreads the whole state names every field (and the same map): only a changed value is its own.
   const spread = patch.panelByThread === before.panelByThread
   const own = (key: 'mainAreaOpen' | 'mainView') => patch[key] !== undefined && (!spread || patch[key] !== before[key])
