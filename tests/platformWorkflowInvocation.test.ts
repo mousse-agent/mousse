@@ -7,6 +7,9 @@ import { tokenizeWorkflowCommand } from '../src/shared/workflows/commandTokenize
 import type { WorkflowManifest } from '../src/shared/workflows'
 import { WorkflowRegistry } from '../src/mms/workflows/registry/WorkflowRegistry'
 import { bindWorkflowArguments, WorkflowInvocationResolver } from '../src/mms/workflows/commands/WorkflowInvocationResolver'
+import { MmsWorkflowChatBridge } from '../src/mms/platform/MmsWorkflowChatBridge'
+import type { MmsWorkflowCoordinator } from '../src/mms/platform/MmsWorkflowCoordinator'
+import type { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 
 const roots: string[] = []
 function manifest(): WorkflowManifest {
@@ -82,5 +85,18 @@ describe('authoritative workflow invocation resolver', () => {
     const draft = manifest()
     registry.saveDraft({ bundle: { manifest: draft, assets: [] } })
     await expect(resolver.resolve('/release_notes release', owner)).rejects.toMatchObject({ code: 'unpublished_workflow' })
+  })
+})
+
+describe('chat send of a /word', () => {
+  it('sends a /word that is no command, or a path, to the agent as typed; /workflow with no such workflow is refused', async () => {
+    const { registry } = fixture()
+    const bridge = new MmsWorkflowChatBridge({
+      profileId: 'profile-a', profileRoot: roots[roots.length - 1]!, resolver: new WorkflowInvocationResolver(registry),
+      threads: { getThread: () => ({}) } as unknown as ThreadDataStore, runs: {} as MmsWorkflowCoordinator, skillMode: async () => undefined
+    })
+    for (const content of ['/secform please', '/Users/me/notes.txt is broken'])
+      await expect(bridge.prepare('t1', { content }, 'gui')).resolves.toEqual({ content })
+    await expect(bridge.prepare('t1', { content: '/workflow secform' }, 'gui')).rejects.toMatchObject({ code: 'unknown_command' })
   })
 })
