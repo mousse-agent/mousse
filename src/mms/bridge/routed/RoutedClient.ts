@@ -19,6 +19,7 @@ import {
   type RoutedStreamOpened
 } from '../../../shared/bridge/routed'
 import { qualifyRoutedResult } from '../../../shared/bridge/routedIds'
+import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { engineLimits } from '../../netEngine/limits'
 import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 import type { BridgeClient } from '../peers'
@@ -803,7 +804,14 @@ export class RoutedClient {
           try {
             const late = await session.rpcResult(id, { deadlineMs: remaining(), signal, method: wire.net })
             return await this.settle(node, session, computer, method, wire, id, late, signal)
-          } catch {
+          } catch (lateError) {
+            if (
+              method === 'bots.fileAccess.set' &&
+              lateError instanceof NetError &&
+              lateError.code === 'conflict' &&
+              isBotFileAccessRefusalReason((lateError.details as { reason?: unknown } | undefined)?.reason)
+            )
+              throw translateNetError(lateError, computer, method, { reasons: true }) ?? lateError
             throw mayHaveHappened(computer, method)
           }
         }

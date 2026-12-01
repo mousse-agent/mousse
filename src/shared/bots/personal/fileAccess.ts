@@ -122,6 +122,10 @@ export const BOT_FILE_ACCESS_REFUSALS = {
   invalid_file_access: "The bot's computer refused this file access change. Check that the folder is available and can be shared."
 } as const
 
+export function isBotFileAccessRefusalReason(value: unknown): value is keyof typeof BOT_FILE_ACCESS_REFUSALS {
+  return typeof value === 'string' && Object.hasOwn(BOT_FILE_ACCESS_REFUSALS, value)
+}
+
 /** Why `value` is not a `BotFileAccessChange`, or undefined when it is one. */
 export function fileAccessChangeProblem(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Give the change.'

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { NetError, type NodeId } from '../../../../src/shared/net'
+import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
 import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
@@ -700,6 +700,38 @@ describe('a call that takes too long', () => {
     )
     expect(refusal).toMatchObject({ code: 'outcome_uncertain' })
     expect(sent).toBe(1)
+  }, 60_000)
+
+  it('keeps a file access refusal on a legacy pairing, including after a timeout', async () => {
+    const bots = t.owner.personalBots!
+    const start = vi.spyOn(bots, 'enqueueChat').mockResolvedValueOnce(undefined as never)
+    const { bot } = await bots.service.create({
+      look: { colour: 'blue', accessory: 'none' }, name: 'Files', description: 'Fixture', clientRequestId: 'legacy-folder-approval'
+    })
+    start.mockRestore()
+    t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'full' })
+    const method = 'bots.fileAccess.set'
+    const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
+    const session = t.caller.net.session(t.node)
+    const id = newId('rpc')
+    const refusal = { code: 'conflict', details: { reason: 'stale' } }
+    try {
+      await expect(session.rpc(method, params, { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      await expect(session.rpcResult(id, { deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+
+      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+        // The owner settled the refusal, but the caller's first wait for the reply ran out.
+        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+        throw new NetError('deadline_exceeded')
+      })
+      const slow = clientWith(() => ({ rpc: send }))
+      await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, bots: 'use' })
+    }
   }, 60_000)
 
   it('gives its big-read slot back when its window goes, so stuck reads do not block the next', async () => {

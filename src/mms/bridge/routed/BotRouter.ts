@@ -3,7 +3,7 @@ import { open, readFile, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { BOT_METHODS, BOT_PERSON_KEY, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
-import { BOT_FILE_ACCESS_REFUSALS } from '../../../shared/bots/personal/fileAccess'
+import { BOT_FILE_ACCESS_REFUSALS, isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
@@ -684,9 +684,8 @@ export class BotRouter implements BotRouterPort {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
       // Refused there for this computer's bot level: its setup greys now, and the level is asked again.
       if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
-      if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' &&
-          typeof reason === 'string' && Object.hasOwn(BOT_FILE_ACCESS_REFUSALS, reason))
-        throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason as keyof typeof BOT_FILE_ACCESS_REFUSALS], error.details)
+      if (method === 'bots.fileAccess.set' && error instanceof DomainRpcError && error.code === 'conflict' && isBotFileAccessRefusalReason(reason))
+        throw new DomainRpcError(error.code, BOT_FILE_ACCESS_REFUSALS[reason], error.details)
       // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
