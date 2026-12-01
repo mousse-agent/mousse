@@ -14,7 +14,7 @@ A sandbox the owner can't switch off is not useful. Every restriction here can b
 
 - One revisioned row per bot in `<profileHome>/bots/bots.db` (`bot_sandbox`, schema v19), apart from `bot_grants`:
   - `sandbox`: `on` or `off`;
-  - `network`: a typed value, `{ kind: 'blocked' }` or `{ kind: 'open' }`, with room for `{ kind: 'sites', sites }` later. It is kept while the sandbox is off.
+  - `network`: a typed value, `{ kind: 'blocked' }`, `{ kind: 'public' }` (the public web through Mousse's proxy) or `{ kind: 'direct' }` (this computer's network), with room for `{ kind: 'sites', sites }` later. A row saved before the split keeps `{ kind: 'open' }`, which each launcher gives as it did: the public web on Claude Code, this computer's network on Codex and Mousse's runner. It is kept while the sandbox is off.
 - It is never part of a grant's digest, never asked for by a bot, and **Allow everything** leaves it alone.
 - **Owner only.** `bots.sandbox.set` and the install action are called only from the owner's Mousse window: locally only by the app window, and from another device only with the person key its router adds for a window's call (as for the system instructions). A bot, a thread it started, the command line or an ordinary agent call can't change it.
 
@@ -88,6 +88,22 @@ The setting travels in the bot's bundle (bundle format 3). The destination check
 - **Every bot is Off**, new and existing alike: its commands run as the owner's own threads' do, with the grant gate, approvals, secret masking and the filtered command environment still applying. The owner turns the sandbox on per bot.
 - **Existing bots** get that row once, when this version first starts, after which no code reads "unset". Nothing is posted in their chats.
 - **The network choice** stored with Off is open, so a bot the owner turns On has the network until they block it. Where On can't start, the card shows.
+
+## Network choices
+
+Each launcher declares the networks it gives; any other choice is `unavailable` (`network_mode`), never swapped for a wider or narrower one:
+
+| Launcher | Blocked | Public web | Direct | saved `open` |
+|---|---|---|---|---|
+| Claude Code | yes | yes, Mousse's proxy | unavailable | Public web |
+| Codex | yes | unavailable | yes | Direct |
+| Mousse's runner (Pi, background, secret) | yes | unavailable until the proxy relay ships | yes | Direct |
+
+## The owner's view
+
+About → Can use has one **Sandbox** row with its state ("Off", "On · Public web", "On · Can't start"). It opens a dialog on the modal surface that names the bot's computer and holds every setting: the switch, Files (the bot's folders; owner-granted folders fill this section later), Network, Local servers (what holds now; opening one to the owner's browser comes later), the bot's secrets with each one's rule, Approvals (Auto, or Full commands, the permission the owner allows on a card) and a summary of what commands reach, from the resolver. New bot shows the same controls as a step after Runs on, off by default, and the bot is written with them before its first turn.
+
+The words below are from the first version, before the dialog; button names are now **Repair** and **Turn off this limit**.
 
 ## Words
 

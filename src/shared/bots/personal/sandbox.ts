@@ -1,12 +1,48 @@
 /**
  * A personal bot's command sandbox (docs/plans/bot-sandbox-setting.md, docs/bots.md "Command sandbox"): the owner's two
- * switches in About → Can use, what one launch of the bot's commands runs with once they are read on the bot's computer
+ * settings in About → Sandbox, what one launch of the bot's commands runs with once they are read on the bot's computer
  * (`BotSandboxPolicy`), and every word the owner and the bot are told about it. Types and pure functions only,
  * browser-safe.
  */
 
-/** What sandboxed commands may reach of the network. Typed, so a list of sites can be added later. */
-export type BotSandboxNetwork = { kind: 'blocked' } | { kind: 'open' }
+/**
+ * What a launcher gives sandboxed commands of the network: none (`blocked`); the public web only, through Mousse's
+ * proxy, which refuses this computer, the local network and every other special-purpose address (`public`); or this
+ * computer's network as it is (`direct`).
+ */
+export type BotSandboxNetworkKind = 'blocked' | 'public' | 'direct'
+
+/** A network a launcher gives (`BotSandboxNetworkKind`). Typed, so a list of sites can be added later. */
+export type BotSandboxGivenNetwork = { kind: BotSandboxNetworkKind }
+
+/**
+ * The owner's network choice for sandboxed commands: one of `BotSandboxNetworkKind`, or `open`, the network on as it was
+ * saved before the choice was split, which each launcher gives its own way (`BotSandboxSupport.networks.open`): the
+ * public web on Claude Code, this computer's network on Codex and Mousse's runner. A new choice is never `open`.
+ */
+export type BotSandboxNetwork = BotSandboxGivenNetwork | { kind: 'open' }
+
+/** The network choices the owner picks from, in order. */
+export const BOT_SANDBOX_NETWORK_KINDS: readonly BotSandboxNetworkKind[] = Object.freeze(['blocked', 'public', 'direct'])
+
+/** A network choice's name, as the owner picks it. */
+export const BOT_SANDBOX_NETWORK_NAMES: Readonly<Record<BotSandboxNetworkKind, string>> = Object.freeze({ blocked: 'Blocked', public: 'Public web', direct: 'Direct' })
+
+/** What each network choice gives, for its tooltip. */
+export const BOT_SANDBOX_NETWORK_TIPS: Readonly<Record<BotSandboxNetworkKind, string>> = Object.freeze({
+  blocked: 'No network for commands.',
+  public: 'Public internet sites only, such as GitHub, git, npm and pip. Not this computer or your local network.',
+  direct: "This computer's network as it is, your local network and services on this computer included."
+})
+
+/**
+ * Whether going from `before` to `after` leaves what runs under `before` as it may run now. Only a change from Blocked
+ * does: any other change can make a launcher's network narrower, or unavailable where it can't give the new choice
+ * (Public web to Direct on Claude Code), so what runs under the old one stops.
+ */
+export function botSandboxNetworkWidens(before: BotSandboxNetwork['kind'], after: BotSandboxNetwork['kind']): boolean {
+  return before === after || before === 'blocked'
+}
 
 /**
  * The owner's setting for one bot, kept on the bot's computer (`bot_sandbox` in `bots.db`): whether its commands run in a
@@ -25,6 +61,23 @@ export interface BotSandboxSetting {
  * network choice is the one used once the owner turns the sandbox on: open.
  */
 export const BOT_SANDBOX_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'open' }) })
+
+/** New bot's Sandbox step: whether the new bot's commands run in a sandbox, and its network (`bots.create`'s `sandbox`). */
+export interface NewBotSandbox {
+  sandbox: 'on' | 'off'
+  network: BotSandboxGivenNetwork
+}
+
+/** New bot's Sandbox step starts here: off, with the public web once it is turned on. */
+export const BOT_SANDBOX_DRAFT_DEFAULT: Readonly<NewBotSandbox> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'public' }) })
+
+/** Whether `value` is New bot's Sandbox step as the app sends it: exactly the two keys, and a network the owner can choose now. */
+export function isNewBotSandbox(value: unknown): value is NewBotSandbox {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const input = value as Record<string, unknown>
+  return Object.keys(input).length === 2 && (input.sandbox === 'on' || input.sandbox === 'off') &&
+    isBotSandboxNetworkChoice(input.network) && Object.keys(input.network as object).length === 1
+}
 
 /** The kind of launch a policy is read for: a main work turn, a chat turn, a background command, a secret command, a subagent. */
 export type BotSandboxLaunch = 'work' | 'chat' | 'watcher' | 'secret' | 'subagent'
@@ -63,8 +116,8 @@ export interface BotSandboxUnavailable {
   os?: string
   /** The packages that fix it, for `missing_packages`. */
   missing?: readonly BotSandboxPackage[]
-  /** For `network_mode`: the network setting that can't be given. */
-  network?: BotSandboxNetwork['kind']
+  /** For `network_mode`: the network choice that can't be given. */
+  network?: BotSandboxNetworkKind
   /** What the sandbox printed when it failed to start (`start_failed`), for the card's details. Never shown to the bot. */
   detail?: string
   /** `install`: a package fixes it, and Install what's missing opens a terminal to add it. */
@@ -83,10 +136,10 @@ export interface BotSandboxUnavailable {
  */
 export type BotSandboxPolicy =
   | { kind: 'open'; revision: number }
-  | { kind: 'held'; revision: number; network: BotSandboxNetwork; readsAll?: true }
+  | { kind: 'held'; revision: number; network: BotSandboxGivenNetwork; readsAll?: true }
   | ({ kind: 'unavailable'; revision: number } & BotSandboxUnavailable)
 
-/** About → Can use's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
+/** About → Sandbox's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
 export interface BotSandboxView {
   setting: BotSandboxSetting
   /** The bot's computer, by name. */
@@ -102,6 +155,16 @@ export interface BotSandboxView {
   runner?: BotSandboxPolicy
   /** What each launcher the bot has a card for runs with now, by entry (`BotSandboxCard.entry`), the work's and the runner's included. */
   entries?: Record<string, BotSandboxPolicy>
+  /** How far held commands reach here: the work's (`policy`) and the runner's (`runner`), each while held. */
+  reach?: { work?: BotSandboxReach; runner?: BotSandboxReach }
+}
+
+/** How far a launcher's held commands reach on this computer, for the Sandbox dialog's summary. */
+export interface BotSandboxReach {
+  /** 0: the system's folders and the bot's; 1: everything but the home folder; 2–3: every file the account reads. */
+  reads: 0 | 1 | 2 | 3
+  /** Servers its commands start can be reached from outside the sandbox. */
+  servers: boolean
 }
 
 /** The launcher that can't start now, the work's first, then Mousse's runner: what About shows and repairs. */
@@ -124,11 +187,12 @@ export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runn
 /** The provider name Mousse's own runner reports (`BotSandboxUnavailable.provider`). */
 export const BOT_SANDBOX_RUNNER_PROVIDER = 'Mousse'
 
-/** Labels and buttons, as About and the card show them. */
-export const BOT_SANDBOX_LABEL = 'Sandbox commands'
-export const BOT_SANDBOX_NETWORK_LABEL = 'Allow network for sandboxed commands'
-export const BOT_SANDBOX_TURN_OFF = 'Turn off sandbox for this bot'
-export const BOT_SANDBOX_INSTALL = "Install what's missing"
+/** Labels and buttons, as About, the Sandbox dialog and the card show them. */
+export const BOT_SANDBOX_LABEL = 'Sandbox'
+export const BOT_SANDBOX_TURN_OFF = 'Turn off this limit'
+export const BOT_SANDBOX_INSTALL = 'Repair'
+/** Where the owner changes it, as the bot names it. */
+export const BOT_SANDBOX_WHERE = 'Sandbox in About'
 export const BOT_SANDBOX_WAITING = "This bot's work is waiting. Mousse checks again on the next turn."
 
 /** The card's title. */
@@ -154,7 +218,9 @@ export function botSandboxReasonText(unavailable: BotSandboxUnavailable): string
     case 'unsupported_os':
       return `${unavailable.provider} has no command sandbox on ${unavailable.os ?? 'this computer'}.`
     case 'network_mode':
-      return `${unavailable.provider} can't ${unavailable.network === 'open' ? 'allow' : 'block'} command network access here.`
+      return unavailable.network === 'public' ? `${unavailable.provider} can't limit commands to the public web here.`
+        : unavailable.network === 'direct' ? `${unavailable.provider} can't give commands this computer's network here.`
+          : `${unavailable.provider} can't block command network access here.`
     case 'unsandboxed_retry':
       return `${unavailable.provider} can't keep a failed command from running again outside the sandbox on ${unavailable.os ?? 'this computer'}.`
     case 'command_rules':
@@ -169,34 +235,85 @@ function clause(sentence: string): string {
   return sentence.replace(/[.\s]+$/, '')
 }
 
-/** About's status line under Sandbox commands. */
-export function botSandboxStatusLine(view: Pick<BotSandboxView, 'computer' | 'policy' | 'runner'>): string {
-  const { policy } = view
-  if (policy.kind === 'open') return 'Commands run like they do in your own threads. Bot permissions and approvals still apply.'
-  if (policy.kind === 'unavailable') return `On, but commands can't start on ${view.computer}. ${botSandboxReasonText(policy)}`
-  // The work's commands start; Mousse's runner, which runs background and secret commands, can't.
-  if (view.runner?.kind === 'unavailable') return `On, but background and secret commands can't start on ${view.computer}. ${botSandboxReasonText(view.runner)}`
-  return policy.readsAll ? 'Commands can change files only in allowed folders. They can still read other files.' : 'Commands can change files only in allowed folders.'
+/** The Sandbox row's value in About: Off, On with its network, or that commands can't start. */
+export function botSandboxState(view: Pick<BotSandboxView, 'setting' | 'policy' | 'runner'>): { text: string; warn: boolean } {
+  if (view.setting.sandbox === 'off') return { text: 'Off', warn: false }
+  if (botSandboxProblem(view)) return { text: "On · Can't start", warn: true }
+  const network = view.setting.network.kind
+  return { text: `On · ${network === 'open' ? 'Network on' : BOT_SANDBOX_NETWORK_NAMES[network]}`, warn: false }
 }
 
-/** About's status line under Allow network for sandboxed commands; `dimmed` when it doesn't apply now. */
-export function botSandboxNetworkLine(view: Pick<BotSandboxView, 'setting' | 'policy'>): { text: string; dimmed: boolean } {
-  const { setting, policy } = view
-  if (setting.sandbox === 'off') return { text: 'Applies when the sandbox is on.', dimmed: true }
-  if (policy.kind === 'unavailable' && policy.reason === 'network_mode') return { text: `Not available with ${policy.provider} here. ${botSandboxReasonText(policy)}`, dimmed: true }
-  return setting.network.kind === 'open'
-    ? { text: 'Sandboxed commands can use the network.', dimmed: false }
-    : { text: "Sandboxed commands can't use the network.", dimmed: false }
+/** The name of Mousse's runner's commands in the summary. */
+export const BOT_SANDBOX_RUNNER_NAME = 'Background commands'
+
+/** One row of the Sandbox dialog's summary of what commands reach. `warn`: a launcher can't start. */
+export interface BotSandboxReachLine {
+  id: 'commands' | 'files' | 'network' | 'servers'
+  label: string
+  text: string
+  tip?: string
+  warn?: true
+}
+
+/** What one launcher's commands reach, row by row, or why they can't start. */
+type LauncherReach = { name: string } & ({ problem: string } | { files: string; filesTip: string; network: string; servers: string })
+
+function launcherReach(name: string, policy: BotSandboxPolicy, reach: BotSandboxReach | undefined): LauncherReach {
+  if (policy.kind === 'unavailable') return { name, problem: botSandboxReasonText(policy) }
+  if (policy.kind === 'open') return { name, files: 'Like your own threads', filesTip: 'The sandbox is off for these commands.', network: 'Like your own threads', servers: 'Like your own threads' }
+  const reads = policy.readsAll ? 3 : reach?.reads ?? 0
+  const read = reads === 0 ? 'system files' : reads === 1 ? 'all but your home folder' : 'every file'
+  return {
+    name,
+    files: reads === 0 ? 'Its folders only' : `Changes its folders, reads ${read}`,
+    filesTip: `Commands change files only in the bot's folders. They read ${reads === 0 ? "its folders and the system's" : read}.`,
+    network: BOT_SANDBOX_NETWORK_NAMES[policy.network.kind],
+    servers: reach?.servers ? 'Reachable on this computer' : 'Inside only'
+  }
+}
+
+/**
+ * The Sandbox dialog's summary: in plain words, what the bot's commands reach now, read from the same result launches
+ * use (`BotSandboxView`). Off: one row. On: files, network and local servers, each naming a launcher only where the
+ * work's provider and Mousse's runner (background and secret commands) differ; a launcher that can't start says so.
+ */
+export function botSandboxReachLines(view: Pick<BotSandboxView, 'setting' | 'policy' | 'runner' | 'provider' | 'reach'>): BotSandboxReachLine[] {
+  if (view.setting.sandbox === 'off') return [{ id: 'commands', label: 'Commands', text: 'Like your own threads', tip: 'Bot permissions, approvals and secret masking still apply.' }]
+  const launchers = [launcherReach(view.provider, view.policy, view.reach?.work), ...(view.runner ? [launcherReach(BOT_SANDBOX_RUNNER_NAME, view.runner, view.reach?.runner)] : [])]
+  const lines: BotSandboxReachLine[] = []
+  const broken = launchers.filter((launcher): launcher is Extract<LauncherReach, { problem: string }> => 'problem' in launcher)
+  for (const launcher of broken) lines.push({ id: 'commands', label: launchers.length > 1 ? launcher.name : 'Commands', text: "Can't start", tip: launcher.problem, warn: true })
+  const held = launchers.filter((launcher): launcher is Exclude<LauncherReach, { problem: string }> => !('problem' in launcher))
+  const row = (id: 'files' | 'network' | 'servers', label: string, pick: (launcher: (typeof held)[number]) => string, tip?: (launcher: (typeof held)[number]) => string) => {
+    if (!held.length) return
+    const texts = held.map(pick)
+    const same = texts.every((text) => text === texts[0])
+    // One line per launcher where they differ.
+    const text = same || held.length === 1 ? texts[0]! : held.map((launcher, index) => `${launcher.name}: ${texts[index]}`).join('\n')
+    const tips = tip ? [...new Set(held.map(tip))] : []
+    lines.push({ id, label, text, ...(tips.length ? { tip: tips.join(' ') } : {}) })
+  }
+  row('files', 'Files', (launcher) => launcher.files, (launcher) => launcher.filesTip)
+  row('network', 'Network', (launcher) => launcher.network)
+  row('servers', 'Local servers', (launcher) => launcher.servers)
+  const network = lines.find((line) => line.id === 'network')
+  if (network && view.setting.network.kind === 'open') network.tip = 'Saved before Public web and Direct were separate choices. Pick one to change it.'
+  return lines
+}
+
+/** A network in words, for the bot: what its commands get. */
+function networkWords(network: BotSandboxGivenNetwork): string {
+  return network.kind === 'blocked' ? "can't use the network" : network.kind === 'public' ? 'can reach public internet sites only' : "can use this computer's network"
 }
 
 /** The bot's system line on its sandbox, under "What your owner allows now", when it may run commands. */
 export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string): string {
   if (policy.kind === 'open') return "- Your command sandbox is off. Commands run like your owner's own. Your permissions and approvals still apply."
   if (policy.kind === 'unavailable')
-    return `- Your command sandbox can't start on ${computer}: ${clause(botSandboxReasonText(policy))}. Commands can't run now. Point your owner to "${BOT_SANDBOX_TURN_OFF}" on the card or in About → Can use, and to "${BOT_SANDBOX_INSTALL}" when the card shows it. Never tell them to type install commands or restart Mousse.`
-  return policy.network.kind === 'open'
-    ? '- Your command sandbox is on. Commands can change files only in allowed folders and can use the network.'
-    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can turn on "${BOT_SANDBOX_NETWORK_LABEL}" in About → Can use. Don't work around it.`
+    return `- Your command sandbox can't start on ${computer}: ${clause(botSandboxReasonText(policy))}. Commands can't run now. Point your owner to "${BOT_SANDBOX_TURN_OFF}" on the card or under ${BOT_SANDBOX_WHERE}, and to "${BOT_SANDBOX_INSTALL}" when the card shows it. Never tell them to type install commands or restart Mousse.`
+  return policy.network.kind !== 'blocked'
+    ? `- Your command sandbox is on. Commands can change files only in allowed folders and ${networkWords(policy.network)}.`
+    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can choose a network under ${BOT_SANDBOX_WHERE}. Don't work around it.`
 }
 
 /**
@@ -206,7 +323,7 @@ export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string)
 export function botSandboxRefusal(unavailable: BotSandboxUnavailable, computer: string): string {
   const reason = clause(botSandboxReasonText(unavailable))
   const install = unavailable.repair === 'install' ? ` To keep the sandbox on, choose **${BOT_SANDBOX_INSTALL}**. I'll check again on my next turn.` : ''
-  return `This command did not run: your command sandbox can't start on ${computer}. Tell your owner: "I couldn't run commands on ${computer}: ${reason}. Choose **${BOT_SANDBOX_TURN_OFF}** on the card or in About → Can use.${install}" Don't retry the command in this turn.`
+  return `This command did not run: your command sandbox can't start on ${computer}. Tell your owner: "I couldn't run commands on ${computer}: ${reason}. Choose **${BOT_SANDBOX_TURN_OFF}** on the card or under ${BOT_SANDBOX_WHERE}.${install}" Don't retry the command in this turn.`
 }
 
 /** The card Mousse posts in the bot's chat when its sandbox can't start: one per reason until it starts or is turned off. */
@@ -255,9 +372,38 @@ export function isBotSandboxCard(value: unknown): value is BotSandboxCard {
     (card.repair === 'install' || card.repair === 'none') && (card.detail === undefined || typeof card.detail === 'string')
 }
 
-/** Whether `value` is a saved network choice. */
+/** Whether `value` is a saved network choice (`open` included, as saved before the choice was split). */
 export function isBotSandboxNetwork(value: unknown): value is BotSandboxNetwork {
-  return Boolean(value) && typeof value === 'object' && ((value as { kind?: unknown }).kind === 'blocked' || (value as { kind?: unknown }).kind === 'open')
+  const kind = value && typeof value === 'object' ? (value as { kind?: unknown }).kind : undefined
+  return kind === 'blocked' || kind === 'public' || kind === 'direct' || kind === 'open'
+}
+
+/** Whether `value` is a network choice the owner can make now: never `open`, which only an older choice keeps. */
+export function isBotSandboxNetworkChoice(value: unknown): value is BotSandboxGivenNetwork {
+  return isBotSandboxNetwork(value) && value.kind !== 'open'
+}
+
+/**
+ * What the owner can do on a card of a command the sandbox stopped:
+ * - `repair`: install what's missing (a terminal with the command typed) or start the sandbox again;
+ * - `turn_off`: turn this bot's sandbox off;
+ * - `allow_once` / `keep_allowing`: let the one stopped launch through, or keep allowing what it needed. These need a
+ *   launch Mousse holds and can let through, which only Mousse's own command runner can do; no card offers them yet.
+ */
+export type BotSandboxCardAction = 'repair' | 'allow_once' | 'keep_allowing' | 'turn_off'
+
+/** Reasons a fresh start may clear without installing anything (the owner fixed it, or it failed once). */
+const RECHECKABLE: ReadonlySet<BotSandboxReason> = new Set(['start_failed', 'command_rules', 'userns_blocked', 'missing_packages'])
+
+/**
+ * The buttons a card shows for `policy` now, in order: only what the bot's computer can do. `install`: Install has a
+ * command to offer (`repair: 'install'`, and the computer gave one). `held`: a stopped launch the card can let through
+ * (none yet: Allow once and Keep allowing come with Mousse's command runner).
+ */
+export function botSandboxCardActions(policy: BotSandboxPolicy, options: { install: boolean; held?: boolean }): BotSandboxCardAction[] {
+  if (policy.kind !== 'unavailable') return []
+  const repair = options.install || RECHECKABLE.has(policy.reason)
+  return [...(repair ? ['repair' as const] : []), ...(options.held ? ['allow_once' as const, 'keep_allowing' as const] : []), 'turn_off']
 }
 
 /** The runtime's name in the owner's words. */

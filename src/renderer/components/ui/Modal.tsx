@@ -177,7 +177,8 @@ export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boole
       if (!isTopDialog(dialog) || answeredEscapes.has(event)) return
       if (event.key === 'Escape') { event.preventDefault(); answeredEscapes.add(event); closeRef.current(); return }
       if (event.key !== 'Tab') return
-      const items = focusables(dialog, FOCUSABLE)
+      // Sequential tab stops only: a radio group's unchosen options (tabIndex -1) are reached with the arrow keys.
+      const items = focusables(dialog, FOCUSABLE).filter((item) => item.tabIndex >= 0)
       if (!items.length) { event.preventDefault(); return }
       const index = items.indexOf(document.activeElement as HTMLElement)
       const outside = index === -1 && !dialog.contains(document.activeElement)

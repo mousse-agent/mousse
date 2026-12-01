@@ -38,6 +38,8 @@ export interface BotCommandHold {
   reads: 0 | 1 | 2 | 3
   writes: 0 | 1 | 2
   network: boolean
+  /** Its network is the public web only (through Mousse's proxy), not this computer's network. */
+  publicOnly?: boolean
   /** Restricted Claude Code on Linux also opens /tmp, which Codex closes. */
   sharedTemp?: boolean
 }
@@ -57,7 +59,7 @@ export function commandReach(hold: BotRuntimeHold | undefined): BotCommandHold |
 export function commandsWithin(sub: BotCommandHold | 'none', work: BotCommandHold | 'none'): boolean {
   if (sub === 'none') return true
   if (work === 'none') return false
-  return sub.reads <= work.reads && sub.writes <= work.writes && (!sub.network || work.network) && (!sub.sharedTemp || work.sharedTemp === true || work.reads > 0)
+  return sub.reads <= work.reads && sub.writes <= work.writes && (!sub.network || (work.network && (!work.publicOnly || sub.publicOnly === true))) && (!sub.sharedTemp || work.sharedTemp === true || work.reads > 0)
 }
 
 /**

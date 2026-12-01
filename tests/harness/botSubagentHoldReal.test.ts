@@ -75,7 +75,7 @@ describe(`a subagent on the other runtime is held as its work is, on the real bi
     // What the drivers say here: Claude Code's sandbox starts (bubblewrap and socat on PATH; /tmp shared); Codex's
     // profile reads the system's and the bot's folders, and switches its search off.
     f.host.harness.botSandbox = (instanceId) => (instanceId === 'claude'
-      ? { ...STARTING_SANDBOX, runtime: 'claude', key: 'claude', reach: (network) => ({ reads: 0, writes: 0, network: network.kind === 'open', sharedTemp: true }) }
+      ? { ...STARTING_SANDBOX, runtime: 'claude', key: 'claude', reach: (network) => ({ reads: 0, writes: 0, network: network.kind !== 'blocked', sharedTemp: true }) }
       : { ...STARTING_SANDBOX, runtime: 'codex', key: 'codex', hostedSearch: 'off_without_web' })
     f.candidates = [selection[work]]
     await f.bots.reconcileOnStartup()

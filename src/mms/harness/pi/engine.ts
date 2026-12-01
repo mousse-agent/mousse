@@ -124,7 +124,8 @@ export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'
   // A bot with no folders runs no command (it has nowhere to run one from).
   if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
   const folders = botRunnerFolders(bot.workspace)
-  return { kind: 'held', network: policy.network.kind, writable: [...folders.writable], readOnly: [...folders.readOnly], computer }
+  // Pi's commands run on Mousse's runner, which gives no network or this computer's (`open` on the wire).
+  return { kind: 'held', network: policy.network.kind === 'direct' ? 'open' : 'blocked', writable: [...folders.writable], readOnly: [...folders.readOnly], computer }
 }
 
 const START_FAILURE_REASONS: ReadonlySet<BotSandboxReason> = new Set(['missing_packages', 'wsl1', 'userns_blocked', 'start_failed'])
