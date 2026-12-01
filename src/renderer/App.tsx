@@ -451,6 +451,9 @@ export default function App() {
         // The whole transcript of the thread being opened (a thread of another computer sends it as soon as its stream
         // has it) shows that thread now; its agents and tasks come with the rest of its view.
         if (snapshot.replace && useAppStore.getState().openingThreadId === snapshot.threadId) {
+          // It replaces what the window kept of the thread first, as for any thread not shown, so a row it no longer
+          // has (an undo elsewhere, a reconnect) is not shown again from that copy.
+          applyThreadMessages(snapshot, profileId)
           showView({ threadId: snapshot.threadId, messages: snapshot.messages, ...(snapshot.earlier ? { earlier: snapshot.earlier } : {}) })
           return
         }

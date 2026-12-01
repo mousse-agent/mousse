@@ -267,6 +267,47 @@ describe('a window opening a thread whose stream could not be attached', () => {
   })
 })
 
+describe('two windows opening the same thread while its computer cannot be reached', () => {
+  it('try its stream once between them, and each read takes the failure its own hold waited for', async () => {
+    const f = fake()
+    const read = (lease: string) => f.attached.snapshot(NODE, 't1', `${NODE}:t1`, lease)
+    f.answers.push(new NetError('peer_offline'))
+    // The second hold joins the attempt the first started.
+    await Promise.all([f.attached.focus('window', NODE, 't1'), f.attached.focus('second', NODE, 't1')])
+    expect(f.hub.attach.mock.calls.length).toBe(1)
+    await expect(read('second')).rejects.toMatchObject({ code: 'computer_offline' })
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(f.hub.attach.mock.calls.length).toBe(1)
+  })
+})
+
+describe('the agents and tasks of a thread of another computer', () => {
+  it('are never older in a snapshot than ones the stream brought while the owner answered', async () => {
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    // The owner reads its agents and tasks, then the answer is slow to arrive.
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    f.client.call.mockImplementationOnce(async () => {
+      const read = { agents: [{ id: 'agent-old' }], tasks: [{ id: 'task-old' }] }
+      await answered
+      return read
+    })
+    const reading = f.attached.snapshot(NODE, 't1', `${NODE}:t1`, 'window')
+    await vi.waitFor(() => expect(f.client.call).toHaveBeenCalled())
+    // Meanwhile the stream brings newer agents (the windows already show them); the tasks did not change.
+    f.attaches[0].update({ kind: 'event', type: 'agents.updated', data: { agents: [{ id: 'agent-new' }] } }, { stream: 'stream-1', epoch: 5, seq: 2 })
+    answer()
+    const snap = (await reading) as Loose
+    expect(snap.agents.map((row: Loose) => row.id)).toEqual(['agent-new'])
+    expect(snap.tasks.map((row: Loose) => row.id)).toEqual(['task-old'])
+    // A later read asks after that update: the owner's answer is the newer one.
+    f.reads([{ agents: [{ id: 'agent-later' }], tasks: [] }])
+    expect(((await f.attached.snapshot(NODE, 't1', `${NODE}:t1`, 'window')) as Loose).agents.map((row: Loose) => row.id)).toEqual(['agent-later'])
+  })
+})
+
 describe('a window that missed when its cached copy became current', () => {
   afterEach(() => {
     vi.useRealTimers()

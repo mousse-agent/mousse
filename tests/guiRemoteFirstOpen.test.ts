@@ -4,7 +4,8 @@
  * back, as a slow computer holds it.
  *
  * - The window gets the transcript as soon as the stream has it, before that answer; the rest of the view follows.
- * - A message that arrives meanwhile is in the view that follows, never lost to it.
+ * - A message that arrives meanwhile is in the view that follows, never lost to it; agents the owner reported after it
+ *   read that answer are not replaced by the older ones in it.
  * - A computer that cannot be reached is tried once per opening, and once again for each Retry.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -46,6 +47,10 @@ const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => Promis
 
 /** The owner's answer about everything but the transcript waits until the test lets it go. */
 let holdMetadata: Promise<void> | undefined
+/** The owner has read that answer; it reaches this computer only when the test lets it go. */
+let holdAnswer: Promise<void> | undefined
+/** Told when the owner's held answer has been read. */
+let answerRead: (() => void) | undefined
 /** Attempts to attach a thread's stream. */
 let attaches = 0
 
@@ -72,7 +77,12 @@ beforeAll(async () => {
   vi.spyOn(client, 'call').mockImplementation(async (...args: unknown[]) => {
     const [, method, params] = args as [string, string, Loose]
     if (method === 'thread.snapshot' && params?.transcript === false && holdMetadata) await holdMetadata
-    return call(...args)
+    const answer = await call(...args)
+    if (method === 'thread.snapshot' && params?.transcript === false && holdAnswer) {
+      answerRead?.()
+      await holdAnswer
+    }
+    return answer
   })
   const hub = (t.router.attached as unknown as { options: { hub: { attach: (...args: unknown[]) => Promise<unknown> } } }).options.hub
   const attach = hub.attach.bind(hub)
@@ -127,6 +137,26 @@ describe('opening a thread of another computer whose metadata is slow', () => {
     const view = transcripts(id, from).at(-1)!
     expect(view).toMatchObject({ channel: 'thread:view', ids: ['one', 'two'] })
     expect(received.slice(from).find(({ channel, data }) => channel === 'thread:view' && data.threadId === id)!.data).toMatchObject({ agents: [], tasks: [] })
+  }, 60_000)
+
+  it('keeps agents the owner reported after reading its answer, when that answer arrives later', async () => {
+    const thread = t.thread('Agents change')
+    const id = t.qualified(thread.id)
+    let release!: () => void
+    holdAnswer = new Promise<void>((resolve) => (release = resolve))
+    const read = new Promise<void>((resolve) => (answerRead = resolve))
+    const from = received.length
+    const selecting = invoke('threads:select', id)
+    await vi.waitFor(() => expect(transcripts(id, from)).toHaveLength(1), { timeout: 10_000 })
+    // The owner has answered (no agents yet); an agent starts there before the answer arrives here.
+    await read
+    t.owner.threadRuntimes.emit('agents.updated', { threadId: thread.id, agents: [{ id: 'agent-new', cliType: 'claude', worktreePath: '/w', branch: 'b', executionMode: 'worktree' }] })
+    await vi.waitFor(() => expect(received.slice(from).some(({ channel, data }) => channel === 'agents:updated' && (data as unknown as Loose[])?.[0]?.id === 'agent-new')).toBe(true), { timeout: 10_000 })
+    release()
+    await selecting
+    holdAnswer = undefined
+    const view = received.slice(from).find(({ channel, data }) => channel === 'thread:view' && data.threadId === id)!.data
+    expect((view.agents as Loose[]).map((agent) => agent.id)).toEqual(['agent-new'])
   }, 60_000)
 
   it('drops the view of a thread the window moved away from while it opened', async () => {
