@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { atomicWriteFile } from '../integrations/atomicWrite'
-import { channelForVersion, parseSelfUpdateReport, type SelfUpdateReport, type UpdateState } from '../../shared/updates'
+import { channelForVersion, NO_DESKTOP_APP_REASON, parseSelfUpdateReport, type SelfUpdateReport, type UpdateState } from '../../shared/updates'
 import { mousseVersion } from '../appVersion'
 import { activeSelfInstaller, selfInstallReason } from './selfInstall'
 
@@ -12,9 +12,6 @@ import { activeSelfInstaller, selfInstallReason } from './selfInstall'
  * when another computer asks (`net.info`).
  */
 export const SELF_UPDATE_REPORT_FILE = 'desktop-updates.json'
-
-/** What a service with no desktop app here says. */
-export const NO_DESKTOP_APP_REASON = 'Mousse runs here without its desktop app, which installs updates.'
 
 export function selfUpdateReportPath(home: string): string {
   return join(home, SELF_UPDATE_REPORT_FILE)

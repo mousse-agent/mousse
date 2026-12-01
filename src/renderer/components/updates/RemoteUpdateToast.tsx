@@ -9,7 +9,11 @@ export const secondsUntilUpdate = (installAt: number, now: number): number =>
 export function useUpdateCountdownClock(installAt: number | undefined): number {
   const [, tick] = useReducer((count: number) => count + 1, 0)
   useEffect(() => {
-    if (installAt === undefined || installAt <= Date.now()) return
+    if (installAt === undefined) return
+    if (installAt <= Date.now()) {
+      tick()
+      return
+    }
     const timer = setInterval(() => {
       tick()
       if (Date.now() >= installAt) clearInterval(timer)

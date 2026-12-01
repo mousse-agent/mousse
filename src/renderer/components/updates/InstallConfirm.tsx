@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isTurnActivePhase } from '../../../shared/types'
 import { computersCount, rolloutTargets, type RolloutRow } from '../../../shared/updateRollout'
-import { rolloutActions, rowReason, rowStatus, useRolloutStore } from '../../lib/updateRollout'
+import { rolloutActions, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import { computerUpdateRows, computersUsingThis, oneWayNodes, type ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { useComputersStore } from '../../lib/computers'
 import type { Device } from '../../lib/netDevices'
@@ -13,6 +13,7 @@ import { useAppStore } from '../../stores/appStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { FixedReports } from '../bugReports/FiledReports'
 import { Modal } from '../ui/Modal'
+import { secondsUntilUpdate, useUpdateCountdownClock } from './RemoteUpdateToast'
 import '../../styles/updates.css'
 
 /** What else the install stops, besides this app's own service: everything that runs from the install folder. */
@@ -129,76 +130,108 @@ export function useComputerUpdateRows(target: string, rows?: readonly RolloutRow
 
 /**
  * Update everywhere's confirmation: what happens on each computer, then the skipped ones with their reason. Opening it
- * starts every computer downloading `version`; nothing installs until the person confirms. Cancel (or closing it)
- * drops the downloads. Other computers install first; this one restarts last.
+ * starts every computer downloading `version`. Closing before confirming drops the downloads. After confirming, the
+ * same rows show the rollout's progress and closing dismisses the dialog.
  */
-export function RolloutConfirm({ open, version, onClose }: { open: boolean; version: string; onClose: () => void }) {
-  const rollout = useRolloutStore((s) => (s.rollout?.version === version && s.rollout.step === 'preparing' && !s.rollout.confirmedAt ? s.rollout : null))
+export function RolloutConfirm({ version, onClose }: { version: string; onClose: () => void }) {
+  const [id, setId] = useState<string>()
+  const [starting, setStarting] = useState(true)
+  const [confirming, setConfirming] = useState(false)
+  const [accepted, setAccepted] = useState(false)
+  const rollout = useRolloutStore((s) => {
+    const current = s.rollout
+    if (current?.version !== version) return null
+    return (id ? current.id === id : current.step === 'preparing' && current.confirmedAt === undefined) ? current : null
+  })
   const plan = useRolloutStore((s) => (s.planFor === version ? s.plan : undefined))
   const error = useRolloutStore((s) => s.error)
   // Closed before the start answered: the rollout it started is dropped once it has.
   const closed = useRef(false)
   useEffect(() => {
-    if (!open) return
     closed.current = false
     useRolloutStore.setState({ error: undefined })
     void rolloutActions.start(version).then((started) => {
       if (started && closed.current) void rolloutActions.cancel()
+      if (!closed.current) setStarting(false)
     })
     return () => {
       closed.current = true
     }
-  }, [open, version])
+  }, [version])
+  useEffect(() => {
+    if (accepted && !rollout) onClose()
+  }, [accepted, rollout, onClose])
+  if (accepted && !rollout) return null
   const service: readonly RolloutRow[] = rollout?.rows ?? plan ?? []
-  const count = rolloutTargets(service).length
-  const turns = rolloutTargets(service).reduce((sum, row) => sum + (row.runningTurns ?? 0), 0)
-  const cancel = (): void => {
+  const targets = rolloutTargets(service)
+  const count = computersCount(targets.length)
+  const turns = targets.reduce((sum, row) => sum + (row.runningTurns ?? 0), 0)
+  const confirmed = rollout?.confirmedAt !== undefined
+  const close = (): void => {
+    if (confirming && !confirmed) return
     closed.current = true
-    if (rollout) void rolloutActions.cancel()
+    if (!starting && rollout && !confirmed) void rolloutActions.cancel()
     onClose()
   }
   const install = (): void => {
-    if (!rollout) return
-    closed.current = false
-    void rolloutActions.confirm(rollout)
-    onClose()
+    if (!rollout || confirming) return
+    setId(rollout.id)
+    setConfirming(true)
+    void rolloutActions.confirm(rollout).then((ok) => {
+      setConfirming(false)
+      setAccepted(ok)
+    })
   }
   const to = formatVersion(version) ?? version
+  const title = !confirmed ? `Update ${count}?` : rollout.step === 'done' ? 'Update results' : `Updating ${count}`
   return (
-    <Modal open={open} title={`Update ${computersCount(count)}?`} onClose={cancel} className="update-prompt update-everywhere" footer={
-      <button type="button" className="btn btn-primary" disabled={!rollout || count === 0} onClick={install}>Update {computersCount(count)}</button>
+    <Modal open title={title} onClose={close} closeDisabled={confirming && !confirmed} className="update-prompt update-everywhere" footer={!confirmed &&
+      <button type="button" className="btn btn-primary" disabled={!rollout || targets.length === 0 || starting || confirming} onClick={install}>Update {count}</button>
     }>
       <p className="update-prompt-target">Mousse {to}</p>
-      {/* Read only while open: the dialog stays mounted closed, from before the window's profile is bound. */}
-      {open && <RolloutComputerRows version={version} service={rollout?.rows ?? plan} />}
+      <RolloutComputerRows version={version} plan={plan} live={rollout?.rows} />
       {error && <p className="rollout-error" role="alert">{error}</p>}
-      <p className="update-prompt-line" title={OTHER_PROCESSES_DETAIL}>{turns > 0
+      {!confirmed && <p className="update-prompt-line" title={OTHER_PROCESSES_DETAIL}>{turns > 0
         ? `Updating will interrupt ${turns} running agent turn${turns === 1 ? '' : 's'}.`
-        : 'Updating will interrupt any running agent turns.'}</p>
+        : 'Updating will interrupt any running agent turns.'}</p>}
     </Modal>
   )
 }
 
 /** What happens on each computer. The update list shows which version each computer currently runs. */
-function RolloutComputerRows({ version, service }: { version: string; service?: readonly RolloutRow[] }) {
-  const rows = useComputerUpdateRows(version, service).filter((row) => row.state !== 'up-to-date')
-  const byNode = new Map((service ?? []).map((row) => [row.node, row]))
+function RolloutComputerRows({ version, plan, live }: { version: string; plan?: readonly RolloutRow[]; live?: readonly RolloutRow[] }) {
+  const rows = useComputerUpdateRows(version, live ?? plan).filter((row) => row.state !== 'up-to-date')
+  const byNode = new Map((live ?? []).map((row) => [row.node, row]))
+  const lastDeadline = live?.reduce((last, row) => Math.max(last, row.installAt ?? 0), 0) || undefined
+  const now = useUpdateCountdownClock(lastDeadline)
   return (
     <ul className="rollout-rows" aria-label="Computers">
       {rows.map((row) => {
-        const live = byNode.get(row.node)
-        const updates = row.state === 'available'
-        const failed = updates && live?.phase === 'failed'
+        const current = byNode.get(row.node)
+        const skipped = row.state === 'blocked'
+        const seconds = current?.installAt === undefined ? undefined : secondsUntilUpdate(current.installAt, now)
+        const detail = current?.phase === 'failed' ? current.error : skipped ? row.detail ?? row.how : undefined
         return (
-          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : undefined} title={(failed ? live?.error : row.detail) || undefined}>
+          <li key={row.node} className="rollout-row" data-tone={current && rowTone(current)} title={detail}>
             <span className="rollout-row-name">{row.name}</span>
-            <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
-            {failed && live && rowReason(live) && <span className="rollout-row-reason">{rowReason(live)}</span>}
+            <span className="rollout-row-status">
+              {skipped ? <><span>Skipped</span>{' '}<span>{row.plan}</span></>
+                : seconds !== undefined && seconds > 0 ? <span role="timer" aria-label={`${seconds} seconds until update`}>{seconds}s</span>
+                : <span>{rolloutConfirmStatus(row.plan, current, seconds)}</span>}
+            </span>
           </li>
         )
       })}
     </ul>
   )
+}
+
+function rolloutConfirmStatus(plan: string, row: RolloutRow | undefined, seconds: number | undefined): string {
+  if (seconds === 0) return 'Starting'
+  if (!row) return plan
+  if (row.waiting) return 'Waiting for turns'
+  if ((row.via === 'self' || row.via === 'ssh') && (row.phase === 'downloading' || row.phase === 'ready')) return plan
+  return rowStatus(row)
 }
 
 /**

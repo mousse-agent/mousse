@@ -74,7 +74,7 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
   const target = useUpdateStore((s) => s.availableVersion ?? s.currentVersion)
   const [open, setOpen] = useState(false)
   const [confirming, setConfirming] = useState(false)
-  const [everywhere, setEverywhere] = useState(false)
+  const [everywhere, setEverywhere] = useState<string | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const summary = summarizeDownloads(entries)
 
@@ -142,12 +142,12 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
           }}
           onEverywhere={() => {
             toggle(false)
-            setEverywhere(true)
+            setEverywhere(target)
           }}
         />
       )}
       <InstallConfirm open={confirming} version={version ?? ''} onClose={() => setConfirming(false)} />
-      <RolloutConfirm open={everywhere} version={target} onClose={() => setEverywhere(false)} />
+      {everywhere && <RolloutConfirm version={everywhere} onClose={() => setEverywhere(null)} />}
     </>
   )
 }

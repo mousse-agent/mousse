@@ -87,6 +87,9 @@ export interface SelfUpdateReport {
   rollback?: string
 }
 
+/** What older services without a desktop app report when they cannot update themselves. */
+export const NO_DESKTOP_APP_REASON = 'Mousse runs here without its desktop app, which installs updates.'
+
 const REASON_MAX_CHARS = 200
 const ROLLBACK_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/
 
