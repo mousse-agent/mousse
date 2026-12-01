@@ -6,7 +6,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -82,6 +82,11 @@ async function press(key: string): Promise<void> {
   await act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
   await settle(2)
 }
+
+// The chat's modules load once, before the first case: a cold load takes most of a case's time on a busy machine.
+beforeAll(async () => {
+  await import('../../src/renderer/components/OrchestratorChat')
+}, 120_000)
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
