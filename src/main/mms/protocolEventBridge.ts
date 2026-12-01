@@ -74,8 +74,9 @@ export function bridgeProtocolEvent(
   const threadId = event.threadId
   const isSelected =
     threadId != null && (threadId === activeId || (threadId === '__unbound__' && activeId == null))
+  const isShown = isSelected || (threadId != null && presentation.showsSideThread(threadId))
   const forwardTranscript =
-    threadId != null && (isSelected || !shouldForwardBackgroundTranscript || shouldForwardBackgroundTranscript(threadId))
+    threadId != null && (isShown || !shouldForwardBackgroundTranscript || shouldForwardBackgroundTranscript(threadId))
 
   switch (event.type) {
     case 'stats.lineEdits.updated': {
@@ -171,8 +172,8 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'questions.pending': {
-      // Pending questions are interactive and must never leak into another selected thread.
-      if (isSelected) {
+      // Only a window showing the asking thread receives its interactive requests.
+      if (isShown) {
         const approval = (event.data as { approval?: unknown })?.approval
         broadcast('orchestrator:questionsPending', {
           requestId: (event.data as { requestId?: string })?.requestId,
@@ -447,9 +448,9 @@ export function bridgeProtocolEvent(
     case 'questions.cleared': {
       // A pending question resolved without this GUI answering it (answered
       // elsewhere, dismissed, timed out, or default-rejected by a preempting
-      // send). Tell the selected thread's composer to drop the stale prompt —
+      // send). Tell the shown thread's composer to drop the stale prompt —
       // otherwise the modal/inline approval lingers after the daemon moved on.
-      if (isSelected) {
+      if (isShown) {
         broadcast('orchestrator:questionsCleared', {
           requestId: (event.data as { requestId?: string })?.requestId,
           threadId

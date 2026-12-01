@@ -1,8 +1,12 @@
 import { create } from 'zustand'
 import type { ChatMessage, Thread } from '../../shared/types'
 import { isDefaultThreadName } from '../../shared/threadTitle'
+import { isQualifiedId } from '../../shared/threadRef'
 import { cursorIndex } from '../../shared/pageCursor'
 import { errorText } from '../lib/errorText'
+import { applyStreamedUpdates, dropSettledLiveText, landTranscriptMessage } from './liveTextStore'
+import { createMessageUpdateBatcher } from './messageUpdateBatcher'
+import { watchThreadTranscripts } from './threadTranscriptEvents'
 import { reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
 
 /**
@@ -42,7 +46,9 @@ function writeTranscript(threadId: string, change: (current: readonly ChatMessag
     const current = state.transcripts[threadId]
     if (!current) return state
     const next = change(current)
-    return next === current ? state : { transcripts: { ...state.transcripts, [threadId]: next } }
+    if (next === current) return state
+    dropSettledLiveText(next, current)
+    return { transcripts: { ...state.transcripts, [threadId]: next } }
   })
 }
 
@@ -52,9 +58,7 @@ function rowsBefore(messages: readonly ChatMessage[], cursor: string): ChatMessa
   return at < 0 ? undefined : messages.slice(0, at)
 }
 
-/** Reads `threadId`'s transcript and follows it from now on. */
-export async function loadSideChat(threadId: string): Promise<void> {
-  const profileId = useAppStore.getState().profileId
+function startTranscript(threadId: string): void {
   useSideChatsStore.setState((state) => {
     const hasError = threadId in state.loadErrors
     const hasTranscript = Boolean(state.transcripts[threadId])
@@ -65,6 +69,12 @@ export async function loadSideChat(threadId: string): Promise<void> {
       loadErrors
     }
   })
+}
+
+/** Reads `threadId`'s transcript and follows it from now on. */
+export async function loadSideChat(threadId: string): Promise<void> {
+  const profileId = useAppStore.getState().profileId
+  startTranscript(threadId)
   try {
     const messages = await window.mousse.orchestrator.getMessages(threadId)
     if (useAppStore.getState().profileId !== profileId) return
@@ -79,25 +89,17 @@ export async function loadSideChat(threadId: string): Promise<void> {
   }
 }
 
-/** Shows `content` in `threadId`'s transcript until the service's copy of it arrives. */
-export function showSentPrompt(threadId: string, content: string): string {
-  const id = `optimistic:${crypto.randomUUID()}`
-  writeTranscript(threadId, (current) => upsertMessage([...current], { id, role: 'user', content, timestamp: new Date().toISOString() }))
-  return id
+/** Writes an optimistic prompt to the transcript of the thread it was sent to. */
+export function addSideThreadMessage(threadId: string, message: ChatMessage): void {
+  writeTranscript(threadId, (current) => upsertMessage([...current], message))
 }
 
-/** Takes back a prompt `showSentPrompt` showed, for a send that did not go ahead. */
-export function dropSentPrompt(threadId: string, id: string): void {
-  writeTranscript(threadId, (current) => (current.some((message) => message.id === id) ? current.filter((message) => message.id !== id) : current))
+export function dropSideThreadMessage(threadId: string, id: string): void {
+  writeTranscript(threadId, (current) => current.some((message) => message.id === id) ? current.filter((message) => message.id !== id) : current)
 }
 
-function landMessage(threadId: string, message: ChatMessage): void {
-  writeTranscript(threadId, (current) => {
-    // The service's copy of a prompt sent here takes the place of the one shown since the click.
-    const shown = message.role === 'user' ? current.findIndex((entry) => entry.id.startsWith('optimistic:') && entry.content === message.content) : -1
-    const held = shown === -1 ? [...current] : current.filter((_, index) => index !== shown)
-    return upsertMessage(held, message)
-  })
+function updateSideThreadMessages(threadId: string, messages: ChatMessage[]): void {
+  writeTranscript(threadId, (current) => messages.reduce(upsertMessage, [...current]))
 }
 
 let watchers = 0
@@ -110,57 +112,50 @@ let stopWatching: (() => void) | null = null
 export function watchSideChats(): () => void {
   watchers += 1
   if (watchers === 1) {
-    const pending = new Map<string, Map<string, ChatMessage>>()
-    let frame: number | null = null
-    const flush = () => {
-      frame = null
-      const updates = [...pending]
-      pending.clear()
-      for (const [threadId, messages] of updates) {
-        writeTranscript(threadId, (current) => {
-          let next = [...current]
-          for (const message of messages.values()) next = upsertMessage(next, message)
-          return next
-        })
-      }
-    }
-    const followed = (threadId: string) => Boolean(useSideChatsStore.getState().transcripts[threadId])
+    const read = (threadId: string) => useSideChatsStore.getState().transcripts[threadId]
+    const updates = createMessageUpdateBatcher({
+      isCurrent: (threadId) => Boolean(read(threadId)),
+      apply: (threadId, messages) => applyStreamedUpdates(messages, read(threadId) ?? [], (batch) => updateSideThreadMessages(threadId, batch))
+    })
     const offs = [
-      window.mousse.orchestrator.onThreadMessage(({ threadId, message }) => {
-        if (!followed(threadId)) return
-        flush()
-        landMessage(threadId, message)
-      }),
-      window.mousse.orchestrator.onThreadMessageUpdated(({ threadId, message }) => {
-        if (!followed(threadId)) return
-        const held = pending.get(threadId) ?? new Map<string, ChatMessage>()
-        held.set(message.id, message)
-        pending.set(threadId, held)
-        frame ??= requestAnimationFrame(flush)
-      }),
-      window.mousse.orchestrator.onThreadMessages((snapshot) => {
-        if (!followed(snapshot.threadId)) return
-        flush()
-        let whole = true
-        writeTranscript(snapshot.threadId, (current) => {
-          if (!snapshot.replace) return reconcileMessageSnapshot([...current], snapshot.messages)
-          // A replacement of a long side chat is its newest part (`earlier`): the rows before where it begins stay.
-          const kept = snapshot.earlier ? rowsBefore(current, snapshot.earlier.before) : []
-          whole = !snapshot.earlier || kept !== undefined
-          return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages])
-        })
-        // Where its newest part begins is not among the rows shown (another branch): the rest is read again.
-        if (!whole) void loadSideChat(snapshot.threadId)
+      watchThreadTranscripts({
+        message: ({ threadId, message }) => {
+          if (!read(threadId)) return
+          updates.flush()
+          landTranscriptMessage(message, {
+            read: () => read(threadId) ?? [],
+            update: (batch) => updateSideThreadMessages(threadId, batch),
+            replace: (messages) => writeTranscript(threadId, () => sortMessagesDeterministic(messages)),
+            append: (next) => addSideThreadMessage(threadId, next)
+          })
+        },
+        update: ({ threadId, message }) => {
+          if (read(threadId)) updates.push(threadId, message)
+        },
+        snapshot: (snapshot) => {
+          if (!read(snapshot.threadId)) return
+          updates.flush()
+          let whole = true
+          writeTranscript(snapshot.threadId, (current) => {
+            if (!snapshot.replace) return reconcileMessageSnapshot([...current], snapshot.messages)
+            // A replacement of a long side chat is its newest part (`earlier`): the rows before where it begins stay.
+            const kept = snapshot.earlier ? rowsBefore(current, snapshot.earlier.before) : []
+            whole = !snapshot.earlier || kept !== undefined
+            return sortMessagesDeterministic([...(kept ?? []), ...snapshot.messages])
+          })
+          // Where its newest part begins is not among the rows shown (another branch): the rest is read again.
+          if (!whole) void loadSideChat(snapshot.threadId)
+        }
       }),
       // Another profile's side chats are not this one's.
       useAppStore.subscribe((state, previous) => {
         if (state.profileId === previous.profileId) return
-        pending.clear()
+        updates.clear()
         useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
       })
     ]
     stopWatching = () => {
-      if (frame !== null) cancelAnimationFrame(frame)
+      updates.clear()
       for (const off of offs) off()
     }
   }
@@ -173,8 +168,31 @@ export function watchSideChats(): () => void {
       stopWatching?.()
       stopWatching = null
       // Not followed from here on: a panel shown again reads them afresh.
+      for (const messages of Object.values(useSideChatsStore.getState().transcripts)) dropSettledLiveText([], messages)
       useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
     }
+  }
+}
+
+/** Watches a transcript before acquiring its window lease, then reads what was already there. */
+export function followSideThread(threadId: string): () => void {
+  const unwatch = watchSideChats()
+  const profileId = useAppStore.getState().profileId
+  startTranscript(threadId)
+  let open = true
+  const load = () => {
+    if (open && useAppStore.getState().profileId === profileId) void loadSideChat(threadId)
+  }
+  // Register the side panel with main before reading. On another computer, wait for the event stream to open.
+  const focused = window.mousse.threads.focus(threadId, true).catch(() => undefined)
+  if (isQualifiedId(threadId)) void focused.then(load)
+  else load()
+  const offReconnect = window.mousse.app.onWindowReconnected(load)
+  return () => {
+    open = false
+    offReconnect()
+    unwatch()
+    void window.mousse.threads.focus(threadId, false).catch(() => undefined)
   }
 }
 

@@ -299,8 +299,8 @@ export class GuiMmsController extends EventEmitter {
    */
   private held: 'install' | 'quit' | null = null
   private reconnectAttempts = 0
-  /** The thread of this computer each window shows (`setShownThreadSource`). */
-  private shownThreadOf: ((senderId: number) => string | null) | null = null
+  /** The threads each window shows (`setShownThreadSource`). */
+  private shownThreadsOf: ((senderId: number) => readonly string[]) | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   /** The reconnect in progress; requests join it and `stop()` waits for it. */
   private reconnecting: Promise<boolean> | null = null
@@ -778,12 +778,12 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /**
-   * Says which thread each window shows. Every new connection of a window (its first, and each one that replaces a
+   * Says which threads each window shows. Every new connection of a window (its first, and each one that replaces a
    * closed one after a daemon restart or a dropped connection) tells the daemon again, so the thread stays loaded
    * there (`threads.focus`); the daemon forgets a window's shown threads when its connection closes.
    */
-  setShownThreadSource(source: ((senderId: number) => string | null) | null): void {
-    this.shownThreadOf = source
+  setShownThreadSource(source: ((senderId: number) => readonly string[]) | null): void {
+    this.shownThreadsOf = source
   }
 
   getWindowBindingForSender(senderId: number): TrustedProfileBinding | null {
@@ -931,11 +931,11 @@ export class GuiMmsController extends EventEmitter {
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
     await this.attachedBrowserHost?.acknowledgeClosed(sender)
-    // The thread the window already shows is held again on this connection; nothing waits for it. The service let go
-    // of what the lost connection held, a thread of another computer too: unheld, its stream would be closed and the
-    // window would keep its old transcript.
-    const shown = this.shownThreadOf?.(sender.id)
-    if (shown) void windowClient.request('threads.focus', { threadId: shown, focused: true }).catch(() => undefined)
+    // Hold the threads the window shows again. The service released the lost connection's leases, including streams
+    // from other computers, which would otherwise leave the window showing an old transcript.
+    for (const threadId of this.shownThreadsOf?.(sender.id) ?? []) {
+      void windowClient.request('threads.focus', { threadId, focused: true }).catch(() => undefined)
+    }
     // This connection replaces a lost one: the window is caught up, once, whether its reopen or one of its requests
     // (the person doing something) opened it.
     const replaced = this.windowReopens.get(sender.id)

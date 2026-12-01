@@ -33,6 +33,7 @@ export function ApprovalNotice({
   composerHasText,
   placed,
   isShown,
+  keysActive = () => true,
   serviceLost = false
 }: {
   request: CurrentPermissionRequest | null
@@ -41,6 +42,7 @@ export function ApprovalNotice({
   placed: boolean
   /** False while this chat is kept mounted but not in view: its commands must not answer. */
   isShown: () => boolean
+  keysActive?: () => boolean
   /** This window cannot reach the background service, so an answer would not reach the agent. */
   serviceLost?: boolean
 }) {
@@ -48,7 +50,7 @@ export function ApprovalNotice({
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   const controls = request?.controls ?? null
   const chosen = controls?.chosen ?? null
-  const answerable = () => Boolean(controls && !chosen && !serviceLost && isShown())
+  const answerable = () => Boolean(controls && !chosen && !serviceLost && isShown() && keysActive())
 
   useCommand('approval.allow', () => controls?.onAnswer(controls.options.allow), () =>
     // From the composer with text in it the same key sends, which denies the request. On a queued message it sends

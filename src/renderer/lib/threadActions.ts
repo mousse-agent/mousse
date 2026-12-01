@@ -18,6 +18,7 @@ import { isArchiveRefusal, type ArchiveBlocker } from '../../shared/archiveBlock
 import { showToast } from '../components/ui/Toast'
 import { archiveBlockerItems } from './archiveBlockers'
 import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
+import { holdModelPick, isSupersededModelPick, modelPickSaved, settleModelPick, withSavedModel } from './modelPicks'
 import { errorMessage } from './errorText'
 import { computerFailureKind } from '../../shared/bridge/computerErrors'
 
@@ -34,6 +35,69 @@ export const OPEN_THREAD_HOLD_MS = 1000
  * often takes seconds.
  */
 export const OPENING_CUE_MS = 150
+
+const modelSaves = new Map<string, Promise<boolean>>()
+
+function modelSaveKey(profileId: string, threadId: string): string {
+  return `${profileId}\u0000${threadId}`
+}
+
+/** A send must reach the service after picks already made for this thread. */
+export async function waitForThreadModelSave(profileId: string, threadId: string): Promise<boolean> {
+  const key = modelSaveKey(profileId, threadId)
+  let pending = modelSaves.get(key)
+  while (pending) {
+    const saved = await pending
+    const next = modelSaves.get(key)
+    if (!next || pending === next) return saved
+    pending = next
+  }
+  return true
+}
+
+/** Applies the saved model to the current row, keeping newer metadata and this computer's routing fields. */
+export function storeSavedModel(threadId: string, saved: Thread): void {
+  const store = useAppStore.getState()
+  const row = store.threads.find((entry) => entry.id === threadId)
+  store.upsertThread(row ? withSavedModel(row, saved) : saved)
+}
+
+/** Both composers save in pick order per thread, even if the person moves the thread between panes. */
+export function saveThreadModel(threadId: string, override: NonNullable<Thread['modelOverride']>, onError: (error: unknown) => void): Promise<boolean> {
+  const store = useAppStore.getState()
+  const current = store.threads.find((thread) => thread.id === threadId)
+  const ticket = current ? holdModelPick(current, override) : null
+  if (current) store.upsertThread({ ...current, modelOverride: override, updatedAt: new Date().toISOString() })
+
+  const key = modelSaveKey(store.profileId, threadId)
+  const saves = modelSaves.get(key) ?? Promise.resolve(true)
+  const saved = saves.then(async () => {
+    if (ticket !== null && isSupersededModelPick(threadId, ticket)) return true
+    try {
+      if (useAppStore.getState().profileId !== store.profileId) return false
+      const updated = await window.mousse.threads.setModel(threadId, override)
+      if (useAppStore.getState().profileId !== store.profileId) return false
+      modelPickSaved(threadId, updated ?? undefined)
+      const latest = ticket === null || settleModelPick(threadId, ticket).latest
+      if (latest && updated) storeSavedModel(threadId, updated)
+      return true
+    } catch (error) {
+      const result = ticket === null ? null : settleModelPick(threadId, ticket)
+      if (result?.latest === false || useAppStore.getState().profileId !== store.profileId) return false
+      const now = useAppStore.getState()
+      const row = now.threads.find((thread) => thread.id === threadId)
+      if (result?.baseline && row) now.upsertThread({ ...row, modelOverride: result.baseline.modelOverride })
+      onError(error)
+      return false
+    } finally {
+      if (ticket !== null) settleModelPick(threadId, ticket)
+    }
+  }).finally(() => {
+    if (modelSaves.get(key) === saved) modelSaves.delete(key)
+  })
+  modelSaves.set(key, saved)
+  return saved
+}
 
 /** Opens a thread in the main workspace after the navigation guards agree. */
 export async function selectThread(threadId: string): Promise<void> {

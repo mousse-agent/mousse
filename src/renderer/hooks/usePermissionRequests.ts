@@ -1,3 +1,4 @@
+import { watchThreadQuestions } from './watchThreadQuestions'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { UIMessage } from 'ai'
 import type { PendingUserQuestions, QuestionAnswerOutcome, ThreadApprovalRequest } from '../../shared/types'
@@ -34,7 +35,8 @@ export interface CurrentPermissionRequest {
 export function usePermissionRequests(
   threadId: string | null | undefined,
   onRefused: (text: string) => void,
-  describe: (outcome: QuestionAnswerOutcome | undefined) => string | null
+  describe: (outcome: QuestionAnswerOutcome | undefined) => string | null,
+  readWaiting = false
 ): {
   controls: Readonly<Record<string, PermissionRequestControls>>
   waiting: boolean
@@ -83,22 +85,22 @@ export function usePermissionRequests(
     refresh()
     const orchestrator = window.mousse?.orchestrator
     if (!orchestrator) return
-    const offPending = orchestrator.onQuestionsPending((payload) => {
-      if (payload.threadId && payload.threadId !== threadId) return
-      if (!permissionRequestOptions(payload)) return
-      setWaiting((current) => [...current.filter((entry) => entry.requestId !== payload.requestId), payload])
-      refresh()
-    })
-    const offCleared = orchestrator.onQuestionsCleared((payload) => {
-      if (payload.threadId && payload.threadId !== threadId) return
-      setWaiting((current) => current.filter((entry) => entry.requestId !== payload.requestId))
-      refresh()
-    })
-    return () => {
-      offPending()
-      offCleared()
-    }
-  }, [threadId, refresh])
+    return watchThreadQuestions(threadId, {
+      pending: (question) => {
+        if (!permissionRequestOptions(question)) return
+        setWaiting((current) => [...current.filter((entry) => entry.requestId !== question.requestId), question])
+        refresh()
+      },
+      cleared: ({ requestId }) => {
+        setWaiting((current) => current.filter((entry) => entry.requestId !== requestId))
+        refresh()
+      },
+      snapshot: (pending) => {
+        setWaiting(pending.filter(permissionRequestOptions))
+        refresh()
+      }
+    }, readWaiting)
+  }, [threadId, refresh, readWaiting])
 
   const answer = useCallback(
     (pending: PendingUserQuestions, optionId: string) => {

@@ -5,6 +5,7 @@
 
 export class PresentationState {
   private activeThreadId: string | null = null
+  private readonly sideThreads = new Set<string>()
 
   getActiveThreadId(): string | null {
     return this.activeThreadId
@@ -12,5 +13,18 @@ export class PresentationState {
 
   setActiveThreadId(threadId: string | null): void {
     this.activeThreadId = threadId
+  }
+
+  showsSideThread(threadId: string): boolean {
+    return this.sideThreads.has(threadId)
+  }
+
+  setSideThreadFocused(threadId: string, focused: boolean): void {
+    if (focused) this.sideThreads.add(threadId)
+    else this.sideThreads.delete(threadId)
+  }
+
+  getShownThreadIds(): string[] {
+    return [...new Set([...(this.activeThreadId ? [this.activeThreadId] : []), ...this.sideThreads])]
   }
 }

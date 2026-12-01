@@ -79,24 +79,25 @@ describe("each thread's side panel", () => {
 
   it('comes back open or closed, on the tab it showed, when its thread is opened again', () => {
     const { setActiveThreadId, setMainAreaOpen, setMainView } = useAppStore.getState()
-    // A thread never opened before keeps the panel as it is.
+    // A thread never opened before starts with a closed panel.
     setActiveThreadId('B')
-    expect(panel()).toEqual({ open: true, view: 'git' })
-    setMainAreaOpen(false)
+    expect(panel().open).toBe(false)
     setActiveThreadId('C')
     setMainView('terminal')
 
     setActiveThreadId('A')
     expect(panel()).toEqual({ open: true, view: 'git' })
     setActiveThreadId('B')
-    expect(panel()).toEqual({ open: false, view: 'git' })
+    expect(panel().open).toBe(false)
     setActiveThreadId('C')
     expect(panel()).toEqual({ open: false, view: 'terminal' })
-    // The new-thread screen keeps the panel as the thread left it, and the thread keeps its own.
-    setActiveThreadId(null)
-    expect(panel()).toEqual({ open: false, view: 'terminal' })
-    setMainAreaOpen(true)
+    // A blank composer and the thread it creates start with the panel closed.
     setActiveThreadId('A')
+    expect(panel().open).toBe(true)
+    setActiveThreadId(null)
+    expect(panel().open).toBe(false)
+    setActiveThreadId('new')
+    expect(panel().open).toBe(false)
     setActiveThreadId('C')
     expect(panel()).toEqual({ open: false, view: 'terminal' })
   })

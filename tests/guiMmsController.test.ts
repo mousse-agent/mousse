@@ -118,7 +118,7 @@ describe('GuiMmsController lifecycle', () => {
       let clock = Date.now()
       mms.orchestrator.residency.now = () => clock
       let shown: string | null = null
-      gui.setShownThreadSource(() => shown)
+      gui.setShownThreadSource(() => shown ? [shown] : [])
       const internals = gui as unknown as { windowSessions: Map<number, { client: import('../src/mms/protocol/client').LocalMmsClient }> }
 
       // The window selects the thread, as `threads:select` does.
