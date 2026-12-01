@@ -90,6 +90,22 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
+      "task": "fix-nightly-206-regressions",
+      "session": "Animatrix-6be5ec",
+      "machine": "Animatrix",
+      "branch": "fix-nightly-206-regressions",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/harness/pi/extension/shell.ts",
+        "tests/bots/botReplyFinalMessage.test.ts",
+        "tests/bots/botContinuationPermission.test.ts",
+        "tests/bots/botSandboxSetting.test.ts",
+        "tests/harness/piBotGate.test.ts"
+      ],
+      "claimedAt": "2026-12-01T06:01:29.175Z",
+      "expiresAt": "2026-12-01T08:01:29.175Z"
+    },
+    {
       "task": "fix-thread-links-carry-computer",
       "session": "Animatrix-cc4343",
       "machine": "Animatrix",
