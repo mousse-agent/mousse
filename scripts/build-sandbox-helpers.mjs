@@ -5,7 +5,9 @@
 //   bwrap/bwrap                         bubblewrap, from its release source (LGPL-2.0-or-later)
 //   socat/socat                         socat, from its release source (GPL-2.0), for Claude Code's own sandbox
 //   relay/mousse-sandbox-relay          Mousse's relay (native/sandbox-helpers, MIT), for Mousse's runner's public web
-//   sources/                            the exact source archives bwrap and socat were built from, as their licenses ask
+//   sources/                            what the licenses ask to ship with them: the exact source archives bwrap and socat
+//                                       were built from, this script (how they were built), and libcap's copyright
+//                                       and license (it is linked into bwrap)
 //
 //   node scripts/build-sandbox-helpers.mjs            build them on Linux; elsewhere, or without the tools, say so and stop
 //   node scripts/build-sandbox-helpers.mjs --require  the same, but fail on Linux when they cannot be built (packaging)
@@ -22,7 +24,10 @@ import { availableParallelism } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** The pinned sources. bubblewrap's hash is the one its release notes publish; socat publishes none, so it is the hash of the archive checked when it was pinned. */
+/**
+ * The pinned sources. bubblewrap's hash is the one its release notes publish; socat publishes none, so it is the hash
+ * of the archive checked when it was pinned.
+ */
 export const SANDBOX_HELPER_SOURCES = {
   bubblewrap: {
     version: '0.13.1',
@@ -31,7 +36,8 @@ export const SANDBOX_HELPER_SOURCES = {
   },
   socat: {
     version: '1.8.1.3',
-    url: 'https://www.dest-unreach.org/socat/download/socat-1.8.1.3.tar.gz',
+    // Its site's HTTPS certificate is self-signed for another name; the pinned hash is what makes the download safe.
+    url: 'http://www.dest-unreach.org/socat/download/socat-1.8.1.3.tar.gz',
     sha256: '06602ffd591e98c75b3dc1d66f0f19136cc666b0b2d95caad987d6ab2cb28097'
   }
 }
@@ -81,6 +87,9 @@ const missing = [['cc', ['--version']], ['make', ['--version']], ['meson', ['--v
 if (missing.length) stop(`${missing.join(', ')} not found`)
 const libcap = spawnSync('cc', ['-print-file-name=libcap.a'], { encoding: 'utf8' }).stdout.trim()
 if (!libcap.startsWith('/') || !existsSync(libcap)) stop("libcap's static archive (libcap.a) was not found; install libcap-dev")
+// libcap's copyright and license as the distribution ships them (Debian and Ubuntu), to go beside bwrap.
+const libcapCopyright = ['/usr/share/doc/libcap-dev/copyright', '/usr/share/doc/libcap2/copyright'].find((path) => existsSync(path))
+if (!libcapCopyright) stop("libcap's copyright file was not found (/usr/share/doc/libcap-dev/copyright)")
 
 /** Downloads a pinned source once and checks it; the archive's path. */
 async function source(name) {
@@ -156,6 +165,10 @@ for (const file of Object.values(archives)) {
   const copy = join(packageDir, 'sources', file.slice(file.lastIndexOf('/') + 1))
   copyFileSync(file, copy)
   chmodSync(copy, 0o644)
+}
+for (const [from, name] of [[fileURLToPath(import.meta.url), 'build-sandbox-helpers.mjs'], [libcapCopyright, 'libcap-copyright']]) {
+  copyFileSync(from, join(packageDir, 'sources', name))
+  chmodSync(join(packageDir, 'sources', name), 0o644)
 }
 
 // Each runs here and is the version pinned; the relay refuses a call without a command, as a command that never started.

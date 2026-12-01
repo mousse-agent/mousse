@@ -86,13 +86,13 @@ export function claudeSandboxSupport(input: {
         if ((input.wsl1 ?? isWsl1)()) return { reason: 'wsl1', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none' }
         // The shipped bubblewrap and socat first, then the system's (`linuxHelpers.ts`): the turn puts the shipped ones'
         // folders first on Claude Code's PATH (`claudeHelperFolders`).
-        const helpers = input.helpers ?? linuxSandboxHelpers(env, platform)
+        const helpers = input.helpers ?? linuxSandboxHelpers(platform)
         const candidates = bubblewrapCandidates(env, helpers, input.restricted, input.isFile)
         const missing: BotSandboxPackage[] = [...(helpers.socat || onChildPath('socat', env, input.isFile) ? [] : ['socat' as const]), ...(candidates.length ? [] : ['bubblewrap' as const])]
         if (missing.length) return missingPackages(missing, CLAUDE_SANDBOX_PROVIDER)
         if ((input.windowsDrive ?? windowsDriveMounted)()) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_WSL_WINDOWS_DRIVE }
         // Claude Code's sandbox always has a network namespace of its own: the public web goes through its proxy.
-        return (await probeBubblewrapCandidates(candidates, (program) => probeBubblewrap(program, env, true, CLAUDE_SANDBOX_PROVIDER, run))) ?? proxyStarts(network)
+        return (await probeBubblewrapCandidates(candidates, 'claude', (program) => probeBubblewrap(program, env, true, CLAUDE_SANDBOX_PROVIDER, run))) ?? proxyStarts(network)
       }
       if (platform === 'darwin') {
         const result = await run(SANDBOX_EXEC, ['-p', '(version 1)\n(allow default)', '/usr/bin/true'], env)

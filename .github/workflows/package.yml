@@ -106,6 +106,11 @@ jobs:
             native/voice-engine/target
           key: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-
+      # The pinned source archives of bubblewrap and socat, checked against their SHA-256 at every build.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/sandbox-helpers/target/downloads
+          key: sandbox-helper-sources-${{ hashFiles('scripts/build-sandbox-helpers.mjs') }}
       - run: npm run dist:linux
       - name: Check the package carries the input helper
         run: test -x "$UNPACKED/resources/input-helper/mousse-input"

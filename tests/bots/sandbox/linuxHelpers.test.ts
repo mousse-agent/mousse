@@ -34,8 +34,8 @@ describe('where the shipped helpers are looked for', () => {
   })
 
   it('none off Linux, and none with MOUSSE_SANDBOX_HELPERS=system', () => {
-    expect(linuxSandboxHelpers({}, 'darwin')).toEqual({})
-    expect(linuxSandboxHelpers({ MOUSSE_SANDBOX_HELPERS: ' System ' }, 'linux')).toEqual({})
+    expect(linuxSandboxHelpers('darwin', {})).toEqual({})
+    expect(linuxSandboxHelpers('linux', { MOUSSE_SANDBOX_HELPERS: ' System ' })).toEqual({})
   })
 })
 
@@ -68,14 +68,14 @@ describe('which bubblewrap a sandbox tries, in order', () => {
     const paths: Record<string, string> = { a: '/opt/Mousse/resources/sandbox-helpers/bwrap/bwrap', b: '/usr/bin/bwrap' }
     const helpers = { bwrap: paths.a! }
     const candidates = bubblewrapCandidates({ PATH: '/usr/bin' }, helpers, () => false, (path) => posix(path) === '/usr/bin/bwrap')
-    const found = await probeBubblewrapCandidates(candidates, async (program) => {
+    const found = await probeBubblewrapCandidates(candidates, 'blocked', async (program) => {
       const name = posix(program) === paths.a ? 'a' : 'b'
       probed.push(name)
       return outcomes[name]
     })
     expect(found).toEqual(reason)
     expect(probed).toEqual(tried)
-    expect(posix(chosenBubblewrap({ PATH: '/usr/bin' }, helpers, () => false, (path) => posix(path) === '/usr/bin/bwrap') ?? '')).toBe(paths[used])
+    expect(posix(chosenBubblewrap({ PATH: '/usr/bin' }, 'blocked', helpers, () => false, (path) => posix(path) === '/usr/bin/bwrap') ?? '')).toBe(paths[used])
   })
 })
 

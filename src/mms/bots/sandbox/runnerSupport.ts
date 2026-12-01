@@ -16,7 +16,7 @@ export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: Nod
   const { platform, env } = input
   const runtime = input.runtime ?? 'mousse'
   const provider = runtime === 'pi' ? 'Pi' : 'Mousse'
-  const helpers = platform === 'linux' ? input.helpers ?? linuxSandboxHelpers(env, platform) : {}
+  const helpers = platform === 'linux' ? input.helpers ?? linuxSandboxHelpers(platform) : {}
   const publicWeb = runtime === 'mousse' && Boolean(helpers.relay)
   const gives: BotSandboxNetworkKind[] = publicWeb ? ['blocked', 'public', 'direct'] : ['blocked', 'direct']
   return {

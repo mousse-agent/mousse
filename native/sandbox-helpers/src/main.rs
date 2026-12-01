@@ -91,7 +91,9 @@ mod relay {
             Err(error) => return not_started(&format!("can't listen on 127.0.0.1:{}: {error}", args.port)),
         };
         let socket = args.socket.clone();
-        thread::spawn(move || accept(listener, socket));
+        if thread::Builder::new().spawn(move || accept(listener, socket)).is_err() {
+            return not_started("can't start its listener");
+        }
         let mut child = match Command::new(&args.command[0]).args(&args.command[1..]).spawn() {
             Ok(child) => child,
             Err(error) => return not_started(&format!("can't start {}: {error}", args.command[0].to_string_lossy())),
@@ -110,7 +112,9 @@ mod relay {
             match stream {
                 Ok(client) => {
                     let socket = socket.clone();
-                    thread::spawn(move || connect(client, &socket));
+                    // No thread to spare (the command opened too many connections at once): this one is closed, and the
+                    // relay and the command carry on.
+                    let _ = thread::Builder::new().spawn(move || connect(client, &socket));
                 }
                 // Out of files or memory for a moment: try again shortly rather than spin.
                 Err(_) => thread::sleep(Duration::from_millis(50)),
@@ -126,7 +130,9 @@ mod relay {
         let (Ok(client_reader), Ok(upstream_writer)) = (client.try_clone(), upstream.try_clone()) else {
             return;
         };
-        let out = thread::spawn(move || pump(client_reader, upstream_writer, |stream: &UnixStream| stream.shutdown(Shutdown::Write)));
+        let Ok(out) = thread::Builder::new().spawn(move || pump(client_reader, upstream_writer, |stream: &UnixStream| stream.shutdown(Shutdown::Write))) else {
+            return;
+        };
         pump(upstream, client, |stream: &TcpStream| stream.shutdown(Shutdown::Write));
         let _ = out.join();
     }

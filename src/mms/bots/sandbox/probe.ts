@@ -29,6 +29,15 @@ function fileExists(path: string): boolean {
   }
 }
 
+/** Whether this Linux runs in WSL (1 or 2): its kernel names Microsoft. */
+export function isWsl(read: () => string = () => readFileSync('/proc/version', 'utf8')): boolean {
+  try {
+    return /microsoft/i.test(read())
+  } catch {
+    return false
+  }
+}
+
 /** Whether this Linux is WSL 1, which has no user namespaces (its kernel names Microsoft, but no WSL 2 kernel). */
 export function isWsl1(read: () => string = () => readFileSync('/proc/version', 'utf8')): boolean {
   let version: string
@@ -60,8 +69,11 @@ const USERNS_REFUSED = /setting up uid map|uid map: Permission denied|No permiss
 /** What the card's details say first when AppArmor's rule is what refuses user namespaces. */
 export const APPARMOR_USERNS_DETAIL = "This Linux's AppArmor rule for user namespaces (kernel.apparmor_restrict_unprivileged_userns) blocks the sandbox. It allows them only to programs with an AppArmor profile, such as /usr/bin/bwrap with Ubuntu's bwrap-userns-restrict profile."
 
-/** bubblewrap's words when a folder it must use is on a Windows drive WSL mounted (`/mnt/<drive>/…`). */
-const WSL_DRIVE_FAILED = /^bwrap: (?:Can't (?:mkdir|bind mount|find source path|create file at)|Failed to (?:mount|bind))[^\n]*\/mnt\/[a-z]\/[^\n]*/im
+/**
+ * bubblewrap's words when it is refused a folder on a Windows drive WSL mounted (`/mnt/<drive>/…`). A folder that is
+ * simply missing there is not the drive's fault, and keeps bubblewrap's own words.
+ */
+const WSL_DRIVE_FAILED = /^bwrap: (?:Can't (?:mkdir|bind mount|create file at)|Failed to (?:mount|bind))[^\n]*\/mnt\/[a-z]\/[^\n]*(?:Permission denied|Operation not permitted|Read-only file system)[^\n]*/im
 
 /** What the card's details say first when a bot's folder is on a Windows drive the sandbox can't use. */
 export const WSL_DRIVE_DETAIL = "A folder this bot's commands use is on a Windows drive, which the sandbox can't use here. Keep the bot's folders in the Linux file system, or turn off this limit."
@@ -70,10 +82,11 @@ export const WSL_DRIVE_DETAIL = "A folder this bot's commands use is on a Window
  * What a failed Linux sandbox start says, as a reason (`start_failed` keeps what it printed): WSL 1; a Windows drive
  * the sandbox can't use; user namespaces refused, saying so when AppArmor's rule is why; else what it printed.
  */
-export function linuxStartFailure(output: string, provider: string, restricted: () => boolean = appArmorRestrictsUserns): BotSandboxUnavailable {
+export function linuxStartFailure(output: string, provider: string, restricted: () => boolean = appArmorRestrictsUserns, wsl: () => boolean = isWsl): BotSandboxUnavailable {
   if (isWsl1()) return { reason: 'wsl1', provider, repair: 'none' }
   const said = output.trim()
-  const drive = WSL_DRIVE_FAILED.exec(said)
+  // Only on WSL is `/mnt/<letter>/` a Windows drive.
+  const drive = WSL_DRIVE_FAILED.test(said) && wsl() ? WSL_DRIVE_FAILED.exec(said) : null
   if (drive) return { reason: 'start_failed', provider, repair: 'none', detail: `${WSL_DRIVE_DETAIL} (${drive[0].trim()})`.slice(0, 600) }
   if (USERNS_REFUSED.test(said)) {
     const detail = restricted() ? `${APPARMOR_USERNS_DETAIL}${said ? ` (${said.slice(-300)})` : ''}` : said.slice(-600)

@@ -87,7 +87,7 @@ Mousse's Linux app and CLI (which runs bots on servers and in WSL 2) carry `reso
 - `bwrap/bwrap`: bubblewrap 0.13.1 from its release source, with libcap linked in, so it needs only glibc 2.35 or later.
 - `socat/socat`: socat 1.8.1.3, built without TLS or readline, for Claude Code's own sandbox, which runs socat to reach its proxy from inside its network namespace.
 - `relay/mousse-sandbox-relay`: Mousse's relay (`native/sandbox-helpers`, Rust, no crates). Mousse's runner binds it and its proxy's Unix socket into a command's sandbox (`/run/mousse-sandbox/`). It checks the proxy answers, listens on the sandbox's own `127.0.0.1:3128`, relays each connection to the socket byte for byte, runs the command with `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and their lowercase forms) naming that port and `NODE_USE_ENV_PROXY=1` (Node 24's `fetch` ignores the proxy variables without it), and exits with the command's code. When it can't, it prints `mousse-sandbox-relay: …` and exits 125, which reads as a failed start.
-- `sources/`: the exact source archives bubblewrap and socat were built from, as their licences (LGPL-2.0-or-later, GPL-2.0) ask.
+- `sources/`: what the licences (LGPL-2.0-or-later, GPL-2.0, libcap's BSD-3-Clause) ask to ship with them: the exact source archives bubblewrap and socat were built from, the script that built them, and libcap's copyright and licence.
 
 How they are chosen (`linuxHelpers.ts`):
 

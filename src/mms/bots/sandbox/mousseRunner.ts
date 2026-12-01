@@ -4,7 +4,7 @@ import { posix } from 'node:path'
 import { LINUX_RUN_KEPT_OPEN, LINUX_SYSTEM_FOLDERS } from '../../harness/linuxFolders'
 import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { runningBotConnectProxy, sharedBotConnectProxy, type BotConnectProxy } from './connectProxy'
-import { bubblewrapCandidates, chosenBubblewrap, linuxSandboxHelpers, probeBubblewrapCandidates, type LinuxSandboxHelpers } from './linuxHelpers'
+import { bubblewrapCandidates, chosenBubblewrap, linuxSandboxHelpers, probeBubblewrapCandidates, type BubblewrapUse, type LinuxSandboxHelpers } from './linuxHelpers'
 import { isWsl1, linuxStartFailure, missingPackages, probeBubblewrap, runProbe } from './probe'
 
 /**
@@ -34,7 +34,7 @@ export async function probeMousseRunner(input: { platform: NodeJS.Platform; env:
   const run = input.run ?? runProbe
   if (input.platform === 'linux') {
     if (isWsl1()) return { reason: 'wsl1', provider: PROVIDER, repair: 'none' }
-    const helpers = input.helpers ?? linuxSandboxHelpers(input.env)
+    const helpers = input.helpers ?? linuxSandboxHelpers(input.platform)
     const candidates = bubblewrapCandidates(input.env, helpers)
     if (!candidates.length) return missingPackages(['bubblewrap'], PROVIDER)
     let wrap: { args: string[]; command: string[] } | undefined
@@ -52,13 +52,18 @@ export async function probeMousseRunner(input: { platform: NodeJS.Platform; env:
       wrap = { args: ['--tmpfs', '/run', ...publicWebBinds(route)], command: publicWebCommand() }
     }
     const unshareNet = input.network.kind !== 'direct' && input.network.kind !== 'open'
-    return probeBubblewrapCandidates(candidates, (program) => probeBubblewrap(program, input.env, unshareNet, PROVIDER, run, wrap))
+    return probeBubblewrapCandidates(candidates, bubblewrapUse(input.network), (program) => probeBubblewrap(program, input.env, unshareNet, PROVIDER, run, wrap))
   }
   if (input.platform === 'darwin') {
     const result = await run(SANDBOX_EXEC, ['-p', seatbeltProfile({ writable: [], readable: [], home: homedir(), network: input.network }), '/usr/bin/true'], input.env)
     return result.code === 0 ? undefined : { reason: 'start_failed', provider: PROVIDER, repair: 'none', ...(result.output.trim() ? { detail: result.output.trim().slice(-600) } : {}) }
   }
   return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(input.platform), repair: 'none' }
+}
+
+/** What Mousse's runner starts bubblewrap for with `network` (a saved `open` is Direct here). */
+function bubblewrapUse(network: BotSandboxNetwork): BubblewrapUse {
+  return network.kind === 'open' ? 'direct' : network.kind
 }
 
 /** The folders one command may use. */
@@ -86,8 +91,8 @@ export function botRunnerFolders(workspace: { roots: readonly string[]; access: 
  */
 export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held' }>, command: string | readonly string[], folders: MousseRunnerFolders, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, helpers?: LinuxSandboxHelpers): { program: string; args: string[] } {
   if (platform === 'linux') {
-    const shipped = helpers ?? linuxSandboxHelpers(env)
-    const bwrap = chosenBubblewrap(env, shipped) ?? '/usr/bin/bwrap'
+    const shipped = helpers ?? linuxSandboxHelpers(platform)
+    const bwrap = chosenBubblewrap(env, bubblewrapUse(policy.network), shipped) ?? '/usr/bin/bwrap'
     return { program: bwrap, args: bubblewrapArgs(command, { ...folders, network: policy.network, ...(policy.network.kind === 'public' ? { publicWeb: publicWebRoute(shipped) } : {}) }) }
   }
   if (platform === 'darwin') {

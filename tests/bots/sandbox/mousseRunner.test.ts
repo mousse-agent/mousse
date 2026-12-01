@@ -144,9 +144,15 @@ describe("a held command's start: the sandbox's own failure, or the command's", 
   })
 
   it("a bot folder on a Windows drive, and AppArmor's rule, say so in the details", () => {
-    const drive = linuxStartFailure("bwrap: Can't mkdir /mnt/c/Users/me/bot: Permission denied", 'Mousse', () => false)
+    const refusedDrive = "bwrap: Can't mkdir /mnt/c/Users/me/bot: Permission denied"
+    const drive = linuxStartFailure(refusedDrive, 'Mousse', () => false, () => true)
     expect(drive).toMatchObject({ reason: 'start_failed', detail: expect.stringContaining(WSL_DRIVE_DETAIL) })
     expect(drive.detail).toContain('/mnt/c/Users/me/bot')
+    // A folder that is simply missing there (seen on WSL 2) is not the drive's fault.
+    const missing = "bwrap: Can't find source path /mnt/c/gone: No such file or directory"
+    expect(linuxStartFailure(missing, 'Mousse', () => false, () => true)).toMatchObject({ reason: 'start_failed', detail: missing })
+    // Off WSL, /mnt/c is any folder: bubblewrap's own words.
+    expect(linuxStartFailure(refusedDrive, 'Mousse', () => false, () => false)).toMatchObject({ reason: 'start_failed', detail: refusedDrive })
     const refused = 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted'
     expect(linuxStartFailure(refused, 'Mousse', () => true)).toMatchObject({ reason: 'userns_blocked', detail: expect.stringContaining(APPARMOR_USERNS_DETAIL) })
     expect(linuxStartFailure(refused, 'Mousse', () => false)).toMatchObject({ reason: 'userns_blocked', detail: refused })
@@ -180,7 +186,7 @@ describe("who can't start it, in the owner's words", () => {
 })
 
 // The real sandbox, where this computer has it: the bubblewrap a launch uses (the shipped one, else the system's).
-const BWRAP = process.platform === 'linux' ? chosenBubblewrap(process.env) : undefined
+const BWRAP = process.platform === 'linux' ? chosenBubblewrap(process.env, 'blocked') : undefined
 const SANDBOX_EXEC = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')
 
 describe.runIf(BWRAP !== undefined || SANDBOX_EXEC)('a held command in the real sandbox', () => {
@@ -253,8 +259,21 @@ describe.runIf(SHIPPED.bwrap !== undefined && SHIPPED.relay !== undefined)("a he
     })
   }
 
-  it('starts in the probe, the public web included', async () => {
+  it("starts in the probe, the public web included; launched as a bot's command is, Mousse's own proxy refuses this computer", async () => {
+    const { files, port } = await start()
     expect(await mousseRunnerSupport({ platform: 'linux', env: process.env, helpers: SHIPPED }).probe({ kind: 'public' })).toBeUndefined()
+    // The launch a background or secret command gets: the shared proxy the probe started, with its rules.
+    const request = `exec 3<>/dev/tcp/127.0.0.1/3128 && printf 'GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3 && cat <&3`
+    const launch = mousseHeldSpawn({ kind: 'held', revision: 1, network: { kind: 'public' } }, ['/bin/bash', '-c', request], { cwd: files, writable: [files], readOnly: [] }, 'linux', process.env, SHIPPED)
+    const out = await new Promise<string>((resolve) => {
+      const child = spawn(launch.program, launch.args, { cwd: files, stdio: ['ignore', 'pipe', 'pipe'] })
+      let text = ''
+      child.stdout.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')))
+      child.stderr.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')))
+      child.on('close', () => resolve(text))
+    })
+    expect(out).toContain('403')
+    expect(out).not.toContain('hello from the site')
   })
 
   it('reaches a site through the proxy, and not directly; it is told where the proxy is', async () => {
