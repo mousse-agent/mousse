@@ -836,9 +836,9 @@ export class AttachedThreads {
       revision: attachment.revision || this.sequence()
     }
     const result = qualifyRoutedResult('thread.snapshot', body, this.context(node)) as Json
-    // A window that opens the thread is told when what it shows may be out of date (a current one hears only a change,
-    // so the snapshot stays the newest thing the ring holds for it).
-    this.tellFreshness(attachment, attachment.stale === true)
+    // A window that reads the thread is told whether what it shows may be out of date, a current copy too: it may hold
+    // a cached one from before this daemon started, or have missed the event that cleared it.
+    this.tellFreshness(attachment, attachment.stale === true || (online && !!attachment.handle && !attachment.replica))
     return {
       ...result,
       ...(online && !attachment.replica ? {} : { offline: { node, name: this.options.computer(node).name } })

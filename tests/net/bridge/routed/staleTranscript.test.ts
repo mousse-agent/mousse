@@ -194,8 +194,8 @@ describe('a thread of another computer whose stream looks attached but is no lon
     const first = (await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)) as Loose
     expect(first.messages).toHaveLength(1)
     expect(f.hub.attach.mock.calls.length).toBe(1)
-    // Current: windows are told nothing.
-    expect(f.freshness()).toEqual([])
+    // Current: the window that read it is told so.
+    expect(f.freshness()).toEqual([{ threadId: `${NODE}:t1`, cached: false }])
     // Later the owner names no stream for this computer: it let it go, though this one still looks attached.
     vi.setSystemTime(T0 + 3_600_000)
     f.reads([{}])
@@ -233,6 +233,50 @@ describe('a thread of another computer whose stream looks attached but is no lon
     await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)
     await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)
     expect(f.hub.attach.mock.calls.length).toBe(1)
+  })
+})
+
+describe('a window that missed when its cached copy became current', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is told the copy is current again when it reads the thread, while a copy still out of date stays cached', async () => {
+    vi.useFakeTimers({ now: T0 })
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    f.answers.push(new NetError('rate_limited'))
+    f.attaches[0].error('rate_limited')
+    expect(f.freshness().at(-1)).toMatchObject({ cached: true })
+    // Read while the stream is still lost: the copy is given, and still said to be cached.
+    f.answers.push(new NetError('rate_limited'))
+    f.reads([{}])
+    const cached = (await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)) as Loose
+    expect(cached.messages).toHaveLength(1)
+    expect(f.freshness().at(-1)).toMatchObject({ cached: true })
+    // The stream comes back and is current; the window misses the event that said so (a gap in its events).
+    await vi.advanceTimersByTimeAsync(60_000)
+    f.deliver([message('m1', T0), message('m2', T0 + 30_000)], 2)
+    expect(f.freshness().at(-1)).toEqual({ threadId: `${NODE}:t1`, cached: false })
+    const told = f.freshness().length
+    // Its catch-up reads the thread: it is told again, though nothing changed here.
+    f.reads([{}])
+    await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)
+    expect(f.freshness().slice(told)).toEqual([{ threadId: `${NODE}:t1`, cached: false }])
+  })
+
+  it('is told the copy is current by a daemon that never told it otherwise (it restarted)', async () => {
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    expect(f.freshness()).toEqual([])
+    f.reads([{}])
+    await f.attached.snapshot(NODE, 't1', `${NODE}:t1`)
+    expect(f.freshness()).toEqual([{ threadId: `${NODE}:t1`, cached: false }])
+    // Live records tell windows nothing more.
+    f.attaches[0].update({ kind: 'event', type: 'thread.message', data: { message: message('m2', T0 + 1_000) } }, { stream: 'stream-1', epoch: 5, seq: 2 })
+    expect(f.freshness()).toHaveLength(1)
   })
 })
 
