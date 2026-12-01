@@ -236,6 +236,78 @@ describe('a thread of another computer whose stream looks attached but is no lon
   })
 })
 
+describe('a window opening a thread whose stream could not be attached', () => {
+  it('reads it with the failure of its own hold, once; another window, a new attempt and the computer coming back try again', async () => {
+    const f = fake()
+    const read = (lease: string) => f.attached.snapshot(NODE, 't1', `${NODE}:t1`, lease)
+    const tries = () => f.hub.attach.mock.calls.length
+    // Its hold fails; the read that follows takes that failure instead of a second attempt.
+    f.answers.push(new NetError('peer_offline'))
+    await f.focus()
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(1)
+    // Used once: the next read tries again.
+    f.answers.push(new NetError('peer_offline'))
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(2)
+    // Another window's read is not given this window's failure, and its attempt ends this one's.
+    f.answers.push(new NetError('peer_offline'), new NetError('peer_offline'), new NetError('peer_offline'))
+    await f.focus()
+    await expect(read('other')).rejects.toMatchObject({ code: 'computer_offline' })
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(5)
+    // The computer comes back before the read: the stream it attached is read, not the old failure.
+    f.answers.push(new NetError('peer_offline'))
+    await f.focus()
+    await f.attached.nodeOnline(NODE)
+    f.deliver([message('m1', T0)], 1)
+    f.reads([{}])
+    expect(((await read('window')) as Loose).messages).toHaveLength(1)
+    expect(tries()).toBe(7)
+  })
+})
+
+describe('two windows opening the same thread while its computer cannot be reached', () => {
+  it('try its stream once between them, and each read takes the failure its own hold waited for', async () => {
+    const f = fake()
+    const read = (lease: string) => f.attached.snapshot(NODE, 't1', `${NODE}:t1`, lease)
+    f.answers.push(new NetError('peer_offline'))
+    // The second hold joins the attempt the first started.
+    await Promise.all([f.attached.focus('window', NODE, 't1'), f.attached.focus('second', NODE, 't1')])
+    expect(f.hub.attach.mock.calls.length).toBe(1)
+    await expect(read('second')).rejects.toMatchObject({ code: 'computer_offline' })
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(f.hub.attach.mock.calls.length).toBe(1)
+  })
+})
+
+describe('the agents and tasks of a thread of another computer', () => {
+  it('are never older in a snapshot than ones the stream brought while the owner answered', async () => {
+    const f = fake()
+    await f.focus()
+    f.deliver([message('m1', T0)], 1)
+    // The owner reads its agents and tasks, then the answer is slow to arrive.
+    let answer!: () => void
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    f.client.call.mockImplementationOnce(async () => {
+      const read = { agents: [{ id: 'agent-old' }], tasks: [{ id: 'task-old' }] }
+      await answered
+      return read
+    })
+    const reading = f.attached.snapshot(NODE, 't1', `${NODE}:t1`, 'window')
+    await vi.waitFor(() => expect(f.client.call).toHaveBeenCalled())
+    // Meanwhile the stream brings newer agents (the windows already show them); the tasks did not change.
+    f.attaches[0].update({ kind: 'event', type: 'agents.updated', data: { agents: [{ id: 'agent-new' }] } }, { stream: 'stream-1', epoch: 5, seq: 2 })
+    answer()
+    const snap = (await reading) as Loose
+    expect(snap.agents.map((row: Loose) => row.id)).toEqual(['agent-new'])
+    expect(snap.tasks.map((row: Loose) => row.id)).toEqual(['task-old'])
+    // A later read asks after that update: the owner's answer is the newer one.
+    f.reads([{ agents: [{ id: 'agent-later' }], tasks: [] }])
+    expect(((await f.attached.snapshot(NODE, 't1', `${NODE}:t1`, 'window')) as Loose).agents.map((row: Loose) => row.id)).toEqual(['agent-later'])
+  })
+})
+
 describe('a window that missed when its cached copy became current', () => {
   afterEach(() => {
     vi.useRealTimers()

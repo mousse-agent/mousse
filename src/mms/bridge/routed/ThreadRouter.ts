@@ -274,7 +274,8 @@ export class ThreadRouter implements ThreadRouterPort {
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
       const qualified = qualifyId(node, threadId)
-      return { result: await this.attached.snapshot(node, threadId, qualified) }
+      // The connection's id is the lease its `threads.focus` holds: a read right after a failed hold takes its failure.
+      return { result: await this.attached.snapshot(node, threadId, qualified, ctx.connection.id) }
     }
     if (method === 'git.cancelOperation') return { result: this.cancelGit(ctx, owner, node, method) }
     // Input and resizes are numbered and go one at a time, in the window's order (see `AttachedTerminals.input`).
