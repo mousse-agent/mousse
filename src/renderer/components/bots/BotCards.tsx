@@ -93,7 +93,7 @@ export function BotCards({ cards, botId, messageId, seq, at, remote = false }: {
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
       if (card.type === 'gallery') return <GalleryCard key={index} card={card} />
-      if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} /> : null
+      if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} {...(messageId !== undefined ? { cardKey: `${messageId}#${index}` } : {})} /> : null
       if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} /> : null
       return null
     })}

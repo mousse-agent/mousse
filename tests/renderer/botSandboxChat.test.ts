@@ -196,6 +196,31 @@ describe("the chat's sandbox card", () => {
     expect(button("Install what's missing", cards()[1]!)).toBeDefined()
   })
 
+  it("a new card for a launcher whose package went missing again offers Install, though an older card of it had nothing to install", async () => {
+    const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    // The older card's launcher has no state in the view (it stands as posted).
+    fake.sandboxes.inbox = { ...started, entries: { claude: started.policy } }
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_1', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    const cards = () => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-sandbox-card"]')]
+    // Repaired already: nothing to install, and that card stops offering it.
+    fake.installCommand = undefined
+    await click(button("Install what's missing", cards()[0]!))
+    expect(button("Install what's missing", cards()[0]!)).toBeUndefined()
+    // Its package goes missing again and a new card for the same launcher is posted: it offers Install.
+    fake.sandboxes.inbox = { ...started, entries: { claude: started.policy, 'claude:second': second } }
+    fake.chats.inbox = [...fake.chats.inbox, { seq: 2, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await act(async () => useBotSandbox.getState().load('inbox'))
+    await settle()
+    expect(cards()).toHaveLength(2)
+    expect(button("Install what's missing", cards()[1]!)).toBeDefined()
+  })
+
   it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
     const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
     fake.sandboxes.inbox = { ...started, runner }

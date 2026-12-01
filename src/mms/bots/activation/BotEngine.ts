@@ -4551,8 +4551,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const policy = await this.sandboxes.resolve(botId, target, 'work')
     // Background and secret commands run on Mousse's runner whatever the work's provider: About and the cards read it too.
     const runner = instanceId && this.holdsCommands(botId) ? await this.sandboxes.resolve(botId, { runner: 'mousse' }, 'watcher') : undefined
-    if (policy.kind !== 'unavailable') this.sandboxStarts(botId, sandboxEntry(target))
-    if (runner && runner.kind !== 'unavailable') this.sandboxStarts(botId, RUNNER_ENTRY)
+    if (policy.kind !== 'unavailable') this.sandboxCards.get(botId)?.delete(sandboxEntry(target))
+    if (runner && runner.kind !== 'unavailable') this.sandboxCards.get(botId)?.delete(RUNNER_ENTRY)
+    // Parked work's own launchers are probed whatever these two read: the one it waits for may have been fixed alone.
+    this.wakeSandboxWaiters(botId, true)
     // Every other launcher a card was posted for, read as it stands: its card shows its own state (`BotSandboxView.entries`).
     const entries: Record<string, BotSandboxPolicy> = {}
     for (const entry of this.sandboxCards.get(botId)?.keys() ?? []) entries[entry] = this.sandboxes.resolveNow(botId, sandboxTargetOf(entry), entry === RUNNER_ENTRY ? 'watcher' : 'work')

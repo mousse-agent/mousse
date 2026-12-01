@@ -38,14 +38,19 @@ interface BotSandboxState {
   load(botId: string, recheck?: boolean): Promise<void>
   /** Changes a switch (`revision`: refused as stale when the setting moved since it was read; then it is read again). */
   set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork }, revision?: boolean): Promise<void>
-  /** Install what's missing, on the bot's computer. */
-  /** `entry`: the launcher of the card Install was pressed on (`BotSandboxCard.entry`). */
-  install(botId: string, entry?: string): Promise<void>
+  /**
+   * Install what's missing, on the bot's computer. `entry`: the launcher of the card Install was pressed on
+   * (`BotSandboxCard.entry`); `card`: that card's own key (`installKey`), under which "nothing to install" is kept.
+   */
+  install(botId: string, entry?: string, card?: string): Promise<void>
 }
 
-/** Where Install was pressed: the bot (About), or the bot and the launcher of a card (`BotSandboxCard.entry`). */
-export function installKey(botId: string, entry?: string): string {
-  return entry === undefined ? botId : `${botId}\u0000${entry}`
+/**
+ * Where Install was pressed: the bot (About), or one card (`card`: its message and place in it). A later card for the
+ * same launcher, posted when its package went missing again, is another card and offers Install again.
+ */
+export function installKey(botId: string, card?: string): string {
+  return card === undefined ? botId : `${botId}\u0000${card}`
 }
 
 const without = <T,>(record: Readonly<Record<string, T>>, key: string): Record<string, T> => {
@@ -109,7 +114,7 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     // Someone changed it meanwhile (another window): what it is now shows.
     if (stale) await get().load(botId)
   },
-  async install(botId, entry) {
+  async install(botId, entry, card) {
     if (get().installing[botId] || get().busy[botId]) return
     set((state) => ({ busy: { ...state.busy, [botId]: true }, errors: without(state.errors, botId) }))
     let command: string | undefined
@@ -121,7 +126,7 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     }
     set((state) => ({ busy: without(state.busy, botId) }))
     if (!command) {
-      set((state) => ({ noInstall: { ...state.noInstall, [installKey(botId, entry)]: true } }))
+      set((state) => ({ noInstall: { ...state.noInstall, [card ?? installKey(botId)]: true } }))
       return
     }
     const node = useBotsStore.getState().bots.find((bot) => bot.id === botId)?.lives?.node ?? null
@@ -144,13 +149,13 @@ function repairs(policy: BotSandboxPolicy, noInstall: boolean): { unavailable: b
 }
 
 /** Turn off sandbox for this bot and Install what's missing (only where a package fixes it), as neutral buttons. */
-function Repairs({ botId, install, blocked, entry }: { botId: string; install: boolean; blocked: string | undefined; entry?: string }) {
+function Repairs({ botId, install, blocked, entry, card }: { botId: string; install: boolean; blocked: string | undefined; entry?: string; card?: string }) {
   const busy = useBotSandbox((s) => Boolean(s.busy[botId]))
   const installing = useBotSandbox((s) => Boolean(s.installing[botId]))
   const store = useBotSandbox.getState
   return <span className="bot-sandbox-actions">
     <button type="button" className="settings-btn" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => void store().set(botId, { sandbox: 'off' })}>{BOT_SANDBOX_TURN_OFF}</button>
-    {install ? <button type="button" className="settings-btn" disabled={busy || installing || Boolean(blocked)} title={blocked} onClick={() => void store().install(botId, entry)}>{BOT_SANDBOX_INSTALL}</button> : null}
+    {install ? <button type="button" className="settings-btn" disabled={busy || installing || Boolean(blocked)} title={blocked} onClick={() => void store().install(botId, entry, card)}>{BOT_SANDBOX_INSTALL}</button> : null}
   </span>
 }
 
@@ -210,11 +215,13 @@ export function BotSandboxRows({ bot, open, refresh, Row, surface = false }: { b
  * sandbox printed under Details, and the two buttons. It reads what the sandbox is now: once it starts or is turned off,
  * the card keeps its reason and says what holds now instead of the buttons.
  */
-export function BotSandboxCardRow({ botId, card }: { botId: string; card: BotSandboxCard }) {
+export function BotSandboxCardRow({ botId, card, cardKey }: { botId: string; card: BotSandboxCard; cardKey?: string }) {
+  // This card's own "nothing to install" (`installKey`): by its message and place, else by its launcher.
+  const remembered = installKey(botId, cardKey ?? card.entry ?? '')
   const bot = useBotsStore((s) => s.bots.find((entry) => entry.id === botId))
   const view = useBotSandbox((s) => s.views[botId])
   const error = useBotSandbox((s) => s.errors[botId])
-  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[installKey(botId, card.entry)]))
+  const noInstall = useBotSandbox((s) => Boolean(s.noInstall[remembered]))
   const away = Boolean(bot?.lives?.offline)
   useEffect(() => { if (!away) void useBotSandbox.getState().load(botId) }, [botId, away])
   const blocked = bot ? botSetupBlock(bot) : undefined
@@ -228,7 +235,7 @@ export function BotSandboxCardRow({ botId, card }: { botId: string; card: BotSan
     <p className="bot-sandbox-text">{card.text}</p>
     <p className="bot-sandbox-state">{settled ? botSandboxStatusLine({ computer: view!.computer, policy: now! }) : BOT_SANDBOX_WAITING}</p>
     {card.detail ? <details className="bot-sandbox-detail"><summary>Details</summary><pre>{card.detail}</pre></details> : null}
-    {settled ? null : <Repairs botId={botId} install={install} blocked={blocked} entry={card.entry} />}
+    {settled ? null : <Repairs botId={botId} install={install} blocked={blocked} entry={card.entry} card={remembered} />}
     {error ? <p className="bot-sandbox-state is-bad" role="alert">{error}</p> : null}
   </section>
 }

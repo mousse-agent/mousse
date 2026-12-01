@@ -162,9 +162,13 @@ describe("a bot's command sandbox setting", () => {
     await vi.waitFor(() => expect(sandboxes().probed(botId, { instanceId: 'second' })).toBe(true))
     await new Promise((done) => setTimeout(done, 20))
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
-    // The owner installs it: the next look probes `second` again, and the work carries on.
+    // The owner installs it, while the work's own entry and Mousse's runner can't start: the next look still probes
+    // `second` again, and the work carries on.
+    support = { ...STARTING_SANDBOX, key: 'broken', probe: async () => missingPackages(['bubblewrap'], 'Claude Code') }
     socat = true
-    await f.bots.service.sandboxGet(botId)
+    const view = await f.bots.service.sandboxGet(botId)
+    expect(view.policy.kind).toBe('unavailable')
+    expect(view.runner?.kind ?? 'unavailable').toBe('unavailable')
     await vi.waitFor(() => expect(f.store.activation(turn.id)!.status).not.toBe('blocked'))
   })
 
