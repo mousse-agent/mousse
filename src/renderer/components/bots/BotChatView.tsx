@@ -479,7 +479,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
       {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
-      {stepsOpen && <BotSteps chips={steps} />}
+      {stepsOpen && <BotSteps botId={bot.id} chips={steps} />}
       {(steps.length > 0 || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {steps.length > 0 && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime message={message} />}
@@ -528,7 +528,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       onClose={() => setPickingFolder(false)} />}
     {canSnooze && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
-    {question && <BotQuestionReplies question={question}
+    {question && <BotQuestionReplies botId={bot.id} question={question}
       onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
       onOther={() => onReply(row)} />}
   </article>

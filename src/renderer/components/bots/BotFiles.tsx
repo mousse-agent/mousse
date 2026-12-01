@@ -130,7 +130,7 @@ export function BotLink({ href: written, children, byOwner = false, ...props }: 
   // A bot of another computer links no file here.
   if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
-  if (route.kind === 'thread') return <ThreadChip threadId={chatThreadId(route.threadId, host?.botId, host?.remote === true, byOwner)} label={threadLinkLabel(href, children)} />
+  if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={chatThreadId(route.threadId, host?.botId, host?.remote === true, byOwner)} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot' && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>

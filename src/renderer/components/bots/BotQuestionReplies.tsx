@@ -14,7 +14,8 @@ import { openThread } from './BotSteps'
  * question) takes the buttons over while the question waits, so they are only ever under the latest row that carries it,
  * and shows nothing after: the question's own bubble says how it went.
  */
-export function BotQuestionReplies({ question, onAnswer, onOther }: {
+export function BotQuestionReplies({ botId, question, onAnswer, onOther }: {
+  botId?: string
   question: BotChatQuestion
   /** Sends the tap; true once it went through. */
   onAnswer(choice: string): Promise<boolean>
@@ -47,7 +48,7 @@ export function BotQuestionReplies({ question, onAnswer, onOther }: {
   const thread = question.thread
   return <div className={`bot-ask-replies bot-question-replies${detailed ? ' has-details' : ''}`} data-status={question.status}>
     {thread && <p className="bot-question-settled">
-      {'Asked in '}<button type="button" className="bot-question-thread" title="Open this thread" onClick={() => openThread(thread.threadId)}>{thread.title}</button>
+      {'Asked in '}<button type="button" className="bot-question-thread" title="Open this thread" onClick={(event) => openThread(thread.threadId, botId, event)}>{thread.title}</button>
     </p>}
     {/* The thread's options that can't be buttons, each label exactly as written: plain text, never Markdown, every
         space and line break kept. */}

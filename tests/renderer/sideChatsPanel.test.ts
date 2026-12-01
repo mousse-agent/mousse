@@ -7,6 +7,10 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
+import { ThreadChip } from '../../src/renderer/components/ThreadChip'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
+import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -68,7 +72,7 @@ beforeEach(() => {
   platformRequest.mockReset().mockImplementation(never)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
-    threads: { newSideChat, focus },
+    threads: { newSideChat, focus, select: vi.fn(async () => undefined) },
     orchestrator: { getMessages },
     platformRequest: { request: platformRequest }
   })
@@ -94,13 +98,38 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   useAppStore.setState(initialState, true)
-  useSideChatsStore.setState({ openByParent: {}, transcripts: {} })
+  useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  useSideThreadStore.getState().clear()
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   vi.unstubAllGlobals()
 })
 
 const render = () => act(() => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(SideChatsPanel))))
 const tab = () => [...host.querySelectorAll('.main-view-tab')].find((item) => item.querySelector('.main-view-tab-label'))!
 const rowNames = () => [...host.querySelectorAll('.side-chats-list .lineage-name')].map(text)
+
+it('opens a subagent chip beside its parent and restores full navigation when switched off', async () => {
+  act(() => useAppStore.setState((state) => ({
+    sidebarMode: 'projects',
+    threadsSidebarOpen: false,
+    threads: [...state.threads, thread('reviewer', 'Reviewer', {
+      parentThreadId: 'parent', rootThreadId: 'parent', relationship: 'subagent'
+    })]
+  })))
+  await act(async () => root.render(createElement(Fragment, null,
+    createElement(ThreadChip, { threadId: 'reviewer' }), createElement(MainViewTabs), createElement(MainViewPanel))))
+  const chip = host.querySelector<HTMLAnchorElement>('a[aria-label^="Open thread Reviewer"]')!
+  await act(async () => { chip.click() })
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Open in main view"]')).not.toBeNull())
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+  expect(getMessages).toHaveBeenCalledWith('reviewer')
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Reviewer"]')!.click() })
+  expect(host.querySelector('[aria-label="Open in main view"]')).toBeNull()
+
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
+  await act(async () => { chip.click() })
+  expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
+})
 
 describe('the Side chats panel', () => {
   it('lists the open thread\'s live side chats, forks a new one and opens it under a titled tab that goes back', async () => {

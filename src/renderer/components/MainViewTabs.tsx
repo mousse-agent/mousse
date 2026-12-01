@@ -7,8 +7,10 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, Terminal, X } from '../lib/icons'
+import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { useOpenSubagent } from '../stores/sideThreadStore'
+import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
 import { surfaceTabItems, type SurfaceTabItem } from '../lib/surfaces'
@@ -24,7 +26,8 @@ const TAB_ICONS = {
   git: GitCompare,
   pullRequest: GitPullRequest,
   sideChats: MessagesSquare,
-  documents: FileText
+  documents: FileText,
+  subagent: RowSubagent
 } as const
 
 export function MainViewTabs() {
@@ -41,6 +44,7 @@ export function MainViewTabs() {
   const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
+  const openSubagent = useOpenSubagent(activeThreadId)
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
@@ -73,6 +77,7 @@ export function MainViewTabs() {
     browsers: visibleBrowsers,
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
+    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -172,6 +177,10 @@ export function MainViewTabs() {
       closePanelIfLast()
       return
     }
+    if (item.view === 'subagent') {
+      if (activeThreadId) closeSubagentSideTab(activeThreadId)
+      return
+    }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
   }
@@ -204,7 +213,7 @@ export function MainViewTabs() {
         return (
           <div
             key={item.key}
-            className={`main-view-tab${selected ? ' active' : ''}${item.back ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
+            className={`main-view-tab${selected ? ' active' : ''}${item.back || item.view === 'subagent' ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
             onKeyDown={(event) => {
               if (item.view === 'files' && item.resourceId && event.key === 'Delete') {
                 event.preventDefault()

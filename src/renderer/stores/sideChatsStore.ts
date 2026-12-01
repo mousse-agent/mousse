@@ -2,18 +2,24 @@ import { create } from 'zustand'
 import type { ChatMessage, Thread } from '../../shared/types'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { cursorIndex } from '../../shared/pageCursor'
+import { errorText } from '../lib/errorText'
 import { reconcileMessageSnapshot, sortMessagesDeterministic, upsertMessage, useAppStore } from './appStore'
 
 /**
- * Side chats (`Thread.lineage.relationship: 'side'`) shown in a thread's Side chats panel: which one each thread has
- * open, and the transcripts of the ones shown. The app store's transcript is the open thread's; a side chat is never
- * the open thread, so its messages are kept here, from the same message events.
+ * Side chats (`Thread.lineage.relationship: 'side'`) shown in a thread's Side chats panel, and any other thread
+ * shown beside a chat (`SideThreadColumn`): which side chat each thread has open, and the transcripts of the threads
+ * shown. The app store's transcript is the open thread's; a thread shown in a side panel is not the open thread, so
+ * its messages are kept here, from the same message events.
  */
 interface SideChatsState {
   /** The side chat each thread's panel shows, by parent thread; none: the list. */
   openByParent: Readonly<Record<string, string>>
-  /** Transcripts of the side chats shown since the profile opened, by side chat. */
+  /** Transcripts of the side threads shown since the profile opened, by thread id. */
   transcripts: Readonly<Record<string, readonly ChatMessage[]>>
+  /** Threads whose initial transcript read has completed. */
+  loaded: Readonly<Record<string, true>>
+  /** Last read failure for a side thread whose transcript could not be loaded. */
+  loadErrors: Readonly<Record<string, string>>
   /** Shows `sideChatId` in `parentThreadId`'s panel, or the list with null. */
   open: (parentThreadId: string, sideChatId: string | null) => void
 }
@@ -21,6 +27,8 @@ interface SideChatsState {
 export const useSideChatsStore = create<SideChatsState>((set) => ({
   openByParent: {},
   transcripts: {},
+  loaded: {},
+  loadErrors: {},
   open: (parentThreadId, sideChatId) => set((state) => {
     const openByParent = { ...state.openByParent }
     if (sideChatId) openByParent[parentThreadId] = sideChatId
@@ -47,10 +55,28 @@ function rowsBefore(messages: readonly ChatMessage[], cursor: string): ChatMessa
 /** Reads `threadId`'s transcript and follows it from now on. */
 export async function loadSideChat(threadId: string): Promise<void> {
   const profileId = useAppStore.getState().profileId
-  useSideChatsStore.setState((state) => (state.transcripts[threadId] ? state : { transcripts: { ...state.transcripts, [threadId]: [] } }))
-  const messages = await window.mousse.orchestrator.getMessages(threadId)
-  if (useAppStore.getState().profileId !== profileId) return
-  writeTranscript(threadId, (current) => reconcileMessageSnapshot([...current], messages ?? []))
+  useSideChatsStore.setState((state) => {
+    const hasError = threadId in state.loadErrors
+    const hasTranscript = Boolean(state.transcripts[threadId])
+    if (hasTranscript && !hasError) return state
+    const loadErrors = hasError ? Object.fromEntries(Object.entries(state.loadErrors).filter(([id]) => id !== threadId)) : state.loadErrors
+    return {
+      transcripts: hasTranscript ? state.transcripts : { ...state.transcripts, [threadId]: [] },
+      loadErrors
+    }
+  })
+  try {
+    const messages = await window.mousse.orchestrator.getMessages(threadId)
+    if (useAppStore.getState().profileId !== profileId) return
+    writeTranscript(threadId, (current) => reconcileMessageSnapshot([...current], messages ?? []))
+    useSideChatsStore.setState((state) => ({ loaded: { ...state.loaded, [threadId]: true } }))
+  } catch (caught) {
+    if (useAppStore.getState().profileId !== profileId) return
+    useSideChatsStore.setState((state) => ({
+      loaded: { ...state.loaded, [threadId]: true },
+      loadErrors: { ...state.loadErrors, [threadId]: errorText(caught) || 'Could not load this thread.' }
+    }))
+  }
 }
 
 /** Shows `content` in `threadId`'s transcript until the service's copy of it arrives. */
@@ -128,7 +154,9 @@ export function watchSideChats(): () => void {
       }),
       // Another profile's side chats are not this one's.
       useAppStore.subscribe((state, previous) => {
-        if (state.profileId !== previous.profileId) useSideChatsStore.setState({ openByParent: {}, transcripts: {} })
+        if (state.profileId === previous.profileId) return
+        pending.clear()
+        useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
       })
     ]
     stopWatching = () => {
@@ -145,7 +173,7 @@ export function watchSideChats(): () => void {
       stopWatching?.()
       stopWatching = null
       // Not followed from here on: a panel shown again reads them afresh.
-      useSideChatsStore.setState({ transcripts: {} })
+      useSideChatsStore.setState({ transcripts: {}, loaded: {}, loadErrors: {} })
     }
   }
 }
