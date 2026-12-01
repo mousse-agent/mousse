@@ -7,7 +7,9 @@
  * - a permission of a kind the bot's permissions name (`read`, `edit`, `execute`, `fetch`), allowed or not;
  * - one naming several paths (`locations`), one of them not allowed;
  * - one of a kind no permission names (`other` or omitted): refused;
- * - a client file write, allowed or not.
+ * - a client file write, allowed or not;
+ * - a command (`execute`) with the bot's command sandbox off (runs) or on (Antigravity has none: refused with the words
+ *   of the owner's card), while reads and edits go on as before.
  */
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,6 +26,7 @@ import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { ANTIGRAVITY_CAPS, antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
 import { NEUTRAL_TOOLS } from '../../src/shared/harness/tools'
+import { botSandboxReasonText, botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
 import { holdControl } from '../support/steerHoldControl'
 
 const cleanups: Array<() => void> = []
@@ -98,10 +101,14 @@ function agentSending(asks: Ask[], writes: string[] = []) {
   return { ...agent, outcomes, writeErrors, prompts: () => promptCount }
 }
 
-/** A bot authority that allows calls whose every path is inside `allowed` (a stand-in for its roots and grant). */
-function botAllowing(allowed: string) {
+/**
+ * A bot authority that allows calls whose every path is inside `allowed` (a stand-in for its roots and grant), with its
+ * command sandbox as `policy` says (default off).
+ */
+function botAllowing(allowed: string, policy: BotSandboxPolicy = { kind: 'open', revision: 1 }) {
   const checked: NormalisedCall[] = []
-  const bot: Pick<BotAuthority, 'check'> = {
+  const bot: Pick<BotAuthority, 'check' | 'sandbox'> = {
+    sandbox: { policy, computer: 'Studio', runner: async () => policy },
     check: (call) => {
       checked.push(call)
       const path = call.kind === 'builtin' ? call.args.path : undefined
@@ -114,7 +121,7 @@ function botAllowing(allowed: string) {
 }
 
 /** One bot turn on Antigravity's caps through the ACP adapter and the real session core. */
-async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, bot: Pick<BotAuthority, 'check'>, cwd: string, withMcp = false) {
+async function botTurn(agent: Pick<ReturnType<typeof agentSending>, 'connect'>, bot: Pick<BotAuthority, 'check' | 'sandbox'>, cwd: string, withMcp = false) {
   const saved = new Map<string, SavedAcpSession>()
   const questions = new UserQuestionService()
   const asked = vi.spyOn(questions, 'requestAnswers')
@@ -178,6 +185,28 @@ describe('a bot on Antigravity', () => {
     expect(checked.map((call) => call.kind === 'builtin' ? `${call.tool}:${String(call.args.path ?? '')}` : call.kind)).toEqual([
       `edit:${existing}`, `read:${inside}`, `write:${outside}`, 'shell:', `write:${inside}`, `write:${outside}`
     ])
+  })
+
+  it("has no command sandbox anywhere: with the bot's sandbox on, its commands are unavailable", () => {
+    const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
+    const support = driver.botSandbox!({}, {} as never)
+    expect(support.runtime).toBe('antigravity')
+    const unsupported = support.unsupported!({ kind: 'open' })!
+    expect(botSandboxReasonText(unsupported)).toMatch(/^Antigravity has no command sandbox on (Windows|macOS|Linux)\.$/)
+  })
+
+  it("refuses a command while the bot's sandbox is on (it can't start here), with the owner's words; reads and edits go on", async () => {
+    const cwd = tempDir()
+    const inside = join(cwd, 'notes.md')
+    const unavailable = { kind: 'unavailable', revision: 2, reason: 'unsupported_os', provider: 'Antigravity', os: 'Windows', repair: 'none' } as const
+    const agent = agentSending([{ kind: 'execute' }, { kind: 'read', path: inside }, { kind: 'edit', path: inside }])
+    const { asked } = await botTurn(agent, botAllowing(cwd, unavailable).bot, cwd)
+    expect(agent.outcomes).toEqual(['no', 'yes', 'yes'])
+    expect(asked).not.toHaveBeenCalled()
+    // The agent is told why, in the words the owner's card has.
+    const stopping = agentStoppingAtDenial({ kind: 'execute' })
+    await botTurn(stopping, botAllowing(cwd, unavailable).bot, cwd)
+    expect(stopping.prompts[1]).toContain(botSandboxRefusal(unavailable, 'Studio'))
   })
 
   it('recognizes the attached Mousse server from the tool name, never from its display title', async () => {

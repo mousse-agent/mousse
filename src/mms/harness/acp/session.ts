@@ -301,7 +301,7 @@ export interface AcpProcess extends AcpConnection {
   /** In-flight reactive continuation started by the agent between turns. */
   continuation?: AcpContinuation
   /** The running turn is a bot's: its authority answers every permission and file request, and nobody is asked. */
-  turnBot?: Pick<BotAuthority, 'check'>
+  turnBot?: Pick<BotAuthority, 'check' | 'sandbox'>
   botMcp?: AcpChatInput['mcp']
   /** An ACP permission request can refer to a tool by id alone. */
   botToolName?(callId: string): string | undefined
@@ -626,7 +626,7 @@ export interface AcpChatInput {
    */
   bot?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
-  botAuthority?: Pick<BotAuthority, 'check'>
+  botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
   /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
   delegated?: true
   onText: (text: string) => void
