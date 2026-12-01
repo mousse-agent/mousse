@@ -11,6 +11,7 @@ import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
 import type { NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import type { SecformExpiry, SecformValue, SecretShareView } from '../../shared/secform'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11) over the host's profile-bound
@@ -158,6 +159,15 @@ export interface PersonalBotsClient {
   sandboxLaunch(botId: string, launchId: string, answer: BotsPersonalV2Params<'bots.sandbox.launch'>['answer'], expectedRevision: number): Promise<BotsPersonalV2Result<'bots.sandbox.launch'>>
   /** Opens a server of the bot's sandbox to the owner, or closes one; `askId`: the server ask it answers. */
   sandboxForward(botId: string, change: BotsPersonalV2Params<'bots.sandbox.forward'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.sandbox.forward'>>
+  /**
+   * `/secform`'s Save securely for a bot, here or of another computer (over the encrypted link, by its qualified id): the
+   * values are sent once, apart from their names, to that computer's secret store; the chip's view comes back, names only.
+   */
+  shareSecrets(botId: string, input: { fields: SecformValue[]; expiry: SecformExpiry; singleUse: boolean }): Promise<SecretShareView>
+  /** The chips of what was shared with the bot. */
+  secretShares(botId: string): Promise<SecretShareView[]>
+  /** Revoke on a chip. */
+  revokeSecretShare(botId: string, shareId: string): Promise<SecretShareView>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -187,6 +197,15 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
     sandboxLaunch: (botId, launchId, answer, expectedRevision) => call('bots.sandbox.launch', { botId, launchId, answer, expectedRevision }),
     sandboxForward: (botId, change, expectedRevision, askId) => call('bots.sandbox.forward', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
+    shareSecrets: async (botId, { fields, expiry, singleUse }) => (await call('bots.secrets.share', {
+      botId,
+      fields: fields.map(({ name, label }) => ({ name, ...(label ? { label } : {}) })),
+      values: fields.map((field) => field.value),
+      expiry,
+      ...(singleUse ? { singleUse: true } : {})
+    })).share,
+    secretShares: async (botId) => (await call('bots.secrets.list', { botId })).shares,
+    revokeSecretShare: async (botId, shareId) => (await call('bots.secrets.revoke', { botId, shareId })).share,
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,
