@@ -36,6 +36,20 @@
       "expiresAt": "2026-12-01T05:33:13.797Z"
     },
     {
+      "task": "bot-sandbox-local-servers",
+      "session": "Animatrix-a0fa06",
+      "machine": "Animatrix",
+      "branch": "bot-sandbox-local-servers",
+      "paths": [
+        "src/mms/bots/sandbox",
+        "src/shared/bots/personal/sandbox.ts",
+        "src/renderer/components/bots/BotSandboxSettings.tsx",
+        "src/shared/bots/personal/localServers.ts"
+      ],
+      "claimedAt": "2026-12-01T08:04:01.870Z",
+      "expiresAt": "2026-12-01T10:04:01.870Z"
+    },
+    {
       "task": "bot-sandbox-modal",
       "session": "Animatrix-8b50c2",
       "machine": "Animatrix",
