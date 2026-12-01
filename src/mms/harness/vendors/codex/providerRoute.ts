@@ -189,6 +189,11 @@ export function customProviderArgs(table: Pick<RunnableTable, 'name' | 'baseUrl'
     wire_api: 'responses',
     requires_openai_auth: false,
     supports_websockets: false,
+    // Codex's inner HTTP retry loop (`request_max_retries`, default 4) retries 5xx silently and
+    // sleeps the full `Retry-After` without emitting any notification. Setting it to 0 surfaces
+    // failures to the outer stream loop (`error` notifications) at once so Mousse can show retry
+    // status, fail fast on proxy `503 auth_unavailable`, and bound long `Retry-After` waits.
+    request_max_retries: 0,
     http_headers: {},
     env_http_headers: {},
     query_params: {},

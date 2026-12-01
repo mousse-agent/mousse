@@ -1,5 +1,5 @@
 import type { ProviderUsageWindow, UsageResets } from '../../../../shared/providerAuth'
-import { isAppLimitText } from '../../../orchestrator/providerErrors'
+import { isAppLimitText, isCapacityLimitText } from '../../../orchestrator/providerErrors'
 import { codexErrorKind, codexHttpStatus, type CodexErrorInfo, type RateLimitResetCredits, type RateLimitSnapshot, type RateLimitWindow } from './protocol'
 
 /** The limit the windows of a snapshot stand for. `resetsAt` (epoch seconds) is absent when the server did not report every exhausted window's reset. */
@@ -132,6 +132,7 @@ const NOT_A_LIMIT = new Set(['contextWindowExceeded', 'serverOverloaded', 'inter
  */
 export function isUsageLimitFailure(info: CodexErrorInfo | null | undefined, message: string | undefined, additionalDetails?: string | null): boolean {
   if (isAppLimitText(message, additionalDetails)) return false
+  if (isCapacityLimitText(message, additionalDetails)) return false
   if (isUsageLimitInfo(info)) return true
   const kind = codexErrorKind(info)
   return (kind === undefined || !NOT_A_LIMIT.has(kind)) && isUsageLimitText(message)

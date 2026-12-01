@@ -244,6 +244,22 @@ export function isAppLimitText(...texts: Array<string | null | undefined>): bool
 }
 
 /**
+ * A local proxy (e.g. CLIProxyAPI) put every account for the model on cooldown and answers with
+ * 503 `auth_unavailable` / `no auth available`. Retrying immediately only hammers the cooldown.
+ */
+export function isAuthUnavailableText(...texts: Array<string | null | undefined>): boolean {
+  return texts.some((text) => !!text && /\bauth_unavailable\b|\bno auth available\b/i.test(text))
+}
+
+/**
+ * OpenAI's capacity refusal (`turn_rate_limit_exceeded`: "Codex is at capacity, please try again later").
+ * Not a personal ChatGPT plan usage limit, and not something tight in-turn retries can clear.
+ */
+export function isCapacityLimitText(...texts: Array<string | null | undefined>): boolean {
+  return texts.some((text) => !!text && /\bturn_rate_limit_exceeded\b|\b(?:codex|model|service|server|system)\s+is\s+at\s+capacity\b/i.test(text))
+}
+
+/**
  * The error for an app limit: never a plan usage limit (no pause until a plan reset, the entry is not marked limited)
  * and never retried. OpenAI's wording stays on the cause, for the log.
  */
@@ -287,6 +303,8 @@ export function normalizeProviderError(error: unknown, provider?: string, respon
   if (status === 401 || /authentication_error|invalid_api_key/.test(code) || /invalid (?:api key|auth|credential)|authentication (?:failed|required|error)|unauthorized|incorrect api key/i.test(text)) return providerErrors.create('provider_auth_invalid', error, details)
   if (status === 403 || /permission_denied/.test(code) || /permission denied|forbidden|access denied|denied by policy|refused by policy/i.test(text)) return refused('provider_permission_denied')
   if (isAppLimitText(text, code)) return appLimitError(provider, error)
+  if (isAuthUnavailableText(text, code)) return providerStatusError(status ?? 503, readProviderStatus(text)?.body ?? text, { ...(provider ? { provider } : {}), code: 'provider_unavailable', errorInfo: { category: 'unavailable', retryable: false }, cause: error })
+  if (isCapacityLimitText(text, code)) return providerStatusError(status, readProviderStatus(text)?.body ?? text, { ...(provider ? { provider } : {}), code: 'provider_rate_limited', errorInfo: { category: 'unavailable', retryable: false }, cause: error })
   if (/hit your ChatGPT usage limit/i.test(text)) return usageLimitError({ provider, estimated: true }, error, details)
   if (/insufficient_quota|quota_exceeded|billing/.test(code) || /insufficient[_ ]quota|quota (?:exceeded|exhausted)|billing (?:limit|error)|credit balance|GoUsageLimitError|FreeUsageLimitError|monthly usage limit|available balance|out of budget/i.test(text)) return providerErrors.create('provider_quota_exceeded', error, details)
   if (/context(?:_|\s|-)*(?:window|length|limit)|maximum context|too many tokens|prompt is too long/i.test(text)) return providerErrors.create('provider_context_overflow', error, details)

@@ -24,9 +24,13 @@ import {
   CodexTurnFailure,
   codexEnvironment,
   codexModelOption,
+  codexRetryDetail,
+  type CodexRetryDetail,
   type CodexServiceDependencies,
   type CodexServiceOptions
 } from '../src/mms/harness/vendors/codex/CodexProviderService'
+import { customProviderArgs } from '../src/mms/harness/vendors/codex/providerRoute'
+import { managedCodexConfigArgs } from '../src/mms/harness/vendors/codex/managedRuntime'
 import { codexMcpConfigOverrides } from '../src/mms/run/mcp/attachment'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import { CODEX_ONE_SHOT_FEATURES_OFF, codexOneShotRunsOn } from '../src/mms/harness/vendors/codex/oneShot'
@@ -2592,5 +2596,303 @@ describe('plan usage limits for the usage page', () => {
     expect(again.reportedRateLimits(subject)).toMatchObject({ snapshot: limits(40), at: expect.any(Number) })
     expect(again.reportedRateLimits('chatgpt:other@example.com')).toBeUndefined()
     expect(again.reportedRateLimits(undefined)).toBeUndefined()
+  })
+})
+
+describe('Codex retry surfacing, fail-fast on cooldowns, and long Retry-After bounds', () => {
+  it.each([
+    [
+      '429 Retry-After wait (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } }, additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests' },
+      { attempt: 1, status: 429, detail: { maxAttempts: 5, cause: 'rate limited' } }
+    ],
+    [
+      '503 auth_unavailable from local proxy (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 1/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } }, additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses' },
+      { attempt: 1, status: 503, detail: { maxAttempts: 5, cause: 'no auth available (503)' } }
+    ],
+    [
+      'SSE turn_rate_limit_exceeded capacity refusal (recorded from codex-cli 0.172.0)',
+      { message: 'Reconnecting... 2/5', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: 'stream disconnected before completion: Codex is at capacity, please try again later' },
+      { attempt: 2, detail: { maxAttempts: 5, cause: 'at capacity' } }
+    ],
+    [
+      'bare Reconnecting with no status or count',
+      { message: 'Reconnecting', codexErrorInfo: null },
+      { attempt: 3, detail: { cause: 'connection error' } }
+    ]
+  ])('parses retry detail: %s', (_label, error, expected) => {
+    expect(codexRetryDetail(error, 3)).toEqual(expected)
+  })
+
+  it('disables silent inner HTTP retries (request_max_retries=0) on custom and managed provider configs', () => {
+    const helper = { command: 'node', args: ['helper.js'] }
+    expect(customProviderArgs({ name: 'Proxy', baseUrl: 'http://127.0.0.1:8317/v1' }, helper).join(' ')).toContain('request_max_retries=0')
+    expect(managedCodexConfigArgs(helper).join(' ')).toContain('request_max_retries=0')
+  })
+
+  function retryServer(options: {
+    onTurnStart: (out: PassThrough) => void
+    rateLimits?: Reply
+    interruptCompletes?: boolean
+  }) {
+    const server = scriptedServer((message) => {
+      switch (message.method) {
+        case 'account/read':
+          return chatgpt
+        case 'config/read':
+          return { result: { config: { mcp_servers: {} }, layers: [] } }
+        case 'thread/start':
+        case 'thread/resume':
+          return { result: { thread: { id: 'thr-1' }, model: 'gpt-x', modelProvider: CODEX_MODEL_PROVIDER, cwd: home } }
+        case 'turn/start':
+          setImmediate(() => options.onTurnStart(server.processes.at(-1)!.stdout))
+          return { result: { turn: { id: 'turn-1', status: 'inProgress', error: null } } }
+        case 'turn/interrupt':
+          if (options.interruptCompletes !== false) {
+            setImmediate(() => {
+              server.processes.at(-1)!.stdout.write(JSON.stringify({
+                method: 'turn/completed',
+                params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'interrupted', error: null } }
+              }) + '\n')
+            })
+          }
+          return { result: {} }
+        case 'account/rateLimits/read':
+          return options.rateLimits ?? { error: { code: -32601, message: 'method not found' } }
+        default:
+          return { result: {} }
+      }
+    })
+    return server
+  }
+
+  it('fails fast on 503 auth_unavailable during willRetry without waiting out Codex retries', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+            }
+          }
+        }) + '\n')
+      }
+    })
+    const retries: Array<{ attempt: number; detail?: CodexRetryDetail }> = []
+    const service = create(server)
+    const err = await service.chat({
+      threadId: 't',
+      cwd: home,
+      model: 'gpt-x',
+      prompt: 'hi',
+      onText: () => {},
+      onRetry: (attempt, detail) => retries.push({ attempt, detail })
+    }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('no auth available')
+    expect((err as CodexTurnFailure).httpStatus).toBe(503)
+    expect(retries).toEqual([])
+    expect(server.methods()).toContain('turn/interrupt')
+  })
+
+  it('fails fast on SSE turn_rate_limit_exceeded capacity refusal without treating it as a 5-hour plan limit', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+              additionalDetails: 'stream disconnected before completion: Codex is at capacity, please try again later'
+            }
+          }
+        }) + '\n')
+      }
+    })
+    const service = create(server)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('Codex is at capacity, please try again later')
+    expect(server.methods()).toContain('turn/interrupt')
+    expect(server.methods()).not.toContain('account/rateLimits/read')
+  })
+
+  it('interrupts a silent 429 Retry-After sleep once retryRateLimitTimeoutMs elapses and fails cleanly when no plan window is exhausted', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+      },
+      rateLimits: {
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 7200 },
+            secondary: { usedPercent: 5, windowDurationMins: 10_080, resetsAt: Math.floor(Date.now() / 1000) + 86400 }
+          }
+        }
+      }
+    })
+    const retries: Array<{ attempt: number; detail?: CodexRetryDetail }> = []
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 60 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const err = await service.chat({
+      threadId: 't',
+      cwd: home,
+      model: 'gpt-x',
+      prompt: 'hi',
+      onText: () => {},
+      onRetry: (attempt, detail) => retries.push({ attempt, detail })
+    }).catch((caught: unknown) => caught)
+    expect(retries).toEqual([{ attempt: 1, detail: { maxAttempts: 5, cause: 'rate limited' } }])
+    expect(server.methods()).toContain('turn/interrupt')
+    expect(err).toMatchObject({
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      details: { provider: 'codex', status: 429 }
+    })
+    expect((err as Error).message).toContain('429 ·')
+  })
+
+  it('pauses with the real plan reset when a timed-out 429 wait coincides with an exhausted ChatGPT plan window', async () => {
+    const resetAt = Math.floor(Date.now() / 1000) + 3600
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+      },
+      rateLimits: {
+        result: {
+          rateLimits: {
+            primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: resetAt },
+            secondary: { usedPercent: 20, windowDurationMins: 10_080, resetsAt: resetAt + 86400 }
+          }
+        }
+      }
+    })
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 60 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toMatchObject({
+      code: 'provider_usage_limit',
+      details: { provider: 'codex', limitKind: 'five_hour', estimated: false, resetsAt: new Date(resetAt * 1000).toISOString() }
+    })
+  })
+
+  it('clears the retry wait timer when a transient 429 recovers before the timeout', async () => {
+    const server = retryServer({
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+              additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+            }
+          }
+        }) + '\n')
+        setTimeout(() => {
+          out.write(JSON.stringify({ method: 'item/agentMessage/delta', params: { threadId: 'thr-1', turnId: 'turn-1', itemId: 'm1', delta: 'Recovered' } }) + '\n')
+          out.write(JSON.stringify({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', status: 'completed', error: null } } }) + '\n')
+        }, 25)
+      }
+    })
+    const service = new CodexProviderService(
+      home,
+      questions,
+      { launch: server.launch, retryRateLimitTimeoutMs: 250 },
+      { launch: () => ({ binaryPath: binary }), signedOut: () => signedOut }
+    )
+    services.push(service)
+    const result = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} })
+    expect(result.text).toBe('Recovered')
+    expect(server.methods()).not.toContain('turn/interrupt')
+  })
+
+  it('keeps the retry-abort fallback timer alive when another error arrives before turn/completed', async () => {
+    const server = retryServer({
+      interruptCompletes: false,
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+            }
+          }
+        }) + '\n')
+        // A second error arrives while turn/interrupt is in flight and turn/completed never arrives.
+        setTimeout(() => {
+          out.write(JSON.stringify({
+            method: 'error',
+            params: {
+              threadId: 'thr-1',
+              turnId: 'turn-1',
+              willRetry: true,
+              error: {
+                message: 'Reconnecting... 2/5',
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+                additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+              }
+            }
+          }) + '\n')
+        }, 50)
+      }
+    })
+    const service = create(server)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('no auth available')
   })
 })

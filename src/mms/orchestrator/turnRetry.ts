@@ -2,7 +2,7 @@ import { AppError, type AppErrorShape } from '../../shared/errors'
 import { isPromptTaken, isRetriesExhausted } from '../../shared/harness/types'
 import { retriesOf, retryCause, type ProviderRetries } from '../../shared/providerRetry'
 import { usageLimitOf } from '../run/pausePolicy'
-import { isAppLimitText } from './providerErrors'
+import { isAppLimitText, isAuthUnavailableText, isCapacityLimitText } from './providerErrors'
 
 /**
  * Mousse's own retries of a turn whose provider request failed and that its runtime did not retry itself. One count per
@@ -72,15 +72,27 @@ const PROVIDER_FAILURES: ReadonlySet<string> = new Set([
   'protocol'
 ])
 
+/** Texts of an error and its direct cause (including a Codex failure's `additionalDetails`). */
+function errorTexts(error: AppError): Array<string | null | undefined> {
+  const cause = error.cause as { message?: unknown; additionalDetails?: unknown } | undefined
+  return [
+    error.message,
+    typeof cause?.message === 'string' ? cause.message : undefined,
+    typeof cause?.additionalDetails === 'string' ? cause.additionalDetails : undefined
+  ]
+}
+
 /** A failure of the provider's that may pass if the turn goes on (see `PROVIDER_FAILURES`). */
 export function isProviderFailure(error: unknown): boolean {
   if (!(error instanceof AppError)) return false
   if (!PROVIDER_FAILURES.has(error.code)) return false
   if (error.errorInfo.category === 'cancelled') return false
   if (isRetriesExhausted(error) || isPromptTaken(error) || usageLimitOf(error)) return false
-  // An app limit in OpenAI's words under another code (a runtime's protocol error about a dropped stream) is still one.
-  const cause = error.cause instanceof Error ? error.cause.message : undefined
-  if (isAppLimitText(error.message, cause)) return false
+  // An app limit, proxy auth cooldown, or capacity refusal is never retried in-turn, whatever code carried it.
+  const texts = errorTexts(error)
+  if (isAppLimitText(...texts) || isAuthUnavailableText(...texts) || isCapacityLimitText(...texts)) return false
+  // A rate limit already marked non-retryable (long Retry-After / capacity cooldown) fails cleanly.
+  if (error.code === 'provider_rate_limited' && error.errorInfo.retryable === false) return false
   // A sign-in the provider refused stays a sign-in failure, whatever code carried it.
   if ((error.details as { status?: unknown } | undefined)?.status === 401) return false
   return true

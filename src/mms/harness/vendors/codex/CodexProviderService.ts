@@ -59,6 +59,7 @@ import { logInfo, logMeasurement, logWarn } from '../../../log/diag'
 import {
   RPC_INVALID_REQUEST,
   RPC_METHOD_NOT_FOUND,
+  codexErrorKind,
   codexHttpStatus,
   notificationParams,
   type AccountReadResponse,
@@ -82,7 +83,8 @@ import {
   type UserInput
 } from './protocol'
 import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rateLimits'
-import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
+import { appLimitError, isAppLimitText, isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, usageLimitError } from '../../../orchestrator/providerErrors'
+import { retryCause } from '../../../../shared/providerRetry'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
@@ -190,8 +192,81 @@ export const CODEX_MAX_LOADED_THREADS = 8
 export const CODEX_HELPER_IDLE_CAP_MS = 30 * 60_000
 /** ...or when they have held it this long in total, however active they are. */
 export const CODEX_HELPER_PIN_CAP_MS = 4 * 60 * 60_000
+/**
+ * How long Codex may sit silently on a single `error` (`willRetry: true`) HTTP 429 retry wait
+ * before Mousse interrupts the turn and fails cleanly: Codex sleeps the server's full `Retry-After`
+ * (e.g. ~8 minutes on capacity cooldowns) without reporting the wait.
+ */
+export const CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS = 45_000
+/**
+ * How long Codex may sit silently on any other `error` (`willRetry: true`) retry wait (e.g. a 503
+ * with a long `Retry-After`) before Mousse interrupts the turn and fails cleanly. Generous enough
+ * for a normal connection drop to recover and begin streaming its first tokens.
+ */
+export const CODEX_RETRY_WAIT_TIMEOUT_MS = 90_000
 /** Levels a turn may send for a model listed without its own (`model/list` reports them per model). */
 const EFFORTS: ReadonlySet<string> = new Set(REASONING_LEVELS)
+
+/** Retry metadata Mousse extracts from a Codex `error` (`willRetry: true`) notification. */
+export interface CodexRetryDetail {
+  maxAttempts?: number
+  cause?: string
+  delayMs?: number
+}
+
+/** HTTP status reported in Codex's `exceeded retry limit, last status: 429 Too Many Requests` text. */
+function lastStatusOf(...texts: Array<string | null | undefined>): number | undefined {
+  for (const text of texts) {
+    if (!text) continue
+    const match = /\blast status:\s*([45]\d{2})\b/i.exec(text)
+    if (match) return Number(match[1])
+  }
+  return undefined
+}
+
+/** Extracts retry attempt, max attempts, HTTP status, and human-readable cause from Codex's `error` (`willRetry: true`). */
+export function codexRetryDetail(error: TurnError, fallbackAttempt: number): { attempt: number; status?: number; detail: CodexRetryDetail } {
+  const progress = /(\d+)\s*\/\s*(\d+)/.exec(error.message)
+  const parsedAttempt = progress ? Number(progress[1]) : NaN
+  const parsedMax = progress ? Number(progress[2]) : NaN
+  const validProgress = Number.isInteger(parsedAttempt) && parsedAttempt >= 1 && Number.isInteger(parsedMax) && parsedMax >= parsedAttempt
+  const attempt = validProgress ? parsedAttempt : fallbackAttempt
+  const maxAttempts = validProgress ? parsedMax : undefined
+  const status =
+    codexHttpStatus(error.codexErrorInfo) ??
+    readProviderStatus(error.additionalDetails ?? '')?.status ??
+    readProviderStatus(error.message)?.status ??
+    lastStatusOf(error.additionalDetails, error.message)
+  const kind = codexErrorKind(error.codexErrorInfo)
+  const cause = isAuthUnavailableText(error.message, error.additionalDetails)
+    ? `no auth available${status ? ` (${status})` : ''}`
+    : isCapacityLimitText(error.message, error.additionalDetails)
+      ? `at capacity${status ? ` (${status})` : ''}`
+      : retryCause(status, kind === 'serverOverloaded' ? 'overloaded' : undefined)
+  return {
+    attempt,
+    ...(status !== undefined ? { status } : {}),
+    detail: { ...(maxAttempts !== undefined ? { maxAttempts } : {}), cause }
+  }
+}
+
+/** Whether a Codex `error` (`willRetry: true`) carries a non-recoverable cooldown/refusal that should fail fast. */
+export function isNonRecoverableCodexRetry(error: TurnError): boolean {
+  return (
+    isAuthUnavailableText(error.message, error.additionalDetails) ||
+    isAppLimitText(error.message, error.additionalDetails) ||
+    isCapacityLimitText(error.message, error.additionalDetails)
+  )
+}
+
+/** Replaces Codex's placeholder `Reconnecting... 1/5` message with the concrete `additionalDetails` when available. */
+function concreteRetryError(error: TurnError): TurnError {
+  const details = typeof error.additionalDetails === 'string' ? error.additionalDetails.trim() : ''
+  if (/^reconnecting\b/i.test(error.message.trim()) && details) {
+    return { ...error, message: details }
+  }
+  return error
+}
 
 /**
  * One `model/list` entry as a picker model: every reasoning level Codex reports for it (`ultra` on
@@ -399,6 +474,9 @@ export type CodexServiceDependencies = {
   /** Overrides how long native helpers may be silent / hold a chat open (tests). */
   helperIdleCapMs?: number
   helperPinCapMs?: number
+  /** Overrides how long a Codex `willRetry: true` wait may sit silent before Mousse interrupts it (tests). */
+  retryRateLimitTimeoutMs?: number
+  retryWaitTimeoutMs?: number
   /** Overrides how long a sweep keeps stopping the helpers (tests). */
   helperSweepMs?: number
   /** Overrides the waits of the helper tree (tests). */
@@ -640,7 +718,7 @@ export type CodexChatInput = {
   onToolNotification?: (event: { phase: 'start' | 'complete'; callId: string; toolName?: string }) => void
   onLineEdits?: (lines: number) => void
   /** The server retries a failed model call itself (`error` with `willRetry`). */
-  onRetry?: (attempt: number) => void
+  onRetry?: (attempt: number, detail?: CodexRetryDetail) => void
   /** The Codex thread (and, once known, turn) serving this chat. */
   onSession?: (session: { codexThreadId: string; turnId?: string }) => void
   drainSteer?: () => string | undefined
@@ -829,6 +907,12 @@ class TurnRun {
   /** Token updates whose thread total grew: one per model response (a rate-limit update repeats the total unchanged). */
   private requests = 0
   private retries = 0
+  /** Active timer bounding a silent Codex `willRetry: true` wait (e.g. an 8-minute `Retry-After` sleep). */
+  private retryTimer: ReturnType<typeof setTimeout> | undefined
+  /** Fallback grace timer if Codex does not emit `turn/completed` promptly after a retry-abort `turn/interrupt`. */
+  private retryAbortGraceTimer: ReturnType<typeof setTimeout> | undefined
+  /** Set when Mousse aborts a non-recoverable or timed-out Codex retry wait so the turn fails with that error. */
+  retryAbort: { error: TurnError; reason: 'non_recoverable' | 'cooldown_timeout'; timedOutMs?: number; status?: number } | undefined
   /** The last `error` notification Codex gave up on (`willRetry: false`). */
   lastError: TurnError | undefined
   /** The account's latest rate-limit snapshot the server reported while this run was open. */
@@ -883,11 +967,45 @@ class TurnRun {
     readonly mousseThreadId: string,
     readonly signal: AbortSignal,
     private readonly input: CodexChatInput,
-    stray?: (threadId: string) => StrayThread | undefined
+    stray?: (threadId: string) => StrayThread | undefined,
+    private readonly retryOptions?: {
+      rateLimitTimeoutMs: number
+      waitTimeoutMs: number
+      onAbort: (turnId: string | undefined) => void
+    }
   ) {
     this.helpers = new NativeHelpers(stray)
     this.finished = new Promise((done) => (this.finish = done))
     this.questionSignal = AbortSignal.any([signal, this.questionsDone.signal])
+  }
+
+  /** Clears only the in-flight retry wait watchdog; keeps any retry-abort fallback timer alive until the turn settles. */
+  clearRetryTimer(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = undefined
+    }
+  }
+
+  clearRetryTimers(): void {
+    this.clearRetryTimer()
+    if (this.retryAbortGraceTimer) {
+      clearTimeout(this.retryAbortGraceTimer)
+      this.retryAbortGraceTimer = undefined
+    }
+  }
+
+  /** Unblocks `nextCompletion` after a short grace if Codex does not answer a retry-abort interrupt with `turn/completed`. */
+  scheduleRetryAbortFallback(turnId: string, delayMs = 1_000): void {
+    if (this.retryAbortGraceTimer) clearTimeout(this.retryAbortGraceTimer)
+    this.retryAbortGraceTimer = setTimeout(() => {
+      this.retryAbortGraceTimer = undefined
+      if (!this.settle) return
+      const settle = this.settle
+      this.settle = undefined
+      settle.resolve({ id: turnId, status: 'interrupted', error: null })
+    }, delayMs)
+    this.retryAbortGraceTimer.unref?.()
   }
 
   cancelQuestions(): void {
@@ -957,10 +1075,12 @@ class TurnRun {
   }
 
   mute(): void {
+    this.clearRetryTimers()
     this.muted = true
   }
 
   fail(error: unknown): void {
+    this.clearRetryTimers()
     this.helpers.close(error)
     this.cancelQuestions()
     this.settle?.reject(error)
@@ -1254,6 +1374,7 @@ class TurnRun {
     }
     const completed = notificationParams(notification, 'turn/completed')
     if (completed) {
+      if (!this.turnId || completed.turn.id === this.turnId) this.clearRetryTimers()
       this.completedTurns.set(completed.turn.id, completed.turn)
       // A stopped or failed turn leaves its plan open for `closeTools`, which ends it as stopped.
       // Nor does a turn that completed after Stop was requested: Stop ends what it shows.
@@ -1286,6 +1407,8 @@ class TurnRun {
     if (delta) {
       // An empty delta adds nothing to show.
       if (!delta.delta) return
+      this.clearRetryTimer()
+      this.retries = 0
       if (!this.parts.has(delta.itemId)) this.order.push(delta.itemId)
       this.parts.set(delta.itemId, (this.parts.get(delta.itemId) ?? '') + delta.delta)
       this.publishText()
@@ -1295,6 +1418,8 @@ class TurnRun {
     const reasoning = notificationParams(notification, 'item/reasoning/summaryTextDelta')
     if (reasoning) {
       if (!reasoning.delta) return
+      this.clearRetryTimer()
+      this.retries = 0
       // Each reasoning item, and each summary part of one, is a paragraph of its own.
       const key = `${reasoning.itemId}:${reasoning.summaryIndex ?? 0}`
       if (this.lastReasoningKey !== key && this.thinking && !this.thinking.endsWith('\n\n')) {
@@ -1308,17 +1433,23 @@ class TurnRun {
     }
     const output = notificationParams(notification, 'item/commandExecution/outputDelta')
     if (output) {
+      this.clearRetryTimer()
       this.streamOutput(output.itemId, output.delta)
       return
     }
     const plan = notificationParams(notification, 'turn/plan/updated')
     if (plan) {
+      this.clearRetryTimer()
       this.planUpdated(plan.turnId, plan.plan)
       return
     }
     const itemStarted = notificationParams(notification, 'item/started')
     if (itemStarted) {
       const { item } = itemStarted
+      if (item.type !== 'userMessage') {
+        this.clearRetryTimer()
+        this.retries = 0
+      }
       this.noteHelperItem(item)
       this.items.set(item.id, item)
       if (item.type === 'agentMessage' && !this.parts.has(item.id)) {
@@ -1356,6 +1487,7 @@ class TurnRun {
     }
     const usage = notificationParams(notification, 'thread/tokenUsage/updated')
     if (usage) {
+      this.clearRetryTimer()
       const { total, last, modelContextWindow } = usage.tokenUsage
       // Baseline: the thread total before this chat's first model call.
       this.usageStart ??= usageDelta(last, total)
@@ -1365,8 +1497,31 @@ class TurnRun {
     }
     const error = notificationParams(notification, 'error')
     if (error) {
-      if (error.willRetry) this.input.onRetry?.(++this.retries)
-      else this.lastError = error.error
+      this.clearRetryTimer()
+      if (!error.willRetry) {
+        this.lastError = error.error
+        return
+      }
+      if (this.retryAbort) return
+      const parsed = codexRetryDetail(error.error, ++this.retries)
+      if (isNonRecoverableCodexRetry(error.error)) {
+        this.retryAbort = { error: concreteRetryError(error.error), reason: 'non_recoverable', ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
+        this.retryOptions?.onAbort(error.turnId || this.turnId)
+        return
+      }
+      this.retries = parsed.attempt
+      this.input.onRetry?.(parsed.attempt, parsed.detail)
+      if (this.retryOptions) {
+        const limitMs = parsed.status === 429 ? this.retryOptions.rateLimitTimeoutMs : this.retryOptions.waitTimeoutMs
+        const abortTurnId = error.turnId || this.turnId
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = undefined
+          if (this.muted || this.retryAbort || this.signal.aborted) return
+          this.retryAbort = { error: concreteRetryError(error.error), reason: 'cooldown_timeout', timedOutMs: limitMs, ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
+          this.retryOptions?.onAbort(abortTurnId || this.turnId)
+        }, limitMs)
+        this.retryTimer.unref?.()
+      }
     }
   }
 }
@@ -4186,7 +4341,22 @@ export class CodexProviderService {
       this.settings.threads = { ...this.settings.threads, [input.threadId]: { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) } }
       this.save()
       input.onSession?.({ codexThreadId })
-      const current = new TurnRun(codexThreadId, input.threadId, signal, input, (id) => this.strays.get(id))
+      let current!: TurnRun
+      const abortRetryTurn = (turnId: string | undefined): void => {
+        const id = turnId || current.turnId
+        if (id && !conn.signal.aborted) {
+          void conn.request('turn/interrupt', { threadId: codexThreadId, turnId: id }, { timeoutMs: INTERRUPT_TIMEOUT_MS })
+            .catch(() => undefined)
+            .finally(() => current.scheduleRetryAbortFallback(id))
+        } else {
+          current.scheduleRetryAbortFallback(id ?? 'retry-abort', 0)
+        }
+      }
+      current = new TurnRun(codexThreadId, input.threadId, signal, input, (id) => this.strays.get(id), {
+        rateLimitTimeoutMs: this.dependencies.retryRateLimitTimeoutMs ?? CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS,
+        waitTimeoutMs: this.dependencies.retryWaitTimeoutMs ?? CODEX_RETRY_WAIT_TIMEOUT_MS,
+        onAbort: abortRetryTurn
+      })
       run = current
       current.conn = conn
       current.timing = timing
@@ -4379,6 +4549,7 @@ export class CodexProviderService {
         signal.throwIfAborted()
         this.assertAccount(conn)
         current.turnId = undefined
+        current.retryAbort = undefined
         const completion = current.nextCompletion()
         completion.catch(() => undefined)
         current.startInFlight = true
@@ -4422,11 +4593,12 @@ export class CodexProviderService {
         current.turnOpen = false
         // The server turn is over and none of its commands runs: a held steer goes in as the next turn, with no
         // interrupt (strict release waits for this).
-        if (lastTurn.status !== 'failed') input.onBoundary?.()
+        if (lastTurn.status === 'completed' || (lastTurn.status !== 'failed' && !current.retryAbort)) input.onBoundary?.()
         // Stop must not wait for a steer the server has not answered yet.
         await Promise.race([steering, aborted])
         collectSteer()
         await Promise.race([steering, aborted])
+        if (current.retryAbort && lastTurn.status !== 'completed') throw await this.retryAbortFailure(current.retryAbort, current, conn, signal)
         if (lastTurn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(lastTurn.error, current.lastError), current, conn, signal)
         if (lastTurn.status === 'interrupted') {
           signal.throwIfAborted()
@@ -4563,7 +4735,7 @@ export class CodexProviderService {
     // An app limit is its own failure: the plan may have room, so its windows are not read for a reset.
     if (isAppLimitText(failure.message, failure.additionalDetails)) return appLimitError('codex', failure)
     // A kind that names another failure is believed; a transport or generic one leaves the message to say.
-    if (!isUsageLimitFailure(info, failure.message)) return failure
+    if (!isUsageLimitFailure(info, failure.message, failure.additionalDetails)) return failure
     let fresh: RateLimitSnapshot | undefined
     try {
       fresh = (await conn.request('account/rateLimits/read', undefined, { timeoutMs: 5_000, signal })).rateLimits
@@ -4578,10 +4750,61 @@ export class CodexProviderService {
     )
   }
 
+  /**
+   * Builds the failure thrown when Mousse interrupted a Codex retry loop: either immediately on a
+   * non-recoverable refusal (`503 auth_unavailable`, capacity refusal, app limit), or after Codex
+   * sat silent on a long `Retry-After` sleep.
+   */
+  private async retryAbortFailure(
+    abort: NonNullable<TurnRun['retryAbort']>,
+    run: TurnRun,
+    conn: CodexConnection,
+    signal: AbortSignal
+  ): Promise<Error> {
+    const failure = this.turnFailure(abort.error, run.lastError)
+    if (abort.reason === 'non_recoverable') {
+      return await this.limitOrFailure(failure, run, conn, signal)
+    }
+    const status = abort.status ?? failure.httpStatus ?? readProviderStatus(failure.message)?.status ?? lastStatusOf(failure.message, failure.additionalDetails)
+    if (status === 429) {
+      if (!this.options.modelRoute?.()) {
+        let fresh: RateLimitSnapshot | undefined
+        try {
+          fresh = (await conn.request('account/rateLimits/read', undefined, { timeoutMs: 5_000, signal })).rateLimits
+        } catch {
+          // Fall through to the snapshot or a clear capacity/cooldown failure.
+        }
+        const now = Date.now()
+        const reset = resetFromSnapshot(fresh, now) ?? resetFromSnapshot(run.rateLimits, now)
+        if (reset?.resetsAt !== undefined) {
+          return usageLimitError(
+            { provider: 'codex', resetsAt: new Date(reset.resetsAt * 1000).toISOString(), estimated: false, ...(reset.limitKind ? { limitKind: reset.limitKind } : {}) },
+            failure
+          )
+        }
+      }
+      const seconds = Math.max(1, Math.round((abort.timedOutMs ?? CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS) / 1000))
+      return providerStatusError(429, `Rate limited by provider (wait exceeded ${seconds}s; Codex may be at capacity or on cooldown — try again later)`, {
+        provider: 'codex',
+        code: 'provider_rate_limited',
+        errorInfo: { category: 'unavailable', retryable: false },
+        cause: failure
+      })
+    }
+    const read = readProviderStatus(failure.message)
+    return providerStatusError(status, read?.body ?? failure.message, {
+      provider: 'codex',
+      code: status === undefined ? 'provider_unavailable' : 'provider_api_error',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: failure
+    })
+  }
+
   /** A turn the run adopted ended `failed` or `interrupted`: the run fails like one of Mousse's own turns, and its sweep follows. */
   private async throwAdoptedFailure(run: TurnRun, signal: AbortSignal, conn: CodexConnection): Promise<void> {
     const turn = run.adoptedFailure
     if (!turn) return
+    if (run.retryAbort && turn.status !== 'completed') throw await this.retryAbortFailure(run.retryAbort, run, conn, signal)
     if (turn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(turn.error, run.lastError), run, conn, signal)
     signal.throwIfAborted()
     throw new Error('Codex interrupted the turn')
