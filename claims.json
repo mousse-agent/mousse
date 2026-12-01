@@ -79,20 +79,6 @@
       "expiresAt": "2026-12-01T10:09:45.857Z"
     },
     {
-      "task": "codex-plan-usage-via-cliproxy",
-      "session": "Animatrix-bf16b5",
-      "machine": "Animatrix",
-      "branch": "codex-plan-usage-via-cliproxy",
-      "paths": [
-        "src/mms/harness/vendors/claude/localProxyUsage.ts",
-        "src/mms/harness/vendors/codex",
-        "src/mms/harness/drivers/codex.ts",
-        "src/mms/usageHistory/limitReadings.ts"
-      ],
-      "claimedAt": "2026-11-30T05:09:33.267Z",
-      "expiresAt": "2026-11-30T08:21:03.901Z"
-    },
-    {
       "task": "fix/thread-bot-mentions",
       "session": "Animatrix-14ef8e",
       "machine": "Animatrix",
@@ -104,6 +90,17 @@
       ],
       "claimedAt": "2026-12-01T03:43:40.576Z",
       "expiresAt": "2026-12-01T09:11:18.178Z"
+    },
+    {
+      "task": "hash-thread-tags",
+      "session": "Animatrix-e2d7d1",
+      "machine": "Animatrix",
+      "branch": "hash-thread-tags",
+      "paths": [
+        "src/renderer/components/ChatComposer.tsx"
+      ],
+      "claimedAt": "2026-12-01T08:49:57.557Z",
+      "expiresAt": "2026-12-01T10:49:57.557Z"
     },
     {
       "task": "pair-ip-computer-names",
