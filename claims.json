@@ -69,6 +69,17 @@
       "expiresAt": "2026-12-01T21:10:43.966Z"
     },
     {
+      "task": "fix-local-bot-thread-link",
+      "session": "Animatrix-54fd5c",
+      "machine": "Animatrix",
+      "branch": "fix-local-bot-thread-link",
+      "paths": [
+        "src/renderer/lib/computers.ts"
+      ],
+      "claimedAt": "2026-12-01T19:19:06.110Z",
+      "expiresAt": "2026-12-01T21:19:06.110Z"
+    },
+    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
