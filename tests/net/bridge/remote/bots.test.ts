@@ -3,8 +3,9 @@
  * in the bot's files folder, plain refusals, no paths or instance ids in what they return) and the bots in the lists
  * stream.
  */
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -26,7 +27,9 @@ import {
 } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { MmsListsSource, type ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { BotStaging, stagedFileLost } from '../../../../src/mms/bridge/remote/botStaging'
-import { looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
+import { devicePictureFiles, looksLikeSvg, openInside } from '../../../../src/mms/bridge/remote/botFiles'
+import { botStreamSource, type BotStreamsBotsPort } from '../../../../src/mms/bridge/remote/BotStreamSources'
+import { pictureInfos } from '../../../../src/mms/pictures/PictureInfos'
 import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
@@ -126,6 +129,13 @@ describe('bot method params', () => {
       bad('bots.chat.file', { botId: BOT, path })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', offset: -1 })
     bad('bots.chat.file', { botId: BOT, path: 'a.png', messageId: 'm1' })
+    // Version 2: the width of the box a picture shows in, and its first page saying what it is.
+    expect(validateRemoteBotParams('bots.chat.file', { botId: BOT, path: 'a.png', offset: 40_960, width: 960, describe: true })).toBeTruthy()
+    bad('bots.chat.file', { botId: BOT, path: 'a.png', width: 10 })
+    bad('bots.chat.file', { botId: BOT, path: 'a.png', width: 100_000 })
+    bad('bots.chat.file', { botId: BOT, path: 'a.png', describe: false })
+    expect(validateRemoteBotParams('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', width: 640 })).toBeTruthy()
+    bad('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', width: 1.5 })
     // A picture from the web names the message that shows it and its address as written; never a path.
     expect(validateRemoteBotParams('bots.chat.webPicture', { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png', offset: 40_960 })).toBeTruthy()
     bad('bots.chat.webPicture', { botId: BOT, src: 'https://example.com/a.png' })
@@ -334,14 +344,14 @@ describe('what a phone sees of a bot', () => {
 
   it('a page fits one reply: the newest messages, the older ones on the next page', async () => {
     const messages = Array.from({ length: 10 }, (_, n): BotChatMessage => ({ seq: n + 1, id: `m${n + 1}`, at, author: 'bot', kind: 'text', text: 'x'.repeat(10_000), chips: [] }))
-    const port = { get: () => ({}), chatList: () => ({ messages }) } as unknown as RemoteBotsPort
+    const port = { get: () => ({}), chatListShown: async () => ({ messages }), filesFolderOf: () => '/no-files' } as unknown as RemoteBotsPort
     const page = (await call(remoteBotMethods({ bots: () => port }), 'bots.chat.list', { botId: BOT })) as { messages: BotChatMessage[] }
     expect(page.messages.length).toBeGreaterThan(0)
     expect(page.messages.length).toBeLessThan(10)
     expect(page.messages.at(-1)!.seq).toBe(10)
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(63 * 1024)
     // One message larger than a reply is cut.
-    const huge = { get: () => ({}), chatList: () => ({ messages: [{ ...messages[0]!, text: 'y'.repeat(100_000) }] }) } as unknown as RemoteBotsPort
+    const huge = { get: () => ({}), chatListShown: async () => ({ messages: [{ ...messages[0]!, text: 'y'.repeat(100_000) }] }), filesFolderOf: () => '/no-files' } as unknown as RemoteBotsPort
     const one = (await call(remoteBotMethods({ bots: () => huge }), 'bots.chat.list', { botId: BOT })) as { messages: BotChatMessage[] }
     expect(one.messages).toHaveLength(1)
     expect(one.messages[0]!.text).toMatch(/the rest is on the computer\)$/)
@@ -898,6 +908,41 @@ describe('files and About from another device', () => {
     expect(notes.data.toString()).toBe('hi')
   })
 
+  it('describes each picture a message shows by its place there, with its size and hash, before a byte is read', async () => {
+    // A real PNG header: 640 by 480.
+    const data = png(100 * 1024)
+    Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 2, 0x80, 0, 0, 1, 0xe0]).copy(data, 8)
+    const outside = join(dir, 'outside.png')
+    writeFileSync(outside, data)
+    const attachments = [{ name: 'shot.png', path: join(dir, 'shot.png') }]
+    writeFileSync(attachments[0]!.path, data)
+    const { message } = await f.bots.service.chatSend({ botId, text: `Look ![elsewhere](${outside})`, attachments, clientRequestId: 'described' })
+    type Page = { messages: Array<{ id: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
+    // A list waits for a file's description only so long (a busy disk sends the message without it, and the next list
+    // has it), so read until it comes.
+    const described = async (expected: (place: string) => unknown) => vi.waitFor(async () => {
+      const read = (await call(methods, 'bots.chat.list', { botId })) as Page
+      const found = read.messages.find((entry) => entry.id === message.id)!
+      expect(found.pictures).toEqual(expected(found.attachments![0]!.path!))
+      return { page: read, row: found }
+    }, { timeout: 5000, interval: 20 })
+    const hash = createHash('sha256').update(data).digest('hex')
+    // By its place in the bot's folder only: the owner's file elsewhere is no key another device can read.
+    const { page, row } = await described((place) => ({ [place]: { width: 640, height: 480, hash } }))
+    const place = row.attachments![0]!.path!
+    expect(JSON.stringify(page)).not.toContain(dir)
+    // The first page says it too when asked (version 2), for a message that did not.
+    const first = (await call(methods, 'bots.chat.file', { botId, path: place, describe: true })) as { info?: unknown }
+    expect(first.info).toEqual({ width: 640, height: 480, hash })
+    // The bot writes a new picture at the same place: the next page describes the new bytes.
+    const copy = join(f.bots.service.filesFolderOf(botId), ...place.split('/'))
+    const changed = Buffer.from(data)
+    changed[changed.length - 1] = 1
+    writeFileSync(copy, changed)
+    utimesSync(copy, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    await described(() => ({ [place]: { width: 640, height: 480, hash: createHash('sha256').update(changed).digest('hex') } }))
+  })
+
   // `bots.chat.attachment` stays for the phone app until it moves to `bots.chat.file` (#2023).
   it('reads an image of the chat in parts by its message and place among its files, never its path', async () => {
     const data = png(100 * 1024)
@@ -982,6 +1027,49 @@ describe('files and About from another device', () => {
     rmSync(copy)
     linkSync(outside, copy)
     expect(await refused(() => call(methods, 'bots.chat.attachment', { botId, messageId: message.id, index: 0 }))).toMatchObject({ code: 'conflict', details: { reason: 'linked' } })
+  })
+
+  it('tells another device nothing of a picture outside the bot’s files: not its size, its hash or a drawing, through a link out, a hard link, or a file that became one since', async () => {
+    const folder = f.bots.service.filesFolderOf(botId)
+    mkdirSync(folder, { recursive: true })
+    const sized = (width: number, height: number, mark: number): Buffer => {
+      const data = png(2048)
+      Buffer.concat([Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]), Buffer.from([0, 0, width >> 8, width & 255, 0, 0, height >> 8, height & 255])]).copy(data, 8)
+      data[data.length - 1] = mark
+      return data
+    }
+    // A protected picture outside the folder, 640 by 480.
+    const away = mkdtempSync(join(tmpdir(), 'remote-bot-secret-'))
+    const secret = join(away, 'secret.png')
+    writeFileSync(secret, sized(640, 480, 1))
+    // Reached from the folder through a junction (any account makes one on Windows) and through a hard link.
+    symlinkSync(away, join(folder, 'away'), 'junction')
+    linkSync(secret, join(folder, 'hard.png'))
+    // And a picture of the bot's own, 320 by 240.
+    const own = sized(320, 240, 2)
+    writeFileSync(join(folder, 'own.png'), own)
+    const words = [join(folder, 'away', 'secret.png'), join(folder, 'hard.png'), join(folder, 'own.png')].map((path, at) => `![${at}](${path})`).join(' ')
+    const { message } = await f.bots.service.chatSend({ botId, text: words, clientRequestId: 'links-out' })
+    const pictures = async () => ((await call(methods, 'bots.chat.list', { botId })) as { messages: Array<{ id: string; pictures?: Record<string, unknown> }> })
+      .messages.find((entry) => entry.id === message.id)!.pictures
+    // Only its own picture is described, as the device reads it.
+    await vi.waitFor(async () => expect(await pictures()).toEqual({ 'own.png': { width: 320, height: 240, hash: createHash('sha256').update(own).digest('hex') } }), { timeout: 5000, interval: 20 })
+    // This computer's own window is told of all three: the files are there, it is the device that may not know them.
+    await vi.waitFor(async () => expect(Object.keys((await f.bots.service.chatListShown(botId)).messages.find((entry) => entry.id === message.id)!.pictures ?? {})).toHaveLength(3), { timeout: 5000, interval: 20 })
+    // Their pages, described or drawn, are refused the same way.
+    expect((await refused(() => call(methods, 'bots.chat.file', { botId, path: 'away/secret.png', describe: true, width: 320 }))).code).toBe('stream_unknown')
+    expect(await refused(() => call(methods, 'bots.chat.file', { botId, path: 'hard.png', describe: true, width: 320 }))).toMatchObject({ code: 'conflict', details: { reason: 'linked' } })
+    // The bot's own picture becomes a second name of the protected one: what was said of it before is said no more,
+    // in a list or in a stream's first page.
+    rmSync(join(folder, 'own.png'))
+    linkSync(secret, join(folder, 'own.png'))
+    // A stream's first page, taken before any read could find that out, says nothing of it from memory.
+    const stream = botStreamSource({ personalBots: f.bots as unknown as BotStreamsBotsPort, orchestrator: new EventEmitter() }, 'nod_reader', botId)
+    const snapshot = JSON.parse(JSON.stringify(stream.snapshot())) as { page: { messages: Array<{ id: string; pictures?: unknown }> } }
+    expect(snapshot.page.messages.find((entry) => entry.id === message.id)!.pictures).toBeUndefined()
+    expect(await pictures()).toBeUndefined()
+    expect(devicePictureFiles(folder, botId, pictureInfos).known(join(folder, 'own.png'))).toBeUndefined()
+    rmSync(away, { recursive: true, force: true })
   })
 
   it('opens a checked file only while it is that file: a link put at its name since is not followed', async () => {

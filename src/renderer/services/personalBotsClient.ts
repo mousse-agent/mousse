@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
@@ -27,14 +28,22 @@ export interface PersonalBotsClient {
   focus(botId: string, focused: boolean): Promise<void>
   /**
    * A file a bot of another computer's chat shows, by its place in that bot's files folder: its copy on this computer
-   * (`bots.remote.file`), read from there when there is none or it changed.
+   * (`bots.remote.file`), read from there when there is none or it changed. `hash`: the content hash its message gives;
+   * a copy here with those bytes is answered without asking that computer. `width`: a picture to show in a box that
+   * many device pixels wide: its copy drawn that wide, when that computer draws one.
    */
-  remoteFile(botId: string, path: string): Promise<{ path: string; name: string; size: number }>
+  remoteFile(botId: string, path: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * A picture from the web a message of a bot of another computer shows, by the content hash that message gives: its
+   * copy on this computer (`bots.remote.webPicture`), read from the bot's computer when there is none. An older service
+   * lacks it and rejects.
+   */
+  remoteWebPicture(botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * A piece of a picture from the web a message of the bot shows (`bots.chat.webPicture`), fetched and kept by the
    * bot's computer; a qualified id reads it from there. An older service lacks it and rejects.
    */
-  webPicture(botId: string, messageId: string, src: string, offset: number): Promise<BotWebPicturePiece>
+  webPicture(botId: string, messageId: string, src: string, offset: number, width?: number): Promise<BotWebPicturePiece>
   /** What this computer marks on the bots it lists (pin, hide, mute, marked unread), by bot ref. An older service lacks it. */
   marks(): Promise<BotMarksByRef>
   /** Sets or clears one mark on one bot, on this computer only; every bot's marks as they are now. */
@@ -152,8 +161,9 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remoteList: () => elsewhere('bots.remote.list', {}),
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
-    remoteFile: (botId, path) => elsewhere('bots.remote.file', { botId, path }),
-    webPicture: (botId, messageId, src, offset) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}) }),
+    remoteFile: (botId, path, hash, width) => elsewhere('bots.remote.file', { botId, path, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
+    remoteWebPicture: (botId, messageId, src, hash, width) => elsewhere('bots.remote.webPicture', { botId, messageId, src, ...(hash ? { hash } : {}), ...(width ? { width } : {}) }),
+    webPicture: (botId, messageId, src, offset, width) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(width ? { width } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
     create: async ({ look, name, description, clientRequestId, model, slots, image, access, node }) =>

@@ -471,7 +471,7 @@ const markdownComponents: Components = {
     // A thread link is a chip with the thread's title (or the link's own text) and its live status.
     if (route.kind === "thread") return <ThreadChip threadId={route.threadId} label={threadLinkLabel(routedHref, children)} />;
     // A tagged bot is its face and name, which open its chat.
-    if (route.kind === "bot") return <BotTag botId={route.botId}>{children}</BotTag>;
+    if (route.kind === "bot" && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>;
     return (
       <a
         {...props}

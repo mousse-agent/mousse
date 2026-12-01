@@ -202,3 +202,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## sharp and libvips (pictures drawn smaller, and their colour)
+
+The packages carry `sharp` 0.34.5 and its prebuilt parts for the platform they are built for, unmodified, under `resources/app.asar.unpacked/node_modules/` (`sharp`, `@img/sharp-<platform>`, `@img/sharp-libvips-<platform>` outside Windows, and `@img/colour`). Mousse calls them, from `src/mms/pictures/pictureCodec.ts`, to draw a picture of a bot's chat smaller for another device and to read its one colour. libvips and the libraries it is built with are separate shared libraries (`libvips-42.dll` and `libvips-cpp-*.dll` on Windows, `libvips-cpp.*` elsewhere), loaded at run time and kept apart from Mousse's own code, so they can be replaced by another build of the same version.
+
+| Component | Licence | Copyright |
+| --- | --- | --- |
+| `sharp` 0.34.5 | Apache-2.0 | Lovell Fuller and others |
+| `@img/sharp-<platform>` 0.34.5 | Apache-2.0 AND LGPL-3.0-or-later | Lovell Fuller and others |
+| libvips 8.17.3 (in `@img/sharp-<platform>` on Windows, `@img/sharp-libvips-<platform>` elsewhere) | LGPL-3.0-or-later | John Cupitt and others |
+| `@img/colour` 1.1.0 | MIT | Heather Arthur, Josh Junon and others (its `LICENSE.md`) |
+
+The full Apache License 2.0 text is in `node_modules/sharp/LICENSE`. The libraries libvips is built with, and the licence each is used under, are listed in the `README.md` of `@img/sharp-<platform>` (Windows) or `@img/sharp-libvips-<platform>` (elsewhere), with the full texts in that package's `THIRD-PARTY-NOTICES.md` where it has one. The GNU Lesser General Public License 3.0 is at https://www.gnu.org/licenses/lgpl-3.0.html, and the source of libvips at https://github.com/libvips/libvips (version 8.17.3).

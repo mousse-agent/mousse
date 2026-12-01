@@ -22,6 +22,7 @@ import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type 
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
 import { OwnerAsks, type OwnerAskLaunch } from '../ownerAsks'
+import { OwnerReplies } from '../ownerReplies'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
 import { isQualifiedId } from '../../../shared/threadRef'
 import type { ScheduledMissedRuns } from '../../../shared/types'
@@ -123,7 +124,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
@@ -362,6 +363,13 @@ export interface BotEngineHost {
    * (`launchedThreadsOf`): what a bot manages beside its own work, and what it managed. Absent: none is listed.
    */
   launchedThreads?(creatorThreadIds: ReadonlySet<string>): BotLaunchedThread[]
+  /**
+   * The question of a thread bot `botId` started that it may show its owner to answer through it
+   * (docs/plans/owner-answer-relay.md), as the thread asked it, or why not. Absent: none can be shown.
+   */
+  ownerRelayQuestion?(botId: string, requestId: string): (BotQuestionRelay & { prompt: string }) | { refused: string }
+  /** Forget reached owner answers relayed to threads: those threads' rows lose the words. Returns the rows done with. */
+  forgetOwnerRelays?(rows: ReadonlyArray<{ threadId: string; rowId: string }>): Array<{ threadId: string; rowId: string }>
   /**
    * A thread a bot handed a job to, as the ledger reads it (`JobThreadView`): how it stands, its title and its last run's
    * answer; `gone` when it was deleted. Absent: jobs are kept but never followed.
@@ -1134,6 +1142,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   constructor(private readonly host: BotEngineHost) {
     this.ownerAsks = new OwnerAsks(host.store)
+    this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
     this.sandboxes = new BotSandboxResolver({
       setting: (botId) => this.sandboxSetting(botId),
       support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
@@ -1571,6 +1580,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   private async purge(botId: string): Promise<void> {
     if (this.store.activationsIn(botId, [...NOT_ENDED]).length) throw new Error('its last run is still stopping')
+    // Its chat goes for good: an answer of its owner's it relayed leaves the threads it reached first, or the next sweep tries again.
+    if (!this.forgetAllRelayedAnswers(botId)) throw new Error('an answer it relayed could not be removed from its thread yet')
     const threads = this.store.botThreads(botId)
     for (const thread of threads) this.needsSync.delete(thread.threadId)
     const home = threads.find((thread) => thread.role === 'home')
@@ -5993,6 +6004,64 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** After the owner forgot something: work whose question went with it ends now, with its line (`settleStrandedWork`). */
   afterForget(): void {
     this.settleStrandedWork()
+    this.forgetRelayedAnswers()
+  }
+
+  /** Owner answers a bot relayed to its threads (docs/plans/owner-answer-relay.md): bots.db's side of each binding. */
+  readonly ownerReplies: OwnerReplies
+
+  /**
+   * The bot's chat or history is going (a wipe of its history, a reset, a purge): every answer of its owner it relayed
+   * leaves the threads it reached, and no binding not used yet can be used. True when none is left to remove (a thread
+   * that could not be read now keeps its row until the next Forget or startup tries again).
+   */
+  forgetAllRelayedAnswers(botId: string): boolean {
+    try {
+      this.ownerReplies.forgetAllOf(botId)
+      this.forgetRelayedAnswers()
+      return this.ownerReplies.undoneOf(botId) === 0
+    } catch (error) {
+      console.warn('the answers a bot relayed could not be removed from the threads they reached', { botId, error: error instanceof Error ? error.message : String(error) })
+      return false
+    }
+  }
+
+  /**
+   * A thread question a bot showed its owner no longer waits (answered there or by the bot, withdrawn, its run ended): its
+   * bubble closes as no longer needed. Never throws.
+   */
+  threadQuestionClosed(requestId: string): void {
+    try {
+      this.closeRelayQuestions(this.ownerReplies.openRelays(requestId))
+    } catch (error) {
+      console.warn('a bot\'s copy of a thread question could not be closed', { requestId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  private closeRelayQuestions(open: ReadonlyArray<{ botId: string; questionId: string }>): void {
+    for (const { botId, questionId } of open) {
+      if (!this.ownerReplies.withdraw(questionId)) continue
+      for (const message of this.store.messagesForQuestion(questionId)) if (message.author === 'bot') this.chat.republish(message.id)
+      this.changed({ botId })
+    }
+  }
+
+  /**
+   * Carries a Forget over to the threads a relayed owner answer reached: their rows lose the words (`forgetOwnerRelays`).
+   * After every Forget, a reset, a restore from the trash and at startup, so one Mousse stopped in the middle of is
+   * finished. Never throws.
+   */
+  forgetRelayedAnswers(): void {
+    if (!this.host.forgetOwnerRelays) return
+    try {
+      const pending = this.ownerReplies.forgottenDeliveries()
+      if (!pending.rows.length) return
+      const done = this.host.forgetOwnerRelays(pending.rows.map(({ threadId, rowId }) => ({ threadId, rowId })))
+      for (const row of pending.rows)
+        if (done.some((entry) => entry.threadId === row.threadId && entry.rowId === row.rowId)) pending.done(row.botId, row.ownerReply)
+    } catch (error) {
+      console.warn('a forgotten owner answer could not be removed from the threads it reached', { error: error instanceof Error ? error.message : String(error) })
+    }
   }
 
   /** Whether waiting work has room to go on under what it may use now: no limit used up, spend limits included. */
@@ -9543,6 +9612,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { this.settingsChanged() } catch (error) {
         console.warn('bot settings could not be applied at startup', error)
       }
+      // A Forget Mousse stopped in the middle of reaches the threads a relayed answer went to. A thread question shown in a
+      // chat closes once its thread no longer waits on it: a waiting question never outlives the process that asked it.
+      this.forgetRelayedAnswers()
+      try {
+        this.closeRelayQuestions(this.ownerReplies.openRelays().filter((open) => {
+          const live = this.host.ownerRelayQuestion?.(open.botId, open.requestId)
+          return !live || 'refused' in live
+        }))
+      } catch (error) {
+        console.warn('bots\' copies of thread questions could not be checked at startup', error)
+      }
       try { this.loadPendingScheduleRemovals() } catch (error) {
         console.warn('bot schedule removals could not be read at startup', error)
       }
@@ -10849,6 +10929,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId })
       return forgotten
     }
+    // The answers of the owner's it relayed leave the threads they reached: their source, the history, is going.
+    this.forgetAllRelayedAnswers(botId)
     // The chat turn is stopped first, so it copies nothing more into the history once it is gone.
     await this.clearChat(botId)
     const removed = this.store.db.transaction(() => {
@@ -10869,6 +10951,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async resetBot(botId: string): Promise<void> {
     this.entry(botId)
+    // The answers of the owner's it relayed leave the threads they reached, and none not used yet can be used: their
+    // source, the chat, is going. One a thread can't take now stays marked, and the next Forget, restore or start takes it.
+    this.forgetAllRelayedAnswers(botId)
     await this.endAll(this.store.activationsIn(botId, [...NOT_ENDED]), 'stopped', () => {
       this.store.withdrawAsks(botId)
       this.stopWatchersOf(botId)
@@ -10952,6 +11037,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     questions: {
       ask: (botId, activationId, asks) => this.askOwner(botId, activationId, asks),
+      askThread: (botId, activationId, requestId) => this.askThreadQuestion(botId, activationId, requestId),
       withdraw: (botId, activationId, questionId) => this.withdrawQuestion(botId, activationId, questionId),
       relay: (botId, activationId, questionId, answer, requestKey) => this.relayAnswer(botId, activationId, questionId, answer, requestKey),
       asked: (botId, questionId) => {
@@ -11258,7 +11344,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const ask of given) {
       const card = ask.spec.card ? checkedCard(this.filesFolder(botId), ask.spec.card) : undefined
       if (card && 'problem' in card) return { asked: false, text: `card: ${card.problem}` }
-      const ownerAsk = ask.spec.ownerAsk ?? (given.length === 1 && registered.length === 1 ? registered[0] : undefined)
+      // A thread's question is the thread's, never an owner ask's.
+      const ownerAsk = ask.spec.relay ? undefined : ask.spec.ownerAsk ?? (given.length === 1 && registered.length === 1 ? registered[0] : undefined)
       if (ownerAsk && (row.lane !== 'chat' || !this.ownerAsks.item(botId, ownerAsk) || !this.mayUseOwnerAsk(botId, activationId, ownerAsk)))
         return { asked: false, text: 'This ask is not assigned to this turn.' }
       asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}) }, follow: ask.follow })
@@ -11289,6 +11376,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (result === 'after_ask') return { asked: false, text: QUESTION_AFTER_ASK_TEXT }
     if (result === 'repeated') return { asked: false, text: QUESTION_DUPLICATE_TEXT }
     return { asked: false, text: 'This message has ended; nothing was asked.' }
+  }
+
+  /**
+   * `question_ask` with `threadRequest` (docs/plans/owner-answer-relay.md): the chat turn shows its owner the question a
+   * thread it started waits on, as Mousse reads it from the thread's request (`ownerRelayQuestion`): its words and options,
+   * never the bot's. Nothing follows it up (no nudge, no default): the thread waits on it, and the bot's chat lists it.
+   */
+  askThreadQuestion(botId: string, activationId: string, requestId: string): { asked: boolean; text: string; questionIds?: string[] } {
+    const row = this.store.activation(activationId)
+    if (!row || row.botId !== botId || row.lane !== 'chat') return { asked: false, text: 'Show your owner a thread\'s question from the chat only.' }
+    const question = this.host.ownerRelayQuestion?.(botId, requestId)
+    if (!question) return { asked: false, text: 'Thread questions can\'t be shown here.' }
+    if ('refused' in question) return { asked: false, text: question.refused }
+    const asked = this.askOwner(botId, activationId, [{ spec: threadQuestionSpec(question) }])
+    return asked.asked ? { ...asked, text: `Shown to your owner under your reply, as "${plainLabel(question.title, 60)}" asks it.` } : asked
   }
 
   /**

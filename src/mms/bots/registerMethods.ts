@@ -1,5 +1,6 @@
 import { isBotSandboxNetwork, type BotSandboxNetwork } from '../../shared/bots/personal/sandbox'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
 import { MAX_CHOICE_LABEL_CHARS } from '../../shared/bots/personal/questions'
@@ -157,6 +158,7 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
       if (!text(p.src, 4096)) throw new DomainRpcError('invalid_params', 'A picture address is required')
       if (p.offset !== undefined && (!whole(p.offset, 0) || p.offset > WEB_PICTURE_MAX_BYTES)) throw new DomainRpcError('invalid_params', 'offset is outside the picture')
+      if (p.width !== undefined && (!whole(p.width, BOT_FILE_MIN_WIDTH) || (p.width as number) > BOT_FILE_MAX_WIDTH)) throw new DomainRpcError('invalid_params', 'width is the width of a box, in pixels')
       break
     case 'bots.chat.react':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
@@ -256,7 +258,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)
-    case 'bots.chat.list': return bots.chatList(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
+    case 'bots.chat.list': return bots.chatListShown(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
     case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}) })
     case 'bots.chat.stop': return bots.chatStop(botId)
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string)
@@ -264,7 +266,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
-    case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES)
+    case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES, p.width as number | undefined)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
     case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })

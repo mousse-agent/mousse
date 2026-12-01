@@ -116,7 +116,7 @@ import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
-import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
+import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type OwnerReplyResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { AGENT_REPEAT_WINDOW_MS, botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { OWNER_ASK_REQUEST_PREFIX } from '../bots/ownerAsks'
@@ -157,7 +157,8 @@ import { ACTIVITY_DESCRIPTION_CHARS, BACKGROUND_SUMMARY, taskEndSummary, type Ag
 import { createHarnessGateway, type AdapterHost, type BindInput, type ChildTurnPolicy, type HarnessGateway, type ProviderMetrics, type RecoveredContext, type ResolvedTurnSelection, type ToolHost, type TurnAppContext, type TurnControl, type TurnInput, type TurnSink } from '../harness/gateway'
 import { piDriver } from '../harness/drivers/pi'
 import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
-import type { BotThreads } from '../../shared/bots/personal/authority'
+import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
+import { ownerRelayLine, type OwnerRelayRow, type OwnerRelaySource } from '../../shared/ownerRelay'
 import { BOT_COMPACTION_HOLD_MS, isBotRoomAbort, isBotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from '../bots/activation/dispatcher'
 import { harnessAppError, isProviderTurnCap, isRetriesExhausted, onRetiredBareRoute, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
@@ -426,7 +427,7 @@ import {
 import { ThreadSession, isReadOnlyShared, steerImages, type ActiveTurnControl, type SharedWorkspace, type SteerEntry } from './ThreadSession'
 import { SteerHold, type PendingSteerFacts } from './steerHold'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
-import { userQuestionService as defaultUserQuestionService, UserQuestionService, withoutStandingRules } from './UserQuestionService'
+import { userQuestionService as defaultUserQuestionService, UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
 import { modeRegistry as defaultModeRegistry, type ModeRegistry } from '../modes/ModeRegistry'
 import { AppError, errorCauseText, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError, type AppErrorShape } from '../../shared/errors'
 import {
@@ -940,6 +941,20 @@ interface AgentSendOptions {
 export function botSenderHops(actor: AgentActor): AgentActor {
   return { ...actor, hops: 1 }
 }
+
+/** A thread's question a bot may show its owner to answer through it (`ownerRelayQuestion`), as the thread asked it. */
+export interface OwnerRelayQuestion {
+  threadId: string
+  title: string
+  requestId: string
+  questionId: string
+  prompt: string
+  options: Array<{ id: string; label: string }>
+}
+
+const OWNER_RELAY_NOT_RELAYABLE = 'That request is not a question your owner can answer through you: only a waiting question (question_ask) of a thread you started, with one question. Answer it with answers, as yours, or leave it to your owner.'
+const OWNER_RELAY_NOT_SUPERVISED = 'Only a question of a thread you started, while you answer for it ("use your threads").'
+const OWNER_RELAY_GONE = 'The question no longer waits: someone answered it first, or it was closed. Nothing was sent.'
 
 /** How many plain-question answers of agents this process keeps for a retry of the same call (`answerQuestionAsAgent`). */
 const AGENT_ANSWERED_QUESTIONS_KEPT = 500
@@ -1481,10 +1496,16 @@ export class OrchestratorService extends EventEmitter {
    * thread had that were removed or changed while it ran.
    */
   private storeMasker?: (threadId: string) => SecretMasker | undefined
-  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
+  /**
+   * What `masker` and `storeMasker` mask for `threadIds` together, from one strict read of the secret files
+   * (`SecretVault.strictMasker`): it throws where they would read an unreadable file as empty.
+   */
+  private strictSecretMasker?: (threadIds: readonly string[]) => SecretMasker | undefined
+  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
     this.secretTools = secrets?.tools
     this.secretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId) : undefined
     this.storeMasker = secrets?.storeMasker ? (threadId) => secrets.storeMasker!(threadId) : undefined
+    this.strictSecretMasker = secrets?.strictMasker ? (threadIds) => secrets.strictMasker!(threadIds) : undefined
     this.secretCopies = secrets?.copies
   }
 
@@ -5385,6 +5406,8 @@ export class OrchestratorService extends EventEmitter {
       approvalRequest: (requestId) => this.approvalRequestInfo(requestId),
       answeredRequest: (callerThreadId, keys) => this.answeredRequest(callerThreadId, keys),
       answerApproval: (threadId, requestId, answers, options) => this.answerApprovalAsAgent(threadId, requestId, answers, options),
+      answerOwnerReply: (threadId, requestId, ownerReply, options) => this.answerOwnerReply(threadId, requestId, ownerReply, options),
+      ownerReplyTarget: (callerThreadId, ownerReply) => this.ownerReplyTarget(callerThreadId, ownerReply),
       automations: () => this.automationTools,
       appearance: () => this.appearanceTools
     }
@@ -5543,6 +5566,209 @@ export class OrchestratorService extends EventEmitter {
 
   /** `clientRequestId` → request, of the plain questions an agent answered in this process: a retry of the same call replays. */
   private readonly agentAnsweredQuestions = new Map<string, string>()
+
+  /**
+   * The question of `requestId` bot `botId` may show its owner to answer through it (docs/plans/owner-answer-relay.md),
+   * as the thread asked it: a waiting question of a thread the bot started and answers for now, asked by an origin that
+   * takes a relay (`UserQuestionService.ownerRelayable`), with one question.
+   */
+  ownerRelayQuestion(botId: string, requestId: string): OwnerRelayQuestion | { refused: string } {
+    const relayable = this.questions.ownerRelayable(requestId)
+    if (!relayable) return { refused: OWNER_RELAY_NOT_RELAYABLE }
+    if (this.supervisorOf(relayable.threadId, requestId)?.botId !== botId) return { refused: OWNER_RELAY_NOT_SUPERVISED }
+    const { question } = relayable
+    return {
+      threadId: relayable.threadId,
+      title: this.titleOf(relayable.threadId) ?? 'Untitled thread',
+      requestId,
+      questionId: question.id,
+      prompt: question.prompt,
+      options: question.options.map((option) => ({ id: option.id, label: option.label }))
+    }
+  }
+
+  /** `AppToolHost.ownerReplyTarget`: the thread and request a bot's binding names, for the call's reach check. */
+  private ownerReplyTarget(callerThreadId: string, ownerReply: string): { threadId: string; requestId: string } | undefined {
+    try {
+      const bot = this.botThreads?.botOf?.(callerThreadId)
+      return bot ? this.botThreads?.ownerReplies?.targetOf(bot.botId, ownerReply) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * `request_answer` with `ownerReply` (docs/plans/owner-answer-relay.md): the bot's chat turn passes on its owner's saved
+   * answer to the question of a thread the bot started, which it showed them. The bot is the actor, under the same grant
+   * and reach as `approval_respond` (checked by the tool); the question is settled only by `settleOwnerRelay`, which takes
+   * an allowlisted plain question and nothing else. The binding is reserved before the answer and recorded after it, so it
+   * is delivered at most once under any key; a call that finds it reserved and unrecorded (Mousse stopped in between)
+   * says the outcome is uncertain and sends nothing. The target receipt is written once the answer is settled.
+   */
+  private answerOwnerReply(threadId: string, requestId: string, ownerReply: string, options: { clientRequestId: string; actor: AgentActor }): OwnerReplyResult {
+    const engine = this.requireRunEngine()
+    const { actor, clientRequestId: key } = options
+    const bindings = this.botThreads?.ownerReplies
+    const bot = actor.remote || !bindings ? undefined : this.botSenderOf(actor, 'approval_respond')
+    if (!bindings || !bot || this.botRoleOf(actor.threadId) !== 'activation')
+      return { ok: false, reason: 'not_a_bot_turn', message: 'Only a bot\'s chat turn passes on its owner\'s answer.' }
+    const earlier = engine.store.getReceipt(key)
+    if (earlier) {
+      const recorded = earlier.result as { requestId?: unknown; ownerReply?: unknown; threadId?: unknown } | null
+      if (earlier.commandKind === 'approval_respond' && recorded?.ownerReply === ownerReply && recorded.requestId === requestId)
+        return { ok: true, threadId: typeof recorded.threadId === 'string' ? recorded.threadId : threadId, requestId, replayed: true }
+      return { ok: false, reason: 'client_request_id_conflict', message: 'That clientRequestId was already used for another answer; use a fresh one.' }
+    }
+    const binding = bindings.resolve(bot.botId, bot.activationId, ownerReply)
+    if ('refused' in binding) return { ok: false, reason: 'source_refused', message: binding.refused }
+    if (binding.target.threadId !== threadId || binding.target.requestId !== requestId)
+      return { ok: false, reason: 'misbound', message: `Your owner's answer ${ownerReply} answers request ${binding.target.requestId} of thread ${binding.target.threadId}, not request ${requestId} of thread ${threadId}. Nothing was sent.` }
+    const was = bindings.stateOf(bot.botId, ownerReply)
+    if (was) return this.ownerReplyWas(was, key, threadId, requestId)
+    if (this.supervisorOf(threadId, requestId)?.botId !== bot.botId) {
+      return this.questions.getRequest(requestId)
+        ? { ok: false, reason: 'not_supervised', message: OWNER_RELAY_NOT_SUPERVISED }
+        : { ok: false, reason: 'already_answered', message: OWNER_RELAY_GONE }
+    }
+    const relayable = this.questions.ownerRelayable(requestId)
+    if (!relayable || relayable.threadId !== threadId) return { ok: false, reason: 'not_relayable', message: OWNER_RELAY_NOT_RELAYABLE }
+    // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
+    if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
+      return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
+    // The thread's row is named before anything is written: the reservation keeps where it will be, so a Forget after a
+    // crash between writing it and recording the delivery still finds it.
+    const rowId = uuidv4()
+    const reserved = bindings.reserve(bot.botId, ownerReply, key, { threadId, requestId, rowId })
+    if (!reserved.fresh) return this.ownerReplyWas(reserved.was, key, threadId, requestId)
+    const source: OwnerRelaySource = { kind: binding.answer.kind, botId: bot.botId, botName: bot.name, messageId: binding.messageId }
+    const answer: OwnerRelayAnswer = binding.answer.kind === 'typed'
+      ? { questionId: binding.target.questionId, kind: 'typed', text: binding.answer.text }
+      : { questionId: binding.target.questionId, kind: 'option', optionId: binding.answer.optionId }
+    const settled = this.questions.settleOwnerRelay(requestId, threadId, answer, source)
+    if (!settled.ok) {
+      bindings.record(bot.botId, ownerReply, { closed: settled.reason })
+      return settled.reason === 'unknown'
+        ? { ok: false, reason: 'already_answered', message: OWNER_RELAY_GONE }
+        : { ok: false, reason: settled.reason, message: OWNER_RELAY_NOT_RELAYABLE }
+    }
+    try {
+      this.addOwnerRelayRow(threadId, rowId, {
+        ...source,
+        prompt: relayable.question.prompt,
+        ...(binding.answer.kind === 'typed' ? { text: binding.answer.text } : { option: { id: binding.answer.optionId, label: binding.answer.label } })
+      })
+    } catch (error) {
+      // The row may still be saved later with the thread: the binding keeps its id all the same, so Forget finds it.
+      console.warn('the transcript row of a relayed owner answer could not be written', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+    try {
+      engine.store.putReceipt({ clientRequestId: key, threadId: actor.threadId, commandKind: 'approval_respond', status: 'accepted', result: { requestId, threadId, runId: actor.runId, ownerReply, delivered: true, rowId }, createdAt: new Date().toISOString() })
+      bindings.record(bot.botId, ownerReply, { delivered: { threadId, rowId } })
+    } catch (error) {
+      // Delivered all the same: a retry finds the binding reserved and says the outcome is uncertain, and never sends again.
+      console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+    return { ok: true, threadId, requestId, replayed: false }
+  }
+
+  /**
+   * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
+   * would mask. Read once and strictly (`strictSecretMasker`): secret files that can't be read, a bot home that can't be
+   * found, or a masker that fails, say yes: forwarding fails closed.
+   */
+  private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
+    if (this.strictSecretMasker) {
+      try {
+        // A bot's secrets are its home thread's.
+        const homes = threadIds.flatMap((threadId) => this.botThreads?.homeOf?.(threadId) ?? [])
+        const mask = this.strictSecretMasker([...new Set([...threadIds, ...homes])])
+        return mask ? mask(text) !== text : false
+      } catch {
+        return true
+      }
+    }
+    const maskers = threadIds.flatMap((threadId) => {
+      try {
+        return [this.secretMaskerFor?.(threadId), this.storeMasker?.(threadId)]
+      } catch {
+        return [() => '']
+      }
+    })
+    for (const mask of maskers) {
+      if (!mask) continue
+      try {
+        if (mask(text) !== text) return true
+      } catch {
+        return true
+      }
+    }
+    return false
+  }
+
+  /** What a binding reserved before says to a call: its delivery replayed, already used, uncertain, or closed. */
+  private ownerReplyWas(was: OwnerReplyState, key: string, threadId: string, requestId: string): OwnerReplyResult {
+    if (was.state === 'delivered')
+      return was.key === key
+        ? { ok: true, threadId: was.threadId, requestId, replayed: true }
+        : { ok: false, reason: 'already_relayed', message: 'You already passed on this answer of your owner\'s. Nothing was sent again.' }
+    if (was.state === 'reserved')
+      return { ok: false, reason: 'uncertain', message: `Mousse stopped while passing this answer on, so it may or may not have reached thread ${threadId}. Nothing was sent again. Tell your owner, and look at the thread with thread_read.` }
+    return { ok: false, reason: 'closed', message: `This answer of your owner's was not delivered (${was.reason}), and it can't be used again. Ask them again if the thread still asks.` }
+  }
+
+  /** The thread's row `id` for a relayed owner answer: a fixed line, and the words in `ownerRelay` only. */
+  private addOwnerRelayRow(threadId: string, id: string, row: OwnerRelayRow): void {
+    const session = this.getOrCreateSession(threadId)
+    const message: ChatMessage = { id, role: 'system', content: ownerRelayLine(row.botName), timestamp: new Date().toISOString(), ownerRelay: row }
+    // Saved at once, as the receipt that names it is: the binding's later Forget must find it where it is kept.
+    this.sessionAls.run(session, () => {
+      this.messages.push(message)
+      this.emitMessageAdded(message)
+      this.persist(true)
+    })
+  }
+
+  /**
+   * Forget reached owner answers a bot relayed: each row (`ownerRelay`) loses the owner's words and reads as forgotten.
+   * Mousse's own copy only: a model that already read them keeps them in its provider's session. Returns the rows done
+   * with: blanked and saved, blanked before, or gone with their thread for good. A row whose thread can't be read now,
+   * or that is in the trash (a restore would bring it back), is left for later: a restore tries again.
+   */
+  forgetOwnerRelays(rows: ReadonlyArray<{ threadId: string; rowId: string }>): Array<{ threadId: string; rowId: string }> {
+    const done: Array<{ threadId: string; rowId: string }> = []
+    if (!this.threadStore) return done
+    for (const row of rows) {
+      try {
+        if (!this.threadStore.getThread(row.threadId)) {
+          const lifecycle = this.threadStore.lifecycleStore.get(row.threadId)
+          if (!lifecycle || lifecycle.state === 'purged') done.push(row)
+          continue
+        }
+        const session = this.getOrCreateSession(row.threadId)
+        const message = session.messages.find((entry) => entry.id === row.rowId)
+        const relay = message?.ownerRelay
+        if (message && relay) {
+          if (!relay.forgotten) {
+            const { text: _text, option: _option, ...kept } = relay
+            message.ownerRelay = { ...kept, forgotten: true }
+          }
+          // Saved now, not on the timer, and every time (a row blanked here before may not have been saved): the binding
+          // is marked done once this returns. A save that fails puts the row back as it was and leaves it to do.
+          try {
+            this.sessionAls.run(session, () => this.persist(true))
+          } catch (error) {
+            message.ownerRelay = relay
+            throw error
+          }
+          if (!relay.forgotten) this.sessionAls.run(session, () => this.emitMessageUpdated(message))
+        }
+        done.push(row)
+      } catch (error) {
+        console.warn('a forgotten owner answer could not be removed from its thread', { threadId: row.threadId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return done
+  }
 
   /** The role of a bot's thread, or undefined for any other thread; a failed read is no role. */
   private botRoleOf(threadId: string): string | undefined {
@@ -9166,7 +9392,8 @@ export class OrchestratorService extends EventEmitter {
         const run = engine?.getRun(message.turnId)
         if (run && run.threadId === sourceThreadId) ordinal = run.ordinal
       }
-      if (message.hidden || message.streaming || (ordinal !== null && ordinal > through)) continue
+      // An owner's answer a bot relayed stays in its own thread only, where Forget reaches it (docs/plans/owner-answer-relay.md).
+      if (message.hidden || message.streaming || message.ownerRelay || (ordinal !== null && ordinal > through)) continue
       if (message.kind === 'context_cleared') {
         copies = []
         continue
@@ -9268,7 +9495,11 @@ export class OrchestratorService extends EventEmitter {
         const sourceRun = engine.getRun(String(fork.payload.sourceRunId ?? ''))
         const sourceRef = sourceRun?.activeAttemptId ? engine.store.getAttempt(sourceRun.activeAttemptId)?.providerRef ?? null : null
         let branched: ProviderRef | null = null
-        if (forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.provider === to.provider) {
+        // A branched provider session would hand the fork an owner's answer a bot relayed into the source, which only its
+        // own thread holds (docs/plans/owner-answer-relay.md); the adapters branch the whole session, so any such answer
+        // makes the fork portable.
+        const relayed = this.getMessagesForPersistence(fork.sourceThreadId).some((message) => message.ownerRelay)
+        if (!relayed && forkStrategy(caps) === 'native' && sourceRef?.sessionId && sourceRef.provider === to.provider) {
           try {
             branched = await this.harness.forkSession(sourceRef, fork.sourceRunOrdinal, { threadId })
             if (branched?.sessionId && input.planning) input.planning.nativeFork = true

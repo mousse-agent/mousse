@@ -17,8 +17,6 @@ export type BotCommand =
   /** `slot`: lower case; a base slot or a custom one. `description`: everything after the model, for a custom slot. */
   | { kind: 'model-set'; slot: string; model: string; description?: string }
   | { kind: 'model-off'; slot: string }
-  /** A `/word` that is no command. */
-  | { kind: 'unknown'; name: string }
   /** A command written the wrong way: `text` is the one line that says how. */
   | { kind: 'invalid'; text: string }
 
@@ -41,10 +39,10 @@ const COMMANDS: readonly CommandRow[] = [
 /**
  * Whether a command sets the bot up: a bot of another computer runs it only with Full bot access there, while that
  * computer is reached. `/stop` and `/status` only use the bot, and `/memory` only reads it (editing or forgetting an
- * entry there still needs Full); an unknown or wrong command is answered here.
+ * entry there still needs Full); a wrong command is answered here.
  */
 export function isSetupCommand(command: BotCommand): boolean {
-  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'memory' && command.kind !== 'unknown' && command.kind !== 'invalid'
+  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'memory' && command.kind !== 'invalid'
 }
 
 const NO_ARGS = new Set(['clear', 'stop', 'status', 'pause', 'resume', 'memory', 'reset'])
@@ -60,8 +58,9 @@ export function baseSlotOf(word: string): BotBaseSlot | undefined {
 }
 
 /**
- * What a message asks for, or null when it is an ordinary message for the bot (it does not start with a `/` command
- * word). Anything that starts with one is never sent: an unknown word is `unknown`, a wrong form `invalid`.
+ * What a message asks for, or null when it is an ordinary message for the bot: it does not start with a command's
+ * word. A `/word` that is no command (`/secform`, a path) goes to the bot as typed; a command written the wrong way
+ * is `invalid` and never sent.
  */
 export function parseBotCommand(text: string): BotCommand | null {
   const trimmed = text.trim()
@@ -75,7 +74,7 @@ export function parseBotCommand(text: string): BotCommand | null {
     return rest.toLowerCase() === 'history' ? { kind: 'forget', history: true } : { kind: 'invalid', text: 'Use /forget or /forget history.' }
   }
   if (name === 'model') return parseModel(rest)
-  return { kind: 'unknown', name }
+  return null
 }
 
 const MODEL_USAGE = 'Use /model <slot> <model> [description], or /model <slot> off.'

@@ -965,6 +965,10 @@ export class MmsProfileServices {
         }, creators, { doneSince })
         return launchedHereAndThere(local, this.remoteLists, creators, { doneSince, projectName })
       },
+      // A question of a thread a bot started, shown to its owner to answer through it; and Forget reaching the rows of
+      // the answers it relayed (docs/plans/owner-answer-relay.md).
+      ownerRelayQuestion: (botId, requestId) => this.orchestrator.ownerRelayQuestion(botId, requestId),
+      forgetOwnerRelays: (rows) => this.orchestrator.forgetOwnerRelays(rows),
       // A thread a bot handed a job to, for its ledger: how it stands and its last answer.
       jobThread: (threadId) => jobThreadIn({
         threads: this.threads,
@@ -1137,13 +1141,25 @@ export class MmsProfileServices {
           }
         }
       }
-      const admin = createBotMemoryAdmin({
+      const plainAdmin = createBotMemoryAdmin({
         store: memory,
         name: (botId) => this.personalBots?.definitionOf(botId)?.name,
         definition: (botId) => {
           try { return this.personalBots?.definitionOf(botId) } catch { return undefined }
         }
       })
+      // A Forget here reaches the threads an owner answer a bot relayed went to, as one in the chat does
+      // (docs/plans/owner-answer-relay.md).
+      const relayForget = <T>(value: T): T => {
+        if (value instanceof Promise) return value.finally(() => this.personalBots?.forgetRelayedAnswers()) as T
+        this.personalBots?.forgetRelayedAnswers()
+        return value
+      }
+      const admin: typeof plainAdmin = {
+        ...plainAdmin,
+        forget: (botId, id) => relayForget(plainAdmin.forget(botId, id)),
+        forgetAll: (botId) => relayForget(plainAdmin.forgetAll(botId))
+      }
       // Process control (WP1) over this `bots.db`: the engine arms each dispatch, the runtimes attach to it.
       botProcesses = createBotProcessRegistry({ store })
       return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
@@ -1221,6 +1237,9 @@ export class MmsProfileServices {
     }
     const personalBots = this.personalBots
     if (personalBots) this.orchestrator.setBotThreads(personalBots)
+    // A thread question a bot showed its owner closes in its chat once the thread no longer waits on it
+    // (docs/plans/owner-answer-relay.md).
+    if (personalBots) this.questions.on('cleared', (event: { requestId: string }) => { personalBots.threadQuestionClosed(event.requestId) })
     // What runs for each turn's folder: its terminals, agents' background commands and bots' (`RunningRegistry`).
     const orchestrator = this.orchestrator
     const ptys = this.ptyManager
@@ -1612,6 +1631,7 @@ export class MmsProfileServices {
     this.orchestrator.setSecrets({
       masker: (threadId) => vault.maskerFor(threadId),
       storeMasker: (threadId) => vault.maskerForStore(threadId),
+      strictMasker: (threadIds) => vault.strictMasker(threadIds),
       copies: { allow: (threadId) => vault.allowCopies(threadId, true), hold: (threadIds) => vault.holdCopies(threadIds) },
       tools: createSecretToolHost({ vault, requests: this.secretRequests, scratchRoot: join(homeDir, 'secrets', 'run') })
     })
@@ -2427,7 +2447,11 @@ export class MmsProfileServices {
       expectedGeneration
     })
     // Its delete is over: the consent recorded for it can never be used again.
-    if (record.state === 'active') this.threadDeletes.forgetIntent(taskId)
+    if (record.state === 'active') {
+      this.threadDeletes.forgetIntent(taskId)
+      // Owner answers a bot relayed into it and forgotten while it was in the trash leave it now.
+      this.personalBots?.forgetRelayedAnswers()
+    }
     return record
   }
 

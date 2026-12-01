@@ -8,6 +8,13 @@
 export const REMOTE_BOT_FILE_BYTES = 25 * 1024 * 1024
 /** One page of `bots.chat.file`: 40 KiB, under 55 KiB as base64, so a page fits one reply. */
 export const REMOTE_BOT_FILE_PAGE_BYTES = 40 * 1024
+/**
+ * `bots.chat.file` version 2: `width` (the box a picture is shown in, in device pixels, between these) reads the picture
+ * drawn that wide, and `describe` has its first page say what it is. A computer that reports version 1 refuses both.
+ */
+export const BOT_FILE_PICTURES_VERSION = 2
+export const BOT_FILE_MIN_WIDTH = 64
+export const BOT_FILE_MAX_WIDTH = 4096
 /** One part of `bots.stage`: 32 KiB, under 44 KiB as base64, so a part and its keys fit one bot call (48 KiB). */
 export const BOT_STAGE_PART_BYTES = 32 * 1024
 /** The files one device may hold staged on a computer at once, for all its bots there. */

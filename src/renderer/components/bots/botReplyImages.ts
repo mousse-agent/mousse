@@ -17,9 +17,10 @@ import { parseQualifiedId } from '../../../shared/threadRef'
  * in the words as a chip (a path the reply names), so a picture that can't be read needs nothing more.
  */
 export type ReplyImage = { key: string; name: string; chip?: true } & (
-  | { path: string; url?: undefined; remote?: undefined }
-  | { url: string; path?: undefined; remote?: undefined }
-  | { remote: string; path?: undefined; url?: undefined }
+  /** `place`: a file of a bot of another computer copied here (`path`), by its place there, as its message describes it. */
+  | { path: string; url?: undefined; remote?: undefined; place?: string }
+  | { url: string; path?: undefined; remote?: undefined; place?: undefined }
+  | { remote: string; path?: undefined; url?: undefined; place?: undefined }
 )
 
 /** A Markdown image, `![alt](src)` or `![alt](<src> "title")`. */
@@ -79,7 +80,7 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
   for (const file of message.attachments ?? []) {
     // A file it sent that its words show too shows once, where its words put it.
     if (file.remote && images.some((image) => image.remote === file.remote)) continue
-    if (file.path && isImageAttachment(file)) add({ key: file.path, path: file.path, name: file.name })
+    if (file.path && isImageAttachment(file)) add({ key: file.path, path: file.path, name: file.name, ...(file.remote ? { place: file.remote } : {}) })
   }
   const text = lines.filter((line): line is string => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
   return { images, text }

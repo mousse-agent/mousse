@@ -568,6 +568,25 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       continue
     }
 
+    // An owner's answer a bot relayed (docs/plans/owner-answer-relay.md): the same answered-question row, saying it was
+    // given in the bot's chat, with the exact words from `ownerRelay` (never from `content`), and a link to that message.
+    if (msg.role === 'system' && msg.ownerRelay) {
+      const relay = msg.ownerRelay
+      base.role = 'assistant'
+      base.parts = [{
+        type: 'tool-QuestionAnswers',
+        toolCallId: msg.id,
+        state: 'output-available',
+        input: {
+          questions: [{ prompt: relay.prompt, chosen: relay.option ? [relay.option.label] : [], ...(relay.text ? { reply: relay.text } : {}) }],
+          relay: { botId: relay.botId, botName: relay.botName, messageId: relay.messageId, ...(relay.forgotten ? { forgotten: true } : {}) },
+        },
+      } as unknown as UIMessage['parts'][number]]
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
     // Answers to the agent's questions are a step of the agent's turn (one row that opens to each
     // question and its answer), not a message from the user. Older answers carry only the text and
     // stay a user message: typed text can look the same, so it is not parsed.

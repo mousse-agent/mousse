@@ -75,7 +75,7 @@ const chat = (keys: readonly string[], only?: BotMethodCallers): LocalBy<'chat'>
 const browser = (keys: readonly string[], capability: string = BOTS_PERSONAL_V2_CAPABILITY): LocalBy<'browser'> => ({ by: 'browser', keys, capability })
 const THIS_COMPUTER: BotMethodCallers = { callers: 'this_computer', refusal: 'Change which devices reach a bot on its own computer.' }
 const devices = (keys: readonly string[]): LocalBy<'devices'> => ({ by: 'devices', keys, capability: BOTS_PERSONAL_V2_CAPABILITY, only: THIS_COMPUTER })
-const reads = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}) })
+const reads = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'read', mutating: false, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 const chats = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
 const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
@@ -171,7 +171,8 @@ export const BOT_METHODS = {
   // A picture from the web a message of the bot shows, fetched and kept by the bot's computer, in pieces. Only an address
   // the named message shows as a picture is fetched: another device asks the bot's computer, which fetches it, never
   // the web itself.
-  'bots.chat.webPicture': { level: 'use', local: chat(['botId', 'messageId', 'src', 'offset']), remote: reads(['botId', 'messageId', 'src'], ['offset']) },
+  // Version 2: `width` reads the picture drawn as wide as the box that shows it (`BOT_FILE_PICTURES_VERSION`).
+  'bots.chat.webPicture': { level: 'use', local: chat(['botId', 'messageId', 'src', 'offset', 'width']), remote: reads(['botId', 'messageId', 'src'], ['offset', 'width'], 2) },
   'bots.questions.answer': {
     level: 'use',
     local: chat(['botId', 'questionId', 'choice', 'clientRequestId']),
@@ -216,8 +217,9 @@ export const BOT_METHODS = {
   // A picture from a bot's chat, in parts; this computer's app reads the file itself.
   // It stays until the phone app moves to `bots.chat.file` (#2023).
   'bots.chat.attachment': { level: 'use', remote: reads(['botId', 'messageId', 'index'], ['offset']) },
-  // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself.
-  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset']) },
+  // A file of the bot's files folder, in pages (never SVG); this computer's app reads the file itself. Version 2: a
+  // picture drawn as wide as the box that shows it (`width`), and its first page saying what it is (`describe`).
+  'bots.chat.file': { level: 'use', remote: reads(['botId', 'path'], ['offset', 'width', 'describe'], 2) },
   // A file for a message to the bot, sent ahead in parts: the first names it (`name`, `size`), the rest its `stage`.
   'bots.stage': { level: 'use', remote: chats(['botId', 'clientRequestId', 'offset', 'dataB64'], ['name', 'size', 'stage']) },
   // The files of a message to the bot, sent with it: a send's id and each file's size and digest, in order, answered with

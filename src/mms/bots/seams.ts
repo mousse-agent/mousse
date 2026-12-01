@@ -159,6 +159,11 @@ export interface BotToolHost {
     /** `follow`: what happens if the owner doesn't answer (absent: nothing, as an earlier build kept it). */
     ask(botId: string, activationId: string, asks: readonly BotQuestionAsk[]): { asked: boolean; text: string; questionIds?: string[] }
     /**
+     * `question_ask` with `threadRequest` (docs/plans/owner-answer-relay.md): a chat turn shows its owner the question a
+     * thread it started waits on, in the thread's words and options. Absent: no thread questions here.
+     */
+    askThread?(botId: string, activationId: string, requestId: string): { asked: boolean; text: string; questionIds?: string[] }
+    /**
      * `question_withdraw` (issue #1446): the activation takes back an open question it asked. `withdrawn: false` with the
      * question's status (and the owner's answer) when it was no longer open; `refused` when it is not this activation's.
      */

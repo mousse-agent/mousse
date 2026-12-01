@@ -5,6 +5,7 @@ import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
+import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
@@ -287,6 +288,27 @@ export interface ApprovalRequestInfo {
 }
 
 /** What an agent's answer to an approval did. Everything but a conflicting key is a value the caller can act on. */
+/** Why a bot's relay of its owner's answer was refused (`answerOwnerReply`), with words the bot can act on. */
+export type OwnerReplyRefusal =
+  | 'not_a_bot_turn'
+  | 'client_request_id_conflict'
+  | 'source_refused'
+  | 'misbound'
+  | 'not_supervised'
+  | 'not_relayable'
+  | 'already_answered'
+  | 'already_relayed'
+  | 'uncertain'
+  | 'closed'
+  | 'unknown_question'
+  | 'unknown_option'
+  | 'protected_value'
+
+/** `answerOwnerReply`: delivered by this call (`replayed: false`) or an earlier one with the same key; or refused. */
+export type OwnerReplyResult =
+  | { ok: true; threadId: string; requestId: string; replayed: boolean }
+  | { ok: false; reason: OwnerReplyRefusal; message: string }
+
 export type AgentApprovalResult =
   /** Settled by this call (`replayed: false`), or by an earlier call with the same `clientRequestId` (`replayed: true`). */
   | { ok: true; decision: 'allow' | 'reject'; replayed: boolean }
@@ -360,7 +382,13 @@ export interface AppToolHost extends DelegationToolsHost {
   askUser(
     threadId: string,
     questions: PendingUserQuestions['questions'],
-    options: { signal?: AbortSignal; timeoutMs?: number; onAttachments?: (attachments: UserQuestionAttachments) => void }
+    options: {
+      signal?: AbortSignal
+      timeoutMs?: number
+      onAttachments?: (attachments: UserQuestionAttachments) => void
+      /** Takes an owner's answer relayed by their bot, and tells where it came from (`settleOwnerRelay`). */
+      onOwnerRelay?: (sources: Record<string, OwnerRelaySource>) => void
+    }
   ): Promise<UserQuestionAnswers>
   /** Dismisses the thread's open questions (an in-process `question_ask` whose turn stopped). */
   dismissQuestions?(threadId: string): void
@@ -587,6 +615,14 @@ export interface AppToolHost extends DelegationToolsHost {
    * loser learns who did; a question's text is labelled as the agent's. The call is recorded as a receipt under `clientRequestId` before it answers, so a retry is told from another
    * caller's answer. A winning answer is shown in the target thread's transcript ("Approved by an agent in thread …").
    */
+  /**
+   * `request_answer` with `ownerReply`: a bot passes on its owner's saved answer to a question of a thread it started,
+   * which it showed them in its chat (docs/plans/owner-answer-relay.md). The bot stays the actor; the asking agent and the
+   * transcript are told the words are the owner's, exactly as saved.
+   */
+  answerOwnerReply?(threadId: string, requestId: string, ownerReply: string, options: { clientRequestId: string; actor: AgentActor }): OwnerReplyResult
+  /** The thread and request a bot's owner-reply binding names, unchecked: so the call's reach is checked first. */
+  ownerReplyTarget?(callerThreadId: string, ownerReply: string): { threadId: string; requestId: string } | undefined
   answerApproval?(
     threadId: string,
     requestId: string,

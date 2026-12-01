@@ -1535,17 +1535,16 @@ describe('the composer', () => {
       expect(box().value).toBe('')
     })
 
-    it('an unknown command shows a short error and is not sent; a path at the start of a message is sent as written', async () => {
+    it('a /word that is no command, and a path at the start of a message, go to the bot as written with no error', async () => {
       await open()
       await type(box(), '/xyz please')
       await press('Enter')
       await settle()
-      expect(fake.client.send).not.toHaveBeenCalled()
-      expect(transcript().querySelector('.bot-system-line.is-error')?.textContent).toBe("/xyz isn't a command. Type / to see them.")
+      expect(transcript().querySelector('.bot-system-line.is-error')).toBeNull()
       await type(box(), '/Users/me/notes.txt is broken')
       await press('Enter')
       await settle()
-      expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['/Users/me/notes.txt is broken'])
+      expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['/xyz please', '/Users/me/notes.txt is broken'])
     })
 
     it('/stop stops the chat turn, every piece of work and every background command', async () => {

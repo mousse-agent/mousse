@@ -48,6 +48,8 @@ asarUnpack:
   - node_modules/@node-datachannel/**
   - node_modules/@koromix/koffi-win32-*/**
   - node_modules/@cursor/sdk-*/**
+  - node_modules/sharp/**
+  - node_modules/@img/**
   - out/main/cursorHost.js
   - out/main/threadDbWorker.js
   - out/cli/threadDbWorker.js

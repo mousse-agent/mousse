@@ -23,8 +23,8 @@ const note = (botId: string, text: string) => store().addNote(botId, text)
 const fail = (botId: string, text: string) => store().addNote(botId, text, true)
 
 /**
- * Sends what the bot's composer holds. A `/` command runs here and is never sent (the box empties); anything else goes
- * to the bot as before.
+ * Sends what the bot's composer holds. A `/` command runs here and is never sent (the box empties); anything else,
+ * a `/word` that is no command too, goes to the bot as typed.
  */
 export async function submitBotChat(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: VoiceSendOptions): Promise<void> {
   if (spokenText !== undefined) return store().send(botId, spokenText, onSaved, options)
@@ -45,7 +45,6 @@ export async function runBotCommand(botId: string, command: BotCommand): Promise
   if (blocked) return fail(botId, `${blocked}.`)
   try {
     switch (command.kind) {
-      case 'unknown': return fail(botId, `/${command.name} isn't a command. Type / to see them.`)
       case 'invalid': return fail(botId, command.text)
       case 'memory': return store().openMemory(botId)
       case 'forget': return confirm(botId, command.history ? 'forget-history' : 'forget')

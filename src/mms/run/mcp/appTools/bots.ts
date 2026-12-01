@@ -379,7 +379,8 @@ export const BOT_TOOLS: Tool[] = [
         after: Type.Optional(Type.Number()),
         default: Type.Optional(Type.String())
       }), { minItems: 1, maxItems: MAX_QUESTIONS_PER_CALL, description: `Up to ${MAX_QUESTIONS_PER_CALL} questions at once, instead of question; each takes the same fields.` })),
-      wait: Type.Optional(Type.Boolean({ description: 'In work: true (default) ends your turn and waits for the answers; false keeps you working and the answers come later. No effect in the chat.' }))
+      wait: Type.Optional(Type.Boolean({ description: 'In work: true (default) ends your turn and waits for the answers; false keeps you working and the answers come later. No effect in the chat.' })),
+      threadRequest: Type.Optional(Type.String({ description: 'In the chat: the requestId of a question a thread you started waits on (thread_list). Mousse shows your owner that question in the thread\'s own words and options; give nothing else. When they answer, pass it on with request_answer ownerReply: this question\'s id.' }))
     })
   },
   {
@@ -1408,6 +1409,16 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (isOutcome(call)) return call
           // A chat turn and work the owner asked for; a scheduled run, a consult and a subagent put theirs in the report.
           if (!call.deps.host.questions) return error(QUESTION_NOT_OFFERED_TEXT)
+          // A thread's question, shown to the owner as the thread asked it (docs/plans/owner-answer-relay.md).
+          if (args.threadRequest !== undefined) {
+            const requestId = typeof args.threadRequest === 'string' ? args.threadRequest.trim() : ''
+            if (!requestId) return error('threadRequest is the requestId of a question a thread you started waits on.')
+            if (Object.keys(args).some((key) => key !== 'threadRequest')) return error('Give threadRequest alone: Mousse shows the thread\'s own question and options.')
+            if (call.lane !== 'chat' || !call.deps.host.questions.askThread) return error('Show your owner a thread\'s question from the chat only.')
+            const shown = call.deps.host.questions.askThread(call.botId, call.activationId, requestId)
+            if (!shown.asked) return error(shown.text)
+            return json({ asked: true, questionId: shown.questionIds?.[0], note: `${shown.text} When your owner answers, pass it on with request_answer ownerReply: ${shown.questionIds?.[0] ?? 'this question\'s id'}.` })
+          }
           const asks = questionAsksOf(args)
           if ('problem' in asks) return error(asks.problem)
           const asked = call.deps.host.questions.ask(call.botId, call.activationId, asks)

@@ -60,9 +60,9 @@ export function botChatImages(
   fileUrl: (path: string) => string | undefined,
   remote = false,
   /** A bot of another computer: a picture its words name there, once read from there, as its tile opens it. */
-  remoteImage?: (path: string) => { id: string; url: string } | undefined,
+  remoteImage?: (path: string) => { id: string; url: string; original?: () => Promise<string | undefined> } | undefined,
   /** A picture from the web a bot's message shows, once its computer handed it over, as its tile opens it. */
-  webImage?: (messageId: string, src: string) => { id: string; url: string } | undefined
+  webImage?: (messageId: string, src: string) => { id: string; url: string; original?: () => Promise<string | undefined> } | undefined
 ): LightboxImage[] {
   const images: LightboxImage[] = []
   const fromFiles = (message: BotChatMessage) => {
