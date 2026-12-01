@@ -134,9 +134,8 @@ import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
-import { oldSecretRunnerBubblewrap } from '../sandbox/probe'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxLaunch, type BotSandboxRuntime, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -333,11 +332,6 @@ export interface BotEngineHost {
   pullRequestState?(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
   /** Starts a watcher's command (tests); default `child_process.spawn`. */
   spawnWatcher?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
-  /**
-   * Whether bubblewrap was where the old secret runner looked (`oldSecretRunnerBubblewrap`), for the one-time sandbox
-   * setting of a bot from before it; tests set it.
-   */
-  bubblewrapFound?: () => boolean
   /** The profile's background jobs, shared with threads' monitors; absent: the engine keeps its own. */
   backgroundJobs?: BackgroundJobService
   harness: {
@@ -4396,48 +4390,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // -- Command sandbox (docs/plans/bot-sandbox-setting.md) ---------------------------------------
 
   /**
-   * The bot's command sandbox setting. A bot without its row yet gets its one-time default now, with its notice
-   * (`firstSandboxSetting`). If that write fails, the default is read without being kept, so the next read (or start)
-   * writes both.
+   * The bot's command sandbox setting. A bot without its row yet gets the default now (`BOT_SANDBOX_DEFAULT`: off),
+   * written once.
    */
   private sandboxSetting(botId: string): BotSandboxSetting {
-    const saved = this.store.sandboxSetting(botId)
-    if (saved) return saved
-    try {
-      return this.firstSandboxSetting(botId)
-    } catch (error) {
-      console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
-      return { ...this.sandboxUpgradeDefault(botId), revision: 0 }
-    }
+    return this.store.sandboxSetting(botId) ?? this.store.initSandboxSetting(botId, BOT_SANDBOX_DEFAULT)
   }
 
   /**
-   * The one write of a bot's first setting, wherever it is first read or changed (the start, About, the owner's change):
-   * the upgrade default and its one chat notice, where a command path that ran outside any sandbox before is held now, in
-   * one transaction, so a failure leaves both or neither. A row that is already there is kept, with no notice.
-   */
-  private firstSandboxSetting(botId: string): BotSandboxSetting {
-    const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
-    const setting = botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
-    const notice = botSandboxUpgradeNotice(setting, runtimes, platform, bubblewrap)
-    return this.store.db.transaction(() => {
-      const existing = this.store.sandboxSetting(botId)
-      if (existing) return existing
-      const written = this.store.initSandboxSetting(botId, setting)
-      if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
-      return written
-    })
-  }
-
-  /**
-   * Every bot that existed before the setting gets its row once, at the engine's start (`reconcileAll`): Off where every
-   * command path of it already ran outside a sandbox here, On with the network blocked otherwise. No code reads a bot
-   * without a row after this.
+   * Every bot that existed before the setting gets its row once, at the engine's start (`reconcileAll`): the default,
+   * off, as a new bot's. No code reads a bot without a row after this.
    */
   private upgradeSandboxSettings(): void {
     for (const botId of this.store.botsWithoutSandbox()) {
       try {
-        this.firstSandboxSetting(botId)
+        this.sandboxSetting(botId)
       } catch (error) {
         console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
       }
@@ -4452,26 +4419,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return typeof selection?.instanceId === 'string' ? selection.instanceId : undefined
     } catch {
       return undefined
-    }
-  }
-
-  /** The upgrade default from the runtimes the bot's rows (and its last run) are on here (`botSandboxUpgradeDefault`). */
-  private sandboxUpgradeDefault(botId: string): Omit<BotSandboxSetting, 'revision'> {
-    const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
-    return botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
-  }
-
-  /** What the upgrade reads of a bot here: the runtimes of its rows and last run, the OS, and bubblewrap on PATH. */
-  private sandboxUpgradeFacts(botId: string): { runtimes: Array<BotSandboxRuntime | undefined>; platform: string; bubblewrap: boolean } {
-    const instances = new Set<string>()
-    for (const pick of Object.values(this.slotsNow(botId))) if (pick?.instanceId) instances.add(pick.instanceId)
-    const last = this.lastInstance(botId)
-    if (last) instances.add(last)
-    const platform = this.host.platform ?? process.platform
-    return {
-      runtimes: [...instances].map((id) => this.host.harness.botSandbox?.(id)?.runtime),
-      platform,
-      bubblewrap: platform === 'linux' && (this.host.bubblewrapFound?.() ?? Boolean(oldSecretRunnerBubblewrap(process.env.PATH ?? '')))
     }
   }
 
@@ -4615,7 +4562,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const before = this.sandboxSetting(botId)
-    const result = this.store.setSandboxSetting(botId, change, () => this.firstSandboxSetting(botId))
+    const result = this.store.setSandboxSetting(botId, change, BOT_SANDBOX_DEFAULT)
     if ('stale' in result) throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting: result.stale })
     if (result.changed) {
       const after = result.setting
@@ -10664,8 +10611,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.host.definitions.save(revision)
     this.store.db.transaction(() => {
       this.store.ensureRegistry(definition.id)
-      // A new bot's commands run sandboxed, with the network (docs/plans/bot-sandbox-setting.md, "Defaults").
-      this.store.initSandboxSetting(definition.id, BOT_SANDBOX_NEW_DEFAULT)
+      // A new bot's commands run as its owner's own threads' do until the owner turns the sandbox on
+      // (docs/plans/bot-sandbox-setting.md, "Defaults").
+      this.store.initSandboxSetting(definition.id, BOT_SANDBOX_DEFAULT)
       this.store.setPublished(definition.id, revision.revision!)
       if (!isBuiltInBot(revision)) {
         if (firstTurn) this.store.recordCreation(definition.id, firstTurn.key, firstTurn.input)

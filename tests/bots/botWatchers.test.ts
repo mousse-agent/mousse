@@ -21,6 +21,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { sandboxOn } from './sandboxSupport'
 import { botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
 import type { WatcherSpec } from '../../src/mms/bots/watchers'
 
@@ -52,6 +53,7 @@ beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
   botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+  sandboxOn(f.store, botId)
 })
 
 afterEach(() => f.close())
@@ -226,6 +228,7 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
     const { watcherId, pidFile } = await watch('sleep')
     const pid = await pidOf(pidFile)
     const other = (await createBot(f, { name: 'Other', reply: 'Hi.' })).botId
+    sandboxOn(f.store, other)
     expect(await remoteStop(other, watcherId)).toEqual({ stopped: false })
     await expect(windowStop(other, watcherId)).rejects.toMatchObject({ code: 'work_not_found' })
     expect(alive(pid)).toBe(true)
@@ -430,6 +433,7 @@ describe("a background command runs as the bot's sandbox says", () => {
     f = botFixture({ platform: 'linux' })
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+    sandboxOn(f.store, botId)
     const { call, specs } = await started({ kind: 'held', revision: 3, network: { kind: network } })
     const { watcherId } = call()
     const program = specs[0]!.program!
@@ -470,6 +474,7 @@ describe("a held background command whose sandbox can't start", () => {
     })
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+    sandboxOn(f.store, botId)
   })
 
   it("makes the sandbox unavailable and shows the owner's card, not a command that failed", async () => {

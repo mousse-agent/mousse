@@ -26,7 +26,7 @@ import {
   type BotModelSlots
 } from '../../../shared/bots/personal/definition'
 import type { BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
-import { BOT_SANDBOX_HELD_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
 import { BOT_THREADS_PERMISSION, botGrantTool, canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
 import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
@@ -615,7 +615,7 @@ export class BotTransferService {
 
   /** The owner's command sandbox setting the bundle carries (a bot without its row: the held default). */
   private sandboxOf(botId: string): NonNullable<BotTransferBundle['sandbox']> {
-    const setting = this.host.store.sandboxSetting(botId) ?? BOT_SANDBOX_HELD_DEFAULT
+    const setting = this.host.store.sandboxSetting(botId) ?? BOT_SANDBOX_DEFAULT
     return { sandbox: setting.sandbox, network: { kind: setting.network.kind } }
   }
 
@@ -1164,7 +1164,7 @@ export class BotTransferService {
 
         // The owner's command sandbox setting; one from before it (format 1 or 2) gets the upgrade's held default, as a bot
         // that existed there before the setting would. Support is checked again here when its first turn starts.
-        const sandbox = bundle.sandbox ?? BOT_SANDBOX_HELD_DEFAULT
+        const sandbox = bundle.sandbox ?? BOT_SANDBOX_DEFAULT
         store.run("INSERT INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(bot_id) DO UPDATE SET sandbox = excluded.sandbox, network_json = excluded.network_json, revision = 1, updated_at = excluded.updated_at",
           botId, sandbox.sandbox, JSON.stringify({ kind: sandbox.network.kind }), new Date(this.host.now()).toISOString())
 

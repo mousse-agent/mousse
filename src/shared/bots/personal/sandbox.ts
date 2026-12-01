@@ -19,14 +19,12 @@ export interface BotSandboxSetting {
   revision: number
 }
 
-/** What a new bot starts with: the sandbox on, with the network. */
-export const BOT_SANDBOX_NEW_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'on', network: Object.freeze({ kind: 'open' }) })
-
-/** What a bot that existed before the setting gets when it held anything in a sandbox, or might have. */
-export const BOT_SANDBOX_HELD_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'on', network: Object.freeze({ kind: 'blocked' }) })
-
-/** What a bot that existed before the setting gets when every command path of it already ran outside any sandbox. */
-export const BOT_SANDBOX_OPEN_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'blocked' }) })
+/**
+ * What every bot starts with, a new one and one from before the setting: the sandbox off, its commands running as the
+ * owner's own threads' do, the grant gate, approvals, secret masking and the filtered environment still applying. The
+ * network choice is the one used once the owner turns the sandbox on: open.
+ */
+export const BOT_SANDBOX_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'open' }) })
 
 /** The kind of launch a policy is read for: a main work turn, a chat turn, a background command, a secret command, a subagent. */
 export type BotSandboxLaunch = 'work' | 'chat' | 'watcher' | 'secret' | 'subagent'
@@ -260,39 +258,6 @@ export function isBotSandboxCard(value: unknown): value is BotSandboxCard {
 /** Whether `value` is a saved network choice. */
 export function isBotSandboxNetwork(value: unknown): value is BotSandboxNetwork {
   return Boolean(value) && typeof value === 'object' && ((value as { kind?: unknown }).kind === 'blocked' || (value as { kind?: unknown }).kind === 'open')
-}
-
-/**
- * The one-time setting of a bot that existed before the switch, from the runtimes its commands ran on here and whether
- * bubblewrap was on PATH (where a bot's secret commands already ran in it, without the network): Off only where every
- * command path already ran outside any sandbox (Claude Code on Windows; Pi and Antigravity, unless on Linux with
- * bubblewrap), On with the network blocked for anything held, mixed or unknown, including a Linux bot whose sandbox
- * failed to start.
- */
-export function botSandboxUpgradeDefault(runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string, bubblewrap: boolean): Omit<BotSandboxSetting, 'revision'> {
-  const secretHeld = platform === 'linux' && bubblewrap
-  const ranOpen = (runtime: BotSandboxRuntime | undefined): boolean =>
-    ((runtime === 'pi' || runtime === 'antigravity') && !secretHeld) || (runtime === 'claude' && platform === 'win32')
-  if (runtimes.length > 0 && runtimes.every(ranOpen)) return BOT_SANDBOX_OPEN_DEFAULT
-  return BOT_SANDBOX_HELD_DEFAULT
-}
-
-/**
- * The one chat notice of a bot the upgrade set On: which of its command paths ran outside any sandbox before and are
- * held now (background commands everywhere; secret commands but where bubblewrap held them; Pi's commands), or can't
- * run at all on Windows, where Mousse has no sandbox of its own and Codex's can't keep a failed command in
- * (`unsandboxed_retry`). Undefined for a bot set Off.
- */
-export function botSandboxUpgradeNotice(setting: Pick<BotSandboxSetting, 'sandbox'>, runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string, bubblewrap: boolean): string | undefined {
-  if (setting.sandbox !== 'on') return undefined
-  const secretHeld = platform === 'linux' && bubblewrap
-  const windows = platform === 'win32'
-  const paths = ['background commands', ...(secretHeld ? [] : ['secret commands']), ...(runtimes.includes('pi') ? ['commands on Pi'] : []), ...(windows && runtimes.includes('codex') ? ['commands on Codex'] : [])]
-  const list = paths.length > 1 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths[0]!
-  const now = windows
-    ? `On Windows, no sandbox can hold this bot's ${list}, so they can't run while it's on.`
-    : `This bot's ${list} now run in the sandbox too, without the network.`
-  return `Sandbox commands is now on for this bot. ${now} You can change this in About → Can use.`
 }
 
 /** The runtime's name in the owner's words. */

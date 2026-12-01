@@ -1,72 +1,27 @@
 /**
  * The owner's command sandbox setting of a personal bot (docs/plans/bot-sandbox-setting.md), on a real `bots.db` through
- * the engine: the one-time default of a bot from before the setting, a new bot's default, the owner's change (and a stale
- * one), and a sandbox that can't start: what the bot and its owner are told, the one card, and work that waits for the
- * sandbox once and carries on when the owner turns it off.
+ * the engine: the default of a new bot and of one from before the setting (off), the owner's change (and a stale one),
+ * and, once the owner has turned it on, a sandbox that can't start: what the bot and its owner are told, the one card,
+ * and work that waits for the sandbox once and carries on when the owner turns it off.
  *
  * The inputs (test-the-claim §4):
- * - runtimes the bot ran on before the setting: Claude Code (Windows, Linux), Codex, Pi, Antigravity, unknown, none;
  * - the setting: on/off, network blocked/open, with and without the revision the window showed;
  * - the sandbox here: starts, or can't (a missing package);
  * - turns: a chat turn, work (twice), the work's end.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotEngineError } from '../../src/mms/bots/activation/BotEngine'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import type { BotSandboxResolver, BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { missingPackages } from '../../src/mms/bots/sandbox/probe'
 import { sandboxInstallCommand } from '../../src/mms/bots/sandbox/install'
-import { botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxRuntime } from '../../src/shared/bots/personal/sandbox'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
-import { STARTING_SANDBOX } from './sandboxSupport'
-import { oldSecretRunnerBubblewrap } from '../../src/mms/bots/sandbox/probe'
-
-describe('the one-time setting of a bot from before the switch', () => {
-  const ON_BLOCKED = { sandbox: 'on', network: { kind: 'blocked' } }
-  const OFF = { sandbox: 'off', network: { kind: 'blocked' } }
-  it.each<[string, Array<BotSandboxRuntime | undefined>, string, boolean, object]>([
-    // Every command path already ran outside any sandbox: off.
-    ['Claude Code on Windows', ['claude'], 'win32', false, OFF],
-    ['Pi on macOS', ['pi'], 'darwin', false, OFF],
-    ['Antigravity on macOS', ['antigravity'], 'darwin', false, OFF],
-    ['Pi on Linux without bubblewrap', ['pi'], 'linux', false, OFF],
-    ['Pi and Claude Code on Windows', ['pi', 'claude'], 'win32', false, OFF],
-    // Its secret commands ran in bubblewrap without the network: on, blocked, not widened to off.
-    ['Pi on Linux with bubblewrap', ['pi'], 'linux', true, ON_BLOCKED],
-    ['Antigravity on Linux with bubblewrap', ['antigravity'], 'linux', true, ON_BLOCKED],
-    // Held, mixed or unknown: on, with the network blocked as before.
-    ['Claude Code on Linux (its sandbox may have failed to start)', ['claude'], 'linux', false, ON_BLOCKED],
-    ['Claude Code on macOS', ['claude'], 'darwin', false, ON_BLOCKED],
-    ['Pi and Codex', ['pi', 'codex'], 'linux', true, ON_BLOCKED],
-    ['Codex on Windows', ['codex'], 'win32', false, ON_BLOCKED],
-    ['an entry with no sandbox adapter', [undefined], 'linux', true, ON_BLOCKED],
-    ['no entry at all', [], 'win32', false, ON_BLOCKED]
-  ])('%s', (_name, runtimes, platform, bubblewrap, expected) => {
-    expect(botSandboxUpgradeDefault(runtimes, platform, bubblewrap)).toEqual(expected)
-  })
-
-  it('a bot set on is told once which of its command paths are held now; one set off is told nothing', () => {
-    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['pi'], 'linux', true)).toBe("Sandbox commands is now on for this bot. This bot's background commands and commands on Pi now run in the sandbox too, without the network. You can change this in About → Can use.")
-    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['claude'], 'darwin', false)).toBe("Sandbox commands is now on for this bot. This bot's background commands and secret commands now run in the sandbox too, without the network. You can change this in About → Can use.")
-    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'win32', false)).toBe("Sandbox commands is now on for this bot. On Windows, no sandbox can hold this bot's background commands, secret commands and commands on Codex, so they can't run while it's on. You can change this in About → Can use.")
-    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'linux', true)).toBe("Sandbox commands is now on for this bot. This bot's background commands now run in the sandbox too, without the network. You can change this in About → Can use.")
-    expect(botSandboxUpgradeNotice({ sandbox: 'off' }, ['claude'], 'win32', false)).toBeUndefined()
-  })
-})
-
-describe('bubblewrap, as the secret runner before the setting found it', () => {
-  it('in /usr/bin or /bin even when PATH leaves them out, else on PATH', () => {
-    expect(oldSecretRunnerBubblewrap('', (file) => file === '/usr/bin/bwrap')).toBe('/usr/bin/bwrap')
-    expect(oldSecretRunnerBubblewrap('/opt/x', (file) => file === '/bin/bwrap')).toBe('/bin/bwrap')
-    expect(oldSecretRunnerBubblewrap('/opt/tools:/opt/x', (file) => file === '/opt/tools/bwrap')).toBe('/opt/tools/bwrap')
-    expect(oldSecretRunnerBubblewrap('/opt/x', () => false)).toBeUndefined()
-  })
-})
+import { STARTING_SANDBOX, sandboxOn } from './sandboxSupport'
 
 describe("a bot's command sandbox setting", () => {
   let f: BotFixture
@@ -80,6 +35,8 @@ describe("a bot's command sandbox setting", () => {
     f.host.instructions = (bot) => botInstructions(bot)
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+    // Every bot starts off; these tests are about a bot whose owner turned it on.
+    sandboxOn(f.store, botId)
   })
   afterEach(() => f.close())
 
@@ -92,75 +49,23 @@ describe("a bot's command sandbox setting", () => {
     await finish(f, chat.payload, 'completed', { text: 'On it.' })
     return { id: started.workId, ...(await start(f, started.workId)) }
   }
-  const upgradeNotices = () => chatOf(f, botId).filter((message) => message.id === `bm_sandbox_upgrade_${botId}`).map((message) => message.text)
   const sandboxCards = () => chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((card) => card.type === 'sandbox')
 
-  it('a new bot starts with the sandbox on and the network open; a bot from before gets its default once, at the start', async () => {
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 1 })
-    // As an older build left it: no row. Its entries run Claude Code on Windows, where its commands always ran open.
-    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
-    f.host.platform = 'win32'
+  it('every bot starts off, with the network open for when it is turned on: a new one, and one from before, once at the start, with nothing in its chat', async () => {
+    const fresh = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect((await f.bots.service.sandboxGet(fresh)).policy).toEqual({ kind: 'open', revision: 1 })
+    // As an older build left it: no row. Linux, where its commands would have been held before.
+    const before = chatOf(f, fresh).length
+    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', fresh)
+    f.host.platform = 'linux'
     await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'blocked' }, revision: 1 })
-    expect(upgradeNotices()).toEqual([])
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect(chatOf(f, fresh)).toHaveLength(before)
     // Written once: a later start leaves the owner's setting alone.
-    f.host.platform = 'linux'
+    await f.bots.service.sandboxSet(fresh, { sandbox: 'on' })
     await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'off' })
-    // On Linux the same bot would have been held: on, network blocked.
-    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
-    await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
-    // Its owner is told once, in its chat, which paths are held now.
-    expect(upgradeNotices()).toEqual([expect.stringContaining("This bot's background commands")])
-    // Written with the setting, in one transaction: a notice that can't be written leaves no setting either, so the next
-    // start writes both.
-    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
-    f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_sandbox_upgrade_${botId}`)
-    const chat = (f.bots as unknown as { chat: { post: (...args: unknown[]) => unknown } }).chat
-    const post = vi.spyOn(chat, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
-    await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(botId)).toBeUndefined()
-    post.mockRestore()
-    await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 1 })
-    expect(upgradeNotices()).toHaveLength(1)
-    await f.bots.reconcileOnStartup()
-    expect(upgradeNotices()).toHaveLength(1)
-  })
-
-  it('a first write that failed at the start is made with its notice wherever the setting is next read or changed', async () => {
-    // Linux: the bot is set on, with a notice.
-    f.host.platform = 'linux'
-    const chat = (f.bots as unknown as { chat: { post: (...args: unknown[]) => unknown } }).chat
-    const failedStart = async () => {
-      f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
-      f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_sandbox_upgrade_${botId}`)
-      const post = vi.spyOn(chat, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
-      await f.bots.reconcileOnStartup()
-      post.mockRestore()
-      expect(f.store.sandboxSetting(botId)).toBeUndefined()
-    }
-    // About opened before the next start: the setting and its notice, together.
-    await failedStart()
-    expect((await f.bots.service.sandboxGet(botId)).setting).toMatchObject({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
-    expect(upgradeNotices()).toHaveLength(1)
-    // The next start finds the row and writes no second notice.
-    await f.bots.reconcileOnStartup()
-    expect(upgradeNotices()).toHaveLength(1)
-    // The owner's change before the next start: the first setting with its notice, then the change.
-    await failedStart()
-    expect((await f.bots.service.sandboxSet(botId, { network: { kind: 'open' } })).setting).toMatchObject({ sandbox: 'on', network: { kind: 'open' }, revision: 2 })
-    expect(upgradeNotices()).toHaveLength(1)
-    // While the write keeps failing, the default is read but nothing is kept, so a later read still writes both.
-    await failedStart()
-    const post = vi.spyOn(chat, 'post').mockImplementation(() => { throw new Error('disk full') })
-    expect((await f.bots.service.sandboxGet(botId)).setting).toMatchObject({ sandbox: 'on', revision: 0 })
-    expect(f.store.sandboxSetting(botId)).toBeUndefined()
-    post.mockRestore()
-    await f.bots.service.sandboxGet(botId)
-    expect(f.store.sandboxSetting(botId)).toMatchObject({ revision: 1 })
-    expect(upgradeNotices()).toHaveLength(1)
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 2 })
   })
 
   it('the owner changes it; a change made from an older view is refused and changes nothing', async () => {
@@ -239,6 +144,7 @@ describe("a bot's command sandbox setting", () => {
   it("About reads each bot's own folder: one bot's command rules on a shared entry leave another bot's sandbox alone", async () => {
     // As Codex's rules of a project only one bot works in (hand-authored support).
     const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
+    sandboxOn(f.store, other)
     const ruled = f.bots.filesFolder(botId)
     support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
     expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
@@ -247,6 +153,7 @@ describe("a bot's command sandbox setting", () => {
 
   it("a bot's thread setup that finds its command rules marks only that bot: another bot on the entry stays held, and the bot itself starts once they are gone", async () => {
     const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
+    sandboxOn(f.store, other)
     let rules = true
     const ruled = f.bots.filesFolder(botId)
     support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (rules && bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }

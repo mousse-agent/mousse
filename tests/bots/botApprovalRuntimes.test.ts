@@ -18,6 +18,7 @@ import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { botSandboxRefusal } from '../../src/shared/bots/personal/sandbox'
 import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import { sandboxOn } from './sandboxSupport'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT } from '../../src/shared/harness/codexBotRefusals'
 
 let f: BotFixture
@@ -40,6 +41,7 @@ beforeEach(async () => {
   invoices = join(f.base, 'Invoices')
   mkdirSync(invoices)
   botId = (await createBot(f, { name: 'Penny', reply: 'Hello.', commands: false })).botId
+  sandboxOn(f.store, botId)
 })
 
 afterEach(() => f.close())

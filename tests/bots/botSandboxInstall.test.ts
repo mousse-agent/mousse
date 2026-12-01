@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { missingPackages } from '../../src/mms/bots/sandbox/probe'
 import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { botFixture, createBot, type BotFixture } from './botFixture'
-import { STARTING_SANDBOX } from './sandboxSupport'
+import { STARTING_SANDBOX, sandboxOn } from './sandboxSupport'
 
 vi.mock('../../src/mms/bots/sandbox/install', () => ({ sandboxInstallCommand: (missing: readonly string[]) => `sudo apt-get install -y ${missing.join(' ')}` }))
 
@@ -23,6 +23,7 @@ describe("Install what's missing, from a card of a launcher other than the work'
     f.host.harness.botSandbox = (instanceId) => (instanceId === 'second' ? second : STARTING_SANDBOX)
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+    sandboxOn(f.store, botId)
   })
   afterEach(() => f.close())
 

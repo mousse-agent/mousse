@@ -616,7 +616,7 @@ ALTER TABLE bot_reminders ADD COLUMN owner_asks_json TEXT;
     // never part of a grant's digest, never asked for by a bot, and changed only from the owner's window. `network_json`:
     // a typed value (`BotSandboxNetwork`), kept while the sandbox is off. `revision` goes up with each change; a launch
     // carries the revision it read. Every bot gets its row once, at the engine's start after this migration
-    // (`BotEngine.upgradeSandboxSettings`) or when it is made, so no code reads a bot without one.
+    // (`BotEngine.upgradeSandboxSettings`) or when it is made, off by default, so no code reads a bot without one.
     version: 19,
     sql: `
 CREATE TABLE bot_sandbox(
@@ -1690,10 +1690,9 @@ export class BotStore {
    * The owner's change: `sandbox` and/or `network`, applied on the row as it stands. `expectedRevision`, when given, must
    * be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the revision.
    */
-  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }, first: () => BotSandboxSetting): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
+  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
     return this.db.transaction(() => {
-      // A bot without its row: its first setting, written as every first write is (`BotEngine.firstSandboxSetting`).
-      const before = this.sandboxSetting(botId) ?? first()
+      const before = this.sandboxSetting(botId) ?? this.initSandboxSetting(botId, fallback)
       if (change.expectedRevision !== undefined && change.expectedRevision !== before.revision) return { stale: before }
       const sandbox = change.sandbox ?? before.sandbox
       const network = change.network ? { kind: change.network.kind } : before.network

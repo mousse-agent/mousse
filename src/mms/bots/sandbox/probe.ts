@@ -106,25 +106,3 @@ export async function probeBubblewrap(program: string, env: NodeJS.ProcessEnv, n
   const result = await run(program, args, env)
   return result.code === 0 ? undefined : linuxStartFailure(result.output, provider)
 }
-
-/**
- * Where the secret runner before the sandbox setting found bubblewrap (`findBubblewrap`): `/usr/bin`, `/bin`, then
- * PATH, so a computer with `/usr/bin/bwrap` outside the service's PATH held a bot's secret commands too. The one-time
- * setting of a bot from before it reads the same rule (`botSandboxUpgradeDefault`).
- */
-export function oldSecretRunnerBubblewrap(path: string, exists: (file: string) => boolean = isRegularFile): string | undefined {
-  for (const folder of ['/usr/bin', '/bin', ...path.split(':')]) {
-    if (!folder) continue
-    const candidate = `${folder.replace(/\/+$/, '')}/bwrap`
-    if (exists(candidate)) return candidate
-  }
-  return undefined
-}
-
-function isRegularFile(path: string): boolean {
-  try {
-    return statSync(path).isFile()
-  } catch {
-    return false
-  }
-}

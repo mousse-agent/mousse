@@ -21,6 +21,7 @@ import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/C
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import { botFixture, createBot, start, type BotFixture, startSubagent, subagentRuns } from './botFixture'
+import { sandboxOn } from './sandboxSupport'
 
 const dirs: string[] = []
 const tempDir = (prefix: string) => {
@@ -96,6 +97,7 @@ describe('a subagent on another runtime, through the real drivers', () => {
     f.candidates = [CLAUDE]
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    sandboxOn(f.store, botId)
   })
   afterEach(() => {
     f.close()
