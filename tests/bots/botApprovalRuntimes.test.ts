@@ -5,12 +5,12 @@
  * with an ask, and the run carries on; anything that can't be asked for is just refused. Nobody is
  * shown a normal approval prompt.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_ASK_REFUSED_TEXT, BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { CLAUDE_TOPS_UNLISTED, claudeBotTemp, claudeCommandsRefusal, ClaudeLockedGate, claudeLockedOptions, claudeLockedSandbox, claudeLockedTools, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, removeClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
+import { CLAUDE_TOPS_UNLISTED, claudeBotTemp, claudeMacBotTemp, claudeCommandsRefusal, ClaudeLockedGate, claudeLockedOptions, claudeLockedSandbox, claudeLockedTools, claudeOwnStorage, claudeProjectName, holdClaudeBotTemp, removeClaudeBotTemp, type ClaudeLockedTurn } from '../../src/mms/harness/claude/locked'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL, codexBotCommand, codexBotFileChange } from '../../src/mms/harness/vendors/codex/botApprovals'
 import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexTurnPolicy } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
@@ -312,7 +312,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     // `/` can't be listed: no sandbox is built with fewer folders closed; it throws instead (and the gate refuses, below).
     expect(() => claudeLockedSandbox({ workspace, temps: ['/tmp'], home: '/home/owner', platform: 'linux', tops: () => { throw new Error('EACCES') } })).toThrow()
     // On macOS, the home folder only.
-    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner'])
+    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner', '/Users/Shared'])
     await finish(f, payload, 'completed', { text: 'Done.' })
   })
 
@@ -342,7 +342,6 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     // A runtime folder in the shared temporary folder is open to every bot: no private folder there.
     expect(claudeBotTemp(prepared.authority, {}, cwd, 'linux', '/tmp/runtime-1000')).toBeUndefined()
     expect(claudeBotTemp(prepared.authority, {}, cwd, 'linux', '')).toBeUndefined()
-    expect(claudeBotTemp(prepared.authority, {}, cwd, 'darwin', '/run/user/1000')).toBeUndefined()
     // The service log says once that bots' commands use the shared folder here, with why and nothing of the bot's.
     const said = warn.mock.calls.filter(([text]) => /shared temporary folder/.test(String(text)))
     expect(said).toHaveLength(1)
@@ -365,6 +364,36 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
         removeClaudeBotTemp(cwd, runtime)
         expect(existsSync(temp.dir)).toBe(false)
       }
+    }
+    await finish(f, payload, 'completed', { text: 'Done.' })
+  })
+
+  // macOS: a short folder of the bot's own outside the system's temporary folders, which its sandbox closes to writes;
+  // Claude Code's shared folders are closed to its commands. (Windows has no user ids, and no Claude Code sandbox.)
+  it.skipIf(process.platform === 'win32')("Claude Code on macOS keeps a bot's own temporary files in a short folder of its own, which its sandbox opens, and closes the shared ones", async () => {
+    const { prepared, payload } = await run('r1')
+    const cwd = prepared.authority.workspace!.files!
+    const root = mkdtempSync(join(tmpdir(), 's-'))
+    try {
+      const temp = claudeMacBotTemp({ TMPDIR: '/var/folders/xy/T' }, cwd, root)
+      if (Buffer.byteLength(join(root, 'mb0123456789')) <= 30) {
+        expect(temp!.dir.startsWith(join(root, 'mb'))).toBe(true)
+        expect(statSync(temp!.dir).mode & 0o777).toBe(0o700)
+        expect(temp!.shared).toEqual(expect.arrayContaining([`/tmp/claude-${process.getuid!()}`, `/private/tmp/claude-${process.getuid!()}`, `/var/folders/xy/T/claude-${process.getuid!()}`]))
+        // Opened to its commands, read and write, while the system's temporary folders stay closed.
+        const sandbox = claudeLockedSandbox({ workspace: prepared.authority.workspace!, temps: ['/private/tmp'], home: '/Users/o', platform: 'darwin', sharedTemp: temp!.shared, privateTemp: temp!.dir }) as { filesystem: { allowWrite: string[]; allowRead: string[]; denyWrite: string[]; denyRead: string[] } }
+        expect(sandbox.filesystem.allowWrite).toContain(temp!.dir)
+        expect(sandbox.filesystem.allowRead).toContain(temp!.dir)
+        expect(sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/private/tmp', ...temp!.shared]))
+        expect(sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(temp!.shared))
+        // Every bot's private folder sits beside it: all closed to its reads but its own.
+        expect(sandbox.filesystem.denyRead).toContain('/Users/Shared')
+      } else expect(temp).toBeUndefined()
+      // A folder of that name another account made, or opened to others, is never used as it is.
+      chmodSync(temp?.dir ?? root, 0o777)
+      if (temp) expect(statSync(claudeMacBotTemp({}, cwd, root)!.dir).mode & 0o777).toBe(0o700)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
     await finish(f, payload, 'completed', { text: 'Done.' })
   })

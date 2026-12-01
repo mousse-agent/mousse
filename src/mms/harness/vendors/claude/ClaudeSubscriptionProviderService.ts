@@ -43,7 +43,7 @@ import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
 import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
-import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
+import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeHeldCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
 import {
   claudeExtraArgs,
   cliFingerprint,
@@ -3498,11 +3498,16 @@ export class ClaudeSubscriptionProviderService {
     // A bot turn's commands never see the provider's credentials. Held in Claude Code's sandbox, its subprocess scrub
     // removes them; otherwise (the sandbox off, or no command runs) the scrub is off, since on Linux it needs
     // bubblewrap and socat and sandboxes every command itself, and Mousse's command file unsets them (`claudeCommandEnvFile`).
-    const commandEnv = !locked ? {} : locked.commands.kind === 'held' ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } : claudeCommandEnvFile(startEnv, join(this.dir, 'bot-commands'))
+    // Held, Mousse's command file sets up the tools they run (`claudeHeldCommandEnvFile`), in a folder of Mousse's the
+    // sandbox lets them read only that file of.
+    const heldScratch = locked?.commands.kind === 'held' ? locked.authority.workspace?.scratch : undefined
+    const commandEnv = !locked ? {} : locked.commands.kind === 'held'
+      ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', ...(heldScratch ? claudeHeldCommandEnvFile({ scratch: heldScratch, network: locked.commands.network, folder: join(this.dir, 'bot-commands', 'held') }) : {}) }
+      : claudeCommandEnvFile(startEnv, join(this.dir, 'bot-commands'))
     const commandsEnv: NodeJS.ProcessEnv = { ...startEnv, ...(locked ? { ...commandEnv, ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
     // Held on Linux: the bubblewrap and socat Mousse ships come first on the PATH, where Claude Code looks for them.
     const turnEnv = locked?.commands.kind === 'held' && process.platform === 'linux' ? withFoldersOnPath(commandsEnv, claudeHelperFolders(commandsEnv)) : commandsEnv
-    // A bot turn's commands (Linux): Claude Code keeps its temporary files in a private folder, and
+    // A bot turn's commands (Linux and macOS): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined
     const env = botTemp ? { ...turnEnv, CLAUDE_CODE_TMPDIR: botTemp.dir } : turnEnv
@@ -3510,7 +3515,7 @@ export class ClaudeSubscriptionProviderService {
     // this turn runs with: reading that back never needs the bot's file access.
     // Its commands are refused outright when their sandbox can't close what it must (`claudeCommandsRefusal`).
     const commandsRefused = locked ? claudeCommandsRefusal(locked.authority) : undefined
-    const lockedTurn = locked ? { ...locked, own: claudeOwnStorage(claudeHomeOf(env), locked.cwd), ...(commandsRefused ? { commandsRefused } : {}), ...(botTemp ? { sharedTemp: botTemp.shared } : {}) } : undefined
+    const lockedTurn = locked ? { ...locked, own: claudeOwnStorage(claudeHomeOf(env), locked.cwd), ...(commandsRefused ? { commandsRefused } : {}), ...(botTemp ? { sharedTemp: botTemp.shared, privateTemp: botTemp.dir } : {}), ...('CLAUDE_ENV_FILE' in commandEnv && locked?.commands.kind === 'held' ? { commandFile: commandEnv.CLAUDE_ENV_FILE } : {}) } : undefined
     // This turn's own controller: it gates the turn's permission prompts and hooks and carries its
     // cancellation. A one-shot query also hands it to the SDK; a live query has a lifetime of its own.
     const controller = new AbortController()

@@ -216,7 +216,7 @@ export const BOT_METHODS = {
   // for by a person at a Mousse window alone, here or on another device (its router marks a window's call with
   // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
   'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
-  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'servers', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'servers', 'expectedRevision']) },
+  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision']) },
   'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
   'bots.fileAccess.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
   'bots.fileAccess.set': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], FILE_ACCESS_CALLERS), remote: writes(['botId', BOT_PERSON_KEY, 'change', 'expectedRevision'], ['askId']) },

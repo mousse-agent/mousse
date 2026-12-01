@@ -5,7 +5,7 @@ import type { BotDetail, BotSummary } from '../../../shared/bots/personal/chat'
 import type { SecretEntryView } from '../../../shared/secretRequests'
 import {
   BOT_SANDBOX_ALLOW_ONCE, BOT_SANDBOX_INSTALL, BOT_SANDBOX_KEEP_ALLOWING, BOT_SANDBOX_LABEL, BOT_SANDBOX_NETWORK_KINDS, BOT_SANDBOX_NETWORK_NAMES, BOT_SANDBOX_NETWORK_TIPS, BOT_SANDBOX_TURN_OFF, BOT_SANDBOX_WAITING,
-  botSandboxCardActions, botSandboxCardPolicy, botSandboxCardTitle, botSandboxProblem, botSandboxReachLines, botSandboxReasonText, botSandboxState,
+  botSandboxAllowanceText, botSandboxCardActions, botSandboxCardPolicy, botSandboxCardTitle, botSandboxProblem, botSandboxReachLines, botSandboxReasonText, botSandboxState,
   type BotSandboxCard, type BotSandboxCardAction, type BotSandboxGivenNetwork, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxReachLine
 } from '../../../shared/bots/personal/sandbox'
 import { useBotsStore } from '../../stores/botsStore'
@@ -166,6 +166,12 @@ export function BotSandboxDialog({ bot, detail, onClose }: { bot: Pick<BotSummar
         {...(view.servers ? { servers: view.servers } : {})}
         onChange={(change) => void store().set(bot.id, change, true)}
         onCloseForward={(id) => void store().forward(bot.id, { close: id }).then((result) => { if (result.refused) useBotSandbox.setState((state) => ({ errors: { ...state.errors, [bot.id]: result.refused! } })) })} />
+      {view.setting.allowances?.map((allowance) => {
+        const said = botSandboxAllowanceText(allowance)
+        return <BotSandboxItem key={allowance.id} title="Background commands" dimmed={view.setting.sandbox !== 'on'} value={said.text} tip={said.tip} testId="bot-sandbox-allowance"
+          control={<span className="bot-sandbox-allowance"><span className="bot-sandbox-value" title={said.tip}>{said.text}</span>
+            <RemoveButton label={`Stop allowing: ${said.text}`} disabled={busy || Boolean(blocked)} onRemove={() => void store().set(bot.id, { removeAllowance: allowance.id }, true)} /></span>} />
+      })}
       {secrets !== undefined && <>
         {secrets.length
           ? secrets.map((entry) => {
@@ -226,7 +232,7 @@ export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, ca
         case 'allow_once':
         case 'keep_allowing':
           return <button key={action} type="button" className="settings-btn" disabled={off}
-            title={blocked ?? `${action === 'allow_once' ? 'Runs it once outside the sandbox' : 'Turns off the sandbox for this bot, then runs it'}${command ? `: ${command}` : ''}`}
+            title={blocked ?? `${action === 'allow_once' ? 'Runs it once outside the sandbox' : keepAllowingTip(policy)}${command ? `: ${command}` : ''}`}
             onClick={() => onAllow?.(action)}>{action === 'allow_once' ? BOT_SANDBOX_ALLOW_ONCE : BOT_SANDBOX_KEEP_ALLOWING}</button>
         case 'turn_off':
           return <button key={action} type="button" className="settings-btn" disabled={off} title={blocked ?? 'Turns off the sandbox for this bot'}
@@ -234,6 +240,13 @@ export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, ca
       }
     })}
   </span>
+}
+
+/** Keep allowing's tooltip: only what the card states, for background commands; the rest stays as it is. */
+function keepAllowingTip(policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): string {
+  return policy.reason === 'network_mode' && policy.network !== 'direct'
+    ? "Background commands use this computer's network from now on, then it runs. You can remove this in Sandbox"
+    : "Background commands run outside the sandbox while it can't start here, then it runs. You can remove this in Sandbox"
 }
 
 /**

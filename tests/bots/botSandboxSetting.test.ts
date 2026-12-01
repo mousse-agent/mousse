@@ -22,6 +22,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 import { STARTING_SANDBOX, sandboxOn } from './sandboxSupport'
+import { botSandboxAllowanceForBot } from '../../src/shared/bots/personal/sandbox'
 
 describe("a bot's command sandbox setting", () => {
   let f: BotFixture
@@ -240,6 +241,56 @@ describe("a bot's command sandbox setting", () => {
     expect(await call('bots.sandbox.set', { botId, sandbox: 'on', network: { kind: 'blocked' }, expectedRevision: 2, window: 'person' })).toMatchObject({ setting: { sandbox: 'on', network: { kind: 'blocked' }, revision: 3 } })
     await expect(call('bots.sandbox.set', { botId, sandbox: 'off', expectedRevision: 2, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'stale' } })
     expect(await call('bots.sandbox.get', { botId })).toMatchObject({ setting: { revision: 3 } })
+  })
+
+  it("what the owner kept allowing is saved with the setting, removed only from a window, here or another device's; no window can add one", async () => {
+    const allowance = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } as const
+    // Kept allowing from a card (the engine's own change): the revision goes up; another of the same reason replaces it.
+    await f.bots.setSandbox(botId, { addAllowance: allowance })
+    await f.bots.setSandbox(botId, { addAllowance: { ...allowance, id: 'sa-2' } })
+    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 3, allowances: [{ ...allowance, id: 'sa-2' }] })
+    // A list this build can't read reads as none, never as more.
+    f.store.run("UPDATE bot_sandbox SET allowances_json = '[{\"id\":\"x\",\"access\":\"everything\"}]' WHERE bot_id = ?", botId)
+    expect(f.store.sandboxSetting(botId)).not.toHaveProperty('allowances')
+    await f.bots.setSandbox(botId, { addAllowance: allowance })
+
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const connection = { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() }
+    const window = { connection: { ...connection, clientType: 'gui' } } as unknown as HandlerContext
+    const agent = { connection: { ...connection, clientType: 'agent' } } as unknown as HandlerContext
+    await expect(domains.dispatch(agent, 'bots.sandbox.set', { botId, removeAllowance: 'sa-1' })).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(domains.dispatch(window, 'bots.sandbox.set', { botId, addAllowance: { ...allowance, id: 'sa-9' } })).rejects.toBeDefined()
+    expect(f.store.sandboxSetting(botId)!.allowances).toEqual([allowance])
+    const removed = await domains.dispatch(window, 'bots.sandbox.set', { botId, removeAllowance: 'sa-1', expectedRevision: 4 }) as { setting: object }
+    expect(removed.setting).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 5 })
+
+    // Another device's window: with the router's person mark only.
+    await f.bots.setSandbox(botId, { addAllowance: allowance })
+    const row = remoteBotMethods({ bots: () => f.bots.service, reach: { level: () => 'full', canReach: () => true } }).find((each) => each.method === 'bots.sandbox.set')!
+    const caller = { caller: { node: 'n_laptop', user: 'u' } } as unknown as RpcContext
+    const valid = row.validate!({ botId, removeAllowance: 'sa-1', expectedRevision: 6, window: 'person' })
+    row.authorize?.(valid, caller)
+    await row.authorizeNew?.(valid, caller)
+    expect(await row.handle(valid, caller)).toMatchObject({ setting: { revision: 7 } })
+    expect(f.store.sandboxSetting(botId)).not.toHaveProperty('allowances')
+  })
+
+  it("the bot is told what its owner keeps allowing, only while Mousse's runner is what applies it", async () => {
+    const allowance = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } as const
+    await f.bots.setSandbox(botId, { addAllowance: allowance })
+    const told = botSandboxAllowanceForBot(allowance, 'Laptop')
+    const runner = await work('runner')
+    expect(runner.prepared.instructions).toContain(told)
+    await finish(f, runner.payload, 'completed', { text: 'Done.' })
+    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
+    try {
+      const legacy = await work('legacy')
+      expect(legacy.prepared.instructions).not.toContain(told)
+      await finish(f, legacy.payload, 'completed', { text: 'Done.' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it("New bot's Sandbox step is written with the bot, before its first turn, here and from another device; an old `open` or a stray key is refused", async () => {

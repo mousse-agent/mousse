@@ -48,16 +48,31 @@
 .rollout-row[data-tone='ok'] .rollout-row-status { color: var(--success); }
 .rollout-row[data-tone='bad'] .rollout-row-status { color: var(--danger); }
 .rollout-row[data-tone='warn'] .rollout-row-status { color: var(--warning); }
-.rollout-row[data-tone='muted'] { opacity: 0.6; }
 /* Why a computer failed, under it. */
 .rollout-row-reason { grid-column: 1 / -1; margin-top: -6px; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .rollout-error { color: var(--danger); }
 
 /* The restart prompt and Update everywhere's confirmation: one line or a few rows, buttons at the control height. */
-.update-prompt:not(.update-everywhere) .modal { width: 420px; }
+.update-prompt .modal { width: 420px; }
 .update-prompt-line { margin: 0; color: var(--text-secondary); }
 .update-prompt .rollout-rows:last-child { margin-bottom: 0; }
 .update-prompt .rollout-row-status { min-width: 0; }
+.update-everywhere .update-prompt-target {
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.update-everywhere .rollout-rows { gap: 0; }
+.update-everywhere .rollout-row {
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+  padding-block: var(--space-8);
+}
+.update-everywhere .rollout-row + .rollout-row { border-top: 1px solid var(--ui-line); }
+.update-everywhere .rollout-row-name { font-size: 13.5px; white-space: normal; overflow-wrap: anywhere; }
+.update-everywhere .rollout-row-status,
+.update-everywhere .rollout-row-reason { overflow-wrap: anywhere; }
+.update-everywhere .rollout-row-reason { white-space: normal; }
+.update-everywhere .update-prompt-line { font-size: 12.5px; }
 /* The control tokens live on page scopes; a dialog sits outside them, so each falls back to the same value. */
 .update-prompt .modal-footer .btn {
   display: inline-flex;

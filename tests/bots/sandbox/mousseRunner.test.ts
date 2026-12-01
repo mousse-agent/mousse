@@ -7,14 +7,15 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { startBotConnectProxy, stopSharedBotConnectProxy, type BotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
 import { chosenBubblewrap, findLinuxSandboxHelpers } from '../../../src/mms/bots/sandbox/linuxHelpers'
 import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, PUBLIC_WEB_NOT_READY, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { sharedBotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
 import { APPARMOR_USERNS_DETAIL, linuxStartFailure, WSL_DRIVE_DETAIL } from '../../../src/mms/bots/sandbox/probe'
 import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
 import { botSandboxReasonText, type BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
@@ -79,6 +80,21 @@ describe('Seatbelt: what a held command reaches on macOS', () => {
     expect(profile.includes('(deny network-outbound (remote ip))')).toBe(denied)
   })
 
+  it("the public web: no connection leaves but to Mousse's proxy on this computer's loopback, and none without its port", () => {
+    const profile = seatbeltProfile({ ...input, network: { kind: 'public' }, proxyPort: 41234 })
+    const lines = profile.split('\n')
+    // Later rules win: everything is denied, then the proxy's port alone is allowed; names are looked up by the proxy.
+    expect(lines.indexOf('(deny network-outbound (remote ip))')).toBeLessThan(lines.indexOf('(allow network-outbound (remote ip "localhost:41234"))'))
+    expect(lines.filter((line) => line.startsWith('(allow network-outbound'))).toEqual(['(allow network-outbound (remote ip "localhost:41234"))'])
+    expect(profile).toContain('(deny network-outbound (literal "/private/var/run/mDNSResponder"))')
+    // No local socket either: this computer's services are reached only as Direct reaches them.
+    expect(lines.indexOf('(deny network-outbound (remote unix-socket))')).toBeGreaterThan(-1)
+    // Other bots' private temporary folders are never readable.
+    expect(profile).toContain(`(deny file-read* (regex #"^/Users/Shared/mb${'[0-9a-f]'.repeat(10)}(/|$)"))`)
+    expect(() => seatbeltProfile({ ...input, network: { kind: 'public' } })).toThrow()
+    expect(() => seatbeltProfile({ ...input, network: { kind: 'public' }, proxyPort: 0 })).toThrow()
+  })
+
   it('a path with a quote stays one Seatbelt string', () => {
     expect(seatbeltProfile({ writable: ['/x/a"b'], readable: [], home: '/Users/o', network: OPEN })).toContain('(subpath "/x/a\\"b")')
   })
@@ -120,6 +136,33 @@ describe('the program a held command starts with, by platform', () => {
 
   it('Windows has none', () => {
     expect(() => mousseHeldSpawn(held, 'make', folders, 'win32')).toThrow('no command sandbox on Windows')
+  })
+
+  it("the tools it runs keep their settings in its own folder, never the owner's: gh, git, npm and pip", () => {
+    const tools = { ...folders, toolHome: '/s/act-1' }
+    const linux = mousseHeldSpawn(held, 'make', tools, 'linux', { PATH: '' })
+    expect(pairs(linux.args, '--setenv')).toEqual(expect.arrayContaining(['GH_CONFIG_DIR', 'GIT_CONFIG_GLOBAL', 'npm_config_cache', 'PIP_CACHE_DIR']))
+    expect(linux.args[linux.args.indexOf('GH_CONFIG_DIR') + 1]).toBe('/s/act-1/gh')
+    const mac = mousseHeldSpawn(held, 'make', tools, 'darwin', { PATH: '' })
+    // sandbox-exec hands its own environment on: `env` sets them inside, before the shell.
+    expect(mac.args.slice(mac.args.indexOf('/usr/bin/env'))).toEqual(expect.arrayContaining(['GH_CONFIG_DIR=/s/act-1/gh', 'GIT_CONFIG_GLOBAL=/s/act-1/gitconfig', '/bin/sh', '-c', 'make']))
+    // Without a folder of its own, nothing is added.
+    expect(mousseHeldSpawn(held, 'make', folders, 'darwin', { PATH: '' }).args).not.toContain('/usr/bin/env')
+  })
+
+  it("macOS with the public web: told where Mousse's proxy is, every way programs read it; no proxy running, no start", async () => {
+    const publicWeb = { kind: 'held', revision: 1, network: { kind: 'public' } } as const
+    await stopSharedBotConnectProxy()
+    expect(() => mousseHeldSpawn(publicWeb, 'make', folders, 'darwin', { PATH: '' })).toThrow(expect.objectContaining({ code: PUBLIC_WEB_NOT_READY }))
+    const proxy = await sharedBotConnectProxy()
+    try {
+      const spawn = mousseHeldSpawn(publicWeb, 'make', folders, 'darwin', { PATH: '' })
+      const url = `http://127.0.0.1:${proxy.port}`
+      expect(spawn.args[1]).toContain(`(allow network-outbound (remote ip "localhost:${proxy.port}"))`)
+      expect(spawn.args).toEqual(expect.arrayContaining([`HTTPS_PROXY=${url}`, `https_proxy=${url}`, `ALL_PROXY=${url}`, 'NODE_USE_ENV_PROXY=1', `npm_config_https_proxy=${url}`, `PIP_PROXY=${url}`]))
+    } finally {
+      await stopSharedBotConnectProxy()
+    }
   })
 })
 
@@ -293,5 +336,57 @@ describe.runIf(SHIPPED.bwrap !== undefined && SHIPPED.relay !== undefined)("a he
     const result = await held(files, 'echo ran', dead)
     expect(result.out).not.toContain('ran')
     expect(heldStartFailure({ platform: 'linux', code: result.code, output: result.out, provider: 'Mousse' })).toMatchObject({ reason: 'start_failed', detail: expect.stringContaining("can't reach Mousse's network proxy") })
+  })
+})
+
+describe.runIf(SANDBOX_EXEC)("macOS: a held command with the public web reaches Mousse's proxy and nothing else", () => {
+  let base: string | undefined
+  let proxy: BotConnectProxy | undefined
+  let site: Server | undefined
+  afterEach(async () => {
+    await proxy?.close()
+    site?.close()
+    proxy = undefined
+    site = undefined
+    if (base) rmSync(base, { recursive: true, force: true })
+  })
+
+  it('reaches a site through the proxy, and not around it', async () => {
+    base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-seatbelt-')))
+    site = createServer((_req, res) => res.end('hello from the site'))
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve))
+    // The test's proxy lets this computer through (Mousse's refuses it).
+    proxy = await startBotConnectProxy({ refuses: () => false })
+    const port = (site.address() as AddressInfo).port
+    const run = (script: string) => new Promise<string>((resolve) => {
+      const profile = seatbeltProfile({ writable: [base!], readable: [], home: realpathSync(homedir()), network: { kind: 'public' }, proxyPort: proxy!.port })
+      const child = spawn('/usr/bin/sandbox-exec', ['-p', profile, '/bin/sh', '-c', script], { cwd: base, stdio: ['ignore', 'pipe', 'pipe'] })
+      let out = ''
+      child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+      child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+      child.on('close', () => resolve(out))
+    })
+    expect(await run(`curl -sS -m 5 -x http://127.0.0.1:${proxy.port} http://127.0.0.1:${port}/`)).toContain('hello from the site')
+    expect(await run(`curl -sS -m 5 --noproxy '*' http://127.0.0.1:${port}/ || echo refused`)).toContain('refused')
+    // Another bot's private temporary folder of Claude Code's is never readable (`claudeMacBotTemp`).
+    if (existsSync('/Users/Shared')) {
+      const other = join('/Users/Shared', `mb${Math.random().toString(16).slice(2, 12).padEnd(10, '0')}`)
+      mkdirSync(other, { mode: 0o700 })
+      try {
+        writeFileSync(join(other, 'out.txt'), 'another bot\'s output')
+        expect(await run(`cat "${other}/out.txt" || echo refused`)).not.toContain("another bot's output")
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    }
+    // A local socket of a service on this computer is closed too.
+    const socket = join(base, 'svc.sock')
+    const service = createNetServer((connection) => connection.end('hello from the socket'))
+    await new Promise<void>((resolve) => service.listen(socket, resolve))
+    try {
+      expect(await run(`/usr/bin/nc -U "${socket}" </dev/null || echo refused`)).not.toContain('hello from the socket')
+    } finally {
+      service.close()
+    }
   })
 })
