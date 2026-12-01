@@ -93,7 +93,26 @@ export interface BotSandboxView {
   provider: string
   /** What its work's commands run with now. */
   policy: BotSandboxPolicy
+  /**
+   * What Mousse's own runner (background and secret commands) runs with now, when the work's commands run on a
+   * provider's sandbox instead; absent where the work's launcher is the runner, or the bot can't run commands.
+   */
+  runner?: BotSandboxPolicy
 }
+
+/** The launcher that can't start now, the work's first, then Mousse's runner: what About shows and repairs. */
+export function botSandboxProblem(view: Pick<BotSandboxView, 'policy' | 'runner'>): Extract<BotSandboxPolicy, { kind: 'unavailable' }> | undefined {
+  if (view.policy.kind === 'unavailable') return view.policy
+  return view.runner?.kind === 'unavailable' ? view.runner : undefined
+}
+
+/** What the launcher a card was posted for runs with now: Mousse's runner for a card of the runner, else the work's. */
+export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runner'>, card: Pick<BotSandboxCard, 'provider'>): BotSandboxPolicy {
+  return card.provider === BOT_SANDBOX_RUNNER_PROVIDER && view.runner ? view.runner : view.policy
+}
+
+/** The provider name Mousse's own runner reports (`BotSandboxUnavailable.provider`). */
+export const BOT_SANDBOX_RUNNER_PROVIDER = 'Mousse'
 
 /** Labels and buttons, as About and the card show them. */
 export const BOT_SANDBOX_LABEL = 'Sandbox commands'
@@ -137,10 +156,12 @@ function clause(sentence: string): string {
 }
 
 /** About's status line under Sandbox commands. */
-export function botSandboxStatusLine(view: Pick<BotSandboxView, 'computer' | 'policy'>): string {
+export function botSandboxStatusLine(view: Pick<BotSandboxView, 'computer' | 'policy' | 'runner'>): string {
   const { policy } = view
   if (policy.kind === 'open') return 'Commands run like they do in your own threads. Bot permissions and approvals still apply.'
   if (policy.kind === 'unavailable') return `On, but commands can't start on ${view.computer}. ${botSandboxReasonText(policy)}`
+  // The work's commands start; Mousse's runner, which runs background and secret commands, can't.
+  if (view.runner?.kind === 'unavailable') return `On, but background and secret commands can't start on ${view.computer}. ${botSandboxReasonText(view.runner)}`
   return policy.readsAll ? 'Commands can change files only in allowed folders. They can still read other files.' : 'Commands can change files only in allowed folders.'
 }
 
@@ -182,6 +203,8 @@ export interface BotSandboxCard {
   /** The reason in words (`botSandboxReasonText`). */
   text: string
   repair: 'install' | 'none'
+  /** The launcher that couldn't start (`BotSandboxUnavailable.provider`); absent on cards from before it was kept. */
+  provider?: string
   /** What the sandbox printed (`start_failed`), shown under Details. */
   detail?: string
 }
@@ -194,6 +217,7 @@ export function botSandboxCard(unavailable: BotSandboxUnavailable, computer: str
     reason: unavailable.reason,
     text: botSandboxReasonText(unavailable),
     repair: unavailable.repair,
+    provider: unavailable.provider,
     ...(unavailable.detail ? { detail: unavailable.detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {})
   }
 }
@@ -220,18 +244,34 @@ export function isBotSandboxNetwork(value: unknown): value is BotSandboxNetwork 
 }
 
 /**
- * The one-time setting of a bot that existed before the switch, from the runtimes its commands ran on here: Off only
- * where every command path already ran outside any sandbox (Claude Code on Windows, Pi, Antigravity), On with the
- * network blocked for anything held, mixed or unknown, including a Linux bot whose sandbox failed to start; with the
- * network where Codex on Windows ran it, which can't block it.
+ * The one-time setting of a bot that existed before the switch, from the runtimes its commands ran on here and whether
+ * bubblewrap was on PATH (where a bot's secret commands already ran in it, without the network): Off only where every
+ * command path already ran outside any sandbox (Claude Code on Windows; Pi and Antigravity, unless on Linux with
+ * bubblewrap), On with the network blocked for anything held, mixed or unknown, including a Linux bot whose sandbox
+ * failed to start.
  */
-export function botSandboxUpgradeDefault(runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string): Omit<BotSandboxSetting, 'revision'> {
+export function botSandboxUpgradeDefault(runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string, bubblewrap: boolean): Omit<BotSandboxSetting, 'revision'> {
+  const secretHeld = platform === 'linux' && bubblewrap
   const ranOpen = (runtime: BotSandboxRuntime | undefined): boolean =>
-    runtime === 'pi' || runtime === 'antigravity' || (runtime === 'claude' && platform === 'win32')
+    ((runtime === 'pi' || runtime === 'antigravity') && !secretHeld) || (runtime === 'claude' && platform === 'win32')
   if (runtimes.length > 0 && runtimes.every(ranOpen)) return BOT_SANDBOX_OPEN_DEFAULT
-  // Codex on Windows never held a network block (its sandbox blocks the network only through proxy settings a command can
-  // skip): the bot keeps its network, rather than meeting a sandbox that can't block it.
-  return platform === 'win32' && runtimes.includes('codex') ? BOT_SANDBOX_NEW_DEFAULT : BOT_SANDBOX_HELD_DEFAULT
+  return BOT_SANDBOX_HELD_DEFAULT
+}
+
+/**
+ * The one chat notice of a bot the upgrade set On: which of its command paths ran outside any sandbox before and are
+ * held now (background commands everywhere; secret commands but where bubblewrap held them; Pi's commands), or can't
+ * run at all on Windows, where Mousse has no sandbox of its own. Undefined for a bot set Off.
+ */
+export function botSandboxUpgradeNotice(setting: Pick<BotSandboxSetting, 'sandbox'>, runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string, bubblewrap: boolean): string | undefined {
+  if (setting.sandbox !== 'on') return undefined
+  const secretHeld = platform === 'linux' && bubblewrap
+  const paths = ['background commands', ...(secretHeld ? [] : ['secret commands']), ...(runtimes.includes('pi') ? ['commands on Pi'] : [])]
+  const list = paths.length > 1 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths[0]!
+  const now = platform === 'win32'
+    ? `On Windows, Mousse has no sandbox of its own, so this bot's ${list} can't run while it's on.`
+    : `This bot's ${list} now run in the sandbox too, without the network.`
+  return `Sandbox commands is now on for this bot. ${now} You can change this in About → Can use.`
 }
 
 /** The runtime's name in the owner's words. */

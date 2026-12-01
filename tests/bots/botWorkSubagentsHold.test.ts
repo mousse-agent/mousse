@@ -21,6 +21,7 @@ import { BOT_TURN_WINDOW_MS } from '../../src/shared/bots/personal/definition'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
 import type { BotCommandHold } from '../../src/shared/bots/personal/subagentHold'
 import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
+import { missingPackages } from '../../src/mms/bots/sandbox/probe'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture } from '../run/delegationFixture'
 import { botFixture, chatOf, createBot, finish, flush, PI, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
@@ -73,6 +74,21 @@ describe('a subagent on another entry is never held less tightly than its work',
   }
   const subagentNs = (activationId: string) => subagentRuns(f, activationId)
   const attemptOf = (runId: string) => f.runs.getRun(runId)!.activeAttemptId!
+
+  it("a subagent's entry is probed at its start: its turn reads that its sandbox can't start, and the next start probes again", async () => {
+    // Second Claude's sandbox can't start here (its PATH lacks socat); nothing has probed it yet.
+    let starts = false
+    holds[SECOND.instanceId] = { ...TIGHT, key: 'second', probe: async () => (starts ? undefined : missingPackages(['socat'], 'Claude Code')) }
+    const job = await work('w1', { shell: true })
+    await job.prepared.authority.subagents!.start({ title: 'Reviews', brief: 'List the folder.', model: second })
+    const reviews = await startSubagent(f, subagentNs(job.id)[0])
+    expect(reviews.prepared.authority.sandbox.policy).toMatchObject({ kind: 'unavailable', reason: 'missing_packages' })
+    // Installed meanwhile: the next start probes again, and its subagent's commands are held.
+    starts = true
+    await job.prepared.authority.subagents!.start({ title: 'Again', brief: 'List the folder.', model: second })
+    const again = await startSubagent(f, subagentNs(job.id)[1])
+    expect(again.prepared.authority.sandbox.policy).toMatchObject({ kind: 'held' })
+  })
 
   it('a subagent\'s own subagent holds no more than it: one that runs without commands starts one that runs without them too, even on the work\'s own entry', async () => {
     const job = await work('w1', { shell: true })

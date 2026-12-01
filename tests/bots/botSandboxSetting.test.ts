@@ -16,7 +16,7 @@ import { botInstructions } from '../../src/mms/bots/instructions'
 import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
 import { missingPackages } from '../../src/mms/bots/sandbox/probe'
 import { sandboxInstallCommand } from '../../src/mms/bots/sandbox/install'
-import { botSandboxUpgradeDefault, type BotSandboxRuntime } from '../../src/shared/bots/personal/sandbox'
+import { botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxRuntime } from '../../src/shared/bots/personal/sandbox'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
@@ -28,23 +28,32 @@ import { STARTING_SANDBOX } from './sandboxSupport'
 describe('the one-time setting of a bot from before the switch', () => {
   const ON_BLOCKED = { sandbox: 'on', network: { kind: 'blocked' } }
   const OFF = { sandbox: 'off', network: { kind: 'blocked' } }
-  it.each<[string, Array<BotSandboxRuntime | undefined>, string, object]>([
+  it.each<[string, Array<BotSandboxRuntime | undefined>, string, boolean, object]>([
     // Every command path already ran outside any sandbox: off.
-    ['Claude Code on Windows', ['claude'], 'win32', OFF],
-    ['Pi', ['pi'], 'linux', OFF],
-    ['Antigravity', ['antigravity'], 'darwin', OFF],
-    ['Pi and Claude Code on Windows', ['pi', 'claude'], 'win32', OFF],
+    ['Claude Code on Windows', ['claude'], 'win32', false, OFF],
+    ['Pi on macOS', ['pi'], 'darwin', false, OFF],
+    ['Antigravity on macOS', ['antigravity'], 'darwin', false, OFF],
+    ['Pi on Linux without bubblewrap', ['pi'], 'linux', false, OFF],
+    ['Pi and Claude Code on Windows', ['pi', 'claude'], 'win32', false, OFF],
+    // Its secret commands ran in bubblewrap without the network: on, blocked, not widened to off.
+    ['Pi on Linux with bubblewrap', ['pi'], 'linux', true, ON_BLOCKED],
+    ['Antigravity on Linux with bubblewrap', ['antigravity'], 'linux', true, ON_BLOCKED],
     // Held, mixed or unknown: on, with the network blocked as before.
-    ['Claude Code on Linux (its sandbox may have failed to start)', ['claude'], 'linux', ON_BLOCKED],
-    ['Claude Code on macOS', ['claude'], 'darwin', ON_BLOCKED],
-    ['Pi and Codex', ['pi', 'codex'], 'linux', ON_BLOCKED],
-    // Codex on Windows can't block the network (only through proxy settings): it keeps the network it had.
-    ['Codex on Windows', ['codex'], 'win32', { sandbox: 'on', network: { kind: 'open' } }],
-    ['Claude Code and Codex on Windows', ['claude', 'codex'], 'win32', { sandbox: 'on', network: { kind: 'open' } }],
-    ['an entry with no sandbox adapter', [undefined], 'linux', ON_BLOCKED],
-    ['no entry at all', [], 'win32', ON_BLOCKED]
-  ])('%s', (_name, runtimes, platform, expected) => {
-    expect(botSandboxUpgradeDefault(runtimes, platform)).toEqual(expected)
+    ['Claude Code on Linux (its sandbox may have failed to start)', ['claude'], 'linux', false, ON_BLOCKED],
+    ['Claude Code on macOS', ['claude'], 'darwin', false, ON_BLOCKED],
+    ['Pi and Codex', ['pi', 'codex'], 'linux', true, ON_BLOCKED],
+    ['Codex on Windows', ['codex'], 'win32', false, ON_BLOCKED],
+    ['an entry with no sandbox adapter', [undefined], 'linux', true, ON_BLOCKED],
+    ['no entry at all', [], 'win32', false, ON_BLOCKED]
+  ])('%s', (_name, runtimes, platform, bubblewrap, expected) => {
+    expect(botSandboxUpgradeDefault(runtimes, platform, bubblewrap)).toEqual(expected)
+  })
+
+  it('a bot set on is told once which of its command paths are held now; one set off is told nothing', () => {
+    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['pi'], 'linux', true)).toBe("Sandbox commands is now on for this bot. This bot's background commands and commands on Pi now run in the sandbox too, without the network. You can change this in About → Can use.")
+    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['claude'], 'darwin', false)).toBe("Sandbox commands is now on for this bot. This bot's background commands and secret commands now run in the sandbox too, without the network. You can change this in About → Can use.")
+    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'win32', false)).toBe("Sandbox commands is now on for this bot. On Windows, Mousse has no sandbox of its own, so this bot's background commands and secret commands can't run while it's on. You can change this in About → Can use.")
+    expect(botSandboxUpgradeNotice({ sandbox: 'off' }, ['claude'], 'win32', false)).toBeUndefined()
   })
 })
 
@@ -72,6 +81,7 @@ describe("a bot's command sandbox setting", () => {
     await finish(f, chat.payload, 'completed', { text: 'On it.' })
     return { id: started.workId, ...(await start(f, started.workId)) }
   }
+  const upgradeNotices = () => chatOf(f, botId).filter((message) => message.id === `bm_sandbox_upgrade_${botId}`).map((message) => message.text)
   const sandboxCards = () => chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((card) => card.type === 'sandbox')
 
   it('a new bot starts with the sandbox on and the network open; a bot from before gets its default once, at the start', async () => {
@@ -81,6 +91,7 @@ describe("a bot's command sandbox setting", () => {
     f.host.platform = 'win32'
     await f.bots.reconcileOnStartup()
     expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'blocked' }, revision: 1 })
+    expect(upgradeNotices()).toEqual([])
     // Written once: a later start leaves the owner's setting alone.
     f.host.platform = 'linux'
     await f.bots.reconcileOnStartup()
@@ -89,6 +100,10 @@ describe("a bot's command sandbox setting", () => {
     f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
     await f.bots.reconcileOnStartup()
     expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
+    // Its owner is told once, in its chat, which paths are held now.
+    expect(upgradeNotices()).toEqual([expect.stringContaining("This bot's background commands")])
+    await f.bots.reconcileOnStartup()
+    expect(upgradeNotices()).toHaveLength(1)
   })
 
   it('the owner changes it; a change made from an older view is refused and changes nothing', async () => {
@@ -119,7 +134,7 @@ describe("a bot's command sandbox setting", () => {
     const first = await work('w1')
     expect(first.prepared.authority.sandbox.policy).toMatchObject({ kind: 'unavailable', reason: 'missing_packages', missing: ['socat'], repair: 'install' })
     expect(first.prepared.instructions).toContain("Your command sandbox can't start on Laptop: Claude Code needs socat to start sandboxed commands. Commands can't run now.")
-    expect(sandboxCards()).toEqual([{ type: 'sandbox', computer: 'Laptop', reason: 'missing_packages', text: 'Claude Code needs socat to start sandboxed commands.', repair: 'install' }])
+    expect(sandboxCards()).toEqual([{ type: 'sandbox', computer: 'Laptop', reason: 'missing_packages', text: 'Claude Code needs socat to start sandboxed commands.', repair: 'install', provider: 'Claude Code' }])
     expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', repair: 'install' })
     // Its turn ends: it waits for the sandbox, holding no run slot, and says what it found.
     await finish(f, first.payload, 'completed', { text: "I couldn't run commands on Laptop." })
@@ -135,6 +150,24 @@ describe("a bot's command sandbox setting", () => {
     expect(resumed.status).not.toBe('blocked')
     expect(resumed.endReason).toBeNull()
     expect(f.store.dispatch(first.id, 2)).toBeDefined()
+  })
+
+  it("Mousse's runner can't start where the work's provider can: About and the card name it, and the work waits for it", async () => {
+    // Windows: the work's provider holds its commands, but background and secret commands have no Mousse sandbox there.
+    f.host.platform = 'win32'
+    const turn = await work('runner')
+    expect(turn.prepared.authority.sandbox.policy.kind).toBe('held')
+    expect(await turn.prepared.authority.sandbox.runner('watcher')).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os', provider: 'Mousse' })
+    expect(sandboxCards()).toEqual([expect.objectContaining({ reason: 'unsupported_os', provider: 'Mousse', text: 'Mousse has no command sandbox on Windows.' })])
+    await finish(f, turn.payload, 'completed', { text: "I couldn't start the background command." })
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    const view = await f.bots.service.sandboxGet(botId)
+    expect(view.policy.kind).toBe('held')
+    expect(view.runner).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
+    // Reading About while the runner still can't start leaves the work waiting.
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
+    expect(f.store.activation(turn.id)!.status).not.toBe('blocked')
   })
 
   it('only a person at a Mousse window changes it or asks for the install: never the CLI, an agent, MCP or a call through another device; reading it is open to the bot\'s Full devices', async () => {

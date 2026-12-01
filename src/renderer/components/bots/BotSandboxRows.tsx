@@ -4,7 +4,7 @@ import { Globe, Shield } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import {
   BOT_SANDBOX_INSTALL, BOT_SANDBOX_LABEL, BOT_SANDBOX_NETWORK_LABEL, BOT_SANDBOX_TURN_OFF, BOT_SANDBOX_WAITING,
-  botSandboxCardTitle, botSandboxNetworkLine, botSandboxStatusLine, type BotSandboxCard, type BotSandboxNetwork, type BotSandboxView
+  botSandboxCardPolicy, botSandboxCardTitle, botSandboxNetworkLine, botSandboxProblem, botSandboxStatusLine, type BotSandboxCard, type BotSandboxPolicy, type BotSandboxNetwork, type BotSandboxView
 } from '../../../shared/bots/personal/sandbox'
 import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { useBotTerminals } from '../../stores/botTerminalsStore'
@@ -130,8 +130,7 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
 }))
 
 /** Whether the view says commands can't start, and Install can fix it from here. */
-function repairs(view: BotSandboxView, noInstall: boolean): { unavailable: boolean; install: boolean } {
-  const { policy } = view
+function repairs(policy: BotSandboxPolicy, noInstall: boolean): { unavailable: boolean; install: boolean } {
   return { unavailable: policy.kind === 'unavailable', install: policy.kind === 'unavailable' && policy.repair === 'install' && !noInstall }
 }
 
@@ -170,7 +169,9 @@ export function BotSandboxRows({ bot, open, refresh, Row, surface = false }: { b
   const away = Boolean(bot.lives?.offline)
   useEffect(() => { if (open && !away) void useBotSandbox.getState().load(bot.id) }, [bot.id, open, away, refresh])
   if (!view) return null
-  const { unavailable, install } = repairs(view, noInstall)
+  // The launcher that can't start (the work's provider, else Mousse's runner for background and secret commands).
+  const shown = botSandboxProblem(view) ?? view.policy
+  const { unavailable, install } = repairs(shown, noInstall)
   const network = botSandboxNetworkLine(view)
   const on = view.setting.sandbox === 'on'
   const store = useBotSandbox.getState
@@ -209,12 +210,14 @@ export function BotSandboxCardRow({ botId, card }: { botId: string; card: BotSan
   useEffect(() => { if (!away) void useBotSandbox.getState().load(botId) }, [botId, away])
   const blocked = bot ? botSetupBlock(bot) : undefined
   // Until the bot's computer answers, the card stands as it was posted.
-  const settled = view !== undefined && view.policy.kind !== 'unavailable'
-  const install = view ? repairs(view, noInstall).install : card.repair === 'install' && !noInstall
+  // The launcher this card was posted for, as it is now.
+  const now = view ? botSandboxCardPolicy(view, card) : undefined
+  const settled = now !== undefined && now.kind !== 'unavailable'
+  const install = now ? repairs(now, noInstall).install : card.repair === 'install' && !noInstall
   return <section className="bot-card bot-sandbox" data-testid="bot-sandbox-card" aria-label={botSandboxCardTitle(card.computer)}>
     <p className="bot-card-title">{botSandboxCardTitle(card.computer)}</p>
     <p className="bot-sandbox-text">{card.text}</p>
-    <p className="bot-sandbox-state">{settled ? botSandboxStatusLine(view) : BOT_SANDBOX_WAITING}</p>
+    <p className="bot-sandbox-state">{settled ? botSandboxStatusLine({ computer: view!.computer, policy: now }) : BOT_SANDBOX_WAITING}</p>
     {card.detail ? <details className="bot-sandbox-detail"><summary>Details</summary><pre>{card.detail}</pre></details> : null}
     {settled ? null : <Repairs botId={botId} install={install} blocked={blocked} />}
     {error ? <p className="bot-sandbox-state is-bad" role="alert">{error}</p> : null}

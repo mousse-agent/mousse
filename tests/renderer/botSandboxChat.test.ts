@@ -129,6 +129,18 @@ afterEach(() => {
 })
 
 describe("the chat's sandbox card", () => {
+  it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
+    const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
+    fake.sandboxes.inbox = { ...started, runner }
+    await open(inbox, runner)
+    expect(lines()).toEqual([
+      'Command sandbox unavailable on Ubuntu box',
+      'Mousse has no command sandbox on Windows.',
+      "This bot's work is waiting. Mousse checks again on the next turn."
+    ])
+    expect(button('Turn off sandbox for this bot', card()!)).toBeDefined()
+  })
+
   it('says why, that the work waits, and what the sandbox printed; Turn off turns it off and the card says what holds now', async () => {
     fake.sandboxes.inbox = waiting
     await open()

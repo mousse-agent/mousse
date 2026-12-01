@@ -223,8 +223,8 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
   if (given?.type === 'sandbox') {
     if (!isBotSandboxCard(given)) return undefined
-    const { computer, reason, text, repair, detail } = given
-    return { type: 'sandbox', computer: oneLine(computer).slice(0, 120), reason, text: oneLine(text).slice(0, 300), repair, ...(detail ? { detail: detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {}) }
+    const { computer, reason, text, repair, provider, detail } = given
+    return { type: 'sandbox', computer: oneLine(computer).slice(0, 120), reason, text: oneLine(text).slice(0, 300), repair, ...(typeof provider === 'string' ? { provider: oneLine(provider).slice(0, 60) } : {}), ...(detail ? { detail: detail.slice(0, MAX_SANDBOX_DETAIL_CHARS) } : {}) }
   }
   const card = cardOf(value)
   return 'problem' in card ? undefined : card

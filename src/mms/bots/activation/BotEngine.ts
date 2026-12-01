@@ -134,8 +134,9 @@ import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
+import { onChildPath } from '../sandbox/probe'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxLaunch, type BotSandboxRuntime, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -323,6 +324,8 @@ export interface BotEngineHost {
   pullRequestState?(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
   /** Starts a watcher's command (tests); default `child_process.spawn`. */
   spawnWatcher?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
+  /** Whether bubblewrap is on PATH here (Linux), for the one-time sandbox setting of a bot from before it; tests set it. */
+  bubblewrapOnPath?: () => boolean
   /** The profile's background jobs, shared with threads' monitors; absent: the engine keeps its own. */
   backgroundJobs?: BackgroundJobService
   harness: {
@@ -3548,6 +3551,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       current && selection && payload.delegationId === undefined
         ? this.sandboxes.resolve(current.botId, { instanceId: selection.instanceId }, current.lane === 'chat' ? 'chat' : 'work')
           .then((policy) => { if (policy.kind !== 'unavailable') this.sandboxStarts(current.botId) }, () => undefined)
+        : undefined,
+      // A subagent's turn probes its own entry, as a work's turn does (a failure kept from before is probed again).
+      current && payload.delegationId !== undefined && subagentSpecOf(payload.subagent)
+        ? this.sandboxes.resolve(current.botId, { instanceId: subagentSpecOf(payload.subagent)!.selection.instanceId }, 'subagent').then(() => undefined, () => undefined)
         : undefined
     ])
   }
@@ -4384,7 +4391,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private upgradeSandboxSettings(): void {
     for (const botId of this.store.botsWithoutSandbox()) {
       try {
-        this.store.initSandboxSetting(botId, this.sandboxUpgradeDefault(botId))
+        const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
+        const setting = botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
+        this.store.initSandboxSetting(botId, setting)
+        // One notice in its chat, where a command path that ran outside any sandbox before is held now.
+        const notice = botSandboxUpgradeNotice(setting, runtimes, platform, bubblewrap)
+        if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
       } catch (error) {
         console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
       }
@@ -4404,12 +4416,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The upgrade default from the runtimes the bot's rows (and its last run) are on here (`botSandboxUpgradeDefault`). */
   private sandboxUpgradeDefault(botId: string): Omit<BotSandboxSetting, 'revision'> {
+    const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
+    return botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
+  }
+
+  /** What the upgrade reads of a bot here: the runtimes of its rows and last run, the OS, and bubblewrap on PATH. */
+  private sandboxUpgradeFacts(botId: string): { runtimes: Array<BotSandboxRuntime | undefined>; platform: string; bubblewrap: boolean } {
     const instances = new Set<string>()
     for (const pick of Object.values(this.slotsNow(botId))) if (pick?.instanceId) instances.add(pick.instanceId)
     const last = this.lastInstance(botId)
     if (last) instances.add(last)
-    const runtimes = [...instances].map((id) => this.host.harness.botSandbox?.(id)?.runtime)
-    return botSandboxUpgradeDefault(runtimes, this.host.platform ?? process.platform)
+    const platform = this.host.platform ?? process.platform
+    return {
+      runtimes: [...instances].map((id) => this.host.harness.botSandbox?.(id)?.runtime),
+      platform,
+      bubblewrap: platform === 'linux' && (this.host.bubblewrapOnPath?.() ?? Boolean(onChildPath('bwrap', process.env)))
+    }
   }
 
   /** Mousse's own runner here (background and secret commands), read with the command's environment. */
@@ -4446,7 +4468,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       computer,
       runner: async (runnerLaunch) => {
         const runnerPolicy = await this.sandboxForRunner(row.botId, runnerLaunch)
-        if (runnerPolicy.kind === 'unavailable') this.sandboxCard(row.botId, runnerPolicy)
+        // As a launch of the turn's own: the card, and work that needed it waits for it.
+        if (runnerPolicy.kind === 'unavailable') this.sandboxUnavailable(row, runnerPolicy)
         return runnerPolicy
       },
       startFailed: (unavailable) => {
@@ -4517,10 +4540,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const instanceId = this.sandboxWorkInstance(botId)
     const target: BotSandboxTarget = instanceId ? { instanceId } : { runner: 'mousse' }
     const policy = await this.sandboxes.resolve(botId, target, 'work')
-    if (policy.kind !== 'unavailable') this.sandboxStarts(botId)
+    // Background and secret commands run on Mousse's runner whatever the work's provider: About and the cards read it too.
+    const runner = instanceId && this.holdsCommands(botId) ? await this.sandboxes.resolve(botId, { runner: 'mousse' }, 'watcher') : undefined
+    if (policy.kind !== 'unavailable' && runner?.kind !== 'unavailable') this.sandboxStarts(botId)
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
     const provider = support ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : instanceId ? (this.host.providerLabel?.(instanceId) ?? 'This provider') : 'Mousse'
-    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy }
+    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}) }
   }
 
   /**
@@ -4566,9 +4591,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Install what's missing: the command that adds the packages the bot's sandbox misses here, for the owner's terminal. */
   async sandboxInstallCommand(botId: string): Promise<{ command?: string }> {
     const view = await this.sandboxView(botId)
-    const policy = view.policy
-    if (policy.kind !== 'unavailable' || policy.repair !== 'install' || (this.host.platform ?? process.platform) !== 'linux') return {}
-    const command = sandboxInstallCommand(policy.missing ?? [])
+    if ((this.host.platform ?? process.platform) !== 'linux') return {}
+    // Every launcher that a package would start: the work's provider's, and Mousse's runner's.
+    const missing = [view.policy, view.runner].flatMap((policy) => (policy?.kind === 'unavailable' && policy.repair === 'install' ? policy.missing ?? [] : []))
+    if (!missing.length) return {}
+    const command = sandboxInstallCommand([...new Set(missing)])
     return command ? { command } : {}
   }
 
@@ -6904,7 +6931,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const forgotten = !reload && run.status === 'completed' && row.lane === 'run' && !question && this.store.forgottenWorkQuestion(row.id) !== undefined
         // Its commands met a sandbox that can't start (`sandboxUnavailable`): it waits for the sandbox, once.
         const sandboxWait = this.sandboxWaits.delete(row.id) && !reload && run.status === 'completed' && WORK_WAIT_RULES.sandbox.allows(row) &&
-          this.sandboxes.resolveNow(row.botId, row.selection ? { instanceId: row.selection.instanceId } : { runner: 'mousse' }, 'work').kind === 'unavailable'
+          // The launcher that refused (its provider's, or Mousse's runner for a background or secret command) still can't start.
+          (this.sandboxes.resolveNow(row.botId, row.selection ? { instanceId: row.selection.instanceId } : { runner: 'mousse' }, 'work').kind === 'unavailable' ||
+            this.sandboxes.resolveNow(row.botId, { runner: 'mousse' }, 'watcher').kind === 'unavailable')
         if (unknown || run.status === 'uncertain') {
           this.store.moveActivation(row.id, ['running'], 'paused', { endReason: run.status === 'uncertain' && !unknown ? 'uncertain' : 'unknown_calls', ...(text !== undefined ? { result: text } : {}) })
         } else if (openWalls.length) {
@@ -8019,6 +8048,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (capped) return { refused: capped }
     const model = await this.subagentModel(row, request.model, main.sub?.runId)
     if ('refused' in model) return model
+    // Its entry's sandbox is probed before its hold is read, so an entry never tested isn't taken to hold.
+    await this.sandboxes.resolve(row.botId, { instanceId: model.selection.instanceId }, 'subagent').catch(() => undefined)
     const held = this.compileSubagent(row, model.selection, this.live.get(row.id)?.deadline ?? this.now(), main.sub?.runId)
     if ('refused' in held) return { refused: held.hold ? await this.holdRefusedText(row, model.selection.instanceId, held.hold, held.manifest!, held.parentEntry) : held.refused }
     // After every wait: the turn, the caps and the title are read again, and the thread and its first turn are written
