@@ -190,7 +190,9 @@ export class UpdateRollouts {
       this.save(null)
       return
     }
-    for (const row of pending) Object.assign(row, { phase: 'failed', error: ERROR_TEXT.cancelled, percent: undefined })
+    for (const row of pending) {
+      Object.assign(row, { phase: 'failed', error: ERROR_TEXT.cancelled, percent: undefined, installAt: undefined, scheduled: undefined, waiting: undefined })
+    }
     rollout.step = rollout.rows.some(isRowActive) ? 'verifying' : 'done'
     this.save(rollout)
   }
@@ -205,6 +207,7 @@ export class UpdateRollouts {
     this.retrying.add(node)
     Object.assign(row, { phase: 'downloading', error: undefined, percent: undefined, installedAt: undefined })
     delete row.installAt
+    delete row.scheduled
     delete row.waiting
     if (rollout.step === 'done') rollout.step = 'verifying'
     this.save(rollout)
@@ -378,31 +381,21 @@ export class UpdateRollouts {
       Object.assign(row, { phase: 'failed', error: "Didn't download in time", percent: undefined })
     }
     this.save(rollout)
-    await Promise.all(
-      rollout.rows
-        .filter((row) => row.via === 'request' && row.phase === 'ready')
-        .map(async (row) => {
-          try {
-            this.apply(row, await this.askStatus({ node: row.node, step: 'install', job: row.job, runningTurns: row.consentedTurns ?? 0 }))
-          } catch {
-            // No answer: it may have started. Its version, asked later, says.
-            row.phase = 'installing'
-          }
-          if (row.phase === 'installing') row.installedAt = this.now()
-        })
-    )
-    this.save(rollout)
-    // One at a time: each SSH update holds this computer's SSH setup until it ends.
-    for (const row of rollout.rows) {
-      if (!this.live(rollout)) return
-      if (row.via !== 'ssh' || row.phase !== 'ready' || !row.sshId) continue
-      Object.assign(row, { phase: 'installing', installedAt: this.now() })
-      this.save(rollout)
-      await this.sshInstall(rollout, row)
-      this.save(rollout)
-    }
-    await this.waitForCountdowns(rollout)
-    if (!this.live(rollout)) return
+    if (!this.live(rollout) || rollout.step !== 'installing') return
+    const requests = rollout.rows
+      .filter((row) => row.via === 'request' && (row.phase === 'ready' || row.phase === 'installing'))
+      .map((row) => ({ row, install: row.phase === 'ready' ? this.requestInstall(rollout, row) : Promise.resolve() }))
+    let otherInstallsPending = true
+    const ssh = Promise.all(requests.map(({ install }) => install)).then(() => this.installOverSsh(rollout)).finally(() => {
+      otherInstallsPending = false
+    })
+    // A computer's countdown and cancellation go out as soon as it answers.
+    const countdowns = Promise.all(requests.map(async ({ row, install }) => {
+      await install
+      if (row.phase === 'installing') await this.waitForCountdown(rollout, row, () => otherInstallsPending)
+    }))
+    await Promise.all([countdowns, ssh])
+    if (!this.live(rollout) || rollout.step !== 'installing') return
     const self = rollout.rows.find((row) => row.via === 'self' && row.phase === 'ready' && row.job)
     if (self) {
       // This computer last: the service stops for the installer once its app starts it.
@@ -414,18 +407,42 @@ export class UpdateRollouts {
     this.save(rollout)
   }
 
-  /** The others count down before this computer restarts, so their status is still read here. */
-  private async waitForCountdowns(rollout: Rollout): Promise<void> {
-    const until = this.now() + this.limits.countdownMs + this.limits.callDeadlineMs
-    const counting = new Set(rollout.rows.filter((row) => row.via === 'request' && row.phase === 'installing').map((row) => row.node))
-    while (counting.size && this.now() < until && this.live(rollout)) {
-      for (const row of rollout.rows.filter((item) => counting.has(item.node))) {
-        const status = await this.statusOf(row)
-        if (status === UNREACHABLE || (status.phase !== 'countdown' && status.phase !== 'waiting')) counting.delete(row.node)
-        if (status !== UNREACHABLE) this.apply(row, status)
-      }
+  private async requestInstall(rollout: Rollout, row: RolloutRow): Promise<void> {
+    const job = row.job
+    const status = await this.askStatus({ node: row.node, step: 'install', job, runningTurns: row.consentedTurns ?? 0 })
+      .catch(() => UNREACHABLE)
+    if (!this.live(rollout) || row.phase !== 'ready' || row.job !== job) return
+    // No answer: it may have started. Its status and version, asked later, say.
+    if (status === UNREACHABLE) row.phase = 'installing'
+    else this.apply(row, status)
+    if (row.phase === 'installing') row.installedAt = this.now()
+    this.save(rollout)
+  }
+
+  /** Keep reading a computer's countdown while the other installs are in progress. */
+  private async waitForCountdown(rollout: Rollout, row: RolloutRow, otherInstallsPending: () => boolean): Promise<void> {
+    const job = row.job
+    const until = Math.max(row.installAt ?? 0, this.now() + this.limits.countdownMs) + this.limits.callDeadlineMs
+    while (row.phase === 'installing' && row.job === job && this.live(rollout) && (this.now() < until || otherInstallsPending())) {
+      const status = await this.statusOf(row)
+      if (status === UNREACHABLE || !this.live(rollout) || row.phase !== 'installing' || row.job !== job) return
+      const before = JSON.stringify(row)
+      this.apply(row, status)
+      if (JSON.stringify(row) !== before) this.save(rollout)
+      if (status.phase !== 'countdown' && status.phase !== 'waiting') return
+      await this.sleep(this.limits.pollMs)
+    }
+  }
+
+  private async installOverSsh(rollout: Rollout): Promise<void> {
+    // One at a time: each SSH update holds this computer's SSH setup until it ends.
+    for (const row of rollout.rows) {
+      if (!this.live(rollout) || rollout.step !== 'installing') return
+      if (row.via !== 'ssh' || row.phase !== 'ready' || !row.sshId) continue
+      Object.assign(row, { phase: 'installing', installedAt: this.now() })
       this.save(rollout)
-      if (counting.size) await this.sleep(this.limits.pollMs)
+      await this.sshInstall(rollout, row)
+      this.save(rollout)
     }
   }
 
@@ -570,11 +587,7 @@ export class UpdateRollouts {
       this.apply(row, this.deps.hub.install(SELF_NODE, row.job, row.consentedTurns ?? 0))
       return
     }
-    try {
-      this.apply(row, await this.askStatus({ node: row.node, step: 'install', job: row.job, runningTurns: row.consentedTurns ?? 0 }))
-    } catch {
-      row.phase = 'installing'
-    }
+    await this.requestInstall(rollout, row)
   }
 
   // ------------------------------------------------------------------ requests
@@ -613,15 +626,16 @@ export class UpdateRollouts {
 
   /** Folds a request's status into its row. */
   private apply(row: RolloutRow, status: RemoteUpdateStatus): void {
-    if (row.via === 'request' && status.phase === 'countdown') {
-      const deadline = status.countdownRemainingMs === undefined ? status.installAt : this.now() + status.countdownRemainingMs
-      if (deadline !== undefined) {
-        // One deadline per request. Later replies may refine it, but a slow reply must not push it back.
-        row.installAt = Math.min(row.installAt ?? deadline, deadline)
-      }
+    const counting = row.via === 'request' && status.phase === 'countdown'
+    if (counting && status.countdownRemainingMs !== undefined) {
+      const deadline = this.now() + status.countdownRemainingMs
+      // One deadline per request. Later replies may refine it, but a slow reply must not push it back.
+      row.installAt = Math.min(row.installAt ?? deadline, deadline)
     } else {
       delete row.installAt
     }
+    if (counting && row.installAt === undefined) row.scheduled = true
+    else delete row.scheduled
     if (row.via === 'request' && status.phase === 'waiting') row.waiting = true
     else delete row.waiting
     // Its service restarted for the install and no longer knows the request: its version, asked next, says.

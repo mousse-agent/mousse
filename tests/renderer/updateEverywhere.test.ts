@@ -258,7 +258,10 @@ describe('Update everywhere', () => {
         current = { ...current!, rows: current!.rows.map(change) }
         await act(async () => { await readRollout() })
       }
-      await report((row) => row.via === 'request' ? { ...row, phase: 'installing', installAt: Date.now() + 10_000 } : row)
+      await report((row) => row.node === 'other' ? { ...row, phase: 'installing', scheduled: true } : row)
+      expect(confirmationRows()).toContainEqual(['Second computer', 'Scheduled'])
+      expect(countdowns()).toEqual([])
+      await report((row) => row.via === 'request' ? { ...row, phase: 'installing', scheduled: undefined, installAt: Date.now() + 10_000 } : row)
       expect(countdowns()).toEqual(['10s', '10s'])
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
       expect(countdowns()).toEqual(['7s', '7s'])

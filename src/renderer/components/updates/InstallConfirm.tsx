@@ -229,6 +229,7 @@ function RolloutComputerRows({ version, plan, live }: { version: string; plan?: 
 function rolloutConfirmStatus(plan: string, row: RolloutRow | undefined, seconds: number | undefined): string {
   if (seconds === 0) return 'Starting'
   if (!row) return plan
+  if (row.scheduled) return 'Scheduled'
   if (row.waiting) return 'Waiting for turns'
   if ((row.via === 'self' || row.via === 'ssh') && (row.phase === 'downloading' || row.phase === 'ready')) return plan
   return rowStatus(row)
