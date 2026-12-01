@@ -53,8 +53,9 @@ const PERMISSION = Type.Union([
       amount: Type.Optional(Type.Number({ description: 'How much more.' }))
     })
   }),
-  // A folder on this computer, by its full path (the bot's guidance says when and how to ask).
-  Type.Object({ files: Type.Object({ folder: Type.String(), access: Type.Union([Type.Literal('read'), Type.Literal('readWrite')]) }) }),
+  // A folder on this computer, by its full path, and `read` or `readWrite` (`permissionProblem` checks it; the bot's
+  // guidance and the path wall say when and how to ask).
+  Type.Object({ files: Type.Object({ folder: Type.String(), access: Type.String() }) }),
   LET_ALONE_PERMISSION,
   Type.Object({ ask: Type.Literal('export_memory') }, { description: 'The owner asked you to export your memory: they pick a folder.' })
 ])
