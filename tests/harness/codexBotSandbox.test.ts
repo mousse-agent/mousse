@@ -39,7 +39,7 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
   it('a probe starts a harmless command through the entry\'s own Codex, under a profile like the bot\'s, with the network as set, in a folder of its own removed afterwards', async () => {
     const { run, calls } = runner({ code: 0, output: '' })
     const support = codexBotSandboxSupport({ platform: 'linux', program, run })
-    expect(await support.probe({ kind: 'open' })).toBeUndefined()
+    expect(await support.probe({ kind: 'direct' })).toBeUndefined()
     expect(await support.probe({ kind: 'blocked' })).toBeUndefined()
     const [open, blocked] = calls
     expect(open).toMatchObject({ program: '/opt/codex/bin/codex', env: program.env, dirExisted: true })
@@ -71,7 +71,7 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     const ordinary = codexBotSandboxSupport({ platform: 'win32', program, run, readConfig: () => undefined })
     expect(await ordinary.probe({ kind: 'blocked' })).toEqual({ reason: 'network_mode', provider: 'Codex', network: 'blocked', repair: 'none' })
     expect(calls).toEqual([])
-    expect(await ordinary.probe({ kind: 'open' })).toBeUndefined()
+    expect(await ordinary.probe({ kind: 'direct' })).toBeUndefined()
     expect(calls[0]!.args.slice(calls[0]!.args.indexOf('--'))).toEqual(['--', 'cmd.exe', '/d', '/c', 'exit 0'])
     expect(calls[0]!.args[calls[0]!.args.indexOf('-c') + 1]).toContain('":root" = "read"')
     const elevated = codexBotSandboxSupport({ platform: 'win32', program, run, readConfig: () => '[windows]\nsandbox = "elevated"\n' })
@@ -122,12 +122,12 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
 
   it('without starting anything: no sandbox on another system, nothing to start without Codex, none on Windows (where a failed command would run again outside it); how far a held command reaches', () => {
     expect(codexBotSandboxSupport({ platform: 'aix', program }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'unsupported_os', provider: 'Codex' })
-    const onWindows = codexBotSandboxSupport({ platform: 'win32', program }).unsupported!({ kind: 'open' })
+    const onWindows = codexBotSandboxSupport({ platform: 'win32', program }).unsupported!({ kind: 'direct' })
     expect(onWindows).toMatchObject({ reason: 'unsandboxed_retry', provider: 'Codex', repair: 'none' })
     expect(botSandboxReasonText(onWindows!)).toBe("Codex can't keep a failed command from running again outside the sandbox on Windows.")
     expect(codexBotSandboxSupport({ platform: 'linux', program: undefined }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'start_failed', provider: 'Codex' })
-    expect(codexBotSandboxSupport({ platform: 'darwin', program }).unsupported!({ kind: 'open' })).toBeUndefined()
-    expect(codexBotSandboxSupport({ platform: 'linux', program }).reach({ kind: 'open' })).toEqual({ reads: 0, writes: 0, network: true })
+    expect(codexBotSandboxSupport({ platform: 'darwin', program }).unsupported!({ kind: 'direct' })).toBeUndefined()
+    expect(codexBotSandboxSupport({ platform: 'linux', program }).reach({ kind: 'direct' })).toEqual({ reads: 0, writes: 0, network: true })
     expect(codexBotSandboxSupport({ platform: 'darwin', program }).reach({ kind: 'blocked' })).toEqual({ reads: 0, writes: 0, network: false })
     const windows = codexBotSandboxSupport({ platform: 'win32', program })
     expect(windows.reach({ kind: 'blocked' })).toEqual({ reads: 3, writes: 0, network: false })
@@ -148,9 +148,9 @@ describe("the Codex driver's sandbox for an entry", () => {
     driver.create({ builtIn: true, instanceId: 'codex', config: {} } as unknown as DriverContext)
     const support = driver.botSandbox!({}, {} as InstanceEnv, 'codex')
     expect(support.runtime).toBe('codex')
-    expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
+    expect(support.unsupported!({ kind: 'direct' })).toBeUndefined()
     expect(support.key).toContain('/opt/codex/bin/codex')
-    expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'open' })).toMatchObject({ reason: 'start_failed' })
+    expect(driver.botSandbox!({}, {} as InstanceEnv, 'codex:other').unsupported!({ kind: 'direct' })).toMatchObject({ reason: 'start_failed' })
   })
 })
 
@@ -159,11 +159,11 @@ describe("Codex's sandbox with the owner's Codex command rules", () => {
     let rules: string[] = ['/home/me/.codex/rules/default.rules']
     const program = { launch: { command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, args: [], rules: () => rules }
     const support = codexBotSandboxSupport({ platform: 'linux', program })
-    const unavailable = support.unsupported!({ kind: 'open' })
+    const unavailable = support.unsupported!({ kind: 'direct' })
     expect(unavailable).toMatchObject({ reason: 'command_rules', provider: 'Codex', repair: 'none' })
     expect(botSandboxReasonText(unavailable!)).toBe("Codex can't keep commands in the sandbox while you have Codex command rules.")
     rules = []
-    expect(support.unsupported!({ kind: 'open' })).toBeUndefined()
+    expect(support.unsupported!({ kind: 'direct' })).toBeUndefined()
   })
 })
 
@@ -203,7 +203,7 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
     const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
     try {
       const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home }, args: [] }
-      expect(await codexBotSandboxSupport({ platform: process.platform, program: live }).probe({ kind: 'open' })).toBeUndefined()
+      expect(await codexBotSandboxSupport({ platform: process.platform, program: live }).probe({ kind: 'direct' })).toBeUndefined()
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
@@ -223,7 +223,7 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
       const env = { ...process.env, CODEX_HOME: home, GH_TOKEN: 'gh-secret' }
       const owner = parse(policy) as Record<string, unknown>
       const shell = codexBotShellEnvironment(lockedEnv({ platform: process.platform, base: env, driver: 'codex', credential: 'unknown', scratch: dir }), owner)
-      const probe = codexSandboxProbeArgs({ platform: process.platform, dir, network: { kind: 'open' } })
+      const probe = codexSandboxProbeArgs({ platform: process.platform, dir, network: { kind: 'direct' } })
       const command = process.platform === 'win32' ? ['cmd.exe', '/d', '/c', 'set'] : ['env']
       const run = spawnSync(LIVE!, ['sandbox', ...codexConfigArgs(shell), ...probe.slice(1, probe.indexOf('--')), '--', ...command], { env, encoding: 'utf8', windowsHide: true, timeout: 30_000 })
       const result = { code: run.status, output: `${run.stdout}\n${run.stderr}` }

@@ -77,7 +77,7 @@ describe('policy table: permission decisions', () => {
   const writableRoots = ['/home/me/site', '/p/files/b1', '/p/scratch/a']
   const SHELL = new Set(['read', 'shell'] as const)
   const READ = new Set(['read'] as const)
-  const held = (network: 'open' | 'blocked') => ({ policy: { kind: 'held' as const, revision: 3, network: { kind: network } } })
+  const held = (network: 'direct' | 'blocked') => ({ policy: { kind: 'held' as const, revision: 3, network: { kind: network } } })
   const open = { policy: { kind: 'open' as const, revision: 4 } }
   const unavailable = { policy: { kind: 'unavailable' as const, revision: 5, reason: 'start_failed' as const, provider: 'Codex', repair: 'none' as const } }
   const workspaceWrite = (networkAccess: boolean) => ({
@@ -89,14 +89,14 @@ describe('policy table: permission decisions', () => {
   const OPEN = { approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
   it.each([
     ['held, network blocked, Linux', SHELL, held('blocked'), 'linux', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: false } } }],
-    ['held, network open, macOS', SHELL, held('open'), 'darwin', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: true } } }],
+    ['held, network direct, macOS', SHELL, held('direct'), 'darwin', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: true } } }],
     ['held, network blocked, Windows', SHELL, held('blocked'), 'win32', workspaceWrite(false), { 'sandbox_workspace_write.network_access': false, 'sandbox_workspace_write.writable_roots': writableRoots }],
-    ['held, network open, Windows', SHELL, held('open'), 'win32', workspaceWrite(true), { 'sandbox_workspace_write.network_access': true }],
+    ['held, network direct, Windows', SHELL, held('direct'), 'win32', workspaceWrite(true), { 'sandbox_workspace_write.network_access': true }],
     ['off (open), Linux', SHELL, open, 'linux', OPEN, {}],
     ['off (open), Windows', SHELL, open, 'win32', OPEN, {}],
     ['unavailable', SHELL, unavailable, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
     ['no sandbox given', SHELL, undefined, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
-    ['without "run commands", held', READ, held('open'), 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['without "run commands", held', READ, held('direct'), 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
     ['without "run commands", off', READ, open, 'win32', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }]
   ] as const)('a bot turn with commands %s', (_name, tools, sandbox, platform, policy, config) => {
     const codex = codexBotSandbox({ tools, workspace, ...(sandbox ? { sandbox } : {}) }, { platform, codexPackage: '/opt/codex' })
@@ -128,7 +128,7 @@ describe('policy table: permission decisions', () => {
     const key = (tools: ReadonlySet<NeutralTool>, policy: BotSandboxPolicy) => codexBotSandboxKey(codexBotSandbox({ tools, workspace, sandbox: { policy } }, { platform: 'win32' }))
     const keys = [
       key(SHELL, held('blocked').policy),
-      key(SHELL, held('open').policy),
+      key(SHELL, held('direct').policy),
       key(SHELL, { ...held('blocked').policy, revision: 9 }),
       key(SHELL, open.policy),
       key(SHELL, { ...open.policy, revision: 6 }),

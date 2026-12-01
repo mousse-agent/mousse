@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'smol-toml'
-import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
+import { botSandboxOsName, type BotSandboxGivenNetwork, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 import type { BotSandboxSupport } from '../../../bots/sandbox/BotSandboxResolver'
 import { linuxStartFailure, runProbe } from '../../../bots/sandbox/probe'
 import type { CliLaunch } from '../../cliConfig'
@@ -58,6 +58,8 @@ export function codexBotSandboxSupport(input: {
   const windows = platform === 'win32'
   return {
     runtime: 'codex',
+    // Codex's own sandbox switches the network on or off: there is no proxy route to give the public web only.
+    networks: { gives: ['blocked', 'direct'], open: 'direct' },
     key: program ? [platform, program.launch.command, ...program.launch.args, program.env.PATH ?? program.env.Path ?? '', program.env.CODEX_HOME ?? '', ...codexConfigOverrideArgs(program.args)].join('\u0000') : `${platform}\u0000none`,
     ...(windows ? { readsAll: true } : {}),
     unsupported: (_network, bot) => {
@@ -86,7 +88,7 @@ export function codexBotSandboxSupport(input: {
       }
     },
     // Linux and macOS: the system's folders and the bot's; Windows: every file the account can read. Writes: the bot's.
-    reach: (network) => ({ reads: windows ? 3 : 0, writes: 0, network: network.kind === 'open' })
+    reach: (network) => ({ reads: windows ? 3 : 0, writes: 0, network: network.kind !== 'blocked' })
   }
 }
 
@@ -96,12 +98,12 @@ export function codexBotSandboxSupport(input: {
  * `workspaceWrite` sandbox does) and writing `dir`. The network as the owner set it. `overrides`: the app-server's own config
  * overrides (`codexConfigOverrideArgs`), before the profile's, so the probe loads the config a bot's commands run under.
  */
-export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxNetwork; codexPackage?: string; overrides?: readonly string[] }): string[] {
+export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxGivenNetwork; codexPackage?: string; overrides?: readonly string[] }): string[] {
   const windows = input.platform === 'win32'
   const profile = codexBotProfile(
     { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: windows ? [] : [...CODEX_BOT_DENIED, ...(input.platform === 'darwin' ? CODEX_MACOS_DENIED : [])] },
     [input.dir],
-    input.network.kind === 'open'
+    input.network.kind === 'direct'
   )
   const command = windows ? ['cmd.exe', '/d', '/c', 'exit 0'] : ['true']
   return ['sandbox', ...(input.overrides ?? []), '-P', CODEX_BOT_PROFILE, '-c', `permissions.${CODEX_BOT_PROFILE}=${inlineToml(profile)}`, '-C', input.dir, '--', ...command]

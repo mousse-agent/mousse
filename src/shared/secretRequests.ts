@@ -58,6 +58,8 @@ export interface SecretEntryView {
   expiresAt?: string
   /** The thread that asked for it. */
   threadId?: string
+  /** Every thread that may use it by name: the one that asked, and any it was given to later (Use saved). */
+  threads?: string[]
   threadTitle?: string
   createdAt?: string
   lastUsedAt?: string

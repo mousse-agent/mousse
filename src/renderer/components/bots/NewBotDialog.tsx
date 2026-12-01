@@ -16,12 +16,13 @@ import { Select } from '../ui/Select'
 import { BotLookPicker } from './face/BotLookPicker'
 import { BOT_DEVICES_TIP } from '../../../shared/bots/personal/deviceAccess'
 import { BotDeviceSwitches, accessOf } from './BotDevices'
+import { BotSandboxControls } from './BotSandboxSettings'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, ownerNameRefusal, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
-const STEP_LABELS: Record<NewBotStep, string> = { look: 'Look', about: 'What it does', runsOn: 'Runs on', devices: 'Devices' }
+const STEP_LABELS: Record<NewBotStep, string> = { look: 'Look', about: 'What it does', runsOn: 'Runs on', sandbox: 'Sandbox', devices: 'Devices' }
 /** The Look step's face: larger than Change look's, with the tiles still eight to a row at this width. */
 const LOOK_PREVIEW_SIZE = 150
 const FOCUSABLE = 'input:not(:disabled), textarea:not(:disabled), button:not(:disabled), [tabindex="0"]'
@@ -135,7 +136,8 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
   // Devices only when the owner has another device (phones too) and the service can save the choice. On another
   // computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
   const otherDevices = choices?.reachOnCreate ? (choices.devices ?? []).filter((device) => !device.caller) : []
-  const steps: NewBotStep[] = choices === null ? ['look', 'about'] : ['look', 'about', 'runsOn', ...(otherDevices.length ? ['devices' as const] : [])]
+  // Sandbox only where the bot's computer takes it on create (`sandboxOnCreate`): an older one refuses the key.
+  const steps: NewBotStep[] = choices === null ? ['look', 'about'] : ['look', 'about', 'runsOn', ...(choices?.sandboxOnCreate ? ['sandbox' as const] : []), ...(otherDevices.length ? ['devices' as const] : [])]
   // A step this service has no room for (Runs on, left open before an older service answered) shows as the last one.
   const step = steps.includes(draft.step) ? draft.step : steps[steps.length - 1]!
   const index = steps.indexOf(step)
@@ -174,6 +176,8 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     // that are still offered.
     const offered = new Set(otherDevices.map((device) => device.node))
     const access = choices?.reachOnCreate ? accessOf(state.newBotDraft.devices.filter((node) => offered.has(node))) : null
+    // The Sandbox step, only to a service that takes it.
+    const sandbox = choices?.sandboxOnCreate ? state.newBotDraft.sandbox : null
     // The name first, so the new bot's greeting already uses it, and only while the field shows: the service saves it
     // only while no name is set, so a name saved since stays. The bot is made whether or not it was saved; a name not
     // saved (refused, or a name set elsewhere meanwhile) is said in the new chat.
@@ -183,7 +187,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       const refused = ownerNameRefusal(failure)
       nameNotSaved = refused ? `: ${refused}` : ''
     })
-    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })
+    const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(sandbox ? { sandbox } : {}), ...(node ? { node } : {}) })
     if (bot && onCreated) onCreated(bot)
     else if (bot) await useChatsStore.getState().openBot(bot.id)
     // Refused because a pick is gone: Runs on (where the store returned) offers what is there now, and that row is empty.
@@ -222,6 +226,10 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
             image={draft.image} onImage={(image) => setNewBotDraft({ image })}
             onPick={(keys, pick) => setNewBotDraft({ slots: { ...(draft.slots ?? EMPTY_ROWS), ...Object.fromEntries(keys.map((key) => [key, pick])) } })}
             onOneWork={() => { const rows = draft.slots ?? EMPTY_ROWS; setNewBotDraft({ slots: { ...rows, light: rows.medium, hard: rows.medium } }) }} /> : null}
+        </div>}
+        {step === 'sandbox' && <div className="bot-new-sandbox" data-testid="bot-new-sandbox">
+          {home ? <p className="bot-sandbox-where">On {home}</p> : null}
+          <BotSandboxControls value={draft.sandbox} busy={busy} onChange={(change) => setNewBotDraft({ sandbox: { ...draft.sandbox, ...change } })} />
         </div>}
         {step === 'devices' && <div className="bot-new-devices" data-testid="bot-new-devices">
           <p className="bot-new-label" title={`${BOT_DEVICES_TIP} Change it later in About.`}>Devices that reach it</p>

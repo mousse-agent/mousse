@@ -400,6 +400,7 @@ export class SecretVault {
         ...(entry.label ? { label: entry.label } : {}),
         ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
         ...(entry.threadId ? { threadId: entry.threadId } : {}),
+        ...(entry.threads?.length ? { threads: [...entry.threads] } : {}),
         ...(title ? { threadTitle: title } : {}),
         createdAt: entry.createdAt,
         ...(entry.lastUsedAt ? { lastUsedAt: entry.lastUsedAt } : {})

@@ -302,7 +302,7 @@ export function botBashOperations(options: {
       if (!sandbox) throw new Error(BOT_BASH_NO_SANDBOX)
       if (sandbox.kind === 'unavailable') throw new Error(sandbox.refusal)
       if (sandbox.kind === 'open') return options.open.exec(command, cwd, exec)
-      const policy = { kind: 'held' as const, revision: 0, network: { kind: sandbox.network } }
+      const policy = { kind: 'held' as const, revision: 0, network: { kind: sandbox.network === 'open' ? 'direct' as const : 'blocked' as const } }
       const wrap = (argv: string[], from: string) => mousseHeldSpawn(policy, argv, { cwd: from, writable: sandbox.writable, readOnly: sandbox.readOnly }, platform, options.env ?? process.env)
       let head = Buffer.alloc(0)
       const onData = (data: Buffer) => {
