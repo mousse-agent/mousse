@@ -10,6 +10,8 @@ import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
 import { useSelfNode } from '../../lib/computers'
+import { ProviderIcon } from '../../lib/providerIcons'
+import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import { runningFor } from './BotStartedCards'
 import { useThreadRefMenu } from '../ThreadRefMenu'
@@ -99,6 +101,10 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
   const ago = formatAgo(Date.parse(thread.updatedAt), now)
   const [showing, setShowing] = useState(false)
   const refMenu = useThreadRefMenu(thread.threadId)
+  const modelThread = useAppStore((s) => s.threads.find((row) => row.id === thread.threadId))
+  const fallback = <span className="threads-sidebar-model-icon" role="img" aria-label="Unknown provider">
+    <ProviderIcon providerId="" size={12} />
+  </span>
   const meta: ReactNode[] = [
     ...(thread.hidden ? [<span className="bot-thread-hidden" title="Not in your sidebar"><EyeOff size={11} aria-hidden />Hidden</span>] : []),
     ...(thread.project ? [thread.project] : []),
@@ -111,6 +117,7 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
         if (!showBotSideThread(botId, thread.threadId, event)) void openBotThread(botId, thread.threadId)
       }} {...refMenu.bind}>
       <span className="bot-thread-top">
+        {modelThread ? <ThreadModelIcon thread={modelThread} fallback={fallback} /> : fallback}
         <span className="bot-thread-title">{thread.title}</span>
         <span className="bot-thread-state"><Icon size={12} aria-hidden />{label}</span>
       </span>

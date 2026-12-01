@@ -899,7 +899,7 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 .bot-thread-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .bot-thread-state { flex: none; display: inline-flex; align-items: center; gap: 4px; color: color-mix(in srgb, var(--tone) 72%, var(--text-primary)); }
 .bot-thread-line[data-tone='idle'] .bot-thread-state { color: var(--text-secondary); }
-.bot-thread-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.bot-thread-meta { min-width: 0; padding-inline-start: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .bot-thread-meta:empty { display: none; }
 /* A thread the bot keeps out of the sidebar: "Hidden" leads its meta line, and Show in sidebar sits at the row's bottom right. */
 .bot-thread-item { position: relative; }
