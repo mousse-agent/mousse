@@ -1708,6 +1708,14 @@ export interface ThreadRowPayload {
 }
 
 /**
+ * Whether a thread of another computer shows a copy that may be out of date (`threads:freshness`). `since` is when the
+ * copy was last known current (ms), never the time it was shown; `refreshing` while this computer reads it again.
+ */
+export type ThreadFreshness =
+  | { threadId: string; cached: true; since?: number; refreshing: boolean }
+  | { threadId: string; cached: false }
+
+/**
  * What a window does with a row of list version `row` while it holds a list of version `held`: `apply` it to that
  * list; `drop` it, since the list already has it (taken at or after the row); or `refresh`, reading the whole list
  * again, when there is no versioned list to put it in or it comes from another store (a restarted service).
