@@ -47,6 +47,7 @@ interface Box {
   failsInstall?: boolean
   /** Goes offline when it installs, and stays so until the test brings it back. */
   staysAway?: boolean
+  clockOffsetMs?: number
   hub: RemoteUpdates
   installs: number
   turns?: number
@@ -56,10 +57,10 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   let now = 1_000_000
   let ids = 0
   const store = { value: null as unknown, read: () => store.value, write: (value: unknown) => void (store.value = value ? JSON.parse(JSON.stringify(value)) : null) }
-  const newHub = () => new RemoteUpdates({ now: () => now, limits: LIMITS, newId: () => `job-${++ids}` })
+  const newHub = (clockOffsetMs = 0) => new RemoteUpdates({ now: () => now + clockOffsetMs, limits: LIMITS, newId: () => `job-${++ids}` })
   const boxes = new Map<string, Box>()
   for (const spec of opts.boxes ?? []) {
-    const box: Box = { name: spec.node, version: '1.2.0', online: true, app: true, full: true, installs: 0, ...spec, hub: newHub() }
+    const box: Box = { name: spec.node, version: '1.2.0', online: true, app: true, full: true, installs: 0, ...spec, hub: newHub(spec.clockOffsetMs) }
     box.seen ??= box.version
     if (box.app) box.hub.attach('app')
     box.hub.activeTurns = () => box.turns ?? 0
@@ -85,7 +86,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
         box.installs++
         if (!box.failsInstall) box.version = job.version
         // The app quit for the installer and opens again: a new service, with no request.
-        box.hub = newHub()
+        box.hub = newHub(box.clockOffsetMs)
         box.hub.attach('app')
         if (box.staysAway) box.online = false
       }
@@ -204,6 +205,34 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
     saved: () => store.value as Rollout | null
   }
 }
+
+it('shows the scheduled deadline on the asking clock, then drops it when waiting or cancelled', async () => {
+  const clockOffsetMs = 42_000
+  const w = world({ boxes: [{ node: 'laptop', clockOffsetMs }, { node: 'desktop' }] })
+  const laptop = w.boxes.get('laptop')!
+  const desktop = w.boxes.get('desktop')!
+  await w.rollouts.start(TARGET)
+  expect((await w.rollouts.view()).rollout?.rows.every((row) => row.installAt === undefined)).toBe(true)
+
+  w.rollouts.confirm({ self: 0, laptop: 0, desktop: 0 })
+  laptop.turns = 1
+  await w.until(() => w.row('laptop')?.installAt !== undefined && w.row('desktop')?.installAt !== undefined, 'both countdowns scheduled')
+  const laptopJob = laptop.hub.current()!
+  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
+  expect(w.row('desktop')?.installAt).toBe(desktop.hub.current()?.installAt)
+
+  const desktopJob = desktop.hub.current()!
+  desktop.hub.cancelHere(desktopJob.id)
+  await w.until(() => w.row('desktop')?.error === 'Cancelled', 'remote cancellation reported')
+  expect(w.row('desktop')?.installAt).toBeUndefined()
+  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
+
+  await w.until(() => w.row('laptop')?.waiting === true, 'laptop waiting for a turn')
+  expect(w.row('laptop')?.installAt).toBeUndefined()
+  laptop.turns = 0
+  await w.until(() => w.row('laptop')?.phase === 'updated', 'laptop updated')
+  expect(w.row('laptop')?.waiting).toBeUndefined()
+})
 
 describe('who a rollout targets', () => {
   it('compares each computer with the target version, not with this one', async () => {

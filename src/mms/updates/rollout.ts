@@ -204,6 +204,8 @@ export class UpdateRollouts {
     if (!rollout.confirmedAt) throw new NetError('conflict')
     this.retrying.add(node)
     Object.assign(row, { phase: 'downloading', error: undefined, percent: undefined, installedAt: undefined })
+    delete row.installAt
+    delete row.waiting
     if (rollout.step === 'done') rollout.step = 'verifying'
     this.save(rollout)
     void this.retryRow(rollout, row)
@@ -463,9 +465,9 @@ export class UpdateRollouts {
     }
     if (row.phase === 'installing' && row.job && row.via === 'request') {
       const status = await this.statusOf(row)
-      if (status !== UNREACHABLE && status.error !== 'unknown_job') {
+      if (status !== UNREACHABLE) {
         this.apply(row, status)
-        if (row.phase !== 'installing' || status.phase !== 'installing') return
+        if (status.error !== 'unknown_job' && (row.phase !== 'installing' || status.phase !== 'installing')) return
       }
     }
     const answer = await this.freshInfo(row.node)
@@ -611,6 +613,17 @@ export class UpdateRollouts {
 
   /** Folds a request's status into its row. */
   private apply(row: RolloutRow, status: RemoteUpdateStatus): void {
+    if (row.via === 'request' && status.phase === 'countdown') {
+      const deadline = status.countdownRemainingMs === undefined ? status.installAt : this.now() + status.countdownRemainingMs
+      if (deadline !== undefined) {
+        // One deadline per request. Later replies may refine it, but a slow reply must not push it back.
+        row.installAt = Math.min(row.installAt ?? deadline, deadline)
+      }
+    } else {
+      delete row.installAt
+    }
+    if (row.via === 'request' && status.phase === 'waiting') row.waiting = true
+    else delete row.waiting
     // Its service restarted for the install and no longer knows the request: its version, asked next, says.
     if (status.error === 'unknown_job' && row.phase === 'installing') return
     if (status.job) row.job = status.job
