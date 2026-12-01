@@ -20,6 +20,22 @@
       "expiresAt": "2026-12-01T05:33:13.797Z"
     },
     {
+      "task": "bot-launch-prompt-ack",
+      "session": "Animatrix-8a137a",
+      "machine": "Animatrix",
+      "branch": "bot-launch-prompt-ack",
+      "paths": [
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/bots/jobs.ts",
+        "src/mms/bots/launchedThreads.ts",
+        "src/shared/bots/personal/jobs.ts",
+        "src/mms/bots/seams.ts",
+        "src/mms/bots/activation/BotEngine.ts"
+      ],
+      "claimedAt": "2026-12-01T04:59:43.500Z",
+      "expiresAt": "2026-12-01T06:59:43.500Z"
+    },
+    {
       "task": "bot-quiet-turn-guidance",
       "session": "Animatrix-022127",
       "machine": "Animatrix",
