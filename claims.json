@@ -193,7 +193,7 @@
         "tests/harness/codexUsage.test.ts"
       ],
       "claimedAt": "2026-12-01T19:23:59.248Z",
-      "expiresAt": "2026-12-01T21:23:59.248Z"
+      "expiresAt": "2026-12-01T21:27:57.714Z"
     },
     {
       "task": "secform-remote-bot",
