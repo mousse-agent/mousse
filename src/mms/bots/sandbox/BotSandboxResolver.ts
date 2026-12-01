@@ -151,7 +151,7 @@ export class BotSandboxResolver {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
     if (this.decided(botId, setting, support, 'work')) return true
-    const key = this.keyOf(support!, setting.network)
+    const key = this.keyOf(support!, givenNetwork(setting.network, support!))
     return this.started.has(key) || this.failed.has(key)
   }
 
