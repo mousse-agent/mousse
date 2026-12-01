@@ -18,6 +18,24 @@
       "expiresAt": "2026-12-01T08:15:08.137Z"
     },
     {
+      "task": "bot-chat-thread-identity",
+      "session": "Animatrix-73b15a",
+      "machine": "Animatrix",
+      "branch": "bot-chat-thread-identity",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/projection.ts",
+        "src/shared/bots/personal/chat.ts",
+        "src/shared/bots/personal/definition.ts",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/components/bots/BotQuestionReplies.tsx",
+        "src/renderer/components/ThreadChip.tsx",
+        "src/renderer/styles/bots.css"
+      ],
+      "claimedAt": "2026-12-01T07:36:24.219Z",
+      "expiresAt": "2026-12-01T09:36:24.219Z"
+    },
+    {
       "task": "bot-file-access",
       "session": "Animatrix-9ab3af",
       "machine": "Animatrix",
