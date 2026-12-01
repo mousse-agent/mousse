@@ -426,14 +426,14 @@ export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string,
 }
 
 /** What the bot is told of the tools it runs with the public web: how they reach it, and `gh`'s sign-in. */
-export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is never signed in as your owner and needs a token for every call: run it with secret_run and a GitHub token secret they gave you, as GH_TOKEN. Without one, read public GitHub pages with curl or git instead. Don't run gh auth login."
+export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is not signed in and refuses every call without a token, public reads too, so read public GitHub with curl or git. To use gh, run it with secret_run and a GitHub token secret your owner gave you, named GH_TOKEN; if you have none, ask for one with secret_request. git push doesn't use GH_TOKEN. Don't run gh auth login."
 
 /** One allowance the owner keeps, as the bot's system line says it (`botSandboxSystemLine`). */
 export function botSandboxAllowanceForBot(allowance: BotSandboxAllowance, computer: string): string {
   if (allowance.access === 'direct')
-    return `Your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}" for your background commands (watch_start) on ${computer}: where the sandbox there can't give the network chosen, they use that computer's network instead, and their files stay limited to allowed folders. Everything else stays as above.`
+    return `On ${computer}, your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}": while Mousse can't give the network your owner chose there, background commands (watch_start) use that computer's network, with their files still limited to allowed folders. Nothing else changed.`
   const why = clause(botSandboxReasonText({ reason: allowance.reason, provider: BOT_SANDBOX_RUNNER_PROVIDER, repair: 'none' }))
-  return `Your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}" for your background commands (watch_start) on ${computer}: while the sandbox can't start there for this reason (${why}), they run outside it. Everything else stays as above, and when the sandbox can start there again they run inside it again.`
+  return `On ${computer}, your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}": while the sandbox can't start there for this reason (${why}), background commands (watch_start) run outside it, with no folder or network limit. Nothing else changed, and when the sandbox can start there again they run inside it again.`
 }
 
 /**
@@ -458,9 +458,9 @@ export function botRunnerHeldRefusal(unavailable: BotSandboxUnavailable, compute
   const reason = clause(botSandboxReasonText(unavailable))
   const repair = unavailable.repair === 'install' || RECHECKABLE.has(unavailable.reason) ? ` To keep the sandbox on, choose **${BOT_SANDBOX_INSTALL}**.` : ''
   const keep = botSandboxAllowanceFor(unavailable, '', '').access === 'direct'
-    ? `lets my background commands on ${computer} use its network from now on, with their files still limited to my folders, and runs this one`
-    : `lets my background commands run outside the sandbox on ${computer} while it can't start there for this reason, and runs this one`
-  return `This background command did not run: your command sandbox can't start on ${computer}. Mousse is keeping it for your owner's card. Don't start it again or run it another way: if your owner allows it there, Mousse starts it, and its end wakes you as usual. Tell your owner once: "I couldn't start a background command on ${computer}: ${reason}. It's waiting on the card: **${BOT_SANDBOX_ALLOW_ONCE}** runs it this one time outside the sandbox, and **${BOT_SANDBOX_KEEP_ALLOWING}** ${keep}. My sandbox stays on for everything else, and you can remove this under ${BOT_SANDBOX_WHERE}.${repair}"`
+    ? `runs it and lets my background commands use ${computer}'s network while Mousse can't give the network you chose there. Their files stay limited to my folders, the sandbox stays on for everything else`
+    : `runs it and lets my background commands run outside the sandbox on ${computer} while it can't start there for this same reason. The sandbox stays on for everything else`
+  return `This background command did not run: your command sandbox can't start on ${computer}. Mousse is keeping it for your owner's card. Don't start it again or run it another way: if your owner allows it there, Mousse starts it, and its end wakes you as usual. Tell your owner once: "I couldn't start a background command on ${computer}: ${reason}. It's waiting on the card: **${BOT_SANDBOX_ALLOW_ONCE}** runs it this one time outside the sandbox, and **${BOT_SANDBOX_KEEP_ALLOWING}** ${keep}, and you can remove this in **${BOT_SANDBOX_WHERE}**.${repair}"`
 }
 
 /** What `watch_start` is answered when the owner changed the sandbox after the turn read it: the runner fenced the start. */

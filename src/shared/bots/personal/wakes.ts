@@ -131,12 +131,12 @@ const END_WORDS: Record<BotWakeEndReason, string> = {
 /** A background command the owner let run outside the sandbox from its card (`BotWakeEvent` watcher's `allowed`). */
 export const WATCHER_ALLOWED_WORDS: Readonly<Record<'once' | 'kept' | 'kept_direct', string>> = Object.freeze({
   once: 'Your owner chose "Allow once" to let this command run outside your command sandbox, this one time. That allows nothing else.',
-  kept: 'Your owner chose "Keep allowing". This command ran outside your command sandbox, and your background commands on this computer will too while the sandbox can\'t start here for the same reason. Your sandbox is still on for everything else. Your instructions say what applies now.',
-  kept_direct: 'Your owner chose "Keep allowing". This command ran with this computer\'s network instead of the one your sandbox gives, its files still limited to your folders, and your background commands here will too. Your sandbox is still on for everything else. Your instructions say what applies now.'
+  kept: 'Your owner chose "Keep allowing". That let this command run outside your command sandbox on this computer. Background commands here run the same way while the sandbox can\'t start for this same reason. Nothing else changed: your command sandbox is still on. Your instructions say what applies now.',
+  kept_direct: 'Your owner chose "Keep allowing". That let this command use this computer\'s network; its files stayed limited to your folders. Background commands here run the same way while Mousse can\'t give the network your owner chose. Nothing else changed: your command sandbox is still on. Your instructions say what applies now.'
 })
 
 /** `watch_start` called again with the same clientRequestId: nothing new started (the `note` of its answer). */
-export const WATCH_REQUEST_REPLAYED = "Nothing new started: this is the command your first call with this clientRequestId started, and it may have ended since. Use this watcherId; don't start it again."
+export const WATCH_REQUEST_REPLAYED = "Nothing new started. This is the watcherId from your first call with this clientRequestId; that command may have ended since. Don't start it again."
 
 /** `watch_start` called again with the same clientRequestId and another command. */
 export const WATCH_REQUEST_OTHER_COMMAND = 'This clientRequestId already started another command, so nothing started. Give a new command a new clientRequestId.'
