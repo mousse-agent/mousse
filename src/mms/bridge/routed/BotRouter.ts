@@ -290,7 +290,7 @@ export interface BotRouterOptions {
  * Nothing here is on a thread's or a turn's start, and a bot call takes none of the slots of large thread reads.
  */
 /** The calls the bot's computer takes only from a person at a Mousse window (`BOT_PERSON_KEY`). */
-const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward'])
+const PERSON_METHODS: ReadonlySet<string> = new Set(['bots.chainHold.answer', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'])
 
 export class BotRouter implements BotRouterPort {
   readonly attached: AttachedBots

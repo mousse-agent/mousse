@@ -14,6 +14,7 @@ import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
 import type { BotFileAccessView } from '../../src/shared/bots/personal/fileAccess'
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
+import type { SecretShareView } from '../../src/shared/secform'
 
 export const AT = '2026-11-07T09:00:00.000Z'
 
@@ -123,6 +124,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   const detail = (botId: string): BotDetail => fake.details[botId] ?? { summary: find(botId), permissions: [], runs: [] }
   const record = <T>(name: string, args: unknown[], result: () => T) => { fake.calls.push([name, ...args]); return Promise.resolve().then(result) }
   let seq = 1000
+  const shared: SecretShareView[] = []
   fake.client = {
     // A bot with `lives` is one of another computer's: listed by `bots.remote.list`, never by this computer's own list.
     list: vi.fn(() => record('list', [], () => fake.bots.filter((bot) => !bot.lives).map((bot) => ({ ...bot })))),
@@ -324,6 +326,22 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     })),
     // A server opened or closed as the bot's computer keeps it (Local servers): the revision stays; with an ask's id, that
     // ask's card is answered and its message published again, as the service does.
+    // `/secform` as the bot's computer keeps it: the chip's view comes back (names only), and its chat gets the chip's line.
+    shareSecrets: vi.fn((botId, input) => record('shareSecrets', [botId, input], () => {
+      const share: SecretShareView = { shareId: `share-${shared.length + 1}`, threadId: `home-${botId}`, names: input.fields.map((field) => field.name), createdAt: AT, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), botId, state: 'saved' }
+      shared.push(share)
+      const line = message(++seq, { id: `bm_secform_${share.shareId}`, kind: 'notice', text: `Shared ${share.names.join(', ')}`, systemLine: true, secretShare: { shareId: share.shareId } })
+      fake.chats[botId] = [...(fake.chats[botId] ?? []), line]
+      fake.emit.message(botId, line)
+      return { ...share }
+    })),
+    secretShares: vi.fn((botId) => record('secretShares', [botId], () => shared.filter((share) => share.botId === botId).map((share) => ({ ...share })))),
+    revokeSecretShare: vi.fn((botId, shareId) => record('revokeSecretShare', [botId, shareId], () => {
+      const share = shared.find((entry) => entry.shareId === shareId && entry.botId === botId)
+      if (!share) throw Object.assign(new Error('These secrets are no longer listed.'), { code: 'share_gone' })
+      share.state = 'revoked'
+      return { ...share }
+    })),
     sandboxForward: vi.fn((botId, change, expectedRevision, askId?: string) => record('sandboxForward', askId !== undefined ? [botId, change, expectedRevision, askId] : [botId, change, expectedRevision], () => {
       const before = sandboxOf(botId)
       if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('This setting changed on another device. Look again, then change it.'), { code: 'stale' })

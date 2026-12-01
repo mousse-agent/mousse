@@ -154,6 +154,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'orchestrator.sendAccepted': 'view',
     // An agent's read of what became of its own message held here; it changes nothing.
     'orchestrator.heldSend': 'view',
+    // The chips of a thread's `/secform` secrets: names and states, never a value.
+    'secrets.shares.list': 'view',
     'queue.list': 'view',
     'runs.list': 'view',
     'runs.get': 'view',
@@ -261,6 +263,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'runs.cancelPause': 'work',
     // Continue sends what an agents' chain held; Stop drops it.
     'threads.chainHold': 'work',
+    // `/secform` on a thread of this computer from a window of another: keeping and revoking a thread's secrets is work.
+    'secrets.share': 'work',
+    'secrets.shares.revoke': 'work',
     'subagents.stopAll': 'work',
     'threads.stopBackground': 'work',
     'agents.stop': 'work',

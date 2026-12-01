@@ -10,6 +10,7 @@ import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
+import type { SecformExpiry, SecretShareView } from '../../secform'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -170,7 +171,8 @@ export const BOTS_PERSONAL_V2_METHODS = [
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
-  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward'] as const
+  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -285,6 +287,16 @@ export interface BotsPersonalV2Api {
    * revision shown; a newer one answers `stale` and opens nothing. `askId`: the server ask this answers, settled with it.
    */
   'bots.sandbox.forward': { params: { botId: string; change: BotForwardChange; expectedRevision: number; askId?: string }; result: BotSandboxForwarded }
+  /**
+   * `/secform` in the bot's chat, from a Mousse window only: the named secrets go once to the secret store of the bot's
+   * computer, for the bot, and its chat gets the chip's line. `fields` are the names (and labels), `values` the values in
+   * the same order, sent apart so no ledger matches on them. The reply names them only.
+   */
+  'bots.secrets.share': { params: { botId: string; fields: Array<{ name: string; label?: string }>; values: string[]; expiry: SecformExpiry; singleUse?: boolean }; result: { share: SecretShareView } }
+  /** The chips of what was shared with the bot, oldest first: names, times and states, never a value. */
+  'bots.secrets.list': { params: { botId: string }; result: { shares: SecretShareView[] } }
+  /** Revoke on a chip: every secret of that form still kept is deleted now. */
+  'bots.secrets.revoke': { params: { botId: string; shareId: string }; result: { share: SecretShareView } }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

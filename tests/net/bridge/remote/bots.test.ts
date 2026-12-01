@@ -244,6 +244,10 @@ describe('bot method params', () => {
       'bots.asks.answer': { capability: 'chat', mutating: true },
       'bots.questions.answer': { capability: 'chat', mutating: true },
       'bots.chainHold.answer': { capability: 'chat', mutating: true },
+      // `/secform` for the bot: a change kept like a message's, and the read of its chips.
+      'bots.secrets.share': { capability: 'chat', mutating: true },
+      'bots.secrets.list': { capability: 'read', mutating: false },
+      'bots.secrets.revoke': { capability: 'chat', mutating: true },
       'bots.personal.pause': { capability: 'write', mutating: true },
       'bots.create': { capability: 'write', mutating: true }
     })
@@ -251,7 +255,7 @@ describe('bot method params', () => {
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger; nor is an offer's
     // outcome, which the same report again leaves as it was.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.systemInstructions.get', 'bots.transfer.read'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.secrets.list', 'bots.systemInstructions.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({ 'bots.offers.outcome': { capability: 'chat', mutating: false } })
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
@@ -689,6 +693,9 @@ describe('the bot level of the calling device', () => {
       'bots.asks.answer': { botId: BOT, askId: ASK, answer: 'allow' },
       'bots.actions.answer': { botId: BOT, actionId: 'action_1', digest: 'digest', answer: 'send' },
       'bots.chainHold.answer': { botId: BOT, holdId: 'bhold_1', answer: 'stop', window: 'person' },
+      'bots.secrets.share': { botId: BOT, fields: [{ name: 'API_KEY' }], values: ['synthetic-value'], expiry: '1d', window: 'person' },
+      'bots.secrets.list': { botId: BOT, window: 'person' },
+      'bots.secrets.revoke': { botId: BOT, shareId: 'share-1', window: 'person' },
       'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
       'bots.personal.pause': { botId: BOT },
       'bots.personal.resume': { botId: BOT },
@@ -737,7 +744,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
