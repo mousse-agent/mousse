@@ -626,6 +626,7 @@ export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority
   // named here; on Linux Claude Code opens its own.
   const privateTemp = platform === 'darwin' && input.privateTemp ? [input.privateTemp] : []
   // macOS: every bot's private folder sits in the same place, open to reads outside the home folder: closed but for its own.
+  // Claude Code's paths take no patterns, so all of /Users/Shared is closed to reads, not only the bots' folders there.
   const otherBots = platform === 'darwin' ? [MAC_BOT_TEMP_ROOT] : []
   const commandFile = input.commandFile ? [input.commandFile] : []
   const filesystem = {

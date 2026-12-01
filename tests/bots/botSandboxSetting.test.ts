@@ -22,6 +22,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 import { STARTING_SANDBOX, sandboxOn } from './sandboxSupport'
+import { botSandboxAllowanceForBot } from '../../src/shared/bots/personal/sandbox'
 
 describe("a bot's command sandbox setting", () => {
   let f: BotFixture
@@ -273,6 +274,23 @@ describe("a bot's command sandbox setting", () => {
     await row.authorizeNew?.(valid, caller)
     expect(await row.handle(valid, caller)).toMatchObject({ setting: { revision: 7 } })
     expect(f.store.sandboxSetting(botId)).not.toHaveProperty('allowances')
+  })
+
+  it("the bot is told what its owner keeps allowing, only while Mousse's runner is what applies it", async () => {
+    const allowance = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } as const
+    await f.bots.setSandbox(botId, { addAllowance: allowance })
+    const told = botSandboxAllowanceForBot(allowance, 'Laptop')
+    const runner = await work('runner')
+    expect(runner.prepared.instructions).toContain(told)
+    await finish(f, runner.payload, 'completed', { text: 'Done.' })
+    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
+    try {
+      const legacy = await work('legacy')
+      expect(legacy.prepared.instructions).not.toContain(told)
+      await finish(f, legacy.payload, 'completed', { text: 'Done.' })
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it("New bot's Sandbox step is written with the bot, before its first turn, here and from another device; an old `open` or a stray key is refused", async () => {

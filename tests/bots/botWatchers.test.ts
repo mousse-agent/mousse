@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { BotWatchers, watcherMatchProblem } from '../../src/mms/bots/watchers'
+import { BotChatProjection } from '../../src/mms/bots/chat/projection'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
@@ -615,6 +616,23 @@ describe("a background command the sandbox can't start waits on the owner's card
     expect(await woken(launch.id)).toContain('Your command sandbox setting got stricter while it ran, so Mousse stopped it.')
   })
 
+  it('Keep allowing the same access again keeps the one saved: what it already let start keeps running', async () => {
+    const { launch, pidFile } = await kept('sleep')
+    const first = await answer(launch.id, 'keep_allowing') as BotSandboxView
+    const pid = await pidOf(pidFile)
+    // Another command kept for the same reason, under the setting as it is now.
+    const turn = await chat('Watch the tests', 'm-again')
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: { ...UNAVAILABLE, revision: first.setting.revision }, command: 'make test', brief: 'Report.' })).toThrow()
+    await finish(f, turn.payload, 'completed', { text: 'Waiting on your card.' })
+    const again = chatOf(f, botId).flatMap((message) => message.cards ?? []).filter((entry) => entry.type === 'sandbox' && entry.launch).at(-1) as BotSandboxCard
+    const second = await answer(again.launch!.id, 'keep_allowing', first.setting.revision) as BotSandboxView
+    expect(second.setting.allowances).toEqual([expect.objectContaining({ id: first.setting.allowances![0]!.id })])
+    expect(alive(pid)).toBe(true)
+    // Removing it stops both.
+    await f.bots.service.sandboxSet(botId, { removeAllowance: first.setting.allowances![0]!.id, expectedRevision: second.setting.revision })
+    await until(() => !alive(pid))
+  })
+
   // Windows has no sandbox to start it held in.
   it.skipIf(process.platform === 'win32')("a network the runner can't give is kept allowing as Direct only: the command starts held, with this computer's network", async () => {
     const network = { kind: 'unavailable', revision: 1, reason: 'network_mode', provider: 'Mousse', network: 'public', repair: 'none' } as const
@@ -740,5 +758,31 @@ describe('watch_start retried under the same key', () => {
     // Once the card no longer keeps it, a retry says what became of it by its id, never that it still waits.
     await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' } })
     expect(f.bots.tools.watchers!.start(botId, turn.activation.id, input)).toMatchObject({ replayed: true })
+  })
+
+  it('the same key from another turn is a new call: its command starts', async () => {
+    const first = await chat('Watch the build', 'm-key-1')
+    const input = { sandbox: OPEN_SANDBOX, command: command('exit', join(dir, 'key-1.pid')), brief: 'Report.', requestKey: 'mcp:watch-1' }
+    const one = f.bots.tools.watchers!.start(botId, first.activation.id, input)
+    await finish(f, first.payload, 'completed', { text: 'Watching.' })
+    const second = await chat('Watch it again', 'm-key-2')
+    const two = f.bots.tools.watchers!.start(botId, second.activation.id, input)
+    expect(two.replayed).toBeUndefined()
+    expect(two.watcherId).not.toBe(one.watcherId)
+    await finish(f, second.payload, 'completed', { text: 'Watching.' })
+    await until(() => f.bots.tools.watchers!.list(botId).length === 0)
+  })
+
+  it("one whose card couldn't be posted isn't kept: a retry is refused as the first call was, never answered as replayed", async () => {
+    const unavailable = { kind: 'unavailable', revision: 1, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' } as const
+    const turn = await chat('Watch the build', 'm-no-card')
+    const input = { sandbox: unavailable, command: 'make test', brief: 'Report.', requestKey: 'mcp:no-card' }
+    const post = vi.spyOn(BotChatProjection.prototype, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, input)).toThrow(botSandboxRefusal(unavailable, 'this computer'))
+    post.mockRestore()
+    let retry: unknown
+    try { retry = f.bots.tools.watchers!.start(botId, turn.activation.id, input) } catch (error) { retry = error }
+    expect(retry).toMatchObject({ code: 'sandbox_unavailable', message: botRunnerHeldRefusal(unavailable, 'this computer') })
+    await finish(f, turn.payload, 'completed', { text: 'Waiting on your card.' })
   })
 })
