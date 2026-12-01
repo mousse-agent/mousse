@@ -139,7 +139,7 @@
         "src/renderer/lib/openThread.ts"
       ],
       "claimedAt": "2026-12-01T06:11:29.851Z",
-      "expiresAt": "2026-12-01T08:11:29.851Z"
+      "expiresAt": "2026-12-01T10:02:55.927Z"
     },
     {
       "task": "worktree-cleanup-on-merge-archive-idle",
