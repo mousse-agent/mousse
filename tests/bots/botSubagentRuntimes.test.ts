@@ -1,6 +1,7 @@
 /**
  * A bot's subagent on another runtime, compiled through the real gateway and the real Claude Code and Codex drivers:
- * their tool names, `checkPolicy` and what each says about how it holds a bot here (`botHold`). The engine is real, on a
+ * their tool names, `checkPolicy` and how each sandboxes a bot's commands here (`botSandbox`: its runtime and reach; the
+ * start of the OS sandbox itself is stubbed, as this runs on any OS). The engine is real, on a
  * real `bots.db` and run database; only the model resolver is a stand-in. The hold itself, on the real binaries, is in
  * `tests/harness/codexBotTools.test.ts` and the Linux sandbox runs this PR's Verification names.
  */
@@ -86,7 +87,11 @@ describe('a subagent on another runtime, through the real drivers', () => {
     f.host.harness = {
       checkPolicy: (instanceId, policy, model) => harness.checkPolicy(instanceId, policy, model),
       nativeToolNames: (instanceId, tools) => harness.nativeToolNames(instanceId, tools),
-      botHold: (instanceId) => harness.botHold(instanceId)
+      // The drivers' own adapters, with the sandbox's start taken as working: the hold rule reads their reach.
+      botSandbox: (instanceId) => {
+        const support = harness.botSandbox(instanceId)
+        return support && { ...support, probe: async () => undefined }
+      }
     }
     f.candidates = [CLAUDE]
     await f.bots.reconcileOnStartup()
@@ -106,9 +111,12 @@ describe('a subagent on another runtime, through the real drivers', () => {
   }
   const lastSubagent = (activationId: string) => subagentRuns(f, activationId).at(-1)!
 
-  it('the drivers say how they hold a bot here: Codex with its search off without the web', () => {
-    expect(harness.botHold('codex')).toEqual({ runtime: 'codex', hostedSearch: 'off_without_web' })
-    expect(harness.botHold('claude:unknown')).toBeUndefined()
+  it("the drivers say how far a bot's held commands reach here: Claude Code's Seatbelt on macOS reads all but the home folder, Codex's profile only the system's and the bot's", () => {
+    expect(harness.botSandbox('claude')).toMatchObject({ runtime: 'claude' })
+    expect(harness.botSandbox('claude')!.reach({ kind: 'blocked' })).toEqual({ reads: 1, writes: 0, network: false })
+    expect(harness.botSandbox('codex')).toMatchObject({ runtime: 'codex' })
+    expect(harness.botSandbox('codex')!.reach({ kind: 'open' })).toEqual({ reads: 0, writes: 0, network: true })
+    expect(harness.botSandbox('claude:unknown')).toBeUndefined()
   })
 
   it('work on Claude Code, a subagent on Codex: compiled with Codex\'s names, and it keeps commands, which Codex holds as tightly', async () => {
