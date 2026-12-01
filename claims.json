@@ -84,23 +84,6 @@
       "expiresAt": "2026-12-01T13:24:00.546Z"
     },
     {
-      "task": "mousse/fix-codex-429-cooldown-stuck-retry",
-      "session": "Animatrix-275ca4",
-      "machine": "Animatrix",
-      "branch": "mousse/fix-codex-429-cooldown-stuck-retry",
-      "paths": [
-        "src/mms/harness/vendors/codex/CodexProviderService.ts",
-        "src/mms/harness/vendors/codex/rateLimits.ts",
-        "src/mms/harness/vendors/codex/providerRoute.ts",
-        "src/mms/harness/vendors/codex/managedRuntime.ts",
-        "src/mms/harness/drivers/codex/adapter.ts",
-        "src/mms/orchestrator/providerErrors.ts",
-        "src/mms/orchestrator/turnRetry.ts"
-      ],
-      "claimedAt": "2026-12-01T15:23:58.949Z",
-      "expiresAt": "2026-12-01T17:23:58.949Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
