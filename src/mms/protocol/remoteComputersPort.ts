@@ -29,6 +29,11 @@ export interface RemoteComputersPort {
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined
   /**
+   * The qualified ids of the other computers' threads whose id there is `id`, from the lists they share with this one
+   * (`RemoteListsPort.locate`): where a plain link written on one of them points. Nothing is asked of any computer.
+   */
+  locate?(id: string): string[]
+  /**
    * The versions of the routed rows `node` takes, read once per link through the routed client: gated on the computer's
    * status as a call is, so a computer connecting is waited for (within the client's own limit). `signal` ends this
    * caller's wait. Throws like `call` when it cannot be asked (offline, needs an update, not letting this one in).

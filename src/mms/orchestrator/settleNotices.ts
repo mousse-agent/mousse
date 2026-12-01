@@ -336,7 +336,8 @@ function endPhrase(status: string, error: string | undefined, computer?: string)
     case 'uncertain': return error ? `failed: ${error.replace(/\s+/g, ' ').trim().slice(0, 300)}` : 'failed'
     case 'interrupted': return 'was stopped before it finished'
     case 'cancelled': return 'was cancelled before it finished'
-    case 'deleted': return 'ended: that thread was deleted'
+    // A thread on another computer that it no longer shares (`remote_thread_gone`): deleted there, or made private.
+    case 'deleted': return computer ? `ended: ${computer} no longer shares that thread with this computer (it was deleted there, or made private)` : 'ended: that thread was deleted'
     case 'removed': return 'never ran: your message left that thread\'s queue first (a person removed it, or stopped the thread)'
     default: return `ended (${status})`
   }

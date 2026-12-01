@@ -6837,13 +6837,18 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreadsHost(service: RemoteLaunchedThreads): RemoteThreadsHost {
     return {
       reach: (callerThreadId, threadId) => service.reach(callerThreadId, threadId),
+      localOnly: (threadId) => service.localOnly(threadId),
+      self: () => service.self(),
+      paired: () => service.paired(),
+      homeId: (threadId) => service.homeId(threadId),
+      homes: (id) => service.homes(id),
       computerFor: (callerThreadId, computer) => service.computerFor(callerThreadId, computer),
       list: (callerThreadId, target, filter) => service.list(callerThreadId, target, filter),
       search: (target, query, limit) => service.search(target, query, limit),
       events: (target, page) => service.events(target, page),
       messages: (target, page) => service.messages(target, page),
       summary: (target) => service.summary(target),
-      wait: (target, request) => service.follow(target, request),
+      wait: (target, request) => service.follow(target, { ...request, known: Boolean(target.record) }),
       send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).

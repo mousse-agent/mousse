@@ -27,6 +27,8 @@ export function remoteComputersPort(options: {
     computers: (): RemoteComputer[] | undefined =>
       options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node) })),
     self: () => options.self?.(),
+    // Read from the merged lists, so where a plain link points is known without asking any computer.
+    locate: (id) => services.remoteLists?.locate?.(id) ?? [],
     // Read through the client, gated on the computer's status like any call and kept per session: never a probe of
     // its own, and never a reason picked here from the status.
     versions: (node, signal) => client.versionsOrRefusal(node as NodeId, signal),
