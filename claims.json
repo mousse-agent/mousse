@@ -219,20 +219,23 @@
       "expiresAt": "2026-11-30T06:44:21.649Z"
     },
     {
-      "task": "stage6-attachments-receiver",
-      "session": "Animatrix-5468d8",
+      "task": "side-panel-bot-threads-subagents",
+      "session": "Animatrix-f562fc",
       "machine": "Animatrix",
-      "branch": "stage6-attachments-receiver",
+      "branch": "side-panel-bot-threads-subagents",
       "paths": [
-        "src/mms/bridge/routed/staging.ts",
-        "src/mms/bridge/routed/stager.ts",
-        "src/mms/bridge/routed/RoutedClient.ts",
-        "src/mms/bridge/routed/OwnerRoutes.ts",
-        "src/mms/netEngine/session",
-        "docs/plans/attachments-with-message.md"
+        "src/renderer/components/bots/BotSidePanel.tsx",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/components/sideChats/",
+        "src/renderer/components/MainViewPanel.tsx",
+        "src/renderer/components/MainViewTabs.tsx",
+        "src/renderer/components/settings/ChatSettings.tsx",
+        "src/shared/settings.ts",
+        "src/renderer/lib/botThread.ts",
+        "src/renderer/lib/openThread.ts"
       ],
-      "claimedAt": "2026-11-30T03:19:50.640Z",
-      "expiresAt": "2026-11-30T06:06:16.264Z"
+      "claimedAt": "2026-12-01T06:11:29.851Z",
+      "expiresAt": "2026-12-01T08:11:29.851Z"
     },
     {
       "task": "worktree-cleanup-on-merge-archive-idle",
