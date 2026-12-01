@@ -28,13 +28,15 @@ export function ThreadComputerBarView({ name, state, offline, cached, retrying, 
   // A connected computer shows nothing here: the chat looks like one on this computer, and the
   // device menu under the transcript already names where it runs.
   if (state === 'online' && !cached) return null
+  // An offline computer is not read again, so its cached copy keeps its time but never says refreshing.
   const message = state === 'offline'
-    ? `${name} · ${offline ?? 'Offline'}`
+    ? `${name} · ${offline ?? 'Offline'}${cached ? ` · ${cachedCopyLabel({ since: cached.since, refreshing: false }, now)}` : ''}`
     : state === 'not-shared'
       ? `${name} is not sharing its threads with this computer right now`
       : cached ? cachedCopyLabel(cached, now) : name
+  const showsCache = Boolean(cached) && (state === 'offline' || state === 'online')
   return (
-    <div className="thread-computer-bar" data-state={state === 'online' ? 'cached' : state} role="status">
+    <div className="thread-computer-bar" data-state={state === 'online' ? 'cached' : state} data-cached={showsCache || undefined} role="status">
       <Server size={12} strokeWidth={2} aria-hidden="true" />
       <span className="thread-computer-bar-text" title={message}>{message}</span>
       <button type="button" className="thread-computer-bar-retry" disabled={retrying} onClick={onRetry}>

@@ -6,7 +6,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ThreadComputerBar } from '../../src/renderer/components/ThreadComputerBar'
+import { ThreadComputerBar, ThreadComputerBarView } from '../../src/renderer/components/ThreadComputerBar'
 import { cachedCopyLabel } from '../../src/renderer/hooks/useThreadFreshness'
 import { useComputersStore, NO_COMPUTERS } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -77,6 +77,21 @@ describe('the bar above a thread of another computer that shows a cached copy', 
     expect(select).toHaveBeenCalledWith(THREAD)
     act(() => push!({ threadId: THREAD, cached: false }))
     expect(host.querySelector('[role="status"]')).toBeNull()
+  })
+
+  it('keeps the time of the cached copy while its computer is offline, without saying it is read again', () => {
+    const view = (cached?: { since?: number; refreshing: boolean }) =>
+      act(() => root.render(createElement(ThreadComputerBarView, { name: 'Studio', state: 'offline', offline: 'Offline', cached, onRetry: () => undefined })))
+    view({ since: SINCE, refreshing: true })
+    expect(text()).toContain('Studio · Offline · ')
+    expect(text()).toContain(cachedCopyLabel({ since: SINCE, refreshing: false }, Date.now()))
+    expect(text()).not.toContain('refreshing')
+    // Its label wraps rather than cut off (`data-cached`); a plain offline bar is left as it was.
+    expect(host.querySelector('[role="status"]')!.hasAttribute('data-cached')).toBe(true)
+    expect(host.querySelector('button')!.textContent).toContain('Retry')
+    view(undefined)
+    expect(text()).not.toContain('cached')
+    expect(host.querySelector('[role="status"]')!.hasAttribute('data-cached')).toBe(false)
   })
 
   it('names the day of a copy from another day, and never says when it was shown', () => {
