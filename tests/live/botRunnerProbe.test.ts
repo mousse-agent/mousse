@@ -140,18 +140,23 @@ describe.runIf(live)(`bot runner probes on ${platform}`, () => {
   })
 
   it('a program the command detaches: ended with it, or left running (printed per route)', async () => {
-    const beat = join(files, `beat-${Math.random().toString(16).slice(2)}`)
     const node = process.execPath
-    const script = join(files, 'beat.js')
-    // It stops by itself once its stop file shows, so a survivor this probe leaves never outlives the probe.
-    writeFileSync(script, `const fs=require('fs'),f=${JSON.stringify(beat)};setInterval(()=>{if(fs.existsSync(f+'.stop'))process.exit(0);fs.writeFileSync(f,String(Date.now()))},100)`)
-    // Detached as a daemon would: its own session (Unix) or `start /b` (Windows), output elsewhere.
-    const command = windows ? `start "" /b "${node}" "${script}" >nul 2>&1 & ping -n 2 127.0.0.1 >nul & exit 0`
-      : `"${node}" -e "require('child_process').spawn(process.execPath,[${JSON.stringify(script).replace(/"/g, '\\"')}],{detached:true,stdio:'ignore'}).unref()"; sleep 1; exit 0`
     const policies = windows || found['sandbox (held)'] !== 'starts' ? [['open', OPEN] as const] : [['open', OPEN] as const, ['held', held('blocked')] as const]
     for (const [name, policy] of policies) {
-      rmSync(beat, { force: true })
-      await run(command, policy, files)
+      // Its own heartbeat and stop file per row, so one row's stop never ends the next row's program.
+      const beat = join(files, `beat-${name}-${Math.random().toString(16).slice(2)}`)
+      const script = `${beat}.js`
+      // It stops by itself once its stop file shows, so a survivor this probe leaves never outlives the probe.
+      writeFileSync(script, `const fs=require('fs'),f=${JSON.stringify(beat)};setInterval(()=>{if(fs.existsSync(f+'.stop'))process.exit(0);fs.writeFileSync(f,String(Date.now()))},100)`)
+      // Detached as a daemon would: its own session (Unix) or `start /b` (Windows), output elsewhere.
+      const command = windows ? `start "" /b "${node}" "${script}" >nul 2>&1 & ping -n 2 127.0.0.1 >nul & exit 0`
+        : `"${node}" -e "require('child_process').spawn(process.execPath,[${JSON.stringify(script).replace(/"/g, '\\"')}],{detached:true,stdio:'ignore'}).unref()"; sleep 1; exit 0`
+      const started = await run(command, policy, files)
+      // A program that never started proves nothing about its end.
+      if (!existsSync(beat)) {
+        found[`detached program after exit (${name})`] = `did not start (${started.tail.trim().slice(-80)})`
+        continue
+      }
       await new Promise((resolve) => setTimeout(resolve, 400))
       const first = existsSync(beat) ? readFileSync(beat, 'utf8') : ''
       await new Promise((resolve) => setTimeout(resolve, 800))

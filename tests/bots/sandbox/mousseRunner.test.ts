@@ -6,11 +6,11 @@
  * runs (Linux) or `sandbox-exec` does (macOS); the manual steps for those are in the PR.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { botRunnerFolders, bubblewrapArgs, heldStartFailure, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
 import { onChildPath } from '../../../src/mms/bots/sandbox/probe'
 import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
 import { botSandboxReasonText, type BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
@@ -77,6 +77,26 @@ describe('Seatbelt: what a held command reaches on macOS', () => {
 
   it('a path with a quote stays one Seatbelt string', () => {
     expect(seatbeltProfile({ writable: ['/x/a"b'], readable: [], home: '/Users/o', network: OPEN })).toContain('(subpath "/x/a\\"b")')
+  })
+
+  it('a link on the way to a bot folder is readable by itself, not what sits beside or under it', () => {
+    const profile = seatbeltProfile({ ...input, network: BLOCKED, links: ['/Users/o/linked'] })
+    expect(profile).toContain('(allow file-read* (literal "/Users/o/linked"))')
+    expect(profile).not.toContain('(subpath "/Users/o/linked")')
+  })
+
+  it.runIf(process.platform !== 'win32')('finds every link on the way, a chain included, at its real place', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'hops-')))
+    try {
+      mkdirSync(join(root, 'real', 'files'), { recursive: true })
+      symlinkSync(join(root, 'real'), join(root, 'one'))
+      symlinkSync(join(root, 'one'), join(root, 'two'))
+      expect(linkHops(join(root, 'two', 'files'))).toEqual([join(root, 'two'), join(root, 'one')])
+      expect(linkHops(join(root, 'real', 'files'))).toEqual([])
+      expect(linkHops(join(root, 'gone', 'x'))).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })
 
