@@ -9,15 +9,16 @@ import type { runProbe } from './probe'
  * The resolver's adapter for Mousse's own runner (background commands, secret commands, and Pi's `bash`, whose
  * spawn Mousse owns): bubblewrap on Linux, `sandbox-exec` on macOS, none on Windows. `runtime` names who the owner is
  * told can't start it ("Mousse", or "Pi" for Pi's commands). `env`: the command's own environment, whose PATH the
- * probe reads. The public web is given on Linux by Mousse's runner when Mousse ships its relay (`linuxHelpers.ts`); Pi's
- * commands, and macOS, have the network blocked or this computer's.
+ * probe reads. The public web is given by Mousse's runner on macOS, and on Linux when Mousse ships its relay (`linuxHelpers.ts`);
+ * Pi's commands have the network blocked or this computer's.
  */
 export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; runtime?: Extract<BotSandboxRuntime, 'mousse' | 'pi'>; run?: typeof runProbe; helpers?: LinuxSandboxHelpers }): BotSandboxSupport {
   const { platform, env } = input
   const runtime = input.runtime ?? 'mousse'
   const provider = runtime === 'pi' ? 'Pi' : 'Mousse'
   const helpers = platform === 'linux' ? input.helpers ?? linuxSandboxHelpers(platform) : {}
-  const publicWeb = runtime === 'mousse' && Boolean(helpers.relay)
+  // Linux reaches Mousse's proxy through the relay it ships; macOS on this computer's loopback, which Seatbelt opens to it alone.
+  const publicWeb = runtime === 'mousse' && (platform === 'darwin' || Boolean(helpers.relay))
   const gives: BotSandboxNetworkKind[] = publicWeb ? ['blocked', 'public', 'direct'] : ['blocked', 'direct']
   return {
     runtime,

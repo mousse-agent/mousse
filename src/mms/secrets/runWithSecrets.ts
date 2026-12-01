@@ -103,7 +103,7 @@ export async function runWithSecrets(input: {
         // Otherwise (a thread's agent, or a bot's open command) a shell: on POSIX in a process group of its own.
         if (held) {
           const contain = input.contain!
-          const wrapped = mousseHeldSpawn(held, input.command, { cwd: input.cwd, writable: contain.folders.writable, readOnly: [...contain.folders.readOnly, ...(folder ? [folder] : [])] }, platform, input.baseEnv ?? process.env)
+          const wrapped = mousseHeldSpawn(held, input.command, { cwd: input.cwd, writable: contain.folders.writable, readOnly: [...contain.folders.readOnly, ...(folder ? [folder] : [])], toolHome: contain.scratch }, platform, input.baseEnv ?? process.env)
           // eslint-disable-next-line mousse/no-console-window -- the sandbox runs on Linux and macOS only.
           child = spawn(wrapped.program, wrapped.args, { cwd: input.cwd, env, detached: true })
         } else {

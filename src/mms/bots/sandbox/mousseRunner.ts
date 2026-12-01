@@ -15,7 +15,7 @@ import { isWsl1, linuxStartFailure, missingPackages, probeBubblewrap, runProbe }
  *   network namespace unless the network is Direct; with the public web, Mousse's relay inside it takes the command's
  *   connections to Mousse's proxy (`connectProxy.ts`), which reaches public addresses only;
  * - macOS: `sandbox-exec` with a profile over the same folders: the home folder unreadable but for the bot's folders,
- *   writes only to the bot's folders, and the network denied only when blocked;
+ *   writes only to the bot's folders, and the network denied when blocked, or open only to Mousse's proxy with the public web;
  * - Windows: no sandbox, so the policy is unavailable.
  * With the sandbox off, the caller starts its ordinary shell, with the bot's filtered environment.
  */
@@ -55,7 +55,16 @@ export async function probeMousseRunner(input: { platform: NodeJS.Platform; env:
     return probeBubblewrapCandidates(candidates, bubblewrapUse(input.network), (program) => probeBubblewrap(program, input.env, unshareNet, PROVIDER, run, wrap))
   }
   if (input.platform === 'darwin') {
-    const result = await run(SANDBOX_EXEC, ['-p', seatbeltProfile({ writable: [], readable: [], home: homedir(), network: input.network }), '/usr/bin/true'], input.env)
+    // The public web: Mousse's proxy starts, and the profile lets commands reach it alone.
+    let proxyPort: number | undefined
+    if (input.network.kind === 'public') {
+      try {
+        proxyPort = (await (input.proxy ?? sharedBotConnectProxy)()).port
+      } catch (error) {
+        return { reason: 'start_failed', provider: PROVIDER, repair: 'none', detail: `${PROXY_NOT_RUNNING} ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }
+      }
+    }
+    const result = await run(SANDBOX_EXEC, ['-p', seatbeltProfile({ writable: [], readable: [], home: homedir(), network: input.network, ...(proxyPort !== undefined ? { proxyPort } : {}) }), '/usr/bin/true'], input.env)
     return result.code === 0 ? undefined : { reason: 'start_failed', provider: PROVIDER, repair: 'none', ...(result.output.trim() ? { detail: result.output.trim().slice(-600) } : {}) }
   }
   return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(input.platform), repair: 'none' }
@@ -73,6 +82,11 @@ export interface MousseRunnerFolders {
   writable: readonly string[]
   /** Read only: a granted read-only folder, the private folder of a secret command's files. */
   readOnly: readonly string[]
+  /**
+   * A writable folder of the command's own (its scratch) where the tools it runs keep their settings and caches while
+   * held (`heldToolEnv`): the owner's home is closed to it, so `gh`, git and npm would otherwise fail to read theirs.
+   */
+  toolHome?: string
 }
 
 /**
@@ -100,8 +114,12 @@ export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held'
     const real = (paths: readonly string[]) => paths.map(realPath)
     // A folder named through a link inside the unreadable home is reached only if the link itself can be read.
     const links = [...new Set([folders.cwd, ...folders.writable, ...folders.readOnly].flatMap(linkHops))]
-    const profile = seatbeltProfile({ writable: real(folders.writable), readable: real(folders.readOnly), home: realPath(homedir()), network: policy.network, links })
-    return { program: SANDBOX_EXEC, args: ['-p', profile, ...innerArgv(command)] }
+    // The public web: only Mousse's proxy, on this computer's loopback, which reaches public addresses only.
+    const proxyPort = policy.network.kind === 'public' ? publicWebPort() : undefined
+    const profile = seatbeltProfile({ writable: real(folders.writable), readable: real(folders.readOnly), home: realPath(homedir()), network: policy.network, links, ...(proxyPort !== undefined ? { proxyPort } : {}) })
+    // `sandbox-exec` hands its own environment on: what a held command adds is set by `env`, inside the sandbox.
+    const added = [...heldToolEnv(folders.toolHome), ...(proxyPort !== undefined ? publicWebEnv(`http://127.0.0.1:${proxyPort}`) : [])]
+    return { program: SANDBOX_EXEC, args: ['-p', profile, ...(added.length ? ['/usr/bin/env', ...added.map(([name, value]) => `${name}=${value}`)] : []), ...innerArgv(command)] }
   }
   throw new Error(`Mousse has no command sandbox on ${botSandboxOsName(platform)}.`)
 }
@@ -187,6 +205,7 @@ export function bubblewrapArgs(
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
   if (publicWeb) args.push(...publicWebBinds(publicWeb), ...PUBLIC_WEB_ENV.flatMap(([name, value]) => ['--setenv', name, value]))
+  args.push(...heldToolEnv(input.toolHome).flatMap(([name, value]) => ['--setenv', name, value]))
   const writable = new Set(input.writable)
   const binds = [...writable, ...input.readOnly.filter((folder) => !writable.has(folder))]
     .map((folder, order) => ({ folder, order, flag: writable.has(folder) ? '--bind' : '--ro-bind' }))
@@ -213,18 +232,37 @@ const SANDBOX_PROXY_SOCKET = '/run/mousse-sandbox/proxy.sock'
 export const SANDBOX_PROXY_PORT = 3128
 
 /**
- * What a command with the public web is told of its proxy: every spelling programs read (curl, git, pip and npm read the
- * lowercase ones, Go programs such as `gh` the uppercase ones), the sandbox's own loopback kept off it, and
- * `NODE_USE_ENV_PROXY=1`, without which Node's own `fetch` (Node 24) ignores them and finds no name server.
+ * What a command with the public web is told of its proxy at `proxy`: every spelling programs read (curl, git and pip
+ * read the lowercase ones, Go programs such as `gh` the uppercase ones; git takes them as its `http.proxy`), npm's and
+ * pip's own settings for it (which win over a project's or the system's settings naming another), the loopback kept off
+ * it, and `NODE_USE_ENV_PROXY=1`, without which Node's own `fetch` (Node 24) ignores them and finds no name server.
  */
-export const PUBLIC_WEB_ENV: readonly (readonly [string, string])[] = (() => {
-  const proxy = `http://127.0.0.1:${SANDBOX_PROXY_PORT}`
+export function publicWebEnv(proxy: string): Array<readonly [string, string]> {
   const local = 'localhost,127.0.0.1,::1'
   return [
     ['HTTP_PROXY', proxy], ['HTTPS_PROXY', proxy], ['ALL_PROXY', proxy], ['http_proxy', proxy], ['https_proxy', proxy], ['all_proxy', proxy],
-    ['NO_PROXY', local], ['no_proxy', local], ['NODE_USE_ENV_PROXY', '1']
-  ] as const
-})()
+    ['NO_PROXY', local], ['no_proxy', local], ['NODE_USE_ENV_PROXY', '1'],
+    ['npm_config_proxy', proxy], ['npm_config_https_proxy', proxy], ['PIP_PROXY', proxy]
+  ]
+}
+
+/** `publicWebEnv` for a command behind the relay, which listens on the sandbox's own loopback (Linux). */
+export const PUBLIC_WEB_ENV: readonly (readonly [string, string])[] = publicWebEnv(`http://127.0.0.1:${SANDBOX_PROXY_PORT}`)
+
+/**
+ * Where the tools a held command runs keep their settings and caches: in `toolHome`, the command's own folder, as the
+ * owner's home is closed to it. `gh` gets a configuration of its own, never the owner's sign-in (a GitHub token reaches
+ * it only as a secret the owner gave the bot, `GH_TOKEN` through `secret_run`); git a global configuration of its own
+ * (it stops at a configuration file it may not read); npm and pip their caches and no user settings. Empty without one.
+ */
+export function heldToolEnv(toolHome: string | undefined): Array<readonly [string, string]> {
+  if (!toolHome) return []
+  const at = (name: string) => posix.join(toolHome, name)
+  return [
+    ['GH_CONFIG_DIR', at('gh')], ['GIT_CONFIG_GLOBAL', at('gitconfig')], ['XDG_CONFIG_HOME', at('config')], ['XDG_CACHE_HOME', at('cache')],
+    ['npm_config_cache', at('npm')], ['npm_config_userconfig', at('npmrc')], ['PIP_CACHE_DIR', at('pip')], ['PIP_CONFIG_FILE', '/dev/null']
+  ]
+}
 
 /** The relay and the proxy's socket, read-only, at their places in the sandbox. */
 function publicWebBinds(route: PublicWebRoute): string[] {
@@ -279,9 +317,13 @@ function sbString(path: string): string {
 /**
  * The Seatbelt profile of a bot's command on macOS: everything else as the system allows it, but the home folder is
  * unreadable save for the bot's folders, only the bot's folders (and the temporary and device files a shell needs) are
- * writable, and with the network blocked no connection leaves the process. Later rules win in Seatbelt.
+ * writable, and with the network blocked no connection leaves the process. With the public web the one connection left
+ * is to Mousse's proxy on this computer's loopback (`proxyPort`), which looks names up itself and reaches public
+ * addresses only. Later rules win in Seatbelt.
  */
-export function seatbeltProfile(input: { writable: readonly string[]; readable: readonly string[]; home: string; network: BotSandboxNetwork; links?: readonly string[] }): string {
+export function seatbeltProfile(input: { writable: readonly string[]; readable: readonly string[]; home: string; network: BotSandboxNetwork; links?: readonly string[]; proxyPort?: number }): string {
+  if (input.network.kind === 'public' && (input.proxyPort === undefined || !Number.isInteger(input.proxyPort) || input.proxyPort < 1 || input.proxyPort > 65535))
+    throw new Error("A command with the public web needs the port of Mousse's proxy.")
   const mine = [...input.writable, ...input.readable]
   const lines = [
     '(version 1)',
@@ -292,7 +334,17 @@ export function seatbeltProfile(input: { writable: readonly string[]; readable: 
     ...(input.links?.length ? [`(allow file-read* ${input.links.map((path) => `(literal ${sbString(path)})`).join(' ')})`] : []),
     '(deny file-write*)',
     `(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/")${input.writable.map((path) => ` (subpath ${sbString(path)})`).join('')})`,
-    ...(input.network.kind !== 'direct' && input.network.kind !== 'open' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : [])
+    ...(input.network.kind !== 'direct' && input.network.kind !== 'open' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : []),
+    ...(input.network.kind === 'public' ? [`(allow network-outbound (remote ip "localhost:${input.proxyPort}"))`] : [])
   ]
   return lines.join('\n')
+}
+
+/**
+ * The port of Mousse's proxy now, which a command with the public web reaches on this computer's loopback (macOS).
+ * Throws an error whose code is `PUBLIC_WEB_NOT_READY` when it isn't running, which reads as a failed start.
+ */
+function publicWebPort(proxy: BotConnectProxy | undefined = runningBotConnectProxy()): number {
+  if (proxy) return proxy.port
+  throw Object.assign(new Error(PROXY_NOT_RUNNING), { code: PUBLIC_WEB_NOT_READY })
 }

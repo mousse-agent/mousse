@@ -12374,7 +12374,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
       const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
       const cwd = this.filesFolder(botId)
-      const folders = { cwd, writable: [cwd, scratch], readOnly: [] }
+      const folders = { cwd, writable: [cwd, scratch], readOnly: [], toolHome: scratch }
       // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run
       // (through the runner on Windows: inside its Job object).
       const program = route === 'runner'
