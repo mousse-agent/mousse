@@ -45,13 +45,14 @@ export function writeTerminalRun(
   options: { resultText?: string; notice?: TerminalNotice } = {}
 ): RunRecord {
   return store.db.transaction(() => {
-    // A Stop an agent asked for ends the run as the agent's, wherever the end is written (the turn
-    // that was aborted, a Stop that settles locally, the reconciler, a paused run's end).
-    const agentStop = outcome?.interruptedBy === 'user' && run.outcome?.stopRequestedBy === 'agent'
+    // A Stop an agent asked for ends the run as the agent's, and one that reached it from its launcher as the
+    // launcher's, wherever the end is written (the turn that was aborted, a Stop that settles locally, the
+    // reconciler, a paused run's end): `user` stays only for a Stop a person aimed at this thread.
+    const stopBy = outcome?.interruptedBy === 'user' ? run.outcome?.stopRequestedBy : undefined
     const merged =
       outcome || run.outcome
         ? (JSON.parse(
-            stableStringify({ ...(run.outcome ?? {}), ...(outcome ?? {}), ...(agentStop ? { interruptedBy: 'agent' } : {}) })
+            stableStringify({ ...(run.outcome ?? {}), ...(outcome ?? {}), ...(stopBy ? { interruptedBy: stopBy } : {}) })
           ) as RunOutcome)
         : undefined
     const next = store.casRunStatus({

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { BotSandboxGivenNetwork, BotSandboxView } from '../../shared/bots/personal/sandbox'
+import type { BotSandboxCard, BotSandboxGivenNetwork, BotSandboxLaunchAnswer, BotSandboxView } from '../../shared/bots/personal/sandbox'
 import { botsClient, useBotsStore } from './botsStore'
 import { useBotTerminals } from './botTerminalsStore'
 import { errorText } from '../services/personalBotsClient'
@@ -30,6 +30,8 @@ interface BotSandboxState {
   load(botId: string, recheck?: boolean): Promise<void>
   /** Changes a switch (`revision`: refused as stale when the setting moved since it was read; then it is read again). */
   set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork }, revision?: boolean): Promise<void>
+  /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`), under the revision its card shows. */
+  allow(botId: string, launch: NonNullable<BotSandboxCard['launch']>, answer: BotSandboxLaunchAnswer): Promise<void>
   /**
    * Repair: with `install`, a terminal on the bot's computer with the command that adds what is missing; else the sandbox
    * is started again. `entry`: the launcher of the card Repair was pressed on (`BotSandboxCard.entry`).
@@ -114,6 +116,26 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     }
     // Someone changed it meanwhile (another window): what it is now shows.
     if (stale) await get().load(botId)
+  },
+  async allow(botId, launch, answer) {
+    if (get().busy[botId]) return
+    saving.set(botId, (saving.get(botId) ?? 0) + 1)
+    changes.set(botId, (changes.get(botId) ?? 0) + 1)
+    set((state) => ({ busy: { ...state.busy, [botId]: true }, errors: without(state.errors, botId) }))
+    let reread = false
+    try {
+      const view = await botsClient().sandboxLaunch(botId, launch.id, answer, launch.revision)
+      set((state) => ({ views: { ...state.views, [botId]: view } }))
+    } catch (cause) {
+      const code = (cause as { code?: unknown } | null)?.code
+      // Gone or stale: the card shows what holds now; anything else says why.
+      reread = true
+      if (code !== 'launch_gone' && code !== 'stale') set((state) => ({ errors: { ...state.errors, [botId]: errorText(cause) } }))
+    } finally {
+      saving.set(botId, (saving.get(botId) ?? 1) - 1)
+      set((state) => ({ busy: without(state.busy, botId) }))
+    }
+    if (reread) await get().load(botId)
   },
   async repair(botId, install, entry, card) {
     if (install) return get().install(botId, entry, card)

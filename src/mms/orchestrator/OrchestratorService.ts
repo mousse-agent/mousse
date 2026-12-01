@@ -93,7 +93,7 @@ import type { InstanceSnapshot } from '../../shared/harness/status'
 import { EventEmitter } from 'events'
 import { nativeAgentAssistantMessage, nativeAgentHistory } from '../providers/nativeAgentHistory'
 import { v4 as uuidv4 } from 'uuid'
-import { TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
+import { LAUNCHER_STOP_REASON, TitleTakenRejection, type CommandResult, type RunEngine, type SendDelegation, type StopResult } from '../run/RunEngine'
 import { nativeHelperRules } from '../run/adapters/nativeHelperRuntimes'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from '../run/delegation/sources'
 import { childBusy, deleteRunResults, readRunResultText } from '../run/delegation/hold'
@@ -1381,6 +1381,19 @@ const SETUP_OUTCOME_KEEP_MS = 5 * 60_000
 
 /** What `OrchestratorService.waitForSetup` found. */
 export interface SetupWaitResult { status: 'ready' | 'failed' | 'pending'; failure?: ThreadSetupFailure; error?: string }
+
+/**
+ * Which launched threads a Stop reaches (`stopThread`'s `onlyLaunched` and `launchedSince`): those named, and those
+ * launched at or after the time; undefined when neither is given (all of them). Ids may be qualified (`<node>:<id>`).
+ */
+export type LaunchedFilter = (threadId: string, createdAt: string | undefined) => boolean
+
+function launchedFilter(opts: { onlyLaunched?: readonly string[]; launchedSince?: string }): LaunchedFilter | undefined {
+  if (!opts.onlyLaunched && opts.launchedSince === undefined) return undefined
+  const named = new Set(opts.onlyLaunched ?? [])
+  const since = opts.launchedSince === undefined ? undefined : Date.parse(opts.launchedSince)
+  return (threadId, createdAt) => named.has(threadId) || (since !== undefined && createdAt !== undefined && Date.parse(createdAt) >= since)
+}
 
 export class OrchestratorService extends EventEmitter {
   private appletStore?: AppletStore
@@ -4570,7 +4583,17 @@ export class OrchestratorService extends EventEmitter {
   async stopThread(
     threadId: string,
     reason: string,
-    opts: { runId?: string; clientRequestId?: string; clearQueue?: boolean; requesterThreadId?: string; actor?: AgentActor; byAgent?: boolean } = {}
+    opts: {
+      runId?: string; clientRequestId?: string; clearQueue?: boolean; requesterThreadId?: string; actor?: AgentActor; byAgent?: boolean
+      /**
+       * Of the threads this one launched, only these stop with it, and those launched at or after `launchedSince` (none
+       * when both are empty); the others carry on. A bot's chat turn stops this way (`BotEngine.stopRun`): its chat thread
+       * launched every job the bot ever handed off, and only the jobs that turn started are its own, a launch whose job
+       * is not recorded yet included. Absent both: every launched thread whose work an agent started stops.
+       */
+      onlyLaunched?: readonly string[]
+      launchedSince?: string
+    } = {}
   ): Promise<StopThreadOutcome> {
     // A native helper's mirror has no Mousse run: a person's or an agent's Stop goes to the runtime for that one helper.
     // Any other Stop (delete, archive, expiry) leaves the helper to the run that hosts it.
@@ -4595,7 +4618,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('the goal of a stopped thread could not be stopped', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     // A person's Stop, or the cascade of one to the threads it launched; its end is not news to that person.
-    const stoppedBy = !opts.actor && !opts.byAgent && (reason === 'user' || reason === 'launcher_stopped') ? 'person' : 'agent'
+    const stoppedBy = !opts.actor && !opts.byAgent && (reason === 'user' || reason === LAUNCHER_STOP_REASON) ? 'person' : 'agent'
     const engine = this.runEngine
     if (!engine) {
       // Without a run engine there is only the local turn and its queue.
@@ -4673,11 +4696,13 @@ export class OrchestratorService extends EventEmitter {
     // A person's Stop reaches the threads the stopped ones launched while they run work an agent started: a creator
     // that is stopped leaves no fan-out running behind it (an agent's own Stop of a thread does not cascade).
     // The cascade keeps the cause of the Stop that started it: an agent's `task_cancel` stays the agent's below.
-    // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004).
+    // An archive stops only the thread's own work and its subagents: a thread it handed work to carries on (#2004), and
+    // so does one a Stop that names its launched threads leaves out (`onlyLaunched`).
     if (!result.replayed && !opts.actor && reason !== 'archived') {
-      await this.stopLaunchedThreads(result.threads, opts.byAgent === true)
+      const only = launchedFilter(opts)
+      await this.stopLaunchedThreads(result.threads, opts.byAgent === true, only)
       // And the threads they launched on other computers, there (kept until it is delivered).
-      this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped')
+      this.stopRemoteLaunches(result.threads, reason === 'deleted' || reason === 'expired' ? reason : 'stopped', only)
     }
     await setupsEnded
     const stoppedAnything = aborted || compactionStopped || monitorsStopped > 0 || worked.some(Boolean) || result.activeRuns.length + result.cancelledRuns.length + result.delegations.length > 0
@@ -4726,9 +4751,10 @@ export class OrchestratorService extends EventEmitter {
   /**
    * Stops the launched threads (`Thread.createdByThreadId`) of the threads a Stop covered whose live or queued work was
    * started by an agent's message: that work, and the agent messages queued behind it, end with the creator's Stop. A
-   * launched thread a person has taken over (their own run is the latest work) is left alone.
+   * launched thread a person has taken over (their own run is the latest work) is left alone, and so is one `only` leaves
+   * out. Each records the Stop as its launcher's (`interruptedBy: 'launcher'`), never as a person's.
    */
-  private async stopLaunchedThreads(stoppedThreadIds: readonly string[], byAgent: boolean): Promise<void> {
+  private async stopLaunchedThreads(stoppedThreadIds: readonly string[], byAgent: boolean, only?: LaunchedFilter): Promise<void> {
     const engine = this.runEngine
     const store = this.threadStore
     if (!engine || !store) return
@@ -4736,8 +4762,8 @@ export class OrchestratorService extends EventEmitter {
       const agentWork = new Set(engine.store.listNonTerminalRuns().filter((run) => run.outcome?.sentByAgent === true).map((run) => run.threadId))
       if (agentWork.size === 0) return
       const creators = new Set(stoppedThreadIds)
-      const launched = store.listAllThreads().filter((thread) => thread.createdByThreadId !== undefined && creators.has(thread.createdByThreadId) && agentWork.has(thread.id))
-      for (const thread of launched) await this.stopThread(thread.id, 'launcher_stopped', byAgent ? { byAgent } : {})
+      const launched = store.listAllThreads().filter((thread) => thread.createdByThreadId !== undefined && creators.has(thread.createdByThreadId) && agentWork.has(thread.id) && (!only || only(thread.id, thread.createdAt)))
+      for (const thread of launched) await this.stopThread(thread.id, LAUNCHER_STOP_REASON, byAgent ? { byAgent } : {})
     } catch (error) {
       console.warn('threads launched by a stopped thread could not be stopped', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -6778,9 +6804,9 @@ export class OrchestratorService extends EventEmitter {
    * A person's Stop, the deletion or the expiry of these threads reaches the threads they launched on other computers: a
    * marked Stop there, which stops only runs this computer's agents started. Kept until it is delivered (or a day passed).
    */
-  stopRemoteLaunches(launcherThreadIds: readonly string[], reason: 'stopped' | 'deleted' | 'expired'): void {
+  stopRemoteLaunches(launcherThreadIds: readonly string[], reason: 'stopped' | 'deleted' | 'expired', only?: LaunchedFilter): void {
     try {
-      this.remoteThreads?.stopLaunchedBy(launcherThreadIds, reason)
+      this.remoteThreads?.stopLaunchedBy(launcherThreadIds, reason, only)
     } catch (error) {
       console.warn('threads launched on other computers could not be stopped', { error: error instanceof Error ? error.message : String(error) })
     }
@@ -6839,13 +6865,18 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreadsHost(service: RemoteLaunchedThreads): RemoteThreadsHost {
     return {
       reach: (callerThreadId, threadId) => service.reach(callerThreadId, threadId),
+      localOnly: (threadId) => service.localOnly(threadId),
+      self: () => service.self(),
+      paired: () => service.paired(),
+      homeId: (threadId) => service.homeId(threadId),
+      homes: (id) => service.homes(id),
       computerFor: (callerThreadId, computer) => service.computerFor(callerThreadId, computer),
       list: (callerThreadId, target, filter) => service.list(callerThreadId, target, filter),
       search: (target, query, limit) => service.search(target, query, limit),
       events: (target, page) => service.events(target, page),
       messages: (target, page) => service.messages(target, page),
       summary: (target) => service.summary(target),
-      wait: (target, request) => service.follow(target, request),
+      wait: (target, request) => service.follow(target, { ...request, known: Boolean(target.record) }),
       send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
@@ -18070,10 +18101,10 @@ export class OrchestratorService extends EventEmitter {
       const restart = this.isShutdownAbort(turn.abort.signal.reason)
       // A bot's dispatch that ended at a wall waits for its owner; it was not stopped by a person.
       const wall = !restart && Boolean(opts?.bot) && isBotWallAbort(turn.abort.signal.reason)
-      // The line says why the turn was cut off, for its mark in the transcript (a wall is no cut-off). An agent's Stop
-      // is on the run's stored outcome from the moment it was asked for, before this abort.
-      const stoppedByAgent = engineRunId !== undefined && this.runEngine?.getRun(engineRunId)?.outcome?.stopRequestedBy === 'agent'
-      const turnEnd: TurnEnd | undefined = restart ? { cause: 'daemon_restart' } : wall ? undefined : { cause: stoppedByAgent ? 'agent' : 'user' }
+      // The line says why the turn was cut off, for its mark in the transcript (a wall is no cut-off). An agent's Stop,
+      // or its launcher's, is on the run's stored outcome from the moment it was asked for, before this abort.
+      const stopBy = engineRunId !== undefined ? this.runEngine?.getRun(engineRunId)?.outcome?.stopRequestedBy : undefined
+      const turnEnd: TurnEnd | undefined = restart ? { cause: 'daemon_restart' } : wall ? undefined : { cause: stopBy ?? 'user' }
       this.addSystemMessage(
         restart ? RESTART_INTERRUPTED_TEXT : wall ? 'Paused: waiting for the owner.' : TURN_STOPPED_TEXT,
         turnEnd ? { turnId: engineRunId, turnEnd } : undefined

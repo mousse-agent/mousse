@@ -16,7 +16,11 @@ export type BotWakeEvent =
   /** `runId`: the run that worked when the wake was set, whose end it waits for (absent on older wakes: any run's end). */
   | { kind: 'thread'; threadId: string; title?: string; runId?: string }
   | { kind: 'pr'; repo: string; number: number; on?: 'merged' | 'checks' | 'review'; reviewAfter?: { at: string | null; ids: string[] } }
-  | { kind: 'watcher'; title: string; command: string; match?: string; minutes: number }
+  /**
+   * `held`: Mousse's runner keeps it for the owner's card because the sandbox can't start, so it has not started.
+   * `allowed`: the owner let it run outside the sandbox from that card, once or from now on, and it started at `startedAt`.
+   */
+  | { kind: 'watcher'; title: string; command: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept'; startedAt?: string }
 
 /** What happened: the event, with its fixed fields, or why it ended without it. */
 export type BotWakeFired =
@@ -24,12 +28,20 @@ export type BotWakeFired =
   | { kind: 'pr'; repo: string; number: number; state: 'merged'; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'checks'; passed: number; failed: number; failedNames: string[]; waiting?: number; waitingNames?: string[]; headSha?: string; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'review'; reviewState: 'approved' | 'changes_requested' | 'commented'; reviewer: string; title?: string }
-  /** A watcher: it exited (with its code), printed a matching line, or reached its time limit; the end of its output. */
-  | { kind: 'watcher'; title: string; how: 'exit' | 'match' | 'time_limit' | 'failed'; exitCode?: number | null; line?: string; message?: string; tail: string }
+  /**
+   * A watcher: it exited (with its code), printed a matching line, reached its time limit, or was stopped because its
+   * sandbox setting got stricter (`revoked`); the end of its output. `uncertain`: its output read as the sandbox failing
+   * to start, but the command may have printed the same words and run.
+   */
+  | { kind: 'watcher'; title: string; how: 'exit' | 'match' | 'time_limit' | 'failed' | 'revoked'; exitCode?: number | null; line?: string; message?: string; tail: string; uncertain?: true }
   | { kind: 'ended'; reason: BotWakeEndReason }
 
-/** Why a wake that waited on an event woke without it. */
+/**
+ * Why a wake that waited on an event woke without it. `held_*`: a background command Mousse's runner kept for the owner's
+ * card was dropped before it ran (`BotWakeEvent` watcher's `held`).
+ */
 export type BotWakeEndReason = 'expired' | 'expired_unread' | 'pr_closed' | 'pr_merged' | 'thread_archived' | 'thread_deleted' | 'unreachable' | 'restart'
+  | 'held_changed' | 'held_expired' | 'held_restart' | 'held_paused' | 'held_unpermitted' | 'held_failed'
 
 /**
  * Loop detection, the only limit on how often a bot wakes itself: since its owner last wrote, a bot sets the same wake
@@ -55,6 +67,7 @@ export function watcherHow(fired: Extract<BotWakeFired, { kind: 'watcher' }>): s
   if (fired.how === 'match') return 'printed a line that matched'
   if (fired.how === 'time_limit') return 'reached its time limit and was stopped'
   if (fired.how === 'failed') return `could not run${fired.message ? `: ${fired.message}` : ''}`
+  if (fired.how === 'revoked') return 'was stopped by a sandbox change'
   return fired.exitCode === null || fired.exitCode === undefined ? 'ended' : `exited with code ${fired.exitCode}`
 }
 
@@ -106,8 +119,26 @@ const END_WORDS: Record<BotWakeEndReason, string> = {
   thread_archived: 'the thread was archived',
   thread_deleted: 'the thread was deleted',
   unreachable: 'you can no longer see that thread',
-  restart: 'Mousse restarted, which stopped your background command'
+  restart: 'Mousse restarted, which stopped your background command',
+  held_changed: 'your command sandbox setting changed before it ran, so Mousse dropped it',
+  held_expired: "your owner didn't allow it within a day, so it never ran",
+  held_restart: 'Mousse restarted before it ran',
+  held_paused: 'you were paused before it ran, so Mousse dropped it',
+  held_unpermitted: 'you lost permission to run commands before it ran',
+  held_failed: "Mousse couldn't start it after your owner allowed it"
 }
+
+/** A background command the owner let run outside the sandbox from its card (`BotWakeEvent` watcher's `allowed`). */
+export const WATCHER_ALLOWED_WORDS: Readonly<Record<'once' | 'kept', string>> = Object.freeze({
+  once: 'Your owner chose "Allow once" to let this command run outside your command sandbox, this one time. That allows nothing else.',
+  kept: 'Your owner chose "Keep allowing", which turned your command sandbox off and let this command run outside it. Your instructions say what applies now.'
+})
+
+/** A background command the runner stopped because its sandbox setting got stricter while it ran (`revoked`). */
+export const WATCHER_REVOKED_WORDS = "Your command sandbox setting got stricter while it ran, so Mousse stopped it. It may have done part of its work: check what it did before you run it again. Start it again only if it is still needed and your instructions show it is allowed; don't change the command to get around the setting. If it left something half done, tell your owner."
+
+/** A sandboxed command whose output read as its sandbox failing to start, though the command may have run (`uncertain`). */
+export const WATCHER_UNCERTAIN_WORDS = "Mousse read that output as your command sandbox failing to start, but a command can print the same words, so yours may have run. Mousse did not keep it for the card. Check what it did (its output with watch_list, the files it writes) before you start it again. If you still can't tell, leave it stopped and tell your owner you couldn't check whether it ran."
 
 /** Why a wake ended without its event, in a few words. */
 export function wakeEndWords(reason: BotWakeEndReason): string {
@@ -206,14 +237,26 @@ export function wakeInput(input: { brief: string; setAt: string; event: BotWakeE
     parts.push(`${what} you set at ${set}: thread ${fired.threadId} finished its turn (status: ${fired.status}).`)
     if (fired.title) parts.push(quoted('thread title', fired.title))
   } else if (fired?.kind === 'watcher') {
-    const command = input.event.kind === 'watcher' ? `\nCommand: ${input.event.command}` : ''
-    parts.push(`Your background command "${fired.title}", started at ${set}, ${watcherHow({ ...fired, message: undefined })}.${command}`)
+    const watcher = input.event.kind === 'watcher' ? input.event : undefined
+    // Its title and command are the bot's own text: each in its own quoted part, never inside Mousse's sentence.
+    parts.push(`Your background command, started at ${watcher?.startedAt ? input.clock(watcher.startedAt) : set}, ${watcherHow({ ...fired, message: undefined })}.`)
+    parts.push(quoted('command title', fired.title))
+    if (watcher) parts.push(quoted('command', watcher.command))
+    if (watcher?.allowed) parts.push(WATCHER_ALLOWED_WORDS[watcher.allowed])
     if (fired.how === 'failed' && fired.message) parts.push(quoted('event reason', fired.message))
     if (fired.line !== undefined) parts.push(quoted('the line that matched', fired.line))
     const tail = fired.tail.trimEnd()
     parts.push(tail ? quoted('the end of its output', tail) : 'It printed nothing.')
     // The wake carries only the end; the rest stays readable for a while.
     if (tail && input.wakeId) parts.push(`To read more of its output, call watch_list with watcherId "${input.wakeId}".`)
+    if (fired.how === 'revoked') parts.push(WATCHER_REVOKED_WORDS)
+    if (fired.uncertain) parts.push(WATCHER_UNCERTAIN_WORDS)
+  } else if (input.event.kind === 'watcher' && input.event.held) {
+    // A command the runner kept for the owner's card, dropped before it ran: it never started.
+    const reason = fired?.kind === 'ended' && fired.reason.startsWith('held_') ? fired.reason : 'held_expired'
+    parts.push(`${what} you set at ${set} for a background command ended without it: ${wakeEndWords(reason)}.`)
+    parts.push(quoted('command title', input.event.title))
+    parts.push(quoted('command', input.event.command))
   } else {
     const reason = fired?.kind === 'ended' ? fired.reason : 'expired'
     const event = input.event.kind === 'thread' ? { ...input.event, title: undefined } : input.event

@@ -149,6 +149,19 @@ export type AgentRemoteThreadResult =
  */
 export interface RemoteThreadsHost {
   reach(callerThreadId: string, threadId: string): RemoteReach
+  /** Whether the thread is private, by itself or by the thread its tree started from: it never reaches other computers. */
+  localOnly?(threadId: string): boolean
+  /** This computer's node, when it has one: an id qualified with it names a thread here. */
+  self?(): string | undefined
+  /** Whether this computer has its node and another of the user's computers now. */
+  paired?(): boolean
+  /** A thread here as its link names it (`RemoteLaunchedThreads.homeId`): qualified with this computer while it has others. */
+  homeId?(threadId: string): string
+  /**
+   * Where the user's other computers list a thread whose id there is `id`, from the lists they share with this one
+   * (`RemoteLaunchedThreads.homes`): a plain link written there. Asks no computer.
+   */
+  homes?(id: string): Array<{ threadId: string; computer: string }>
   /** `thread_list` and `thread_search` with `computer`: the computer it names, as the caller may list it now, or why not. */
   computerFor(callerThreadId: string, computer: string): RemoteComputerReach
   /** The threads that computer shares with this one; a refusal is thrown with its code. */

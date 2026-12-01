@@ -154,6 +154,8 @@ export interface PersonalBotsClient {
   fileAccess(botId: string): Promise<BotsPersonalV2Result<'bots.fileAccess.get'>>
   /** The owner's change of the bot's file access, or their answer to a folder ask's card (`askId`). */
   setFileAccess(botId: string, change: BotsPersonalV2Params<'bots.fileAccess.set'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.fileAccess.set'>>
+  /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`). */
+  sandboxLaunch(botId: string, launchId: string, answer: BotsPersonalV2Params<'bots.sandbox.launch'>['answer'], expectedRevision: number): Promise<BotsPersonalV2Result<'bots.sandbox.launch'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -181,6 +183,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     sandboxInstall: (botId, entry) => call('bots.sandbox.install', { botId, ...(entry !== undefined ? { entry } : {}) }),
     fileAccess: (botId) => call('bots.fileAccess.get', { botId }),
     setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
+    sandboxLaunch: (botId, launchId, answer, expectedRevision) => call('bots.sandbox.launch', { botId, launchId, answer, expectedRevision }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

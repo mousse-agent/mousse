@@ -820,6 +820,26 @@ describe('a computer that is out of reach', () => {
     await vi.waitFor(() => expect(h.restartSnapshots()).toBe(1), { timeout: 5000 })
   })
 
+  // A plain thread link: which computer lists its id. Rows: two computers with the same id, one offline, one refusing.
+  it('a thread found by its id there: one offline still names it from its last list, one that refuses this one does not', async () => {
+    const desk = { node: newId('node'), name: 'Desktop' }
+    const h = harness({ computers: [{ node: newId('node'), name: 'Laptop' }, desk] })
+    await h.feed(snapshot([{ id: 'same', updatedAt: iso(2) }]))
+    await h.feed(snapshot([{ id: 'same', updatedAt: iso(1) }]), desk.node)
+    const both = [h.q('same'), h.q('same', desk.node)].sort()
+    expect(h.lists.locate('same').sort()).toEqual(both)
+    h.online.delete(h.node)
+    h.lists.nodeOffline(h.node)
+    expect(h.lists.locate('same').sort()).toEqual(both)
+    // The desktop refuses this one: its row stays, shown as not shared, and no longer names the thread.
+    h.attachments.get(desk.node)!.error('forbidden' as never)
+    expect(h.lists.threads().find((row) => row.id === h.q('same', desk.node))).toMatchObject({ notShared: true })
+    expect(h.lists.locate('same')).toEqual([h.q('same')])
+    // A qualified id names its computer already, and a thread nobody lists names none.
+    expect(h.lists.locate(h.q('same'))).toEqual([])
+    expect(h.lists.locate('nobody')).toEqual([])
+  })
+
   it('hides its rows while it is cut off for its version, keeping its copy, and lists them again once it is not', async () => {
     const h = harness()
     await h.feed(

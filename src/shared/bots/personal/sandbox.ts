@@ -157,7 +157,37 @@ export interface BotSandboxView {
   entries?: Record<string, BotSandboxPolicy>
   /** How far held commands reach here: the work's (`policy`) and the runner's (`runner`), each while held. */
   reach?: { work?: BotSandboxReach; runner?: BotSandboxReach }
+  /**
+   * The ids of background commands Mousse's runner keeps for the owner because the sandbox can't start (each never
+   * started): a card whose `launch` is not here has settled.
+   */
+  launches?: string[]
+  /** How Mousse's runner owns a background command's lifetime on the bot's computer now; absent while it can't start one. */
+  runnerLifetime?: BotRunnerLifetime
 }
+
+/**
+ * How Mousse's runner owns a bot's background command's lifetime (`src/mms/bots/sandbox/commandRunner.ts`):
+ * - `job_object` (Windows): a Job object holds it and everything it starts, detached or not;
+ * - `pid_namespace` (Linux and WSL 2, sandbox on): the sandbox's own process namespace, which ends with the command;
+ * - `process_group` (macOS, and Linux with the sandbox off): its process group; a program that leaves the group keeps running;
+ * - `process_tree` (Windows without the helper): its process tree as it stands; a program it detached keeps running.
+ */
+export type BotRunnerLifetime = 'job_object' | 'pid_namespace' | 'process_group' | 'process_tree'
+
+/** Whether a stop ends everything a background command started (`BotRunnerLifetime`), in the owner's words. */
+export function botRunnerLifetimeText(lifetime: BotRunnerLifetime): string {
+  return lifetime === 'job_object' || lifetime === 'pid_namespace'
+    ? 'Stopping one ends everything it started.'
+    : 'Stopping one ends what it started, unless a program moved itself out of reach.'
+}
+
+/**
+ * The owner's answer to a background command the runner keeps (`BotSandboxCard.launch`, `bots.sandbox.launch`): run it
+ * once outside the sandbox, or turn the sandbox off for the bot (what it needs from now on) and run it.
+ */
+export type BotSandboxLaunchAnswer = 'allow_once' | 'keep_allowing'
+export const BOT_SANDBOX_LAUNCH_ANSWERS: readonly BotSandboxLaunchAnswer[] = Object.freeze(['allow_once', 'keep_allowing'])
 
 /** How far a launcher's held commands reach on this computer, for the Sandbox dialog's summary. */
 export interface BotSandboxReach {
@@ -248,7 +278,7 @@ export const BOT_SANDBOX_RUNNER_NAME = 'Background commands'
 
 /** One row of the Sandbox dialog's summary of what commands reach. `warn`: a launcher can't start. */
 export interface BotSandboxReachLine {
-  id: 'commands' | 'files' | 'network' | 'servers'
+  id: 'commands' | 'files' | 'network' | 'servers' | 'stops'
   label: string
   text: string
   tip?: string
@@ -277,8 +307,12 @@ function launcherReach(name: string, policy: BotSandboxPolicy, reach: BotSandbox
  * use (`BotSandboxView`). Off: one row. On: files, network and local servers, each naming a launcher only where the
  * work's provider and Mousse's runner (background and secret commands) differ; a launcher that can't start says so.
  */
-export function botSandboxReachLines(view: Pick<BotSandboxView, 'setting' | 'policy' | 'runner' | 'provider' | 'reach'>): BotSandboxReachLine[] {
-  if (view.setting.sandbox === 'off') return [{ id: 'commands', label: 'Commands', text: 'Like your own threads', tip: 'Bot permissions, approvals and secret masking still apply.' }]
+export function botSandboxReachLines(view: Pick<BotSandboxView, 'setting' | 'policy' | 'runner' | 'provider' | 'reach' | 'runnerLifetime'>): BotSandboxReachLine[] {
+  // Whether stopping a background command ends what it started (`BotRunnerLifetime`), on or off.
+  const stops: BotSandboxReachLine[] = view.runnerLifetime
+    ? [{ id: 'stops', label: 'Stopping', text: view.runnerLifetime === 'job_object' || view.runnerLifetime === 'pid_namespace' ? 'Ends all it started' : 'Ends what it started', tip: `Background commands. ${botRunnerLifetimeText(view.runnerLifetime)}` }]
+    : []
+  if (view.setting.sandbox === 'off') return [{ id: 'commands', label: 'Commands', text: 'Like your own threads', tip: 'Bot permissions, approvals and secret masking still apply.' }, ...stops]
   const launchers = [launcherReach(view.provider, view.policy, view.reach?.work), ...(view.runner ? [launcherReach(BOT_SANDBOX_RUNNER_NAME, view.runner, view.reach?.runner)] : [])]
   const lines: BotSandboxReachLine[] = []
   const broken = launchers.filter((launcher): launcher is Extract<LauncherReach, { problem: string }> => 'problem' in launcher)
@@ -298,7 +332,7 @@ export function botSandboxReachLines(view: Pick<BotSandboxView, 'setting' | 'pol
   row('servers', 'Local servers', (launcher) => launcher.servers)
   const network = lines.find((line) => line.id === 'network')
   if (network && view.setting.network.kind === 'open') network.tip = 'Saved before Public web and Direct were separate choices. Pick one to change it.'
-  return lines
+  return [...lines, ...stops]
 }
 
 /** A network in words, for the bot: what its commands get. */
@@ -326,6 +360,23 @@ export function botSandboxRefusal(unavailable: BotSandboxUnavailable, computer: 
   return `This command did not run: your command sandbox can't start on ${computer}. Tell your owner: "I couldn't run commands on ${computer}: ${reason}. Choose **${BOT_SANDBOX_TURN_OFF}** on the card or under ${BOT_SANDBOX_WHERE}.${install}" Don't retry the command in this turn.`
 }
 
+/** The card's buttons that let a kept background command through (`BotSandboxCard.launch`). */
+export const BOT_SANDBOX_ALLOW_ONCE = 'Allow once'
+export const BOT_SANDBOX_KEEP_ALLOWING = 'Keep allowing'
+
+/**
+ * What `watch_start` is answered when the sandbox can't start and Mousse's runner keeps the command for the owner's card
+ * (`BotSandboxCard.launch`): it did not run, it must not be started again, and what to tell the owner.
+ */
+export function botRunnerHeldRefusal(unavailable: BotSandboxUnavailable, computer: string): string {
+  const reason = clause(botSandboxReasonText(unavailable))
+  const repair = unavailable.repair === 'install' || RECHECKABLE.has(unavailable.reason) ? ` To keep the sandbox on, choose **${BOT_SANDBOX_INSTALL}**.` : ''
+  return `This background command did not run: your command sandbox can't start on ${computer}. Mousse is keeping it for your owner's card. Don't start it again or run it another way: if your owner allows it there, Mousse starts it, and its end wakes you as usual. Tell your owner once: "I couldn't start a background command on ${computer}: ${reason}. It's waiting on the card: **${BOT_SANDBOX_ALLOW_ONCE}** runs it this one time outside the sandbox, and **${BOT_SANDBOX_KEEP_ALLOWING}** turns the sandbox off for me and runs it.${repair}"`
+}
+
+/** What `watch_start` is answered when the owner changed the sandbox after the turn read it: the runner fenced the start. */
+export const BOT_RUNNER_FENCED = "This background command did not run: your command sandbox setting changed after this turn read it. Don't start it again in this turn, and say in your reply that it did not start. In a later turn, start it again only if it is still needed and that turn's instructions allow it."
+
 /** The card Mousse posts in the bot's chat when its sandbox can't start: one per reason until it starts or is turned off. */
 export interface BotSandboxCard {
   type: 'sandbox'
@@ -340,6 +391,11 @@ export interface BotSandboxCard {
   entry?: string
   /** What the sandbox printed (`start_failed`), shown under Details. */
   detail?: string
+  /**
+   * A background command the runner keeps because the sandbox can't start: it never started, and the owner may let it
+   * through (`BotSandboxLaunchAnswer`) while the view lists it (`BotSandboxView.launches`), under the same `revision`.
+   */
+  launch?: { id: string; revision: number; command: string }
 }
 
 /** The card for `unavailable` on `computer`. */
@@ -369,7 +425,14 @@ export function isBotSandboxCard(value: unknown): value is BotSandboxCard {
   if (!value || typeof value !== 'object') return false
   const card = value as Record<string, unknown>
   return card.type === 'sandbox' && typeof card.computer === 'string' && typeof card.reason === 'string' && typeof card.text === 'string' &&
-    (card.repair === 'install' || card.repair === 'none') && (card.detail === undefined || typeof card.detail === 'string')
+    (card.repair === 'install' || card.repair === 'none') && (card.detail === undefined || typeof card.detail === 'string') &&
+    (card.launch === undefined || isHeldLaunch(card.launch))
+}
+
+function isHeldLaunch(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const launch = value as Record<string, unknown>
+  return typeof launch.id === 'string' && typeof launch.revision === 'number' && typeof launch.command === 'string'
 }
 
 /** Whether `value` is a saved network choice (`open` included, as saved before the choice was split). */
@@ -387,8 +450,9 @@ export function isBotSandboxNetworkChoice(value: unknown): value is BotSandboxGi
  * What the owner can do on a card of a command the sandbox stopped:
  * - `repair`: install what's missing (a terminal with the command typed) or start the sandbox again;
  * - `turn_off`: turn this bot's sandbox off;
- * - `allow_once` / `keep_allowing`: let the one stopped launch through, or keep allowing what it needed. These need a
- *   launch Mousse holds and can let through, which only Mousse's own command runner can do; no card offers them yet.
+ * - `allow_once` / `keep_allowing`: let the one stopped launch through, or keep allowing what it needed (the sandbox
+ *   off). These need a launch Mousse keeps and can let through, which only Mousse's own command runner can do: a card
+ *   with `launch` that the view still lists (`BotSandboxView.launches`).
  */
 export type BotSandboxCardAction = 'repair' | 'allow_once' | 'keep_allowing' | 'turn_off'
 
@@ -398,7 +462,7 @@ const RECHECKABLE: ReadonlySet<BotSandboxReason> = new Set(['start_failed', 'com
 /**
  * The buttons a card shows for `policy` now, in order: only what the bot's computer can do. `install`: Install has a
  * command to offer (`repair: 'install'`, and the computer gave one). `held`: a stopped launch the card can let through
- * (none yet: Allow once and Keep allowing come with Mousse's command runner).
+ * (`BotSandboxCard.launch`, still listed in `BotSandboxView.launches`).
  */
 export function botSandboxCardActions(policy: BotSandboxPolicy, options: { install: boolean; held?: boolean }): BotSandboxCardAction[] {
   if (policy.kind !== 'unavailable') return []

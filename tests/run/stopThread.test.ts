@@ -652,15 +652,46 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       expect(s.run(agentRun.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'agent' })
     })
 
-    it('the launched threads a person\'s Stop reaches stay the person\'s', async () => {
+    // A person stopped the launcher, not the thread it launched: that thread's run ends as its launcher's
+    // (`interruptedBy: 'launcher'`), never as `user`, so nothing reading it later says the owner stopped it.
+    it('the launched threads a person\'s Stop reaches end as their launcher\'s, not the person\'s', async () => {
       const s = await scene()
       const launched = s.d.store.createThread('Launched', undefined, undefined, { started: true, createdByThreadId: s.parentId })
       const agentRun = s.d.engine.store.createRun({ threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
       s.d.engine.markStarting(agentRun.runId)
       s.d.engine.markRunning(agentRun.runId)
       await s.d.orch.stopThread(s.parentId, 'user')
-      expect(s.run(agentRun.runId).outcome).toMatchObject({ stopRequested: true })
-      expect(s.run(agentRun.runId).outcome?.stopRequestedBy).toBeUndefined()
+      // Its end is written as a Stop's (`user`) by whatever ends it; the terminal write keeps the launcher as the cause.
+      await waitFor(() => s.terminal(agentRun.runId), 'the launched thread to stop')
+      expect(s.run(agentRun.runId)).toMatchObject({ status: 'interrupted', outcome: { stopRequested: true, interruptedBy: 'launcher' } })
+      await waitFor(() => s.terminal(s.parentRunId), 'the parent to stop')
+      expect(s.run(s.parentRunId).outcome).toMatchObject({ interruptedBy: 'user' })
+    })
+
+    // A bot's chat turn: its chat thread launched every job the bot ever handed off, and only that turn's own stop with it.
+    it('a Stop that names its launched threads (onlyLaunched) leaves the others running', async () => {
+      const s = await scene()
+      const start = (title: string) => {
+        const thread = s.d.store.createThread(title, undefined, undefined, { started: true, createdByThreadId: s.parentId })
+        const run = s.d.engine.store.createRun({ threadId: thread.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+        s.d.engine.markStarting(run.runId)
+        s.d.engine.markRunning(run.runId)
+        return { thread, run }
+      }
+      const earlier = start('Earlier job')
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const since = new Date().toISOString()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const own = start('This turn\'s job')
+      // Launched since the turn began, its job not recorded yet (its first message is still being sent).
+      const launching = start('A launch still in flight')
+      await s.d.orch.stopThread(s.parentId, 'user', { onlyLaunched: [own.thread.id], launchedSince: since })
+      expect(s.run(own.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
+      expect(s.run(launching.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
+      expect(s.run(earlier.run.runId).status).toBe('running')
+      expect(s.run(earlier.run.runId).outcome?.stopRequested).toBeFalsy()
+      await s.d.orch.stopThread(s.parentId, 'user', { clientRequestId: 'second', onlyLaunched: [] })
+      expect(s.run(earlier.run.runId).outcome?.stopRequested).toBeFalsy()
     })
 
     it('archiving the launcher stops its subagent but not a thread it handed work to', async () => {

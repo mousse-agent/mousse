@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { posix } from 'node:path'
 import { LINUX_RUN_KEPT_OPEN, LINUX_SYSTEM_FOLDERS } from '../../harness/linuxFolders'
 import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
@@ -67,7 +68,9 @@ export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held'
   if (platform === 'darwin') {
     // Seatbelt matches real paths (`/private/var`, not `/var`).
     const real = (paths: readonly string[]) => paths.map(realPath)
-    const profile = seatbeltProfile({ writable: real(folders.writable), readable: real(folders.readOnly), home: realPath(homedir()), network: policy.network })
+    // A folder named through a link inside the unreadable home is reached only if the link itself can be read.
+    const links = [...new Set([folders.cwd, ...folders.writable, ...folders.readOnly].flatMap(linkHops))]
+    const profile = seatbeltProfile({ writable: real(folders.writable), readable: real(folders.readOnly), home: realPath(homedir()), network: policy.network, links })
     return { program: SANDBOX_EXEC, args: ['-p', profile, ...innerArgv(command)] }
   }
   throw new Error(`Mousse has no command sandbox on ${botSandboxOsName(platform)}.`)
@@ -83,6 +86,29 @@ function realPath(path: string): string {
   } catch {
     return path
   }
+}
+
+/**
+ * The symbolic links met on the way to `path`, each at its real location (its folder's real path and its own name), as
+ * Seatbelt sees them while it follows the path. Empty for a path with no link or one that is gone.
+ */
+export function linkHops(path: string): string[] {
+  const hops: string[] = []
+  let current = '/'
+  try {
+    for (const part of path.split('/').filter(Boolean)) {
+      let next = posix.join(current, part)
+      // A chain of links: every link in it, up to 40 as the system allows.
+      for (let step = 0; step < 40 && lstatSync(next).isSymbolicLink(); step++) {
+        hops.push(posix.join(realPath(posix.dirname(next)), posix.basename(next)))
+        next = posix.resolve(posix.dirname(next), readlinkSync(next))
+      }
+      current = realPath(next)
+    }
+  } catch {
+    // A missing part: the links met so far.
+  }
+  return hops
 }
 
 /**
@@ -162,13 +188,15 @@ function sbString(path: string): string {
  * unreadable save for the bot's folders, only the bot's folders (and the temporary and device files a shell needs) are
  * writable, and with the network blocked no connection leaves the process. Later rules win in Seatbelt.
  */
-export function seatbeltProfile(input: { writable: readonly string[]; readable: readonly string[]; home: string; network: BotSandboxNetwork }): string {
+export function seatbeltProfile(input: { writable: readonly string[]; readable: readonly string[]; home: string; network: BotSandboxNetwork; links?: readonly string[] }): string {
   const mine = [...input.writable, ...input.readable]
   const lines = [
     '(version 1)',
     '(allow default)',
     `(deny file-read* (subpath ${sbString(input.home)}))`,
     ...(mine.length ? [`(allow file-read* ${mine.map((path) => `(subpath ${sbString(path)})`).join(' ')})`] : []),
+    // The links on the way to the bot's folders, each alone: what they point to stays as the rules above say.
+    ...(input.links?.length ? [`(allow file-read* ${input.links.map((path) => `(literal ${sbString(path)})`).join(' ')})`] : []),
     '(deny file-write*)',
     `(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/")${input.writable.map((path) => ` (subpath ${sbString(path)})`).join('')})`,
     ...(input.network.kind !== 'direct' && input.network.kind !== 'open' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : [])

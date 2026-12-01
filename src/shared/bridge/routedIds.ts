@@ -195,6 +195,16 @@ function outgoingReferenceId(id: string, context: QualifyContext): string {
   return context.self ? qualifyId(context.self, id) : id
 }
 
+/**
+ * A thread link in text, on its way in or out: a link that names its computer keeps it, whichever computer that is, so
+ * a link to a thread here stays a link to a thread here and is never read as a plain id that might be found elsewhere. A
+ * plain link is qualified with the computer that wrote it (`writer`), as a link written before links carried their
+ * computer names that computer's thread.
+ */
+function linkId(id: string, writer: string | undefined): string {
+  return parseQualifiedId(id) || !writer ? id : qualifyId(writer, id)
+}
+
 function mapReferenceText(
   content: string,
   map: (id: string) => string
@@ -231,17 +241,17 @@ function mapThreadLinks(content: string, map: (id: string) => string): string {
 /** Text the owner sent: its references, and with `links` its thread links too, named the way this computer names them. */
 function qualifyReferenceText(content: string, context: QualifyContext, links: boolean): string {
   const named = mapReferenceText(content, (id) => incomingReferenceId(id, context))
-  return links ? mapThreadLinks(named, (id) => incomingReferenceId(id, context)) : named
+  return links ? mapThreadLinks(named, (id) => linkId(id, context.node)) : named
 }
 
 /**
- * A message this computer sends to the owner, with the thread and project references and the thread links it carries
- * named the way the owner names them. Without it a reference to a thread of this computer would come back qualified
- * with the owner's node, pointing at a thread that is not there, and the owner's agent would take it for one of its own.
+ * A message this computer sends to the owner, with the thread and project references it carries named the way the owner
+ * names them, and its plain thread links named with this computer (`linkId`; a link that names a computer keeps it).
+ * Without it a reference to a thread of this computer would come back qualified with the owner's node, pointing at a
+ * thread that is not there, and the owner's agent would take it for one of its own.
  */
 export function outgoingMessageText(content: string, context: QualifyContext): string {
-  const map = (id: string): string => outgoingReferenceId(id, context)
-  return mapThreadLinks(mapReferenceText(content, map), map)
+  return mapThreadLinks(mapReferenceText(content, (id) => outgoingReferenceId(id, context)), (id) => linkId(id, context.self))
 }
 
 /** The value at `path`, rewritten in place of a copy; every other part is shared with `value`. */

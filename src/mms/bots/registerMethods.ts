@@ -1,4 +1,4 @@
-import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../shared/bots/personal/fileAccess'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
@@ -236,6 +236,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.expectedRevision !== undefined && !(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
       if (p.sandbox === undefined && p.network === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network or both')
       break
+    case 'bots.sandbox.launch':
+      if (typeof p.launchId !== 'string' || !p.launchId || p.launchId.length > 200) throw new DomainRpcError('invalid_params', "launchId is the kept command's id")
+      if (!BOT_SANDBOX_LAUNCH_ANSWERS.includes(p.answer as BotSandboxLaunchAnswer)) throw new DomainRpcError('invalid_params', 'answer is allow_once or keep_allowing')
+      if (!(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      break
     // The service checks the name and the description in plain words; this keeps a payload of the wrong shape out.
     case 'bots.model.setCustom':
       if (!text(p.name, 64)) throw new DomainRpcError('invalid_params', 'A slot needs a name')
@@ -267,6 +272,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.sandbox.install': return bots.sandboxInstall(botId, typeof p.entry === 'string' ? p.entry : undefined)
     case 'bots.fileAccess.get': return bots.fileAccessGet(botId)
     case 'bots.fileAccess.set': return bots.fileAccessSet(botId, p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+    case 'bots.sandbox.launch': return bots.sandboxLaunch(botId, p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)

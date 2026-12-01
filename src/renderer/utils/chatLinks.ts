@@ -8,8 +8,8 @@ import { parseBotLink } from '../../shared/botLink'
 import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
-import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
-import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { UNKNOWN_COMPUTER_NAME, threadIdOfHere, useComputersStore } from '../lib/computers'
+import { isQualifiedId } from '../../shared/threadRef'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
@@ -232,12 +232,7 @@ function navigationMark(): string {
 }
 
 /** The id a thread link names, as this window names it: this computer's node is dropped. */
-function threadIdOfLink(linked: string): string {
-  const qualified = parseQualifiedId(linked)
-  if (!qualified) return linked
-  const self = useComputersStore.getState().devices.find((device) => device.self)?.node
-  return qualified.node === self ? qualified.id : linked
-}
+const threadIdOfLink = threadIdOfHere
 
 /** Opens a file in the Files panel; a relative path is read from the thread's folder. */
 export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string }): void {

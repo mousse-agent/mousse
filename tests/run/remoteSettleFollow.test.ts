@@ -82,7 +82,8 @@ describe('a settle watch on another computer: what ends it', () => {
     ['stopped sharing its threads', { code: 'computer_not_shared', details: { reason: 'setting_off' } }, 'unreachable:computer_not_shared:setting_off', 'works on threads is off on Linux box'],
     ['too old', { code: 'computer_outdated' }, 'unreachable:computer_outdated', 'Mousse on Linux box is too old'],
     ['its agent reach left this computer out', { code: 'computer_not_allowed' }, 'unreachable:computer_not_allowed', 'Linux box no longer lets'],
-    ['the thread deleted there', { code: 'remote_thread_gone' }, 'deleted', 'that thread was deleted']
+    // That computer answers alike for a thread deleted there and one made private there.
+    ['the thread deleted or made private there', { code: 'remote_thread_gone' }, 'deleted', 'Linux box no longer shares that thread with this computer (it was deleted there, or made private)']
   ])('%s: the watch ends with one notice that says so', async (_name, fail, status, words) => {
     const { notices, watch, delivered } = world(fail)
     await vi.waitFor(() => expect(delivered).toHaveLength(1))

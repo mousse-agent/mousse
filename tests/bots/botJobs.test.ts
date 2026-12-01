@@ -9,7 +9,7 @@ import { getDefaultSettings } from '../../src/shared/settings'
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { threadsActOf } from '../../src/mms/bots/activation/BotEngine'
-import { jobAskerOf, jobResultOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../../src/mms/bots/jobs'
+import { endedLine, jobAskerOf, jobResultOf, jobStateOf, jobStep, jobStopCauseOf, resultLine, type JobThreadView } from '../../src/mms/bots/jobs'
 import { BOT_JOB_LINE_CHARS, BOT_REPORT_MAX_CHARS, jobLine } from '../../src/shared/bots/personal/jobs'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
@@ -23,6 +23,31 @@ describe('a thread\'s standing as a job', () => {
     ['idle', undefined]
   ] as const)('%s → %s', (status, state) => {
     expect(jobStateOf(status as JobThreadView['status'])).toBe(state)
+  })
+
+  // Who stopped a job's thread, from how its last run ended. Only a Stop aimed at that thread is the owner's: a restart
+  // (clean or after a crash), its launcher's Stop reaching it, or an agent's Stop never is.
+  it.each([
+    ['a Stop aimed at the thread', { status: 'interrupted', outcome: { interruptedBy: 'user' } }, 'owner'],
+    ['a queued run that Stop cancelled', { status: 'cancelled', outcome: { interruptedBy: 'user' } }, 'owner'],
+    ['its launcher\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'launcher' } }, 'launcher'],
+    ['an agent\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'agent' } }, 'agent'],
+    ['a restart', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a queued run a restart cancelled', { status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a provider cut-off', { status: 'interrupted', outcome: { interruptedBy: 'provider' } }, undefined],
+    ['an uncertain run', { status: 'uncertain', outcome: { interruptedBy: 'daemon_restart' } }, undefined],
+    ['a run that finished', { status: 'completed', outcome: null }, undefined],
+    ['no run', undefined, undefined]
+  ] as const)('stopped by: %s', (_name, run, cause) => {
+    expect(jobStopCauseOf(run)).toBe(cause)
+  })
+
+  it('the line of a stopped job with no answer says why it stopped; an answer or a setup failure comes first', () => {
+    expect(endedLine({ stoppedBy: 'restart' })).toMatch(/Mousse restarted/)
+    expect(endedLine({ stoppedBy: 'launcher' })).not.toMatch(/owner stopped/)
+    expect(endedLine({ stoppedBy: 'restart', result: 'Halfway there.' })).toBe('Halfway there.')
+    expect(endedLine({ stoppedBy: 'restart', setupFailure: { reason: 'The disk is full.', retryable: true } })).toBe('The disk is full.')
+    expect(endedLine({})).toBeUndefined()
   })
 
   it('a notice for waiting or ending, a quiet move back to working, and nothing for no change', () => {
@@ -199,6 +224,40 @@ describe('the ledger in the bot engine', () => {
     // Three days later the ledger still names the thread that did it.
     f.clock.now += 3 * 24 * 60 * 60 * 1000
     expect(f.store.recentJobs(botId, 6)).toEqual([expect.objectContaining({ id: jobId, threadId: 't1', state: 'done', line: 'Fixed the login redirect.' })])
+  })
+
+  // 1 Dec 2026: three jobs stopped by a restart (and before that by their launcher's Stop) were told to the bot as
+  // "stopped", and it told the owner they had stopped them. The notice and the ledger line now say who or what did.
+  it.each([
+    ['owner', /\(stopped: your owner stopped it\)/],
+    ['restart', /\(stopped: Mousse restarted and cut its turn off; nobody stopped it\)/],
+    ['launcher', /\(stopped: the turn that started it was stopped, which stopped it too; nobody stopped this thread itself\)/],
+    ['agent', /\(stopped: an agent stopped it, not your owner\)/]
+  ] as const)('a job stopped by %s: its notice and its ledger line say so', async (cause, said) => {
+    const jobId = await handOff('Fix the login page in project Web', 't1', 'm1')
+    threads.set('t1', { status: 'stopped', title: 'Fix the login page', stoppedBy: cause })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    const input = (noticeTurns()[0]!.trigger as { input: string }).input
+    expect(input).toMatch(said)
+    if (cause !== 'owner') expect(input).not.toMatch(/your owner stopped it/)
+    expect(f.store.job(jobId)).toMatchObject({ state: 'stopped', line: expect.stringMatching(/^Stopped: /) })
+  })
+
+  // A chat turn's Stop: the bot's chat thread launched every job it ever handed off, so the Stop names the jobs that
+  // turn started itself, and the bot's other jobs go on.
+  it('the owner\'s Stop of a chat turn reaches only the jobs that turn handed off', async () => {
+    const stops: Array<{ threadId: string; onlyLaunched?: readonly string[]; launchedSince?: string }> = []
+    f.host.stopThread = (threadId, opts) => { stops.push({ threadId, ...opts }) }
+    await handOff('Fix the login page in project Web', 't-earlier', 'm1')
+    await f.bots.service.chatSend({ botId, text: 'Open bot threads in a side panel', clientRequestId: 'm2' })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const { payload } = await start(f, activation.id)
+    f.bots.openJob(botId, activation.id, { threadId: 't-own', title: 'Side panel', project: 'Web', sent: 'Open bot threads in a side panel.' })
+    await f.bots.service.chatStop(botId)
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    // Its recorded jobs, and any launch since the turn began whose job is not recorded yet.
+    expect(stops).toEqual([{ threadId: activation.threadId, onlyLaunched: ['t-own'], launchedSince: activation.createdAt }])
   })
 
   it('a long message names on its job what that thread was handed; the ledger line skips the answer\'s heading', async () => {

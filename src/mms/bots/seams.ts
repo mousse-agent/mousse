@@ -8,6 +8,7 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
+import type { BotJobStopCause } from '../../shared/bots/personal/jobs'
 import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
 import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
@@ -85,7 +86,8 @@ export interface BotToolHost {
     }): { jobId: string } | undefined
     checkThread(botId: string, from: string, threadId: string): void
     trackedThread(botId: string, threadId: string): string | undefined
-    remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped'): void
+    /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
+    remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string }): string | undefined
     attempt(botId: string, ask: string): string | undefined
   }

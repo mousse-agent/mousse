@@ -1,4 +1,4 @@
-import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
@@ -466,6 +466,12 @@ export class BotChatService {
   async fileAccessSet(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
     this.engine.definitionOf(botId)
     return this.engine.setFileAccess(botId, change, expectedRevision, askId)
+  }
+
+  /** `bots.sandbox.launch`: the owner's Allow once or Keep allowing on a kept background command (`BotEngine.answerSandboxLaunch`). */
+  async sandboxLaunch(botId: string, launchId: string, answer: BotSandboxLaunchAnswer, expectedRevision: number): Promise<BotSandboxView> {
+    this.engine.definitionOf(botId)
+    return this.engine.answerSandboxLaunch(botId, launchId, answer, expectedRevision)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */

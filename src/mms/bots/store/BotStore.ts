@@ -3328,6 +3328,14 @@ export class BotStore {
     return this.run("UPDATE bot_reminders SET fired_json = ?, due_at = ? WHERE id = ? AND status = 'waiting' AND wake = 1 AND fired_json IS NULL", JSON.stringify(fired), dueAt, id) > 0
   }
 
+  /**
+   * A waiting wake on an event that has not happened yet now waits on `event`, until `dueAt`: a background command the
+   * runner kept, starting once the owner let it through. False when it no longer waits, or its event happened.
+   */
+  rearmWake(id: string, event: BotWakeEvent, dueAt: string): boolean {
+    return this.run("UPDATE bot_reminders SET event_json = ?, due_at = ? WHERE id = ? AND status = 'waiting' AND wake = 1 AND fired_json IS NULL", JSON.stringify(event), dueAt, id) > 0
+  }
+
   messageForgotten(botId: string, messageId: string): boolean {
     return !!this.get('SELECT 1 FROM bot_journal WHERE bot_id = ? AND source_key = ? AND redacted_at IS NOT NULL', botId, `bm:${messageId}`)
   }
