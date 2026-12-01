@@ -51,6 +51,24 @@
       "expiresAt": "2026-12-01T05:35:52.027Z"
     },
     {
+      "task": "fix-bot-worker-model-thread-create",
+      "session": "Animatrix-d9a664",
+      "machine": "Animatrix",
+      "branch": "fix-bot-worker-model-thread-create",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/orchestrator/agentModelOptions.ts",
+        "src/mms/orchestrator/agentThreadIntent.ts",
+        "src/mms/orchestrator/remoteThreadRequest.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/run/mcp/appTools/host.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/shared/bots/personal/authority.ts"
+      ],
+      "claimedAt": "2026-12-01T19:10:43.966Z",
+      "expiresAt": "2026-12-01T21:10:43.966Z"
+    },
+    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
