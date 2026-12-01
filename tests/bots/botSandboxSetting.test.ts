@@ -53,7 +53,8 @@ describe('the one-time setting of a bot from before the switch', () => {
   it('a bot set on is told once which of its command paths are held now; one set off is told nothing', () => {
     expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['pi'], 'linux', true)).toBe("Sandbox commands is now on for this bot. This bot's background commands and commands on Pi now run in the sandbox too, without the network. You can change this in About → Can use.")
     expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['claude'], 'darwin', false)).toBe("Sandbox commands is now on for this bot. This bot's background commands and secret commands now run in the sandbox too, without the network. You can change this in About → Can use.")
-    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'win32', false)).toBe("Sandbox commands is now on for this bot. On Windows, Mousse has no sandbox of its own, so this bot's background commands and secret commands can't run while it's on. You can change this in About → Can use.")
+    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'win32', false)).toBe("Sandbox commands is now on for this bot. On Windows, no sandbox can hold this bot's background commands, secret commands and commands on Codex, so they can't run while it's on. You can change this in About → Can use.")
+    expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'linux', true)).toBe("Sandbox commands is now on for this bot. This bot's background commands now run in the sandbox too, without the network. You can change this in About → Can use.")
     expect(botSandboxUpgradeNotice({ sandbox: 'off' }, ['claude'], 'win32', false)).toBeUndefined()
   })
 })

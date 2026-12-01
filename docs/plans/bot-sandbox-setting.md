@@ -88,7 +88,7 @@ The setting travels in the bot's bundle (bundle format 3). The destination check
 - **Existing bots**, written once when this version first starts, after which no code reads "unset":
   - Off only where every command path already ran outside a sandbox: Claude Code on Windows; Pi and Antigravity, except on Linux with bubblewrap, where their secret commands already ran in it without the network.
   - On with the network blocked for everything else, Codex on Windows included, and a Linux bot whose sandbox failed to start. It now shows the card with **Turn off sandbox for this bot** instead of failing every command.
-  - A bot set On gets one plain notice in its chat naming the paths that ran outside a sandbox before and are held now (background commands, secret commands where bubblewrap didn't hold them, Pi's commands), or, on Windows, that they can't run while it's on.
+  - A bot set On gets one plain notice in its chat naming the paths that ran outside a sandbox before and are held now (background commands, secret commands where bubblewrap didn't hold them, Pi's commands), or, on Windows, that they can't run while it's on, Codex's commands included.
 - **New bots**: On with the network open. Where that can't start, the card shows.
 
 ## Words

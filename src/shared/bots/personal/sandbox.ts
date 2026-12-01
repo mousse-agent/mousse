@@ -276,15 +276,17 @@ export function botSandboxUpgradeDefault(runtimes: readonly (BotSandboxRuntime |
 /**
  * The one chat notice of a bot the upgrade set On: which of its command paths ran outside any sandbox before and are
  * held now (background commands everywhere; secret commands but where bubblewrap held them; Pi's commands), or can't
- * run at all on Windows, where Mousse has no sandbox of its own. Undefined for a bot set Off.
+ * run at all on Windows, where Mousse has no sandbox of its own and Codex's can't keep a failed command in
+ * (`unsandboxed_retry`). Undefined for a bot set Off.
  */
 export function botSandboxUpgradeNotice(setting: Pick<BotSandboxSetting, 'sandbox'>, runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string, bubblewrap: boolean): string | undefined {
   if (setting.sandbox !== 'on') return undefined
   const secretHeld = platform === 'linux' && bubblewrap
-  const paths = ['background commands', ...(secretHeld ? [] : ['secret commands']), ...(runtimes.includes('pi') ? ['commands on Pi'] : [])]
+  const windows = platform === 'win32'
+  const paths = ['background commands', ...(secretHeld ? [] : ['secret commands']), ...(runtimes.includes('pi') ? ['commands on Pi'] : []), ...(windows && runtimes.includes('codex') ? ['commands on Codex'] : [])]
   const list = paths.length > 1 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths[0]!
-  const now = platform === 'win32'
-    ? `On Windows, Mousse has no sandbox of its own, so this bot's ${list} can't run while it's on.`
+  const now = windows
+    ? `On Windows, no sandbox can hold this bot's ${list}, so they can't run while it's on.`
     : `This bot's ${list} now run in the sandbox too, without the network.`
   return `Sandbox commands is now on for this bot. ${now} You can change this in About → Can use.`
 }
