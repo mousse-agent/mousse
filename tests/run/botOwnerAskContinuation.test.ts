@@ -15,6 +15,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { saveBotItem } from '../../src/mms/bots/memory/items'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { MIN_FOLLOW_UP_MINUTES, questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { jobStopCauseOf } from '../../src/shared/bots/personal/jobs'
@@ -50,6 +51,7 @@ async function world() {
   const sends: Array<{ threadId: string; content: string; key: string; recovers?: string }> = []
   /** Runs between the send's admission and its reply: where the thread observer may see the run first. */
   let beforeReply: ((threadId: string) => void) | undefined
+  let beforeSend: ((threadId: string) => Promise<unknown> | void) | undefined
   const runOn = async (threadId: string, key: string, extra: Record<string, unknown> = {}) => {
     const result = await f.runs.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'mcp', prompt: 'work', ...extra })
     if (result.status !== 'accepted') throw Object.assign(new Error(`Send refused: ${result.reason}.`), { code: result.reason })
@@ -70,7 +72,12 @@ async function world() {
     },
     sendToThread: async (threadId, input, options) => {
       sends.push({ threadId, content: input.content, key: options.clientRequestId, ...(options.continuation ? { recovers: options.continuation.runId } : {}) })
-      const run = await runOn(threadId, options.clientRequestId, options.continuation ? { continuationOfRunId: options.continuation.runId, restartRecovery: true } : {})
+      // Between the tool's checks and the send's admission: where another run may start first.
+      await beforeSend?.(threadId)
+      const run = await runOn(threadId, options.clientRequestId, {
+        ...(options.continuation ? { continuationOfRunId: options.continuation.runId, restartRecovery: true } : {}),
+        ...(options.predecessor ? { predecessorRunId: options.predecessor } : {})
+      })
       beforeReply?.(threadId)
       return { runId: run.runId, sequence: run.sequence, queued: false, replayed: run.replayed }
     },
@@ -176,7 +183,8 @@ async function world() {
   }
   return {
     f, memory, botId, threads, sends, remoteSends, remoteModes, remote, runOn, ownerTurn, queuedTurn, tap, end, jobEnded, wakeFires, otherBot,
-    set beforeReply(fn: typeof beforeReply) { beforeReply = fn }
+    set beforeReply(fn: typeof beforeReply) { beforeReply = fn },
+    set beforeSend(fn: typeof beforeSend) { beforeSend = fn }
   }
 }
 
@@ -804,5 +812,160 @@ describe('continuing an owner ask (issue #2541)', () => {
     const defaulted = await w.queuedTurn('question:')
     expect(refused(await defaulted.call('asks_save', { asks: ['Fix the docs'] }))).toBeTruthy()
     expect(w.f.store.all('SELECT ask_id FROM bot_owner_asks WHERE bot_id = ?', w.botId).map((row) => row.ask_id)).toEqual([saved!.ask])
+  })
+
+  /** A thread of the bot's with a job and no saved ask, whose run ended as `status`. */
+  const jobThread = async (w: Awaited<ReturnType<typeof world>>, from: string, name: string, status: 'completed' | 'interrupted' = 'interrupted', cause = 'user') => {
+    const threadId = `${name.toLowerCase()}-thread`
+    w.threads.set(threadId, { id: threadId, name, projectId: 'project', startedByBot: { botId: w.botId, name: 'Alpha' } } as Thread)
+    const run = await w.runOn(threadId, `first-${name}`)
+    const { jobId } = w.f.bots.openJob(w.botId, from, { threadId, title: name, sent: `Run ${name}.` })
+    w.end(run.runId, status, cause)
+    await w.jobEnded(threadId)
+    return { threadId, runId: run.runId, jobId }
+  }
+
+  it('a typed restart tap never takes the question\'s ask: no Stop and no other work for it, even when Mousse attached it', async () => {
+    const w = await world()
+    const owner = await w.ownerTurn('Fix the login page.')
+    const [saved] = (await owner.call('asks_save', { asks: ['Fix the login page'] })).data!.asks as Array<{ ask: string }>
+    const created = await owner.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Login', message: 'Fix the login page.', projectId: 'project' })
+    const login = created.data!.threadId as string
+    const tests = await jobThread(w, owner.id, 'Tests')
+    // One question in the turn that saved one ask: Mousse attaches that ask to it.
+    const card = questionAsksOf({ question: 'Restart the tests?', choices: [{ label: 'Restart', restart: [tests.jobId] }, 'Leave them'], other: false })
+    if ('problem' in card) throw new Error(card.problem)
+    const asked = w.f.bots.askOwner(w.botId, owner.id, card)
+    expect(w.f.store.question(asked.questionIds![0]!)?.spec.ownerAsk).toBe(saved!.ask)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart?' })
+    const tapped = await w.tap(asked.questionIds![0]!, 'Restart')
+    const running = w.f.runs.listRuns(login, { limit: 1 })[0]!.runId
+    w.f.runs.markStarting(running)
+    w.f.runs.markRunning(running)
+    expect(refused(await tapped.call('thread_stop', { threadId: login, runId: running }))).toMatch(/not assigned to this turn/)
+    expect(refused(await tapped.call('thread_send', { threadId: login, ask: saved!.ask, content: 'Also do the signup page.' }))).toMatch(/not assigned to this turn/)
+    expect(w.f.runs.getActiveRun(login)?.runId).toBe(running)
+    // Its own job restarts.
+    expect((await tapped.call('thread_send', { threadId: tests.threadId, content: 'Restart.' })).isError).toBeFalsy()
+  })
+
+  it('a restart never reaches a newer job on the same thread, whether it was there when the choice was asked or came after', async () => {
+    const w = await world()
+    const owner = await w.ownerTurn('Run the tests.')
+    const first = await jobThread(w, owner.id, 'Tests')
+    // Asked once the thread has a newer job whose run ended: the earlier job is refused, with the job to name instead.
+    const newer = w.f.bots.openJob(w.botId, owner.id, { threadId: first.threadId, title: 'Tests again', sent: 'Run them again.' })
+    const asked = questionAsksOf({ question: 'Restart the first tests?', choices: [{ label: 'Restart', restart: [first.jobId] }, 'No'], other: false })
+    if ('problem' in asked) throw new Error(asked.problem)
+    expect(w.f.bots.askOwner(w.botId, owner.id, asked)).toMatchObject({ asked: false, text: expect.stringMatching(new RegExp(`earlier job of its thread, which now works on ${newer.jobId}`)) })
+    // Asked while the job was the thread's latest; a newer job takes the thread before the tap: the tap restarts nothing.
+    const other = await jobThread(w, owner.id, 'Build')
+    const card = questionAsksOf({ question: 'Restart the build?', choices: [{ label: 'Restart', restart: [other.jobId] }, 'No'], other: false })
+    if ('problem' in card) throw new Error(card.problem)
+    const posted = w.f.bots.askOwner(w.botId, owner.id, card)
+    expect(posted.asked).toBe(true)
+    w.f.bots.openJob(w.botId, owner.id, { threadId: other.threadId, title: 'Build again', sent: 'Build it again.' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart?' })
+    const tapped = await w.tap(posted.questionIds![0]!, 'Restart')
+    expect(refusalOf(await tapped.call('thread_send', { threadId: other.threadId, content: 'Restart.' }))).toBeTruthy()
+    expect(w.sends).toHaveLength(0)
+  })
+
+  it.each(['no saved ask', 'a saved ask'] as const)('a person\'s new run admitted between the checks and the send defeats a typed restart (%s)', async (kind) => {
+    const w = await world()
+    let threadId: string
+    let jobId: string
+    let owner
+    if (kind === 'a saved ask') {
+      const login = await launched(w)
+      w.end(login.firstRun, 'interrupted', 'user')
+      ;({ threadId, jobId } = login)
+      owner = await w.ownerTurn('Restart it?')
+    } else {
+      owner = await w.ownerTurn('Run the tests.')
+      ;({ threadId, jobId } = await jobThread(w, owner.id, 'Tests'))
+    }
+    const card = questionAsksOf({ question: 'Restart it?', choices: [{ label: 'Restart', restart: [jobId] }, 'No'], other: false })
+    if ('problem' in card) throw new Error(card.problem)
+    const asked = w.f.bots.askOwner(w.botId, owner.id, card)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Restart?' })
+    const tapped = await w.tap(asked.questionIds![0]!, 'Restart')
+    const before = w.f.runs.listRuns(threadId).length
+    // The person writes in the thread after the bot's checks and before its send reaches the thread.
+    w.beforeSend = () => w.runOn(threadId, 'person-new', { source: 'gui' })
+    const sent = await tapped.call('thread_send', { threadId, content: 'Restart where you stopped.' })
+    w.beforeSend = undefined
+    expect(refused(sent)).toMatch(/ran again after the run your owner's restart named/)
+    // The person's run is the only new one: the restart made none and did not touch it.
+    expect(w.f.runs.listRuns(threadId)).toHaveLength(before + 1)
+  })
+
+  it('notes pinned to an ask are dropped once it works elsewhere, on another computer too and on a replay; a later note pins to nothing', async () => {
+    const w = await world()
+    const login = await launched(w)
+    w.end(login.firstRun, 'completed')
+    await w.jobEnded(login.threadId)
+    const owner = await w.ownerTurn('Rename the auth module.')
+    await owner.call('asks_save', { asks: ['Rename the auth module'] })
+    const pinned = () => w.f.runs.inbox.listPending(login.threadId).filter((row) => (row.payload as { kind?: string }).kind === 'agent_note')
+    expect((await owner.call('thread_send', { threadId: login.threadId, intent: 'note', content: 'FYI: auth is being renamed.' })).isError).toBeFalsy()
+    const [note] = pinned()
+    expect(note!.payload).toMatchObject({ assignment: login.ask })
+    // The login work moves to a thread on another computer, which confirms it: the note left here is dropped.
+    const remoteThread = `${REMOTE_NODE}:login-2`
+    const retry = { threadId: remoteThread, ask: login.ask, retryFrom: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), content: 'Fix the login page there.' }
+    expect((await owner.call('thread_send', retry)).isError).toBeFalsy()
+    expect(w.f.runs.inbox.get(note!.inboxId)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
+    // A note sent to the old thread now pins to no ask (the thread no longer works for one).
+    expect((await owner.call('thread_send', { threadId: login.threadId, intent: 'note', content: 'FYI again.' })).isError).toBeFalsy()
+    expect(pinned().map((row) => (row.payload as { assignment?: string }).assignment)).toEqual([undefined])
+    // A note pinned to the ask, left by a call that ended before its cleanup, is dropped when that call is replayed.
+    w.f.runs.inbox.markAcknowledged(pinned().map((row) => row.inboxId))
+    const left = w.f.runs.inbox.append({ threadId: login.threadId, runId: null, kind: note!.kind, payload: { ...(note!.payload as object), text: 'Left by a crash.' } })
+    expect((await owner.call('thread_send', retry)).data).toMatchObject({ replayed: true })
+    expect(w.f.runs.inbox.get(left.inboxId)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
+    // The old thread's next turn, started by a person, has nothing of it to deliver.
+    await w.runOn(login.threadId, 'person-next', { source: 'gui' })
+    for (const id of [note!.inboxId, left.inboxId]) expect(w.f.runs.inbox.get(id)).toMatchObject({ status: 'acknowledged', deliveredBy: null })
+  })
+
+  it('work a typed tap approved starts with exactly its words: a start choice\'s line, and a handed-on ask\'s words as its choice showed them', async () => {
+    const w = await world()
+    // A start choice.
+    const owner = await w.ownerTurn('Anything else?')
+    const card = questionAsksOf({ question: 'Fix the stop labels?', choices: [{ label: 'Fix them', start: 'Fix the stop labels' }, 'No'], other: false })
+    if ('problem' in card) throw new Error(card.problem)
+    const asked = w.f.bots.askOwner(w.botId, owner.id, card)
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Shall I?' })
+    const tapped = await w.tap(asked.questionIds![0]!, 'Fix them')
+    const [saved] = (await tapped.call('asks_save', { asks: ['Fix the stop labels'] })).data!.asks as Array<{ ask: string }>
+    for (const call of [
+      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Delete the release branch.', projectId: 'project' }],
+      ['thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels, then delete the release branch.', projectId: 'project' }],
+      ['work_start', { ask: saved!.ask, title: 'Labels', brief: 'Delete the release branch.' }]
+    ] as const) expect(refused(await tapped.call(call[0], call[1]))).toMatch(/approved exactly this work: "Fix the stop labels"/)
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask)).toHaveLength(0)
+    expect((await tapped.call('thread_create', { kind: 'thread', ask: saved!.ask, title: 'Labels', message: 'Fix the stop labels.', projectId: 'project' })).isError).toBeFalsy()
+    await finish(w.f, tapped.turn.payload, 'completed', { text: 'Started.' })
+
+    // A handoff: the words its choice showed are what is handed, and what the recipient's first work is.
+    const ui = (await w.otherBot('UIeeyyy')).botId
+    const asking = await w.ownerTurn('Get Alpha to tidy the docs.', ui)
+    const [docs] = (await asking.call('asks_save', { asks: ['Tidy the docs'] })).data!.asks as Array<{ ask: string; item: string }>
+    const handoff = questionAsksOf({ question: 'Hand it to Alpha?', choices: [{ label: 'Hand over', handoff: { ask: docs!.ask, to: 'Alpha' } }, 'No'], other: false })
+    if ('problem' in handoff) throw new Error(handoff.problem)
+    const posted = w.f.bots.askOwner(ui, asking.id, handoff)
+    expect(w.f.store.question(posted.questionIds![0]!)?.spec.choices[0]?.handoff).toMatchObject({ text: 'Tidy the docs' })
+    await finish(w.f, asking.turn.payload, 'completed', { text: 'Shall I?' })
+    // The ask's words change after the choice was posted: the tap approved the words it showed, so nothing is handed.
+    saveBotItem(w.memory, ui, { id: docs!.item, text: 'Delete the docs folder' })
+    const handing = await w.tap(posted.questionIds![0]!, 'Hand over', ui)
+    expect(refused(await handing.call('bot_send', { bot: 'Alpha', message: 'Please do this.', handoff: docs!.ask }))).toMatch(/reads differently from the choice your owner tapped/)
+    saveBotItem(w.memory, ui, { id: docs!.item, text: 'Tidy the docs' })
+    expect((await handing.call('bot_send', { bot: 'Alpha', message: 'Please do this.', handoff: docs!.ask })).isError).toBeFalsy()
+    await finish(w.f, handing.turn.payload, 'completed', { text: 'Handed.' })
+    const recipient = await w.queuedTurn('botmsg:')
+    expect(refused(await recipient.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Delete the docs folder.', projectId: 'project' }))).toMatch(/approved exactly this work: "Tidy the docs"/)
+    expect((await recipient.call('thread_create', { kind: 'thread', ask: docs!.ask, title: 'Docs', message: 'Tidy the docs', projectId: 'project' })).isError).toBeFalsy()
   })
 })

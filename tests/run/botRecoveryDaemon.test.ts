@@ -93,4 +93,27 @@ describe("a bot's recovery of a run a restart cut off", () => {
     }
     expect(w.d.engine.listRuns(target.id)).toHaveLength(2)
   })
+
+  it.each(['new message first', 'nothing since'] as const)('a restart the owner tapped goes only while its run is still the thread\'s latest, with %s', async (order) => {
+    const w = world()
+    const target = w.d.store.createThread('Stopped', w.project.id)
+    w.d.orch.setThreadModelOverride(target.id, PI)
+    const stopped = await w.d.engine.dispatch({ kind: 'send', threadId: target.id, clientRequestId: 'before-stop', source: 'gui' })
+    if (stopped.status !== 'accepted') throw new Error('send rejected')
+    w.d.engine.markStarting(stopped.runId)
+    w.d.engine.markRunning(stopped.runId)
+    w.d.engine.markTerminal(stopped.runId, 'interrupted', { interruptedBy: 'user' })
+    // The person's ordinary new message is admitted after the bot's checks and before its restart reaches the thread.
+    if (order === 'new message first') await w.d.orch.send('Something new.', false, { threadId: target.id, clientRequestId: 'new-message' })
+    const restart = () => w.orch.sendToThreadAsAgent(target.id, { content: 'Restart where you stopped.' }, {
+      clientRequestId: `thread_send:${w.chat.id}:act-1:restart:${target.id}`, actor: w.actor, predecessor: stopped.runId
+    })
+    if (order === 'new message first') {
+      await expect(restart()).rejects.toMatchObject({ code: 'continuation_superseded' })
+      expect(w.d.engine.listRuns(target.id)).toHaveLength(2)
+    } else {
+      expect((await restart()).runId).toBeTruthy()
+      expect(w.d.engine.listRuns(target.id)).toHaveLength(2)
+    }
+  })
 })

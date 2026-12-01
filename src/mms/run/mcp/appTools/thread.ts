@@ -745,11 +745,13 @@ const SEND_CONFLICTS: Readonly<Record<string, string>> = {
   continuation_stopped:
     'The thread was stopped after a restart cut its run off, so a bot does not start it again and nothing was sent. Only your owner restarts it: ask them with question_ask, giving a choice that carries restart: ["<job id>"].',
   continuation_not_restart:
-    'That run was not cut off by a restart, so nothing was sent. Read the thread again and send your message.'
+    'That run was not cut off by a restart, so nothing was sent. Read the thread again and send your message.',
+  continuation_superseded:
+    'That thread ran again after the run your owner\'s restart named (a new message or a Continue), so nothing was sent and nothing running there was touched. Read the thread; if it still needs a restart, ask your owner again with a new restart choice.'
 }
 
 /** The send refusals that left nothing behind: a saved ask's send that met one is settled as refused. */
-const NO_EFFECT_SEND_REFUSALS: ReadonlySet<string> = new Set(['continuation_exists', 'continuation_stopped', 'continuation_not_restart', 'continuation_source_active', 'continuation_not_found'])
+const NO_EFFECT_SEND_REFUSALS: ReadonlySet<string> = new Set(['continuation_exists', 'continuation_stopped', 'continuation_not_restart', 'continuation_source_active', 'continuation_not_found', 'continuation_superseded'])
 
 /** Why a personal bot's message did not join a running turn and is sent to start or wait for one instead (`botJoinRunning`). */
 const BOT_JOIN_FALLS_BACK: ReadonlySet<string> = new Set(['run_not_active', 'run_not_found', 'steer_target_not_ready', 'run_paused', 'ceiling_exceeded', 'questions_pending'])
@@ -1455,6 +1457,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         retryFrom: typeof args.retryFrom === 'string' ? args.retryFrom : undefined,
         kind, destination, payload, ...(target ? { target } : {})
       })
+      // A replay of a launch that already reached its thread: the cleanup its first call made is made again, in case that
+      // call ended before it (`dropLeftNotes`).
+      if (launch?.threadId && !launch.operation) dropLeftNotes(launch.ask, launch.threadId)
       return launch ? { ...owner, launch } : undefined
     } catch (error) {
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
@@ -1611,6 +1616,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage, runId: launched.runId,
       ...(launched.firstMessage === 'failed' ? { failure: 'failed' } : launched.firstMessage === 'sent' ? {} : { uncertain: true })
     })
+    // That computer confirmed the new thread: the ask works there now, so its notes left waiting here are dropped.
+    if (saved && launched.threadId) dropLeftNotes(saved.launch.ask, launched.threadId)
     // A personal bot's chat gets a chip for the thread it started there, with the first line of what it asked.
     if (bot && !launched.replayed) botChip(bot, 'thread_create', launched.threadId, launched.title, args.firstMessage)
     // Watched there once its first message is: a retry with the same key keeps the watch, or makes it once the message went.
@@ -1825,6 +1832,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
       threadId, runId: sent.runId, sent: saved.launch.payload.content
     })
+    // That computer confirmed it: an ask's new attempt works there now, so its notes left waiting here are dropped.
+    if (saved && !saved.launch.operation) dropLeftNotes(saved.launch.ask, threadId)
     if (bot && !sent.replayed) botChip(bot, 'thread_send', target.threadId, undefined, args.content)
     const { status: _status, ...rest } = sent
     // Watched there: Mousse follows that computer's run with reads and tells this thread when it settles.
@@ -2610,6 +2619,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true })
         // The run a restart cut off there, carried on by this message (`OwnerAskTarget`, `unsavedSend`): admitted once.
         let recover = saved?.launch.operation === 'recover' ? saved.launch.after : undefined
+        // A restart the owner's tap chose: the run it starts the thread again after, which no later run may have followed.
+        let fence = saved?.launch.fence
         // A restart the owner's tap chose for this thread is one operation of that tap: its key names the thread.
         let restartKey: string | undefined
         // The same turn asking again for a thread its tap restarted already: that one operation, replayed under its key.
@@ -2621,6 +2632,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           try {
             const unsaved = owner?.policy.unsavedSend(owner.botId, owner.activationId, threadId, target)
             recover = unsaved?.recover
+            fence = unsaved?.fence
             restartKey = unsaved?.key
           } catch (error) {
             throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
@@ -2633,7 +2645,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         // A personal bot's message joins the turn the thread is running, unless it asks to queue (queue: true).
         let notJoined: string | undefined
-        if (!saved && !recover && !restarted && ctx.turn.bot && args.queue !== true && host.steerRun) {
+        // A restart never joins or steers a run: one running now came after the run it restarts, and is not its to touch.
+        if (!saved && !recover && !restarted && !fence && ctx.turn.bot && args.queue !== true && host.steerRun) {
           const joined = await botJoinRunning(threadId, args.content, requestKey, args, ctx)
           if ('outcome' in joined) return joined.outcome
           notJoined = joined.notJoined
@@ -2647,7 +2660,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // A message held for the person keeps its notify watch: Continue makes it when it sends the message.
           sent = await host.sendToThread(threadId, { content: saved?.launch.payload.content ?? args.content }, {
             clientRequestId: sendKey, actor, ...(notify && !ctx.turn.bot ? { notify: { messageKey: requestKey } } : {}),
-            ...(recover ? { continuation: { runId: recover, restartRecovery: true as const } } : {})
+            ...(recover ? { continuation: { runId: recover, restartRecovery: true as const } } : {}),
+            ...(fence && !recover ? { predecessor: fence } : {})
           })
         } catch (error) {
           const code = (error as { code?: unknown } | null)?.code

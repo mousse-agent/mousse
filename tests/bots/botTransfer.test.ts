@@ -217,6 +217,37 @@ describe('personal bot transfer engine', () => {
     })).toThrow(/computer that started it/)
   })
 
+  it.each(['known', 'unknown'] as const)('on a current build, a continuation whose outcome is %s moves so a retry after the move starts or waits as it would have', async (outcome) => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const f = src.fixture
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Fix the login page.', clientRequestId: `retry-${outcome}` })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const chat = await start(f, owner.id)
+    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const source = f.bots.tools.ownerAsks!
+    const [saved] = source.save(botId, owner.id, ['Fix the login page'], src.memory)
+    const launch = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'thread', destination: 'project', payload: { title: 'Login' } })!
+    source.settle(botId, owner.id, launch, { threadId: 'login-thread', runId: 'run-1', sent: 'Fix it.', title: 'Login' })
+    const more = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'send', destination: 'login-thread', payload: { content: 'Also signup.' }, target: {} })!
+    source.settle(botId, owner.id, more, outcome === 'known' ? { threadId: 'login-thread', runId: 'run-2', sent: 'Also signup.' } : { uncertain: true })
+    // The ask's job ended before the move.
+    const [job] = f.store.jobsOfOwnerAsk(botId, saved!.ask)
+    expect(f.store.moveJob(job!.id, job!.state, 'done', {})).toBe(true)
+    await finish(f, chat.payload, 'completed', { text: 'Done.' })
+    let sent: Array<Record<string, unknown>> = []
+    await transferDirect(f, dst.fixture, botId, `trf_retry_${outcome}0001`, { rewrite: (bundle) => { sent = bundle.ownerLaunches as Array<Record<string, unknown>>; return bundle } })
+    // What an older build reads stays the conservative fence; a current build reads the known outcome beside it.
+    expect(sent[1]).toMatchObject({ state: 'transferred', operation: 'continue', ...(outcome === 'known' ? { operationState: 'launched' } : {}) })
+    if (outcome === 'unknown') expect(sent[1]!.operationState).toBeUndefined()
+    const retry = () => new OwnerAsks(dst.fixture.store).reserve({
+      botId, ask: saved!.ask, from: 'act-dst', caller: 'caller', kind: 'thread', destination: 'project', payload: { title: 'Login, again' }, mayStart: true, retryFrom: launch.key, workEnded: () => true
+    })
+    if (outcome === 'known') expect(retry()).toMatchObject({ key: expect.not.stringMatching(launch.key), fresh: true })
+    else expect(retry).toThrow(/computer that started it/)
+  })
+
   it("carries the owner's command sandbox setting; it starts again at revision 1 on the destination", async () => {
     const src = makeProfile()
     const dst = makeProfile()

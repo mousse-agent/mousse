@@ -892,7 +892,10 @@ export class BotTransferService {
       workId: typeof row.work_id === 'string' ? row.work_id : null,
       workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
       createdAt: String(row.created_at), updatedAt: String(row.updated_at),
-      ...(ownerAskOperationOf(row.payload_json) ? { operation: ownerAskOperationOf(row.payload_json) } : {})
+      ...(ownerAskOperationOf(row.payload_json) ? { operation: ownerAskOperationOf(row.payload_json) } : {}),
+      // Its known outcome, for a build that reads `operation`; an unconfirmed one (reserved, uncertain) stays unknown.
+      ...((ownerAskOperationOf(row.payload_json) === 'continue' || ownerAskOperationOf(row.payload_json) === 'recover') &&
+        (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? { operationState: row.state } : {})
     }))
 
     const usageSince = this.host.now() - BOT_USAGE_WINDOW_MS
@@ -1455,7 +1458,11 @@ export class BotTransferService {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
             row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
-            row.operation === undefined && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
+            // A launch keeps its known state; a continuation or recovery its known outcome (`operationState`); anything
+            // unconfirmed, and a handoff, arrives `transferred`.
+            row.operation === undefined
+              ? (row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred')
+              : (row.operation !== 'handoff' && (row.operationState === 'launched' || row.operationState === 'refused' || row.operationState === 'failed') ? row.operationState : 'transferred'),
             row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )
         }

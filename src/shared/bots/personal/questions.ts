@@ -25,7 +25,8 @@ export interface BotQuestionChoice {
   detail?: string
   restart?: string[]
   restartRuns?: Record<string, string>
-  handoff?: { ask: string; to: string }
+  /** `text`: filled in by Mousse when the question is asked, never by the bot: the ask's words the choice showed. */
+  handoff?: { ask: string; to: string; text?: string }
   start?: string
 }
 

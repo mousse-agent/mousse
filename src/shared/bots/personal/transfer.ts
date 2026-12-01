@@ -294,6 +294,12 @@ export interface BotTransferOwnerLaunchRow {
    * leaves this field out.
    */
   operation?: 'continue' | 'recover' | 'handoff'
+  /**
+   * A continuation or recovery whose outcome is known (`launched`, `refused`, `failed`): that state, for a build that
+   * reads `operation`, while `state` says `transferred` to one that does not. Absent while it is unconfirmed, and for a
+   * handoff, which always arrives `transferred`.
+   */
+  operationState?: 'launched' | 'refused' | 'failed'
 }
 
 export interface BotTransferTurnUsageRow {

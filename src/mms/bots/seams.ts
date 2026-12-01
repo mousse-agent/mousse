@@ -87,7 +87,7 @@ export interface BotToolHost {
      * carries on (`recover`), and, for a restart the owner's tap chose, the key that makes it that tap's one operation on
      * the thread (`key`, after the turn's request prefix). Throws when the turn may not send it now, with the next step.
      */
-    unsavedSend(botId: string, from: string, threadId: string, target: OwnerAskTarget): { recover?: string; key?: string }
+    unsavedSend(botId: string, from: string, threadId: string, target: OwnerAskTarget): { recover?: string; fence?: string; key?: string }
     /**
      * Work to a thread on another computer, whose state can't be read here: throws, before anything is sent, unless the
      * turn is the owner's own message or the work is ordinary work on a job known to have ended by itself, and unless

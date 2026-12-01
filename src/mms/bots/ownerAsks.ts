@@ -74,6 +74,8 @@ export interface OwnerAskLaunch<T = unknown> {
   operation?: OwnerAskOperation
   /** `recover`: the run it carries on. */
   after?: string
+  /** A restart the owner tapped: the run it starts the thread again after, which no other run may have followed. */
+  fence?: string
   /** Reserved by this call and never sent: a refusal before sending may free it. A replayed row never is. */
   fresh?: true
 }
@@ -89,11 +91,11 @@ export interface OwnerAskTarget {
 }
 
 /** A frozen payload as stored: a continuation's operation and the run it carries on beside the payload. */
-function frozenOf<T>(json: unknown): { payload: T; operation?: OwnerAskOperation; after?: string; handoff?: true } {
+function frozenOf<T>(json: unknown): { payload: T; operation?: OwnerAskOperation; after?: string; fence?: string; handoff?: true } {
   const value = JSON.parse(String(json)) as Record<string, unknown>
   if (!value || typeof value !== 'object' || (value.$op !== 'continue' && value.$op !== 'recover')) return { payload: value as T, ...(value && typeof value === 'object' && value.$op === 'handoff' ? { handoff: true as const } : {}) }
-  const { $op, $after, ...payload } = value
-  return { payload: payload as T, operation: $op as OwnerAskOperation, ...(typeof $after === 'string' ? { after: $after } : {}) }
+  const { $op, $after, $fence, ...payload } = value
+  return { payload: payload as T, operation: $op as OwnerAskOperation, ...(typeof $after === 'string' ? { after: $after } : {}), ...(typeof $fence === 'string' ? { fence: $fence } : {}) }
 }
 
 /** The operation a stored row of `bot_owner_ask_launches` did, from its frozen payload: undefined for a launch. */
@@ -114,7 +116,8 @@ function launchOf<T>(ask: string, row: Record<string, unknown>): OwnerAskLaunch<
     ...(typeof row.run_id === 'string' ? { runId: row.run_id } : {}),
     ...(typeof row.work_id === 'string' ? { workId: row.work_id } : {}),
     ...(frozen.operation ? { operation: frozen.operation } : {}),
-    ...(frozen.after ? { after: frozen.after } : {})
+    ...(frozen.after ? { after: frozen.after } : {}),
+    ...(frozen.fence ? { fence: frozen.fence } : {})
   }
 }
 
@@ -186,6 +189,13 @@ export class OwnerAsks {
     return row
   }
 
+  /** The words of the ask the owner's tap handed on under handoff key `key`, as the choice showed them. */
+  handoffText(key: string): string | undefined {
+    const row = this.store.get(`SELECT payload_json FROM bot_owner_ask_launches WHERE request_key = ? AND json_extract(payload_json, '$."$op"') = 'handoff'`, key)
+    const text = row ? (JSON.parse(String(row.payload_json)) as { text?: unknown }).text : undefined
+    return typeof text === 'string' ? text : undefined
+  }
+
   /** The bot the ask is assigned to: the bot its owner's tap handed it to (`handoff`), else the bot that saved it. */
   assignee(ask: string): string | undefined {
     const handed = this.handoffRow(ask)
@@ -212,9 +222,9 @@ export class OwnerAsks {
    * a launch that was not refused, or was handed on already: a handoff never races its sender's own launch. `limit`:
    * the device the tap came from, which the recipient's work is held to.
    */
-  handoff(input: { botId: string; ask: string; from: string; caller: string; to: string; messageId: string; limit?: PermissionMode }): string {
+  handoff(input: { botId: string; ask: string; from: string; caller: string; to: string; messageId: string; text: string; limit?: PermissionMode }): string {
     return this.store.db.transaction(() => {
-      const { botId, ask, from, caller, to, messageId, limit } = input
+      const { botId, ask, from, caller, to, messageId, text, limit } = input
       if (this.homeOf(ask) !== botId || this.assignee(ask) !== botId) throw new Error('That saved ask is not yours to hand on.')
       const launched = this.store.get(
         `SELECT request_key, thread_id FROM bot_owner_ask_launches WHERE ask_id = ? AND state <> 'refused' ORDER BY attempt DESC LIMIT 1`, ask)
@@ -226,7 +236,7 @@ export class OwnerAsks {
       this.store.run(
         `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'launched', ?, ?)`, ask, attempt, botId, from, caller, key, `bot:${to}`,
-        JSON.stringify({ $op: 'handoff', to, message: messageId }), limit ?? null, now, now
+        JSON.stringify({ $op: 'handoff', to, message: messageId, text }), limit ?? null, now, now
       )
       return key
     })
@@ -353,7 +363,7 @@ export class OwnerAsks {
     botId: string; ask: string; from: string; caller: string; kind: OwnerAskLaunchKind; destination: string
     payload: T; mayStart: boolean; retryFrom?: string; workEnded: (workId: string) => boolean; limit?: PermissionMode
     /** More work on the ask's own thread (`continue`), or carrying on the run a restart cut off there (`recover`, `after`). */
-    operation?: OwnerAskOperation; after?: string
+    operation?: OwnerAskOperation; after?: string; fence?: string
   }): OwnerAskLaunch<T> {
     return this.store.db.transaction(() => {
       const { botId, ask, from, caller, kind, destination, payload, mayStart, retryFrom, workEnded } = input
@@ -418,7 +428,7 @@ export class OwnerAsks {
    */
   private reserveContinuation<T>(input: {
     botId: string; ask: string; from: string; caller: string; kind: OwnerAskLaunchKind; destination: string
-    payload: T; limit?: PermissionMode; operation?: OwnerAskOperation; after?: string
+    payload: T; limit?: PermissionMode; operation?: OwnerAskOperation; after?: string; fence?: string
   }, previous: Record<string, unknown> | undefined): OwnerAskLaunch<T> {
     const { botId, ask, from, caller, destination, payload } = input
     if (this.assignee(ask) !== botId) throw new Error('That saved ask is unavailable.')
@@ -434,12 +444,12 @@ export class OwnerAsks {
     const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
     const now = this.store.now()
     const ceiling = this.ceilingOf(ask, input.limit)
-    const stored = { ...(payload as Record<string, unknown>), $op: input.operation, ...(input.after ? { $after: input.after } : {}) }
+    const stored = { ...(payload as Record<string, unknown>), $op: input.operation, ...(input.after ? { $after: input.after } : {}), ...(input.fence ? { $fence: input.fence } : {}) }
     this.store.run(
       `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 'send', ?, ?, ?, ?, 'reserved', ?, ?, ?)`, ask, attempt, botId, from, caller, key, destination, JSON.stringify(stored), ceiling ?? null, destination, now, now
     )
-    return { ask, key, payload, fresh: true, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}) }
+    return { ask, key, payload, fresh: true, ...(input.operation ? { operation: input.operation } : {}), ...(input.after ? { after: input.after } : {}), ...(input.fence ? { fence: input.fence } : {}) }
   }
 
   /**

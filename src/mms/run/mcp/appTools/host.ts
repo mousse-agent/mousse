@@ -534,7 +534,8 @@ export interface AppToolHost extends DelegationToolsHost {
    * `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
    */
-  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; continuation?: { runId: string; restartRecovery: true } }): Promise<AgentSendResult>
+  /** `predecessor`: a restart the owner tapped, admitted only while that run is still the thread's latest. */
+  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
   /**
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.

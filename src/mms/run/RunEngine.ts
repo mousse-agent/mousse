@@ -78,6 +78,8 @@ export type RunCommand =
        * admitted (`continuationRefusal`).
        */
       restartRecovery?: boolean
+      /** A restart the owner tapped: refused unless this ended run is still the thread's latest (`continuationRefusal`). */
+      predecessorRunId?: string
       /**
        * A follow-up on a subagent's thread (`continue_subagent`): the run and its delegation row are
        * written in one transaction. Without it, a run a person makes on a subagent's thread is
@@ -2500,6 +2502,15 @@ un_time_limits). */
    * been cut off by the daemon's stop, and no Stop of the thread since it was admitted.
    */
   private continuationRefusal(command: Extract<RunCommand, { kind: 'send' }>): string | null {
+    // A restart the owner tapped (`predecessorRunId`): admitted only while that ended run is still the thread's latest,
+    // so a run anything started after it (a person's new message, a Continue) is never preempted or doubled.
+    if (command.predecessorRunId) {
+      const before = this.store.getRun(command.predecessorRunId)
+      if (!before || before.threadId !== command.threadId) return 'continuation_not_found'
+      if (!TERMINAL_RUN_STATUSES.has(before.status) ||
+          this.store.db.statement('SELECT 1 FROM runs WHERE thread_id = ? AND ordinal > ? LIMIT 1').get(command.threadId, before.ordinal))
+        return 'continuation_superseded'
+    }
     if (!command.continuationOfRunId) return null
     const source = this.store.getRun(command.continuationOfRunId)
     if (!source || source.threadId !== command.threadId) return 'continuation_not_found'
