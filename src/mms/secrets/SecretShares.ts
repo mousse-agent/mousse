@@ -34,6 +34,12 @@ interface ShareRecord {
   usedUp?: string[]
 }
 
+/**
+ * Names a command already uses: a secret under one would replace it inside every command it is given to (`secret_run`
+ * sets it as an environment variable).
+ */
+const RESERVED_NAMES = new Set(['PATH', 'HOME', 'SHELL', 'PWD', 'LANG', 'TERM', 'TMP', 'TEMP', 'TMPDIR', 'NODE_OPTIONS', 'NODE_PATH', 'PYTHONPATH', 'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'PROGRAMDATA'])
+
 /** How long an ended form's record stays, so its chip still says what happened. */
 const ENDED_RECORD_KEEP_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -186,6 +192,7 @@ export class SecretShares extends EventEmitter {
       const where = raw.length > 1 ? ` (field ${index + 1})` : ''
       if (!isKeyName(entry.name)) throw new SecretRequestError('invalid', `Name it with a word like GITHUB_TOKEN${where}.`)
       if (seen.has(entry.name)) throw new SecretRequestError('invalid', `${entry.name} is named twice.`)
+      if (RESERVED_NAMES.has(entry.name)) throw new SecretRequestError('invalid', `Commands already use ${entry.name}; name it something else, like MY_${entry.name}.`)
       seen.add(entry.name)
       const problem = secretValueProblem(entry.value)
       // The problem never repeats the value.

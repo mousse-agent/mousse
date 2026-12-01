@@ -418,7 +418,7 @@ export class MousseMainService extends MmsProfileServices {
         shares: services.secretShares ? {
           share: (input) => {
             const { usableIn, ...share } = services.secretShares!.share(input)
-            const text = secretShareNote(share, Date.now())
+            const text = secretShareNote(share)
             const bot = share.botId ? services.personalBots?.service : undefined
             // A bot's chat keeps a quiet line the bot reads next turn, drawn as the chip there.
             if (share.botId && bot) bot.postSecretShare(share.botId, share.shareId, text)

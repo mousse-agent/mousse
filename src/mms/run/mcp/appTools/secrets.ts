@@ -57,7 +57,7 @@ const REQUEST_DEFINITION: Tool = {
 const RUN_DEFINITION: Tool = {
   name: 'secret_run',
   description: [
-    'Run one shell command in the thread\'s project folder with secrets the user gave this thread (through secret_request).',
+    'Run one shell command in the thread\'s project folder with secrets the user gave this thread (through secret_request, or shared with /secform).',
     'Each secret is the environment variable of its name (as: "env", the default), or a private file whose path is in NAME_FILE',
     '(as: "file"); the file is deleted when the command ends. Refer to the variable in the command (e.g. "$HF_TOKEN"), never the value.',
     'The output comes back with every secret masked, and Authorization headers hidden.',
@@ -244,7 +244,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       approvalPrompt: 'Allow the agent to run this command with a secret you gave this thread?',
       // A personal bot's owner allowed "use secrets you give it" and "run commands": that is its answer, so nothing asks.
       botGrantAnswers: true,
-      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
+      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request, or shared with /secform): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
       class: 'mutation',
       listed: () => Boolean(secrets()),
       available: (turn) => (secrets() ? runAvailable(turn) : 'secret_run is not available here.'),
