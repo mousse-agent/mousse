@@ -8,6 +8,9 @@ import type { ChildProcess } from 'node:child_process'
 import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
+/** Background commands run like the owner's own (the bot's sandbox is off). */
+const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
+
 const MIN = 60_000
 let f: BotFixture
 let botId: string
@@ -179,7 +182,7 @@ describe('idleness (no caller outside tests yet)', () => {
     const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const running = await start(f, chat.id)
     // Hand-authored process stub: the watcher really registers, but starts no shell or process.
-    const watcher = f.bots.tools.watchers!.start(botId, chat.id, { command: 'build', brief: 'Check the build.', minutes: 60 })
+    const watcher = f.bots.tools.watchers!.start(botId, chat.id, { sandbox: OPEN_SANDBOX, command: 'build', brief: 'Check the build.', minutes: 60 })
     await finish(f, running.payload, 'completed', { text: 'Watching.' })
     expect(Date.parse(f.bots.nextDueAt(botId)!) - f.clock.now).toBeGreaterThan(30 * MIN)
     expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.watchers?.[0]?.id).toBe(watcher.watcherId)

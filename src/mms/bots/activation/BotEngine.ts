@@ -133,8 +133,9 @@ import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WA
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
+import { mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -321,7 +322,7 @@ export interface BotEngineHost {
    */
   pullRequestState?(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
   /** Starts a watcher's command (tests); default `child_process.spawn`. */
-  spawnWatcher?: (command: string, options: SpawnOptions) => ChildProcess
+  spawnWatcher?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
   /** The profile's background jobs, shared with threads' monitors; absent: the engine keeps its own. */
   backgroundJobs?: BackgroundJobService
   harness: {
@@ -11812,9 +11813,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * happened: it is a wake on a `watcher` event, so loop detection holds (`refuseWakeLoop`). Any chat turn may start one,
    * whatever started it, and any run's main turn (`BOT_TURN_KINDS`'s `watchStart`), detached: it returns at once, the run
    * goes on and ends as usual, and the wake comes in the chat, never to the run. There is no count of how many run at once.
-   * Its card shows on the turn's reply.
+   * Its card shows on the turn's reply. `input.sandbox`: the bot's sandbox for Mousse's runner, as the turn read it
+   * (`BotCommandSandbox.runner`): held runs it in the sandbox with its folders, open in a shell like the owner's own,
+   * and unavailable refuses it with the words the owner's card has.
    */
-  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number }): { watcherId: string; until: string } {
+  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy }): { watcherId: string; until: string } {
     this.entry(botId)
     const setting = this.store.activation(from)
     if (!setting || setting.botId !== botId || !turnRightsOf(setting).watchStart)
@@ -11834,6 +11837,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
     if (!this.turnHoldsCommands(setting)) throw new BotEngineError('permission_required', "This turn doesn't run commands, so it can't start a background command. Say in your reply what you would run.")
+    if (input.sandbox.kind === 'unavailable') throw new BotEngineError('sandbox_unavailable', botSandboxRefusal(input.sandbox, this.sandboxComputer()))
     // A destructive command (`commandRisk`) runs in the background only under the bot's Full commands as its grant gives
     // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
     // so from there it goes to work.
@@ -11858,7 +11862,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(join(scratch, 'tmp'), { recursive: true, mode: 0o700 })
       mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
       const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
-      this.watchers.start({ id: watcherId, botId, title, command, ...(match ? { match } : {}), limitMs, cwd: this.filesFolder(botId), env })
+      const cwd = this.filesFolder(botId)
+      // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run.
+      const held = input.sandbox.kind === 'held' ? mousseHeldSpawn(input.sandbox, command, { cwd, writable: [cwd, scratch], readOnly: [] }, (this.host.platform ?? process.platform) as NodeJS.Platform) : undefined
+      this.watchers.start({ id: watcherId, botId, title, command, ...(match ? { match } : {}), limitMs, cwd, env, ...(held ? { program: { file: held.program, args: held.args } } : {}) })
       // It runs on Full commands: it stops if they go.
       if (destructive && full) this.fullWatchers.add(watcherId)
     } catch (error) {

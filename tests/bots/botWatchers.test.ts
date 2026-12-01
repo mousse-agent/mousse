@@ -20,6 +20,11 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botSandboxRefusal, type BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
+import type { WatcherSpec } from '../../src/mms/bots/watchers'
+
+/** Background commands run like the owner's own (the bot's sandbox is off). */
+const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
 
 let f: BotFixture
 let botId: string
@@ -84,7 +89,7 @@ const wakeTurn = (id: string) => f.store.listActivations(botId).find((row) => ro
 async function watch(mode: string, extra: { match?: string; minutes?: number } = {}) {
   const pidFile = join(dir, `${mode}-${Math.random().toString(16).slice(2)}.pid`)
   const turn = await chat(`Watch the ${mode} build`, `m-${pidFile}`)
-  const started = f.bots.tools.watchers!.start(botId, turn.activation.id, { command: command(mode, pidFile), brief: 'Tell them how the build went.', title: 'Nightly build', ...extra })
+  const started = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command(mode, pidFile), brief: 'Tell them how the build went.', title: 'Nightly build', ...extra })
   await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
   return { ...started, pidFile, turn }
 }
@@ -123,7 +128,7 @@ describe('a watcher ends and wakes the bot once', () => {
     await f.bots.service.chatSend({ botId, text: 'From my phone: watch the build', clientRequestId: 'phone-watch', from: { limit: 'ask', node: 'n_phone' } })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const turn = await start(f, activation.id)
-    const { watcherId } = f.bots.tools.watchers!.start(botId, activation.id, { command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    const { watcherId } = f.bots.tools.watchers!.start(botId, activation.id, { sandbox: OPEN_SANDBOX, command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
     await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
     expect(f.store.reminder(watcherId)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
     await until(() => f.store.reminder(watcherId)?.fired !== null)
@@ -246,7 +251,7 @@ describe('who may start one', () => {
       const turn = await start(f, id)
       const spawn = vi.spyOn(BotWatchers.prototype, 'start').mockImplementation(() => {})
       try {
-        expect(f.bots.tools.watchers!.start(botId, id, { command: 'make test', brief: 'Report results.' })).toMatchObject({ watcherId: expect.any(String) })
+        expect(f.bots.tools.watchers!.start(botId, id, { sandbox: OPEN_SANDBOX, command: 'make test', brief: 'Report results.' })).toMatchObject({ watcherId: expect.any(String) })
         expect(spawn).toHaveBeenCalledOnce()
         expect([...turn.prepared.policy.tools!.allow!].sort()).toEqual(ownerTools)
       } finally {
@@ -257,7 +262,7 @@ describe('who may start one', () => {
 
   it('a bot without "run commands" is refused, and nothing runs', async () => {
     const turn = await chat('Watch the build', 'm1')
-    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: command('sleep', join(dir, 'never.pid')), brief: 'x' })).toThrow('run commands')
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('sleep', join(dir, 'never.pid')), brief: 'x' })).toThrow('run commands')
     expect(f.store.waitingReminders(botId)).toEqual([])
   })
 
@@ -277,11 +282,11 @@ describe('who may start one', () => {
   it('a destructive command from the chat runs only under the bot\'s Full commands, read from its grant', async () => {
     await allowCommands()
     const turn = await chat('Watch the build', 'm1')
-    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })).toThrow("owner's OK")
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: destructive(join(dir, 'never.pid')), brief: 'x' })).toThrow("owner's OK")
     // Allowed while the chat turn runs: the same turn may start it now, as the grant gives it now.
     await allowFullCommands()
     const pidFile = join(dir, `full-${Math.random().toString(16).slice(2)}.pid`)
-    expect(f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(pidFile), brief: 'x' })).toMatchObject({ watcherId: expect.any(String) })
+    expect(f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: destructive(pidFile), brief: 'x' })).toMatchObject({ watcherId: expect.any(String) })
     await finish(f, turn.payload, 'completed', { text: 'Watching.' })
     const pid = await pidOf(pidFile)
     // Full commands switched off: the destructive command it started on them stops; an ordinary one runs on.
@@ -309,7 +314,7 @@ describe('who may start one', () => {
     const turn = await chat('Clean up', 'm1')
     const spawn = vi.spyOn(BotWatchers.prototype, 'start').mockImplementation(() => {})
     try {
-      const call = () => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })
+      const call = () => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: destructive(join(dir, 'never.pid')), brief: 'x' })
       if (starts) expect(call()).toMatchObject({ watcherId: expect.any(String) })
       else expect(call).toThrow("owner's OK")
       expect(spawn).toHaveBeenCalledTimes(starts ? 1 : 0)
@@ -326,7 +331,7 @@ describe('who may start one', () => {
     const work = await start(f, workId)
     // A command that runs until the test lets it end.
     const pidFile = join(dir, `work-${Date.now()}.pid`)
-    const { watcherId } = f.bots.tools.watchers!.start(botId, workId, { command: command('gate', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    const { watcherId } = f.bots.tools.watchers!.start(botId, workId, { sandbox: OPEN_SANDBOX, command: command('gate', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
     await finish(f, work.payload, 'completed', { text: 'I started the build.' })
     const pid = await pidOf(pidFile)
     // The run never waits for it: it ended with its report, while the command still runs.
@@ -364,7 +369,7 @@ describe('who may start one', () => {
     expect(work.prepared.authority.appTools.has('watch_start')).toBe(true)
     const spawn = vi.spyOn(BotWatchers.prototype, 'start').mockImplementation(() => {})
     try {
-      const call = () => f.bots.tools.watchers!.start(botId, workId, { command: 'make test', brief: 'Report results.' })
+      const call = () => f.bots.tools.watchers!.start(botId, workId, { sandbox: OPEN_SANDBOX, command: 'make test', brief: 'Report results.' })
       if (starts) expect(call()).toMatchObject({ watcherId: expect.any(String) })
       else expect(call).toThrow("This turn doesn't run commands")
       expect(spawn).toHaveBeenCalledTimes(starts ? 1 : 0)
@@ -379,12 +384,61 @@ describe('who may start one', () => {
     const turn = await chat('Watch them all', 'm1')
     // Past the old cap of three.
     const files = Array.from({ length: 5 }, (_, n) => join(dir, `n${n}-${Date.now()}.pid`))
-    for (const file of files) f.bots.tools.watchers!.start(botId, turn.activation.id, { command: command('sleep', file), brief: 'x' })
+    for (const file of files) f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command('sleep', file), brief: 'x' })
     expect(f.bots.tools.watchers!.list(botId)).toHaveLength(files.length)
     const pids = await Promise.all(files.map(pidOf))
     for (const view of f.bots.tools.watchers!.list(botId)) f.bots.tools.watchers!.stop(botId, view.id)
     // Stop ends each tree; none is left holding the bot's folder.
     await until(() => pids.every((pid) => !alive(pid)))
+  })
+})
+
+/**
+ * What the bot's sandbox for Mousse's runner says, as the turn read it (`BotCommandSandbox.runner('watcher')`): open
+ * runs the command in a shell like the owner's own (every row above), held runs it in the sandbox with only its files
+ * folder and its own scratch writable, and unavailable runs nothing and leaves no wake waiting.
+ */
+describe("a background command runs as the bot's sandbox says", () => {
+  /** The spec the engine starts, without starting it. */
+  async function started(sandbox: BotSandboxPolicy) {
+    await allowCommands()
+    const turn = await chat('Watch the build', `m-${sandbox.kind}`)
+    const specs: WatcherSpec[] = []
+    vi.spyOn(BotWatchers.prototype, 'start').mockImplementation((spec) => { specs.push(spec) })
+    return { call: () => f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox, command: 'make test', brief: 'Report results.' }), specs }
+  }
+  afterEach(() => vi.restoreAllMocks())
+
+  it("unavailable: refused with the words of the owner's card; nothing starts and no wake waits", async () => {
+    const unavailable = { kind: 'unavailable', revision: 2, reason: 'missing_packages', provider: 'Mousse', missing: ['bubblewrap'], repair: 'install' } as const
+    const { call, specs } = await started(unavailable)
+    expect(call).toThrow(botSandboxRefusal(unavailable, 'this computer'))
+    expect(specs).toEqual([])
+    expect(f.store.waitingReminders(botId)).toEqual([])
+  })
+
+  it('open: a shell, as the owner\'s own commands run', async () => {
+    const { call, specs } = await started(OPEN_SANDBOX)
+    call()
+    expect(specs).toHaveLength(1)
+    expect(specs[0]!.program).toBeUndefined()
+  })
+
+  it.each([['blocked', true], ['open', false]] as const)('held, network %s: in the sandbox, with only its files folder and its own scratch writable', async (network, unshared) => {
+    f.close()
+    f = botFixture({ platform: 'linux' })
+    await f.bots.reconcileOnStartup()
+    botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
+    const { call, specs } = await started({ kind: 'held', revision: 3, network: { kind: network } })
+    const { watcherId } = call()
+    const program = specs[0]!.program!
+    expect(program.file).toMatch(/bwrap$/)
+    const binds = program.args.flatMap((arg, index) => (arg === '--bind' ? [program.args[index + 1]!] : []))
+    expect(binds).toEqual([specs[0]!.cwd, expect.stringContaining(`watch-${watcherId}`)])
+    expect(program.args.includes('--unshare-net')).toBe(unshared)
+    expect(program.args.slice(-3)).toEqual(['/bin/sh', '-c', 'make test'])
+    // What the bot and its owner see is still the command.
+    expect(specs[0]!.command).toBe('make test')
   })
 })
 

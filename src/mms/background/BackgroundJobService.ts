@@ -117,6 +117,11 @@ export interface JobSpec {
   label: string
   /** A command run in a shell from `cwd`, or a WebSocket at `url`; neither for a hold. */
   command?: string
+  /**
+   * The program that runs `command` instead of a shell, with its arguments (a bot's command held in Mousse's sandbox,
+   * `mousseHeldSpawn`). `command` is still what is shown.
+   */
+  program?: { file: string; args: readonly string[] }
   url?: string
   cwd?: string
   /** A command's whole environment. Required for a command: nothing is taken from this process. */
@@ -147,7 +152,8 @@ export interface JobSocket {
 }
 
 export interface BackgroundJobServiceDeps {
-  spawn?: (command: string, options: SpawnOptions) => ChildProcess
+  /** Starts a command: in a shell (`options.shell`), or `args` given, the program `command` with them, without one. */
+  spawn?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
   connect?: (url: string) => JobSocket
   /** Signals a command's tree: on macOS and Linux its process group (`-pid`) only; on Windows its tree from `pid`. */
   kill?: (pid: number, signal: NodeJS.Signals) => void
@@ -330,15 +336,19 @@ export class BackgroundJobService {
 
   private spawn(job: Job): void {
     const windows = (this.deps.platform ?? process.platform) === 'win32'
-    const child = (this.deps.spawn ?? nodeSpawn)(job.command!, {
+    const options: SpawnOptions = {
       cwd: job.cwd,
       env: job.spec.env,
-      shell: true,
+      shell: !job.spec.program,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // Its own process group, so a stop ends everything it started.
       detached: !windows
-    })
+    }
+    const program = job.spec.program
+    const child = this.deps.spawn
+      ? program ? this.deps.spawn(program.file, options, program.args) : this.deps.spawn(job.command!, options)
+      : program ? nodeSpawn(program.file, [...program.args], options) : nodeSpawn(job.command!, options)
     job.child = child
     if (child.pid !== undefined) {
       job.pid = child.pid

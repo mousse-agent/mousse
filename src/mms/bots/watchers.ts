@@ -51,6 +51,8 @@ export interface WatcherSpec {
   cwd: string
   /** Its whole environment (`lockedEnv`): nothing else is taken from Mousse's own. */
   env: NodeJS.ProcessEnv
+  /** The program that runs `command` in the bot's sandbox (`mousseHeldSpawn`); absent: a shell, as the owner's own. */
+  program?: { file: string; args: readonly string[] }
 }
 
 export interface WatcherView {
@@ -83,7 +85,7 @@ export interface BotWatchersDeps {
   onEnd(spec: WatcherSpec, end: WatcherEnd, tail: string): void
   /** The shared background jobs; tests and a lone engine get their own. */
   jobs?: BackgroundJobService
-  spawn?: (command: string, options: SpawnOptions) => ChildProcess
+  spawn?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
   now?: () => number
   setTimer?: (fn: () => void, ms: number) => { clear(): void }
   /** Signals a command's tree (tests); default its process group on macOS and Linux, its tree on Windows. */
@@ -171,6 +173,7 @@ export class BotWatchers {
         kind: 'watcher',
         label: spec.title,
         command: spec.command,
+        ...(spec.program ? { program: spec.program } : {}),
         cwd: spec.cwd,
         env: spec.env,
         ...(spec.match ? { match: spec.match } : {}),

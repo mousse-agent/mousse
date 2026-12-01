@@ -43,15 +43,15 @@ class FakeChild extends EventEmitter {
 
 function setup() {
   const children: FakeChild[] = []
-  const spawned: Array<{ command: string; options: SpawnOptions }> = []
+  const spawned: Array<{ command: string; options: SpawnOptions; args?: readonly string[] }> = []
   const killed: string[] = []
   /** Whether a process is still in the command's process group (what it left running). */
   const group = { alive: true }
   const jobs = new BackgroundJobService({
-    spawn: (command, options) => {
+    spawn: (command, options, args) => {
       const child = new FakeChild(1000 + children.length)
       children.push(child)
-      spawned.push({ command, options })
+      spawned.push({ command, options, ...(args ? { args } : {}) })
       return child as unknown as ChildProcess
     },
     kill: (pid, signal) => { killed.push(`${pid} ${signal}`) },
@@ -163,6 +163,16 @@ describe('what the service refuses', () => {
     expect(s.watchers.list()).toEqual([])
     // A hold runs nothing, so it needs none.
     expect(bare.keepWorking({ threadId: 't1', reason: 'waiting on CI' })).toMatchObject({ kind: 'keep_working' })
+  })
+
+  it('a bot\'s command held in its sandbox: its program runs with no shell, in its own group; what is shown is the command', () => {
+    const s = setup()
+    s.watchers.start(s.watcher('rem_1', { program: { file: '/usr/bin/bwrap', args: ['--unshare-net', '--chdir', '/bots/bot1/files', '/bin/sh', '-c', 'make rem_1'] } }))
+    expect(s.spawned).toEqual([{ command: '/usr/bin/bwrap', options: expect.objectContaining({ shell: false, detached: true, cwd: '/bots/bot1/files' }), args: ['--unshare-net', '--chdir', '/bots/bot1/files', '/bin/sh', '-c', 'make rem_1'] }])
+    expect(s.watchers.list().map((view) => view.command)).toEqual(['make rem_1'])
+    // Without one, a shell, as before.
+    s.watchers.start(s.watcher('rem_2'))
+    expect(s.spawned[1]).toEqual({ command: 'make rem_2', options: expect.objectContaining({ shell: true }) })
   })
 
   it('a bot\'s job that would hold its owner: a bot\'s chat has one slot, so its commands are always detached', () => {

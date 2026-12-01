@@ -1269,9 +1269,12 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const decided = bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'watch_start', args: { command: args.command } })
           if (!decided.ok) return error(checkMessage(decided))
         }
-        // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now.
+        // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now. It runs
+        // as the bot's sandbox says for Mousse's own runner, probed now (an unavailable one posts the owner's card).
         try {
+          const sandbox = await bot.sandbox.runner('watcher')
           const started = watchers.start(call.botId, call.activationId, {
+            sandbox,
             command: args.command,
             brief: args.brief,
             ...(typeof args.title === 'string' ? { title: args.title } : {}),

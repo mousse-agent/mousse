@@ -8,6 +8,7 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
+import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
@@ -238,10 +239,11 @@ export interface BotToolHost {
   /**
    * Background commands (`watch_start`, `watch_list`, `watch_stop`): a command that runs beside the bot and wakes it in its
    * chat when it exits, prints a line matching `match`, or reaches its time limit (`minutes`). `from` is the chat turn that
-   * starts it. Throws, with why in words for the bot, when it can't start. Absent: none here.
+   * starts it. Throws, with why in words for the bot, when it can't start. `sandbox`: the bot's sandbox for Mousse's
+   * runner as the turn read it (`BotCommandSandbox.runner('watcher')`). Absent: none here.
    */
   watchers?: {
-    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number }): { watcherId: string; until: string }
+    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy }): { watcherId: string; until: string }
     list(botId: string): Array<{ id: string; title: string; command: string; match?: string; startedAt: string; until: string; lastLine?: string }>
     stop(botId: string, watcherId: string): boolean
     /** All of one command's kept output, while it runs and for a while after it ended (`watch_list` with its id). */
