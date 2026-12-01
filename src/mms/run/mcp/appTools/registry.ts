@@ -37,6 +37,7 @@ import {
 } from './types'
 import { asRefusal, readRefusal, refused, refusalText } from './refusal'
 import { threadLink } from '../../../../shared/threadLink'
+import { homedThreadArgs, withElsewhereFix, type ThreadHomes } from './threadHomes'
 import { addressedArgs, familyPage, fanOutCalls, fanOutRow, fanOutRows, notSentRow, OUT_OF_REACH, withAddress, type ThreadAddresses } from './addressedCall'
 import { ADDRESSED_TOOLS, botReachSends, type BotReach } from '../../addressing'
 import { BOT_SEND_TOOL } from '../../../../shared/bots/personal/botMessages'
@@ -156,6 +157,11 @@ export interface ToolRegistryOptions {
   botTimeZone?(): string | undefined
   /** Resolves the thread tools' `thread` addresses and keeps what each retry key resolved to; absent: `thread` takes ids only. */
   addresses?: ThreadAddresses
+  /**
+   * Where the thread a call's `threadId` names lives (`homedThreadArgs`): a link, this computer's qualified id, a plain id
+   * written on another computer. Absent: ids are taken as given.
+   */
+  threadHomes?: ThreadHomes
 }
 
 /** What `ToolRegistryOptions.reportLacks` is told. */
@@ -692,8 +698,12 @@ export class ToolRegistry {
    * named its id; several (`children`, `descendants`) run as one call per target, each under a retry key of its own and
    * through every check, and the result has one row per target.
    */
-  private async callAddressed(name: string, tool: MousseTool, given: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async callAddressed(name: string, tool: MousseTool, namedArgs: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
     const { turn, request } = site
+    // The thread its `threadId` names, as this computer names it, before any check: the checks judge that id.
+    const homed = homedThreadArgs(name, namedArgs, caller.threadId, this.options.threadHomes)
+    if ('refused' in homed) return homed.refused
+    const given = homed.args
     // A bot turn that may not message bots is told so, as `bot_send` always told it, before its address is read.
     if (turn.bot && name === 'thread_send' && namesBot(given.thread) && !botReachSends(botReachOf(turn))) {
       const availability = this.variants.get(BOT_SEND_TOOL)?.available?.(turn) ?? true
@@ -708,7 +718,7 @@ export class ToolRegistry {
     if (!resolved?.many) {
       const called = this.variantOf(name, tool, args, turn, site.calledAs, named)
       if (!('name' in called)) return called
-      const outcome = await this.callAdmitted(name, called, args, caller, site)
+      const outcome = withElsewhereFix(name, args, await this.callAdmitted(name, called, args, caller, site), this.options.threadHomes)
       // A thread an address named that the caller can't read by id: a refusal says no more than that.
       const target = resolved?.form === 'thread' && resolved.address !== args.threadId ? (args.threadId as string) : undefined
       return target && outcome.isError && namesThread(outcome.text, target) && !visible(target) ? OUT_OF_REACH : outcome
@@ -819,7 +829,12 @@ export class ToolRegistry {
    */
   resolveCall(calledAs: string, rawArgs: Record<string, unknown>, at: { threadId: string; runId: string }): { name: string; variant: string; args: Record<string, unknown> } | { refused: ToolOutcome } {
     const { clientRequestId, ...given } = rawArgs
-    const { name, args: named } = canonicalToolCall(calledAs, given)
+    const canonical = canonicalToolCall(calledAs, given)
+    const { name } = canonical
+    // The thread its `threadId` names as the call will read it (`callAddressed`), so a gate judges that id.
+    const homed = homedThreadArgs(name, canonical.args, at.threadId, this.options.threadHomes)
+    if ('refused' in homed) return { refused: homed.refused }
+    const named = homed.args
     // The call's id as the MCP server will key it (`mcp:<clientRequestId>`), so a retry resolves as its receipt says.
     const key = typeof clientRequestId === 'string' && clientRequestId.trim() ? { toolCallId: `mcp:${clientRequestId.trim()}` } : {}
     const turn = this.options.turns?.get(at.runId)

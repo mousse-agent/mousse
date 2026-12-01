@@ -6,6 +6,7 @@ import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddr
 import { isLifecycleIdentity } from '../../../lifecycle/ResourceLifecycleStore'
 import { rootedInWebhook, runEngineTreeFacts } from '../../../platform/browserTreeGrants'
 import type { ThreadAddresses } from './addressedCall'
+import type { ThreadHomes } from './threadHomes'
 import { appearanceTools } from './appearance'
 import { appletTools } from './applets'
 import { askUserTools } from './askUser'
@@ -101,6 +102,20 @@ function agentAccessPolicy(host: AppToolHost, engine: RunEngine): ToolAccessPoli
 }
 
 /**
+ * Where a thread a call names lives (`ThreadHomes`), read at call time: the threads here, and the lists the user's other
+ * computers share with this one (`RemoteThreadsHost.homes`), which ask no computer anything.
+ */
+function threadHomes(host: AppToolHost): ThreadHomes {
+  return {
+    self: () => host.remoteThreads?.self?.(),
+    paired: () => host.remoteThreads?.paired?.() === true,
+    here: (threadId) => host.threadMeta?.(threadId) !== undefined,
+    localOnly: (threadId) => host.threadMeta?.(threadId)?.localOnly === true,
+    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? []
+  }
+}
+
+/**
  * What resolves the thread tools' `thread` addresses (`addressing.ts`), read at call time: the lineage and titles the
  * family reads, the helpers' mirror threads, the bots the caller may reach, and the run store's receipts, which keep what
  * a retry key resolved to across a restart.
@@ -177,6 +192,7 @@ export function createAppToolRegistry(input: {
     turns: input.turns,
     access: engine ? agentAccessPolicy(host, engine) : undefined,
     addresses: engine ? threadAddresses(host, engine, input.bots) : undefined,
+    threadHomes: engine ? threadHomes(host) : undefined,
     botTimeZone: () => botMemory()?.memory?.zone(),
     ...input.options
   })

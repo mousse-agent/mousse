@@ -1238,6 +1238,149 @@ describe('archiving a subagent that runs on another computer, and a thread there
   }, 120_000)
 })
 
+/**
+ * A thread link pasted into a chat: a plain `mousse://thread/<id>` written on another computer, the same as an id, a
+ * link that names its computer, and one that names this computer. Inputs, each a row below: a thread there (plain id,
+ * its link, its qualified link); a thread here (plain id, its link, its id qualified with this computer, in a read and in
+ * a wait); a thread here whose id the other computer's list holds too; a private thread here whose id it holds; an id
+ * nobody has; a caller that is private; an id two computers list; a qualified id that computer has no thread for, and one
+ * of a thread this computer launched there and that was deleted there. A summary there and the last turns there, counted
+ * by how many calls to that computer are open at once.
+ */
+describe('a thread link pasted from another computer', () => {
+  /** A thread a person on the owner started, once this computer's list of that computer's threads has it. */
+  const listedThere = async (name: string, messages?: Loose[]) => {
+    const thread = t.owner.threads.createThread(name, undefined, undefined, { started: true } as never)
+    if (messages) t.owner.threads.saveThreadData(thread.id, { ...t.owner.threads.loadThreadData(thread.id), messages: messages as never })
+    else (t.owner.orchestrator as unknown as Loose).noteAgentLaunch(thread.id, `Notes of ${name}`)
+    const lists = (t.caller as unknown as { bridge: { lists: { reconcile(): Promise<void>; row(id: string): unknown } } }).bridge.lists
+    await lists.reconcile()
+    await vi.waitFor(() => expect(lists.row(t.qualified(thread.id))).toBeDefined(), { timeout: 20_000 })
+    return thread
+  }
+  /** Every routed call this computer makes, and the most open at once. */
+  const countCalls = () => {
+    const port = portOf()
+    const real = port.call.bind(port)
+    const methods: string[] = []
+    let open = 0
+    let most = 0
+    const spy = vi.spyOn(port, 'call').mockImplementation((async (node: string, method: string, params: Record<string, unknown>, options?: Loose) => {
+      methods.push(method)
+      most = Math.max(most, ++open)
+      try {
+        return await real(node, method, params, options)
+      } finally {
+        open -= 1
+      }
+    }) as never)
+    return { methods, most: () => most, restore: () => spy.mockRestore() }
+  }
+
+  it('reads a thread there by its plain id, its link or its qualified link, and says which computer it is on', async () => {
+    const { tool } = await launcher()
+    const theirs = await listedThere(`Pasted ${++seq}`)
+    for (const threadId of [theirs.id, `mousse://thread/${theirs.id}`, `mousse://thread/${t.qualified(theirs.id)}`]) {
+      const read = await tool('thread_read', { threadId, view: 'summary' })
+      expect(read.isError, `${threadId}: ${read.text}`).toBeUndefined()
+      expect(read.body, threadId).toMatchObject({ threadId: t.qualified(theirs.id), link: `mousse://thread/${t.qualified(theirs.id)}`, computer: nameOf(), title: theirs.name })
+    }
+  }, 120_000)
+
+  it('a thread here is read here by its id, its link or its id qualified with this computer, and its link names this computer', async () => {
+    const { tool } = await launcher()
+    const mine = t.caller.threads.createThread(`Mine ${++seq}`, undefined, undefined, { started: true } as never)
+    const calls = countCalls()
+    for (const threadId of [mine.id, `mousse://thread/${mine.id}`, qualifyId(t.callerNode, mine.id), `mousse://thread/${qualifyId(t.callerNode, mine.id)}`]) {
+      const read = await tool('thread_read', { threadId, view: 'summary' })
+      expect(read.isError, `${threadId}: ${read.text}`).toBeUndefined()
+      // Pasted on the other computer, its link still finds it here.
+      expect(read.body, threadId).toMatchObject({ threadId: mine.id, link: `mousse://thread/${qualifyId(t.callerNode, mine.id)}`, title: mine.name })
+      expect(read.body.computer).toBeUndefined()
+    }
+    // A tool that acts on a thread takes this computer's qualified id as the thread here too.
+    const waited = await tool('thread_wait', { threadId: qualifyId(t.callerNode, mine.id), timeoutMs: 1 })
+    expect(waited.isError, waited.text).toBeUndefined()
+    expect(waited.body).toMatchObject({ threadId: mine.id })
+    expect(calls.methods).toEqual([])
+  }, 120_000)
+
+  it('a thread here wins over one there with the same id, and a private one here is never looked for there', async () => {
+    const { tool } = await launcher()
+    const mine = t.caller.threads.createThread(`Mine ${++seq}`, undefined, undefined, { started: true } as never)
+    const secret = t.caller.threads.createThread(`Secret ${++seq}`, undefined, undefined, { started: true, localOnly: true } as never)
+    // That computer's list holds both ids as well.
+    vi.spyOn(portOf(), 'locate').mockImplementation((id: string) => [qualifyId(t.node, id)])
+    const calls = countCalls()
+    const read = await tool('thread_read', { threadId: mine.id, view: 'summary' })
+    expect(read.isError, read.text).toBeUndefined()
+    expect(read.body).toMatchObject({ threadId: mine.id, title: mine.name })
+    const hidden = await tool('thread_read', { threadId: `mousse://thread/${secret.id}`, view: 'summary' })
+    expect(hidden.refusal?.refused).toMatchObject({ code: 'scope_denied' })
+    expect(calls.methods).toEqual([])
+    // Refused in the same words as an id that no computer lists: nothing says a thread here has it.
+    vi.mocked(portOf().locate!).mockReturnValue([])
+    const nobody = 'no-such-thread-0000'
+    const unknown = await tool('thread_read', { threadId: nobody, view: 'summary' })
+    const words = (out: typeof unknown, id: string) => JSON.stringify(out.refusal?.refused).replaceAll(id, '<id>')
+    expect(words(hidden, secret.id)).toBe(words(unknown, nobody))
+    expect((unknown.refusal?.refused as Loose).fix).toContain('thread_search with computer')
+  }, 120_000)
+
+  it('a private thread does not look there; an id two computers list is refused with both', async () => {
+    const theirs = await listedThere(`Pasted ${++seq}`)
+    const secret = await launcher({ localOnly: true })
+    const calls = countCalls()
+    const refused = await secret.tool('thread_read', { threadId: theirs.id, view: 'summary' })
+    expect(refused.refusal?.refused).toMatchObject({ code: 'scope_denied' })
+    expect(calls.methods).toEqual([])
+
+    const { tool } = await launcher()
+    const second = 'nod_33333333333333333333333333'
+    vi.spyOn(portOf(), 'locate').mockReturnValue([t.qualified(theirs.id), qualifyId(second, theirs.id)])
+    const two = await tool('thread_read', { threadId: theirs.id })
+    expect(two.refusal?.refused).toMatchObject({ code: 'invalid_arguments' })
+    expect(two.body.candidates.map((entry: Loose) => entry.threadId)).toEqual([t.qualified(theirs.id), qualifyId(second, theirs.id)])
+    expect(calls.methods).toEqual([])
+  }, 120_000)
+
+  it('a thread that computer does not have is not called deleted; one launched from here and deleted there is', async () => {
+    const { tool, launch } = await launcher()
+    const unknown = await tool('thread_read', { threadId: qualifyId(t.node, 'never-there-0000'), view: 'summary' })
+    expect(unknown.body).toMatchObject({ code: 'remote_thread_not_found', computer: nameOf() })
+    expect(unknown.text).not.toContain('deleted there.')
+    const launched = await launch()
+    // Deleted there: that computer answers as it does for any id it does not have.
+    vi.spyOn(portOf(), 'call').mockRejectedValue(new DomainRpcError('thread_not_found', 'Thread not found', { threadId: launched.far }))
+    const gone = await tool('thread_read', { threadId: launched.id, view: 'summary' })
+    expect(gone.body).toMatchObject({ code: 'remote_thread_gone', computer: nameOf() })
+  }, 120_000)
+
+  it('a summary or the last turns there hold one call to that computer at a time', async () => {
+    const { tool } = await launcher()
+    const at = new Date().toISOString()
+    const transcript = Array.from({ length: 4 }, (_, turn) => [
+      { role: 'user', content: `Prompt ${turn}` },
+      { role: 'assistant', content: `Answer ${turn}` }
+    ]).flat().map((message, index) => ({ id: `m${index}`, timestamp: at, ...message }))
+    const theirs = await listedThere(`Pasted ${++seq}`, transcript)
+    const summaryCalls = countCalls()
+    const summary = await tool('thread_read', { threadId: theirs.id, view: 'summary' })
+    expect(summary.isError, summary.text).toBeUndefined()
+    expect(summary.body).toMatchObject({ computer: nameOf(), messages: 8 })
+    expect(summaryCalls.methods).toEqual(['threads.get', 'runs.list', 'thread.messages'])
+    expect(summaryCalls.most()).toBe(1)
+    summaryCalls.restore()
+
+    const recentCalls = countCalls()
+    const recent = await tool('thread_read', { threadId: theirs.id, view: 'recent', turns: 3 })
+    expect(recent.isError, recent.text).toBeUndefined()
+    expect(recent.body.turns).toHaveLength(3)
+    expect(recentCalls.methods.length).toBeGreaterThan(2)
+    expect(recentCalls.most()).toBe(1)
+  }, 120_000)
+})
+
 describe('ids an agent here reads from another computer (issue #1160)', () => {
   // Rows: an id of that computer (already qualified by the router), one of this computer that it named, an agent sender
   // on that computer, on this one, and on a third.

@@ -140,8 +140,12 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
 /**
  * A refusal for a failed call, named for which reason it was: offline, not sharing its threads with this computer,
  * outdated, not letting this computer's agents work there, or the thread gone there. Any other code is that computer's own.
+ *
+ * That computer answers `thread_not_found` alike for a thread it never had, one it keeps private and one deleted there,
+ * so it means deleted (`remote_thread_gone`) only when the thread is `known` to have been there: one this computer
+ * launched, or followed after a message reached it. Otherwise it is `remote_thread_not_found`, which says no more.
  */
-export function remoteReachRefusal(error: unknown, computer: string, what: string): RemoteThreadRefusal {
+export function remoteReachRefusal(error: unknown, computer: string, what: string, options: { known?: boolean } = {}): RemoteThreadRefusal {
   const code = codeOf(error)
   const message = messageOf(error)
   switch (code) {
@@ -180,6 +184,8 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
       )
     }
     case 'thread_not_found':
+      if (options.known === false)
+        return new RemoteThreadRefusal('remote_thread_not_found', `${computer} has no thread by that id that it shares with this computer: it may be private there, deleted, or on another of the user's computers.`, computer)
       return new RemoteThreadRefusal('remote_thread_gone', `${computer} has no such thread any more: it was deleted there.`, computer)
     case 'deadline_exceeded':
       return new RemoteThreadRefusal('computer_slow', `${computer} did not answer ${what} in time; it is connected, so try again in a moment.`, computer)
@@ -272,6 +278,48 @@ export class RemoteLaunchedThreads {
     return { ok: true, node: ref.node, remoteThreadId: ref.id, computer, threadId: qualifyId(ref.node, ref.id) }
   }
 
+  /** This computer's node, when it has one: an id qualified with it names a thread here. */
+  self(): string | undefined {
+    return this.deps.port()?.self?.()
+  }
+
+  /**
+   * A thread here as its link names it, so the link still finds it when it is read on another computer: qualified with
+   * this computer while it has another of the user's computers, else its plain id. A qualified id stays as it is.
+   */
+  homeId(threadId: string): string {
+    const self = parseQualifiedId(threadId) || !this.paired() ? undefined : this.self()
+    return self ? qualifyId(self, threadId) : threadId
+  }
+
+  /** Whether this computer has its node and another of the user's computers now. */
+  paired(): boolean {
+    const port = this.deps.port()
+    const self = port?.self?.()
+    return Boolean(self && port?.computers()?.some((entry) => entry.node !== self))
+  }
+
+  /**
+   * Where the user's other computers list a thread whose id there is `id` (a plain link written on one of them), from
+   * the lists they share with this one: nothing is asked of any computer, and no private thread of theirs is listed.
+   */
+  homes(id: string): Array<{ threadId: string; computer: string }> {
+    const port = this.deps.port()
+    if (!port?.locate || parseQualifiedId(id)) return []
+    let found: string[]
+    try {
+      found = port.locate(id)
+    } catch {
+      return []
+    }
+    const computers = port.computers()
+    return found.flatMap((threadId) => {
+      const ref = parseQualifiedId(threadId)
+      if (!ref || ref.id !== id) return []
+      return [{ threadId, computer: computers?.find((entry) => entry.node === ref.node)?.name ?? 'that computer' }]
+    })
+  }
+
   /**
    * Why the caller may not work on `node` beyond the threads it launched there, read at every call: a private caller,
    * or a computer paired one way that this one never calls (`not_used`). Anything else is that computer's to decide,
@@ -340,12 +388,12 @@ export class RemoteLaunchedThreads {
     return localized(qualifyRoutedResult(method, value, { node, ...(self ? { self } : {}) }), self)
   }
 
-  private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<{ value: unknown }> {
+  private async read(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId' | 'record'>, method: string, params: Record<string, unknown>, what: string, options: { signal?: AbortSignal; known?: boolean } = {}): Promise<{ value: unknown }> {
     try {
-      const result = await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what, ...(signal ? { signal } : {}) })
+      const result = await this.call(target, method, { threadId: target.remoteThreadId, ...params }, { what, ...(options.signal ? { signal: options.signal } : {}) })
       return { value: this.named(target.node, method, result) }
     } catch (error) {
-      throw remoteReachRefusal(error, target.computer, what)
+      throw remoteReachRefusal(error, target.computer, what, { known: options.known ?? true })
     }
   }
 
@@ -354,14 +402,14 @@ export class RemoteLaunchedThreads {
    * settle notice's follower finds a watched message with it (`runs.list`, `runs.get`, `queue.list`).
    */
   async readThread(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, method: string, params: Record<string, unknown>, what: string, signal?: AbortSignal): Promise<unknown> {
-    return (await this.read(target, method, params, what, signal)).value
+    return (await this.read(target, method, params, what, signal ? { signal } : {})).value
   }
 
   // ------------------------------------------------------------------ reading
 
   /** `thread_read` view `events`: one page of the run events there, `limit` at most (the tool's own page). */
   async events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }> {
-    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread')
+    const { value } = await this.read(target, 'runs.events', { afterSeq: page.afterSeq, limit: page.limit }, 'reading the thread', { known: Boolean(target.record) })
     const events = isRecord(value) && Array.isArray(value.events) ? (value.events as ThreadEvent[]) : []
     const maxSeq = isRecord(value) && typeof value.maxSeq === 'number' ? value.maxSeq : events.at(-1)?.seq ?? page.afterSeq
     return { events, maxSeq }
@@ -377,18 +425,21 @@ export class RemoteLaunchedThreads {
       limit: page.limit,
       ...(page.textOffset > 0 ? { textOffset: page.textOffset } : {}),
       textMax: Math.min(page.textMax, ROUTED_AGENT_READ.textMax)
-    }, 'reading its messages')
+    }, 'reading its messages', { known: Boolean(target.record) })
     const raw = isRecord(value) && Array.isArray(value.messages) ? value.messages : []
     const messages = raw.filter(isRecord).map(({ content, ...row }) => ({ ...row, text: typeof content === 'string' ? content : '' }) as unknown as MessageRow)
     return { messages, total: isRecord(value) && typeof value.total === 'number' ? value.total : messages.length }
   }
 
-  /** `thread_read` view `summary`: the thread record there (`threads.get`) and its newest runs (`runs.list`). */
+  /**
+   * `thread_read` view `summary`: the thread record there (`threads.get`) and its newest runs (`runs.list`), one after the
+   * other: a summary holds at most one of the link's few streams at a time, so it never fills them by itself, and a thread
+   * that computer does not have costs one call.
+   */
   async summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }> {
-    const [got, listed] = await Promise.all([
-      this.read(target, 'threads.get', {}, 'reading the thread'),
-      this.read(target, 'runs.list', { limit: 20 }, 'reading its runs')
-    ])
+    const known = Boolean(target.record)
+    const got = await this.read(target, 'threads.get', {}, 'reading the thread', { known })
+    const listed = await this.read(target, 'runs.list', { limit: 20 }, 'reading its runs', { known })
     const thread = isRecord(got.value) && isRecord(got.value.thread) ? got.value.thread : {}
     const runs = isRecord(listed.value) && Array.isArray(listed.value.runs) ? listed.value.runs.filter(isRecord) : []
     return { thread, runs }
@@ -402,9 +453,9 @@ export class RemoteLaunchedThreads {
    * run's status every few seconds. A thread with a run preparing or a message waiting in its queue is never idle.
    *
    * Also the follower a watch on a thread there uses (`notify` across computers): call it until it returns `finished`, or
-   * `needs_input` the first time.
+   * `needs_input` the first time. `known: false`: a thread nothing here launched or sent to (`remoteReachRefusal`).
    */
-  async follow(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult> {
+  async follow(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, request: { runId?: string; timeoutMs: number; signal?: AbortSignal; known?: boolean }): Promise<RemoteWaitResult> {
     const until = this.now() + request.timeoutMs
     let runId = request.runId
     let continuedFrom: string | undefined
@@ -421,7 +472,7 @@ export class RemoteLaunchedThreads {
         reply = waited.reply
       } catch (error) {
         if (request.signal?.aborted) return { ...(last ?? { status: 'timeout' }), via, callerEnded: true }
-        throw remoteReachRefusal(error, target.computer, 'the wait')
+        throw remoteReachRefusal(error, target.computer, 'the wait', { known: request.known ?? true })
       }
       if (reply.continuedFrom) continuedFrom ??= reply.continuedFrom
       if (reply.run?.runId) runId = reply.run.runId
@@ -518,7 +569,7 @@ export class RemoteLaunchedThreads {
     } catch (error) {
       if (codeOf(error) === 'outcome_uncertain' || codeOf(error) === 'cancelled')
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the message. Call thread_send again with the same clientRequestId to learn what became of it; it is never sent twice.` }
-      throw remoteReachRefusal(error, target.computer, 'the message')
+      throw remoteReachRefusal(error, target.computer, 'the message', { known: Boolean(target.record) })
     }
     const sent = isRecord(result) ? result : {}
     if (sent.status === 'held' && typeof sent.holdId === 'string')
@@ -579,7 +630,7 @@ export class RemoteLaunchedThreads {
       // A refusal of that computer about the run or the thread (a looser run, a question waiting) keeps its own code and details.
       if (error instanceof DomainRpcError && !isUnreachedCode(code) && !['computer_forbidden', 'computer_outdated', 'computer_needs_update', 'agent_reach', 'thread_not_found', 'deadline_exceeded', 'bridge_off'].includes(code))
         throw new RemoteThreadRefusal(code, error.message, target.computer, isRecord(error.details) ? error.details : undefined)
-      throw remoteReachRefusal(error, target.computer, 'the steer')
+      throw remoteReachRefusal(error, target.computer, 'the steer', { known: Boolean(target.record) })
     }
     const steered = isRecord(result) ? result : {}
     if (steered.ok === true) return { status: 'accepted', runId: typeof steered.runId === 'string' ? steered.runId : runId }
@@ -606,7 +657,7 @@ export class RemoteLaunchedThreads {
       if (code === 'outcome_uncertain' || code === 'cancelled')
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed the Stop. Call thread_stop again with the same clientRequestId to learn what became of it.` }
       if (code === 'run_not_found') return { status: 'left', left: 'run_not_active', ...(runId ? { runId } : {}) }
-      throw remoteReachRefusal(error, target.computer, 'the Stop')
+      throw remoteReachRefusal(error, target.computer, 'the Stop', { known: Boolean(target.record) })
     }
     const stopped = isRecord(result) ? result : {}
     return {
@@ -646,7 +697,7 @@ export class RemoteLaunchedThreads {
         return { status: 'uncertain', computer: target.computer, message: `${target.computer} has not confirmed ${what} of ${target.threadId}, so nothing was changed here. Call thread_archive again with the same clientRequestId to learn what became of it; it never acts twice there.` }
       if (code === 'thread_running')
         throw new RemoteThreadRefusal('thread_running', `Thread ${target.threadId} on ${target.computer} is still working, so it was not archived there or here. If the user wants it archived anyway, stop it first with thread_stop, then archive it with a new clientRequestId (that computer keeps this answer under the old one).`, target.computer)
-      throw remoteReachRefusal(error, target.computer, what)
+      throw remoteReachRefusal(error, target.computer, what, { known: options.own === true || Boolean(target.record) })
     }
     const done = isRecord(result) ? result : {}
     return { status: 'done', archived, changed: done.changed !== false }

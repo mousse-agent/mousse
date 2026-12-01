@@ -5,7 +5,7 @@ import type { NetStatus } from '../../shared/net/local'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
 import { deviceStateOf, type ComputerStatus, type ComputerStatusChange } from '../../shared/netEngine/computerStatus'
 import type { Thread } from '../../shared/types'
-import { qualifyId } from '../../shared/threadRef'
+import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
 import { lastSeenLabel, type Device } from './netDevices'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
@@ -379,6 +379,29 @@ export function useSelfNode(enabled: boolean): string | undefined {
  */
 export function threadIdHere(node: string, id: string, self: string | undefined): string {
   return node === self ? id : qualifyId(node, id)
+}
+
+/**
+ * A thread id as this window names it: one qualified with this computer's node (a link copied here and read back) is its
+ * plain id; any other id stays as it is.
+ */
+export function threadIdOfHere(id: string): string {
+  const qualified = parseQualifiedId(id)
+  if (!qualified) return id
+  const self = useComputersStore.getState().devices.find((device) => device.self)?.node
+  return qualified.node === self ? qualified.id : id
+}
+
+/**
+ * The id a thread of this computer goes by in a link copied out of this window: qualified with this computer while the
+ * user has another computer, so the link still finds it when pasted there; its plain id otherwise, or before the devices
+ * are read.
+ */
+export function homeThreadId(id: string): string {
+  if (parseQualifiedId(id)) return id
+  const { devices } = useComputersStore.getState()
+  const self = devices.find((device) => device.self)?.node
+  return self && devices.some(isOtherComputer) ? qualifyId(self, id) : id
 }
 
 /**

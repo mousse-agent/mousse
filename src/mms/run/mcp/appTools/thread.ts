@@ -938,7 +938,7 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
 }
 
 /** What the descriptions of the five tools say about a thread on another computer. */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable or remote_thread_gone.'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable, remote_thread_not_found (that computer shares no thread by that id: it may be private or deleted there, or on another computer) or remote_thread_gone (deleted there).'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -966,6 +966,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const projectName = (projectId: string | undefined): string | null =>
     (projectId && host.listProjects?.().find((project) => project.id === projectId)?.name) || null
   const titleOf = (threadId: string): string | undefined => host.threadMeta?.(threadId)?.name
+  /**
+   * A thread's link as the tools return it: a thread here carries this computer while it has others, so the link finds
+   * it when it is pasted on another of the user's computers; a thread there keeps its qualified id.
+   */
+  const linkOf = (threadId: string): string => threadLink(host.remoteThreads?.homeId?.(threadId) ?? threadId)
   /**
    * `notify`: one watch for the message sent with `messageKey` (a retry keeps it), and what the result says next. The
    * sender's turn is told to end rather than poll; Mousse writes the notice into its queue (SPEC §15.1).
@@ -1061,7 +1066,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     return json({
       threadId,
-      link: threadLink(threadId),
+      link: linkOf(threadId),
       title: title ?? null,
       hidden,
       changed: result.changed,
@@ -1096,7 +1101,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     // The person sees in the subagent's thread that it may now edit, and who allowed it.
     if (result.changed) showAction(host, threadId, actorOf(ctx), 'lifted this subagent\'s read-only access: it may now edit files and run commands in its parent\'s folder')
-    const base = { threadId, link: threadLink(threadId), title: titleOf(threadId) ?? null, access: { readOnly: result.readOnly }, changed: result.changed, ...(result.revision ? { revision: result.revision } : {}) }
+    const base = { threadId, link: linkOf(threadId), title: titleOf(threadId) ?? null, access: { readOnly: result.readOnly }, changed: result.changed, ...(result.revision ? { revision: result.revision } : {}) }
     if (!result.stoppedRunId) {
       return json({
         ...base,
@@ -1384,7 +1389,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
       : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
     if (saved?.launch.threadId) return json({
-      threadId: saved.launch.threadId, runId: saved.launch.runId, link: threadLink(saved.launch.threadId), replayed: true,
+      threadId: saved.launch.threadId, runId: saved.launch.runId, link: linkOf(saved.launch.threadId), replayed: true,
       ask: saved.launch.ask, attempt: requestKey
     })
     try {
@@ -1416,7 +1421,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       ...watched,
       ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
       ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
-      link: threadLink(launched.threadId),
+      link: linkOf(launched.threadId),
       note: launched.firstMessage === 'failed'
         ? `The thread exists on ${launched.computer}, but its first message was not delivered: ${launched.firstMessageReason ?? 'refused'}.`
         : launched.firstMessage === 'uncertain'
@@ -1450,7 +1455,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message })
     return json({
       threadId: target.threadId,
-      link: threadLink(target.threadId),
+      link: linkOf(target.threadId),
       computer: target.computer,
       archived,
       changed: result.changed,
@@ -1475,12 +1480,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const turns = boundedInt(args.turns, 'turns', 1, RECENT_TURNS_MAX, RECENT_TURNS_DEFAULT)
     const target = remoteTarget(threadId, ctx, 'thread_read')
     const remote = host.remoteThreads!
-    const envelope = { threadId: target.threadId, link: threadLink(target.threadId), computer: target.computer, view, scope: target.record ? 'launched' : 'computer' }
+    const envelope = { threadId: target.threadId, link: linkOf(target.threadId), computer: target.computer, view, scope: target.record ? 'launched' : 'computer' }
+    // One call there at a time: the link to that computer has only a few streams, and a read that fills them itself
+    // would be refused as busy (or make another read wait) with nothing else going on.
     if (view === 'summary') {
-      const [{ thread, runs: runList }, count] = await Promise.all([
-        remote.summary(target),
-        remote.messages(target, { afterIndex: 0, limit: 1, textOffset: 0, textMax: 1 })
-      ])
+      const { thread, runs: runList } = await remote.summary(target)
+      const count = await remote.messages(target, { afterIndex: 0, limit: 1, textOffset: 0, textMax: 1 })
       const latest = runList[0]
       const working = latest && typeof latest.status === 'string' && !TERMINAL_RUN_STATUSES.has(latest.status as RunRecord['status'])
       return remoteData(ctx, `Thread ${target.threadId} on ${target.computer}`, {
@@ -1529,7 +1534,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         ...(turn.prompt ? [{ index: turn.prompt.index, max: RECENT_PROMPT_CHARS }] : []),
         ...(turn.answer ? [{ index: turn.answer.index, max: RECENT_ANSWER_CHARS }] : [])
       ])
-      const full = await Promise.all(shown.map(({ index, max }) => remote.messages(target, { afterIndex: index, limit: 1, textOffset: 0, textMax: max + 1 })))
+      const full: Array<{ messages: MessageRow[] }> = []
+      for (const { index, max } of shown) full.push(await remote.messages(target, { afterIndex: index, limit: 1, textOffset: 0, textMax: max + 1 }))
       const byIndex = new Map(full.flatMap((page) => page.messages.slice(0, 1)).map((row) => [row.index, viewRow(row)]))
       rows = rows.map((row) => byIndex.get(row.index) ?? row)
       return remoteData(ctx, `The last turns of thread ${target.threadId} on ${target.computer}`, recentView(envelope, rows, total, turns))
@@ -1878,7 +1884,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       .slice(0, limit)
       .map((thread) => ({
         id: thread.id,
-        link: threadLink(thread.id),
+        link: linkOf(thread.id),
         name: thread.name,
         computer: computer.computer,
         projectId: thread.projectId ?? null,
@@ -1911,7 +1917,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const rows = found.results
       .filter((hit) => typeof hit.threadId === 'string' && (manage || hit.matchType !== 'message'))
       .slice(0, limit)
-      .map(({ snippet, ...hit }) => ({ ...hit, link: threadLink(hit.threadId as string), computer: computer.computer, ...(manage && snippet !== undefined ? { snippet } : {}) }))
+      .map(({ snippet, ...hit }) => ({ ...hit, link: linkOf(hit.threadId as string), computer: computer.computer, ...(manage && snippet !== undefined ? { snippet } : {}) }))
     const { taken, capped } = fitPage(rows, envelope)
     return remoteData(ctx, `What a search found on ${computer.computer}`, {
       ...envelope,
@@ -1957,7 +1963,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const afterSeq = boundedInt(args.afterSeq, 'afterSeq', 0, Number.MAX_SAFE_INTEGER, 0)
       const limit = boundedInt(args.limit, 'limit', 1, THREAD_READ_MAX_LIMIT, THREAD_READ_DEFAULT_LIMIT)
       const page = engine.listEvents(threadId, { afterSeq, limit })
-      return botData(`Run events of thread «${title}»`, eventsPage({ threadId, link: threadLink(threadId), title, view, maxSeq: engine.maxSeq(threadId) }, page, page, afterSeq))
+      return botData(`Run events of thread «${title}»`, eventsPage({ threadId, link: linkOf(threadId), title, view, maxSeq: engine.maxSeq(threadId) }, page, page, afterSeq))
     }
     const all = host.threadMessages(threadId)
     if (view === 'summary') {
@@ -1970,7 +1976,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       }
       return botData(`Thread «${title}»`, {
         threadId,
-        link: threadLink(threadId),
+        link: linkOf(threadId),
         ...about,
         status: waitingOnSubagents ? 'waiting on subagents' : status === 'awaiting_input' ? 'waiting for your owner' : status === 'active' ? 'working' : 'idle',
         ...(activeRunId ? { activeRunId } : {}),
@@ -1980,14 +1986,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         hint: `${SUMMARY_NEXT} Its run events (runs, tool calls, why a run failed) are view "events".`
       })
     }
-    if (view === 'recent') return botData(`The last turns of thread «${title}»`, recentView({ threadId, link: threadLink(threadId), title, view }, rowsOf(all), all.length, turns))
+    if (view === 'recent') return botData(`The last turns of thread «${title}»`, recentView({ threadId, link: linkOf(threadId), title, view }, rowsOf(all), all.length, turns))
     const limit = boundedInt(args.limit, 'limit', 1, THREAD_MESSAGES_MAX_LIMIT, args.afterIndex === undefined ? BOT_MESSAGES_DEFAULT : THREAD_MESSAGES_DEFAULT_LIMIT)
     const afterIndex = args.afterIndex === undefined ? Math.max(0, all.length - limit) : boundedInt(args.afterIndex, 'afterIndex', 0, Number.MAX_SAFE_INTEGER, 0)
     const textOffset = boundedInt(args.textOffset, 'textOffset', 0, Number.MAX_SAFE_INTEGER, 0)
     const problem = textOffsetProblem(all, afterIndex, textOffset)
     if (problem) throw new Error(problem)
     const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
-    return botData(`Messages of thread «${title}»`, messagesPage({ threadId, link: threadLink(threadId), title, view, total: all.length }, rows, afterIndex))
+    return botData(`Messages of thread «${title}»`, messagesPage({ threadId, link: linkOf(threadId), title, view, total: all.length }, rows, afterIndex))
   }
   /** A change to another thread's queue is held to the same rules as a steer or a Stop there: not into another agent's subagent, and not into an archived thread. */
   const guardOtherThreadQueue = (threadId: string, ctx: ToolCallContext, tool: string, takesWork: boolean): void => {
@@ -2021,7 +2027,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       inputSchema: {
         type: 'object',
         properties: {
-          threadId: { type: 'string', description: 'Defaults to your thread.' },
+          threadId: { type: 'string', description: 'Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it.' },
           view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status; no threadId.' },
           turns: { type: 'integer', minimum: 1, maximum: RECENT_TURNS_MAX, description: `recent: how many of the last turns (default ${RECENT_TURNS_DEFAULT}).` },
           afterSeq: { type: 'integer', minimum: 0, description: 'events: return events after this sequence number.' },
@@ -2057,7 +2063,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const meta = host.threadMeta?.(threadId)
           if (!meta || !host.threadMessages) return notAvailable(`thread_read ${view}`)
           const all = host.threadMessages(threadId)
-          const envelope = { threadId, link: threadLink(threadId), view, scope }
+          const envelope = { threadId, link: linkOf(threadId), view, scope }
           if (view === 'recent') return json(recentView({ ...envelope, title: oneLine(meta.name) }, rowsOf(all), all.length, turns))
           const { waitingOnSubagents, ...about } = localSummary(meta, all.length)
           return json({ ...envelope, ...about, ...(waitingOnSubagents ? { waitingOnSubagents: true } : {}), hint: SUMMARY_NEXT })
@@ -2073,13 +2079,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (problem) throw new Error(problem)
           // Built one at a time, so a page that reaches the byte cap stops reading the transcript there.
           const rows = messageRows(all, { afterIndex, limit, textOffset, maxChars: THREAD_MESSAGE_MAX_CHARS })
-          return json(messagesPage({ threadId, link: threadLink(threadId), view, scope, total: all.length }, rows, afterIndex))
+          return json(messagesPage({ threadId, link: linkOf(threadId), view, scope, total: all.length }, rows, afterIndex))
         }
         const afterSeq = boundedInt(args.afterSeq, 'afterSeq', 0, Number.MAX_SAFE_INTEGER, 0)
         const limit = boundedInt(args.limit, 'limit', 1, THREAD_READ_MAX_LIMIT, THREAD_READ_DEFAULT_LIMIT)
         const page = engine.listEvents(threadId, { afterSeq, limit })
         const visible = full ? page : lineageView(page, ctx.caller.threadId, scope)
-        return json(eventsPage({ threadId, link: threadLink(threadId), view, scope, maxSeq: engine.maxSeq(threadId) }, page, visible, afterSeq))
+        return json(eventsPage({ threadId, link: linkOf(threadId), view, scope, maxSeq: engine.maxSeq(threadId) }, page, visible, afterSeq))
       }
     },
     {
@@ -2164,7 +2170,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             if (args.status !== undefined && args.status !== status) return undefined
             return {
               id: thread.id,
-              link: threadLink(thread.id),
+              link: linkOf(thread.id),
               title: oneLine(thread.name),
               project: (thread.projectId && projectNames.get(thread.projectId)) || null,
               status,
@@ -2184,7 +2190,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (args.status !== undefined && args.status !== status) return undefined
           return {
             id: thread.id,
-            link: threadLink(thread.id),
+            link: linkOf(thread.id),
             name: thread.name,
             projectId: thread.projectId ?? null,
             projectName: (thread.projectId && projectNames.get(thread.projectId)) || null,
@@ -2263,7 +2269,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             const parentThreadId = parentOf(hit.threadId)
             return {
               ...hit,
-              link: threadLink(hit.threadId),
+              link: linkOf(hit.threadId),
               ...(parentThreadId ? { subagent: true, parentThreadId } : {}),
               ...(manage && snippet !== undefined ? { snippet } : {})
             }
@@ -2699,7 +2705,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             const there = result.there
             return json({
               threadId,
-              link: threadLink(threadId),
+              link: linkOf(threadId),
               title: titleOf(threadId) ?? null,
               archived,
               changed: result.changed,
@@ -2721,7 +2727,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const own = ctx.caller.threadId
           return json({
             threadId: own,
-            link: threadLink(own),
+            link: linkOf(own),
             archived: result.status === 'accepted' ? true : 'after_this_turn',
             note: result.status === 'accepted'
               ? 'This thread is already archived.'
@@ -2748,7 +2754,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         }
         return json({
           threadId,
-          link: threadLink(threadId),
+          link: linkOf(threadId),
           title: title ?? null,
           archived,
           changed: result.changed,
@@ -2976,7 +2982,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
           : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         if (saved?.launch.threadId) return json({
-          threadId: saved.launch.threadId, link: threadLink(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
+          threadId: saved.launch.threadId, link: linkOf(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
         })
         let created: AgentCreatedThread
         try {
@@ -3012,7 +3018,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             ...setup,
             ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
             threadId: created.threadId,
-            link: threadLink(created.threadId),
+            link: linkOf(created.threadId),
             title: created.title,
             project: projectName(created.projectId),
             model: created.model ?? 'the default model',
@@ -3041,7 +3047,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // As the thread is now: a retry reports the thread the first call made.
         const hidden = host.threadMeta?.(created.threadId)?.hidden === true
         const shownNote = `It shows in the person's sidebar: an independent thread they follow there.${args.hidden === true ? HIDDEN_SHOWN_NOTE : ''}`
-        return json({ ...created, link: threadLink(created.threadId), ...watched, ...setup, hidden, note: hidden ? AGENT_HIDDEN_NOTE : shownNote })
+        return json({ ...created, link: linkOf(created.threadId), ...watched, ...setup, hidden, note: hidden ? AGENT_HIDDEN_NOTE : shownNote })
       }
     },
     {
@@ -3211,9 +3217,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // The fork says the bot made it, and the bot's chat gets a chip that opens it.
           showAction(host, forked.threadId, actorOf(ctx), `forked this thread from «${oneLine(titleOf(sourceThreadId) ?? sourceThreadId, 80)}»`)
           botChip(bot, 'thread_fork', forked.threadId, titleOf(forked.threadId), undefined, hidden ? { hidden } : undefined)
-          return json({ threadId: forked.threadId, link: threadLink(forked.threadId), transferId: forked.transferId, note: 'The fork starts when it gets its first message: send it one with thread_send. thread_return hands its work back to the thread it came from.' })
+          return json({ threadId: forked.threadId, link: linkOf(forked.threadId), transferId: forked.transferId, note: 'The fork starts when it gets its first message: send it one with thread_send. thread_return hands its work back to the thread it came from.' })
         }
-        return json({ threadId: forked.threadId, link: threadLink(forked.threadId), transferId: forked.transferId })
+        return json({ threadId: forked.threadId, link: linkOf(forked.threadId), transferId: forked.transferId })
       }
     },
     {

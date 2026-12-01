@@ -1344,6 +1344,12 @@ export class MergedLists implements RemoteListsPort {
     return c && !this.hidden(c) ? c.threads.get(qualifiedId) : undefined
   }
 
+  /** The rows another computer lists with its own id `id`: a plain link written there names one of them. */
+  locate(id: string): string[] {
+    if (!this.options.enabled() || !id || parseQualifiedId(id)) return []
+    return this.shown().flatMap((c) => (c.threads.has(qualifyId(c.node, id)) ? [qualifyId(c.node, id)] : []))
+  }
+
   threads(scope?: { projectId: string | null }): Thread[] {
     if (!this.options.enabled()) return []
     const rows: Thread[] = []

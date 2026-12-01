@@ -20,6 +20,11 @@ export interface RemoteListsPort {
    * `null`, to no project. Empty while routing is off.
    */
   threads(scope?: { projectId: string | null }): Thread[]
+  /**
+   * The qualified ids of the other computers' threads whose own id there is `id`, as their lists hold them now (a computer
+   * that went offline keeps its last list). Only what those computers share with this one: never a private thread of theirs.
+   */
+  locate?(id: string): string[]
   /** The projects of other computers, with `sameAs` where this computer has the same repository. */
   projects(): Project[]
   /** Where this computer is with each other computer's project list: loading, ready or failed (`ComputerProjectList`). */
