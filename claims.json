@@ -65,17 +65,6 @@
       "expiresAt": "2026-12-01T10:09:45.857Z"
     },
     {
-      "task": "hash-thread-tags",
-      "session": "Animatrix-e2d7d1",
-      "machine": "Animatrix",
-      "branch": "hash-thread-tags",
-      "paths": [
-        "src/renderer/components/ChatComposer.tsx"
-      ],
-      "claimedAt": "2026-12-01T08:49:57.557Z",
-      "expiresAt": "2026-12-01T10:49:57.557Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
