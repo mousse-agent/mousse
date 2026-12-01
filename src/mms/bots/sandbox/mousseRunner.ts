@@ -1,8 +1,8 @@
-import { existsSync, lstatSync, readlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { LINUX_RUN_KEPT_OPEN, LINUX_SYSTEM_FOLDERS } from '../../harness/linuxFolders'
 import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
-import { isWsl1, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
+import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
 
 /**
  * The one launcher of the bot commands Mousse starts itself: background commands (`watch_start`), secret commands
@@ -45,28 +45,71 @@ export interface MousseRunnerFolders {
   readOnly: readonly string[]
 }
 
-/** The program and arguments that run `command` under a held policy here. */
-export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held' }>, command: string, folders: MousseRunnerFolders, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { program: string; args: string[] } {
+/**
+ * A bot's own folders as a held command gets them (`BotAuthority.workspace`): its files folder, its scratch and the roots
+ * it may change writable, its other roots read-only.
+ */
+export function botRunnerFolders(workspace: { roots: readonly string[]; access: 'read' | 'write'; scratch: string; writeRoots?: readonly string[]; files?: string }): Pick<MousseRunnerFolders, 'writable' | 'readOnly'> {
+  const writeRoots = workspace.writeRoots ?? (workspace.access === 'write' ? workspace.roots : [])
+  const writable = [...new Set([...(workspace.files ? [workspace.files] : []), workspace.scratch, ...writeRoots])]
+  return { writable, readOnly: workspace.roots.filter((root) => !writable.includes(root)) }
+}
+
+/**
+ * The program and arguments that run `command` under a held policy here: a shell command (`/bin/sh -c`), or a program
+ * and its arguments as they are.
+ */
+export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held' }>, command: string | readonly string[], folders: MousseRunnerFolders, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { program: string; args: string[] } {
   if (platform === 'linux') {
     const bwrap = onChildPath('bwrap', env) ?? '/usr/bin/bwrap'
     return { program: bwrap, args: bubblewrapArgs(command, { ...folders, network: policy.network }) }
   }
   if (platform === 'darwin') {
-    const profile = seatbeltProfile({ writable: folders.writable, readable: folders.readOnly, home: homedir(), network: policy.network })
-    return { program: SANDBOX_EXEC, args: ['-p', profile, '/bin/sh', '-c', command] }
+    // Seatbelt matches real paths (`/private/var`, not `/var`).
+    const real = (paths: readonly string[]) => paths.map(realPath)
+    const profile = seatbeltProfile({ writable: real(folders.writable), readable: real(folders.readOnly), home: realPath(homedir()), network: policy.network })
+    return { program: SANDBOX_EXEC, args: ['-p', profile, ...innerArgv(command)] }
   }
   throw new Error(`Mousse has no command sandbox on ${botSandboxOsName(platform)}.`)
 }
 
+function innerArgv(command: string | readonly string[]): string[] {
+  return typeof command === 'string' ? ['/bin/sh', '-c', command] : [...command]
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path)
+  } catch {
+    return path
+  }
+}
+
+/**
+ * Whether a held command's start failed in the sandbox itself, before the command ran (not the command's own failure):
+ * bubblewrap's and `sandbox-exec`'s own errors begin with their names, and a missing program is the spawn's `ENOENT`.
+ * Undefined when the command ran. A command that prints the same words and exits 1 reads as a failed start: the owner
+ * sees the card, and the next turn probes again.
+ */
+export function heldStartFailure(input: { platform: NodeJS.Platform; code: number | null; output: string; provider: string; spawnError?: string }): BotSandboxUnavailable | undefined {
+  if (input.spawnError === 'ENOENT') return input.platform === 'linux' ? missingPackages(['bubblewrap'], input.provider) : { reason: 'start_failed', provider: input.provider, repair: 'none', detail: `${SANDBOX_EXEC} could not start (ENOENT)` }
+  if (input.spawnError) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: `The sandbox could not start (${input.spawnError})` }
+  const output = input.output.trimStart()
+  if (input.platform === 'linux' && input.code === 1 && output.startsWith('bwrap: ')) return linuxStartFailure(output, input.provider)
+  if (input.platform === 'darwin' && input.code !== 0 && output.startsWith('sandbox-exec: ')) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().slice(-600) }
+  return undefined
+}
+
 /**
  * bubblewrap's arguments for one command: the system's own folders read-only (a symbolic link such as `/bin` →
- * `usr/bin` stays a link), `/proc`, `/dev` and a private `/tmp`, `writable` bound read-write and `readOnly` read-only,
- * run from `cwd` in new process, IPC and host-name namespaces (and network, when blocked), ended with Mousse, in a
- * session of its own (no terminal to type into). Nothing else of this computer is there; with the network open, the
- * name-resolution files `/etc` links to under `/run` stay readable.
+ * `usr/bin` stays a link), `/proc`, `/dev` and a private `/tmp`, `writable` bound read-write and `readOnly` read-only
+ * (a folder before the folders inside it, so a writable folder inside a read-only one stays writable), run from `cwd`
+ * in new process, IPC and host-name namespaces (and network, when blocked), ended with Mousse, in a session of its own
+ * (no terminal to type into). Nothing else of this computer is there; with the network open, the name-resolution files
+ * `/etc` links to under `/run` stay readable. `command`: a shell command, or a program and its arguments.
  */
 export function bubblewrapArgs(
-  command: string,
+  command: string | readonly string[],
   input: MousseRunnerFolders & { network: BotSandboxNetwork },
   fs: { exists(path: string): boolean; link(path: string): string | undefined } = { exists: existsSync, link: symbolicLink }
 ): string[] {
@@ -79,10 +122,18 @@ export function bubblewrapArgs(
     else args.push('--ro-bind', folder, folder)
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
-  for (const folder of input.writable) args.push('--bind', folder, folder)
-  for (const folder of input.readOnly) args.push('--ro-bind', folder, folder)
-  args.push('--chdir', input.cwd, '/bin/sh', '-c', command)
+  const writable = new Set(input.writable)
+  const binds = [...writable, ...input.readOnly.filter((folder) => !writable.has(folder))]
+    .map((folder, order) => ({ folder, order, flag: writable.has(folder) ? '--bind' : '--ro-bind' }))
+    .sort((a, b) => depth(a.folder) - depth(b.folder) || a.order - b.order)
+  for (const bind of binds) args.push(bind.flag, bind.folder, bind.folder)
+  args.push('--chdir', input.cwd, ...innerArgv(command))
   return args
+}
+
+/** How many folders deep a path is. */
+function depth(path: string): number {
+  return path.split('/').filter(Boolean).length
 }
 
 /**
