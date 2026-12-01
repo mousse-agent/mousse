@@ -240,7 +240,10 @@ describe('composer mentions', () => {
       ['file.ts#L42', null],
       ['`#pair', null],
       ['```\n#pair', null],
-      ['#pair x', null]
+      ['#pair x', null],
+      // A `/` command's arguments may be secrets: never searched.
+      ['/secform password #hunter2', null],
+      [' /remind me #pair', null]
     ]
     it.each(opens)('%j', (text, expected) => {
       expect(findThreadTagQueryAtCaret(text, text.length)).toEqual(expected)

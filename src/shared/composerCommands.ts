@@ -181,10 +181,12 @@ const THREAD_TAG_LITERAL = /^(?:\d+|(?=\S*\d)[0-9a-f]{3,4}|([0-9a-f])\1\1|[0-9a-
  * The `#query` the caret is at the end of, or null: the thread tag being typed. The `#` must start the text or follow
  * whitespace or an opening bracket or quote, so `C#`, `page#top` and `file.ts#L42` are ordinary text. An issue number
  * (`#123`), a colour (`#fff`, `#1a2b3c`), a heading (`# Title`) and anything in code (an unclosed ``` fence, or inline
- * code on the same line) never open the list.
+ * code on the same line) never open the list. Nor does a `/` command's text: its arguments may be secrets, and what the
+ * list is given is searched on every computer.
  */
 export function findThreadTagQueryAtCaret(text: string, caret: number): MentionQuery | null {
   if (!Number.isInteger(caret) || caret < 0) return null
+  if (/^\s*\//.test(text)) return null
   const end = Math.min(caret, text.length)
   let start = end
   while (start > 0 && THREAD_TAG_CHAR.test(text[start - 1])) start--
