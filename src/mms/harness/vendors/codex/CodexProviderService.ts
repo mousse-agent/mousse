@@ -4,7 +4,7 @@ import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
@@ -3993,7 +3993,11 @@ export class CodexProviderService {
       }
       // Its commands, sandbox on or off, get the bot's filtered command environment, never the app-server's own.
       if (botSandbox && botSandbox.commands !== 'off') {
-        const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch: input.bot.workspace?.scratch ?? cwd })
+        const scratch = input.bot.workspace?.scratch ?? cwd
+        const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch })
+        // Under its profile the owner's `~/.config/gh` isn't readable, and gh stops at reading it before anything else:
+        // gh gets a config folder of its own in the bot's scratch (no sign-in there; the owner's tokens never reach it).
+        if (botSandbox.commands === 'held' && botSandbox.profile) locked.GH_CONFIG_DIR = posix.join(scratch, 'gh')
         botEnvironment = codexBotShellEnvironment(locked, setup.shellEnvironmentPolicy)
       }
     } else if (input.child?.readOnly) {

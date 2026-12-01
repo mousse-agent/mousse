@@ -114,6 +114,13 @@ export interface CodexBotMachine {
 export const CODEX_BOT_DENIED: readonly string[] = [':root']
 
 /**
+ * macOS folders a bot's Codex profile denies too: Codex's Seatbelt profile lets every command under `:minimal` write the
+ * system's shared temporary folders (`/private/tmp`, `/private/var/tmp`) unless the profile denies them (Codex 0.162.1
+ * `scratch_access_roots`, sandboxing/src/seatbelt/scratch.rs). A bot's own temporary folder is in its scratch (`TMPDIR`).
+ */
+export const CODEX_MACOS_DENIED: readonly string[] = ['/private/tmp', '/private/var/tmp']
+
+/**
  * macOS program folders a bot's commands read beside Codex's `:minimal` (which reads `/opt/homebrew/lib` and
  * `/usr/local/lib` only): Homebrew's on Apple silicon and Intel, so its programs (`gh`, `git`, `jq`) start. Read only.
  */
@@ -140,7 +147,7 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
   const programs = platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => exists(folder)) : []
   const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : []), ...programs])]
-  return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [...CODEX_BOT_DENIED] } }
+  return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [...CODEX_BOT_DENIED, ...(platform === 'darwin' ? CODEX_MACOS_DENIED : [])] } }
 }
 
 /**

@@ -2243,11 +2243,12 @@ describe('a bot turn on Codex', () => {
    * The command environment of a bot with commands, from the replay's own environment (`CODEX_HOME` only): Codex's core
    * variables kept only by the bot's names, which here are its temporary folder on Linux and macOS and none on Windows.
    */
-  const botEnv = (scratch: string, platform: NodeJS.Platform = process.platform) => ({
+  const botEnv = (scratch: string, platform: NodeJS.Platform = process.platform, profile = false) => ({
     'shell_environment_policy.inherit': 'core',
     'shell_environment_policy.experimental_use_profile': false,
-    'shell_environment_policy.set': platform === 'win32' ? {} : { TMPDIR: posix.join(scratch, 'tmp') },
-    'shell_environment_policy.include_only': platform === 'win32' ? ['MOUSSE_BOT_NO_VARIABLES'] : ['TMPDIR'],
+    // Under the bot profile, gh's config folder is its own, in the scratch folder.
+    'shell_environment_policy.set': platform === 'win32' ? {} : { TMPDIR: posix.join(scratch, 'tmp'), ...(profile ? { GH_CONFIG_DIR: posix.join(scratch, 'gh') } : {}) },
+    'shell_environment_policy.include_only': platform === 'win32' ? ['MOUSSE_BOT_NO_VARIABLES'] : ['TMPDIR', ...(profile ? ['GH_CONFIG_DIR'] : [])],
     allow_login_shell: false
   })
   /** A bot whose authority allows changes in its files folder, refuses (with an ask) a command, and walls anything else. */
@@ -2614,6 +2615,8 @@ describe('a bot turn on Codex', () => {
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
   /** The Homebrew folders a held bot reads on macOS, where they are on the machine running the test. */
+  /** macOS's shared temporary folders, which the bot profile denies there. */
+  const macDenied = (platform: NodeJS.Platform) => (platform === 'darwin' ? { '/private/tmp': 'deny', '/private/var/tmp': 'deny' } : {})
   const homebrew = (platform: NodeJS.Platform) => Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => existsSync(folder)) : []).map((folder) => [folder, 'read']))
 
   /**
@@ -2625,10 +2628,10 @@ describe('a bot turn on Codex', () => {
   function heldStart(network: 'blocked' | 'open', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
     const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
+    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
     if (process.platform !== 'win32')
       return [
-        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch), model_provider: 'openai' } } }),
+        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' } } }),
         inn({ id: 5, result: threadResult() }),
         out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
         inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
@@ -2696,13 +2699,13 @@ describe('a bot turn on Codex', () => {
     symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
     const realRelease = realpathSync.native(release)
     const profile = {
-      filesystem: { ':minimal': 'read', ':root': 'deny', [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
       network: { enabled: false }
     }
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(scratch, platform), model_provider: 'openai' } } }),
+      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(scratch, platform, true), model_provider: 'openai' } } }),
       inn({ id: 5, result: threadResult() }),
       out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
       inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } }),

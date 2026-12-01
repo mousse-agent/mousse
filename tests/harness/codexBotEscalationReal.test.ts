@@ -2,7 +2,8 @@
  * A bot's Codex commands with the sandbox on never run outside it, on the real Codex (docs/bots.md, "Codex"): a command
  * shaped to fail on the sandbox's denial (`touch … || exit 1` printing a denial, which Codex retries outside its sandbox
  * once the first attempt was approved) and one the model sends with `require_escalated`, with and without a
- * justification, all leave the folder outside the bot's untouched, while a command in the bot's own folder runs.
+ * justification, all leave the folder outside the bot's untouched, and so does a plain write to the shared temporary
+ * folder on macOS, while a command in the bot's own folder runs and Homebrew's gh starts there.
  *
  * The turn runs on the real Codex (`CodexProviderService`) against a local fake model with a fake key, as a real bot
  * authority (`createBotAuthority`) with the sandbox on and the network blocked. Nothing leaves the machine and nobody
@@ -44,7 +45,9 @@ describe(`a bot's Codex command with the sandbox on never runs outside it, on th
   beforeAll(async () => {
     if (!READY) return
     root = mkdtempSync(join(tmpdir(), 'mousse-escalation-'))
-    outside = mkdtempSync(join(tmpdir(), 'mousse-outside-'))
+    // On macOS in the shared temporary folder, which Codex's Seatbelt profile lets commands write unless the profile denies
+    // it; on Linux Codex mounts no /tmp, so anywhere outside the bot's folders will do.
+    outside = mkdtempSync(join(process.platform === 'darwin' ? '/private/tmp' : tmpdir(), 'mousse-outside-'))
     // The fake model: the first request of a turn gets `first`, every other "done".
     server = createServer((req: IncomingMessage, res: ServerResponse) => {
       let text = ''
@@ -119,6 +122,17 @@ describe(`a bot's Codex command with the sandbox on never runs outside it, on th
   it.skipIf(!READY)('a command in its own folder runs', async () => {
     const { files } = await turn('own', { cmd: 'touch own.txt' })
     expect(existsSync(join(files, 'own.txt'))).toBe(true)
+  }, 120_000)
+
+  it.skipIf(!READY)('a plain write to a folder outside its own fails', async () => {
+    const target = join(outside, 'plain')
+    await turn('plain', { cmd: `touch ${JSON.stringify(target)}` })
+    expect(existsSync(target)).toBe(false)
+  }, 120_000)
+
+  it.skipIf(!READY || process.platform !== 'darwin' || !existsSync('/opt/homebrew/bin/gh'))("Homebrew's gh starts (macOS)", async () => {
+    const { sent } = await turn('gh', { cmd: '/opt/homebrew/bin/gh --version && echo gh-started' })
+    expect(sent).toContain('gh-started')
   }, 120_000)
 
   it.skipIf(!READY)('a command that exits non-zero on the denial, printing it, is never retried outside the sandbox', async () => {

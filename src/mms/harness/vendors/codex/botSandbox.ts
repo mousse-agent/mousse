@@ -6,7 +6,7 @@ import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxUnavailable } 
 import type { BotSandboxSupport } from '../../../bots/sandbox/BotSandboxResolver'
 import { linuxStartFailure, runProbe } from '../../../bots/sandbox/probe'
 import type { CliLaunch } from '../../cliConfig'
-import { CODEX_BOT_DENIED, CODEX_BOT_PROFILE, codexBotProfile, codexRulesUnavailable } from './childPolicy'
+import { CODEX_BOT_DENIED, CODEX_BOT_PROFILE, CODEX_MACOS_DENIED, codexBotProfile, codexRulesUnavailable } from './childPolicy'
 
 /**
  * How Codex holds a bot's commands on this computer, for the bot sandbox resolver (docs/plans/bot-sandbox-setting.md,
@@ -99,7 +99,7 @@ export function codexBotSandboxSupport(input: {
 export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxNetwork; codexPackage?: string; overrides?: readonly string[] }): string[] {
   const windows = input.platform === 'win32'
   const profile = codexBotProfile(
-    { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: windows ? [] : [...CODEX_BOT_DENIED] },
+    { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: windows ? [] : [...CODEX_BOT_DENIED, ...(input.platform === 'darwin' ? CODEX_MACOS_DENIED : [])] },
     [input.dir],
     input.network.kind === 'open'
   )

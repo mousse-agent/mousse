@@ -113,13 +113,15 @@ describe('policy table: permission decisions', () => {
     })
   })
 
-  it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start; never elsewhere", () => {
+  it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start, and the shared temporary folders are denied; never elsewhere", () => {
     const filesystem = (platform: NodeJS.Platform, present: readonly string[]) =>
       (codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform, codexPackage: '/opt/codex', exists: (path) => present.includes(path) }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem
-    expect(filesystem('darwin', ['/opt/homebrew'])).toMatchObject({ '/opt/homebrew': 'read', ':root': 'deny' })
+    expect(filesystem('darwin', ['/opt/homebrew'])).toMatchObject({ '/opt/homebrew': 'read', ':root': 'deny', '/private/tmp': 'deny', '/private/var/tmp': 'deny' })
     expect(filesystem('darwin', ['/opt/homebrew'])).not.toHaveProperty(['/usr/local'])
     expect(filesystem('darwin', ['/opt/homebrew', '/usr/local'])).toMatchObject({ '/opt/homebrew': 'read', '/usr/local': 'read' })
     expect(filesystem('linux', ['/opt/homebrew', '/usr/local'])).not.toHaveProperty(['/opt/homebrew'])
+    // Linux mounts no /tmp at all; only macOS's profile lets commands write the shared temporary folders unless denied.
+    expect(filesystem('linux', [])).not.toHaveProperty(['/private/tmp'])
   })
 
   it("a loaded thread's key changes with what the commands run with, the network and the owner's setting revision", () => {
