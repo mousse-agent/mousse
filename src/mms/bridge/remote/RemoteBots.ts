@@ -394,6 +394,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.sandbox.set':
       if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
       if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
+      if (p.removeAllowance !== undefined) ok(typeof p.removeAllowance === 'string' && p.removeAllowance.length > 0 && p.removeAllowance.length <= 200)
       if (p.servers !== undefined) ok(isBotSandboxServers(p.servers))
       if (p.expectedRevision !== undefined) ok(whole(p.expectedRevision, 1))
     // falls through: both need the person
@@ -1567,7 +1568,7 @@ export function remoteBotMethods(options: {
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.sandbox.set', async (p, port) => {
       try {
-        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
       } catch (error) {
         refusal(error)
       }

@@ -5,9 +5,10 @@
  * folder with exactly its granted built-ins, and Mousse's `PreToolUse` gate and `canUseTool` decide
  * every call. Interactive entries are untouched, and no locked entry holds a bot without evidence.
  */
+import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, posix, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
 import type { HookCallback, Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -495,9 +496,18 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
       // Held, commands run with Claude Code's own scrub of credentials. Off, the scrub is off (on Linux it needs
       // bubblewrap and socat, and sandboxes every command), and Mousse's command file unsets the credentials instead.
       expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe(policy.kind === 'held' ? '1' : '0')
-      if (policy.kind === 'held') expect(options.env).not.toHaveProperty('CLAUDE_ENV_FILE')
-      else expect(readFileSync(options.env!.CLAUDE_ENV_FILE!, 'utf8').trim().split(' ')).toEqual(expect.arrayContaining(['unset', '-v', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']))
-      if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: [dirs.files, dirs.scratch] }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
+      // Held, Mousse's command file sets up the tools commands run, inside the sandbox: their own settings in the turn's
+      // scratch folder, and Mousse's proxy for npm, pip and Node's fetch. Read by a real shell where there is one.
+      if (policy.kind === 'held') {
+        const file = options.env!.CLAUDE_ENV_FILE!
+        // Never in a folder the bot's commands write (a link there could turn Mousse's write elsewhere); they read this file alone.
+        expect(file.startsWith(dirs.scratch)).toBe(false)
+        expect((settingsOf(options).sandbox as { filesystem: { allowRead: string[] } }).filesystem.allowRead).toContain(file)
+        const sourced = spawnSync('sh', ['-c', '. "$0"; printf "%s|%s|%s|%s" "$GH_CONFIG_DIR" "$npm_config_https_proxy" "$PIP_PROXY" "$NODE_USE_ENV_PROXY"', file], { env: { PATH: process.env.PATH ?? '', HTTPS_PROXY: 'http://localhost:4242' }, encoding: 'utf8' })
+        if (!sourced.error) expect(sourced.stdout).toBe(`${posix.join(dirs.scratch, 'gh')}|http://localhost:4242|http://localhost:4242|1`)
+        else expect(readFileSync(file, 'utf8')).toContain('NODE_USE_ENV_PROXY=1')
+      } else expect(readFileSync(options.env!.CLAUDE_ENV_FILE!, 'utf8').trim().split(' ')).toEqual(expect.arrayContaining(['unset', '-v', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']))
+      if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: expect.arrayContaining([dirs.files, dirs.scratch]) }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
       else expect(settingsOf(options)).not.toHaveProperty('sandbox')
     }
   })
@@ -1064,7 +1074,7 @@ describe('locked Claude Code: shell (item 15)', () => {
     const sandbox = claudeLockedSandbox({ workspace: { roots: ['/home/me/site'], access: 'read', scratch: '/p/bots/scratch/a' }, temps: ['/nowhere/tmp', '/nowhere/var/tmp'], home: '/home/me', platform: 'darwin' })
     expect(sandbox).toMatchObject({
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], enableWeakerNestedSandbox: false,
-      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
+      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me', '/Users/Shared'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
       network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowAllUnixSockets: false }
     })
     expect(sandbox.credentials?.envVars).toEqual(expect.arrayContaining([{ name: 'ANTHROPIC_API_KEY', mode: 'deny' }]))

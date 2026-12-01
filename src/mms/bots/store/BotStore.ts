@@ -20,7 +20,7 @@ import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
-import { isBotSandboxNetwork, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
+import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
 import { fileAccessScopeOf } from '../files/fileAccessScope'
@@ -654,6 +654,14 @@ CREATE TABLE bot_file_access(
     sql: `
 ALTER TABLE bot_sandbox ADD COLUMN servers TEXT NOT NULL DEFAULT 'inside' CHECK(servers IN ('inside','ask'));
 `
+  },
+  {
+    // What the owner keeps allowing past a bot's sandbox from a card (`BotSandboxAllowance`): a list in the sandbox row,
+    // part of its revision. NULL: none. Never moved with the bot.
+    version: 22,
+    sql: `
+ALTER TABLE bot_sandbox ADD COLUMN allowances_json TEXT;
+`
   }
 ]
 
@@ -667,6 +675,17 @@ const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]>
   ['bot_actions', 'answered_from_json'],
   ['bot_jobs', 'device_json']
 ]
+
+/** The saved allowances of a sandbox row (`allowances_json`): those this build reads, in order; none for NULL or a bad value. */
+function sandboxAllowancesOf(json: unknown): BotSandboxAllowance[] {
+  if (typeof json !== 'string' || !json) return []
+  try {
+    const parsed: unknown = JSON.parse(json)
+    return Array.isArray(parsed) ? parsed.filter(isBotSandboxAllowance) : []
+  } catch {
+    return []
+  }
+}
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
 export const MERGED_END_REASON = 'merged'
@@ -1690,7 +1709,7 @@ export class BotStore {
 
   /** The bot's command sandbox setting, or undefined before it has its row (`BotEngine.upgradeSandboxSettings`). */
   sandboxSetting(botId: string): BotSandboxSetting | undefined {
-    const row = this.get('SELECT sandbox, network_json, servers, revision FROM bot_sandbox WHERE bot_id = ?', botId)
+    const row = this.get('SELECT sandbox, network_json, servers, revision, allowances_json FROM bot_sandbox WHERE bot_id = ?', botId)
     if (!row) return undefined
     let network: unknown
     try {
@@ -1699,11 +1718,13 @@ export class BotStore {
       network = undefined
     }
     // A network value this build does not know (a later build's list of sites) is read as the tightest it knows.
+    const allowances = sandboxAllowancesOf(row.allowances_json)
     return {
       sandbox: row.sandbox === 'off' ? 'off' : 'on',
       network: isBotSandboxNetwork(network) ? { kind: network.kind } : { kind: 'blocked' },
       servers: row.servers === 'ask' ? 'ask' : 'inside',
-      revision: Number(row.revision)
+      revision: Number(row.revision),
+      ...(allowances.length ? { allowances } : {})
     }
   }
 
@@ -1723,15 +1744,20 @@ export class BotStore {
    * given, must be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the
    * revision.
    */
-  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
+  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; addAllowance?: BotSandboxAllowance; removeAllowance?: string; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
     return this.db.transaction(() => {
       const before = this.sandboxSetting(botId) ?? this.initSandboxSetting(botId, fallback)
       if (change.expectedRevision !== undefined && change.expectedRevision !== before.revision) return { stale: before }
       const sandbox = change.sandbox ?? before.sandbox
       const network = change.network ? { kind: change.network.kind } : before.network
       const servers = change.servers ?? before.servers ?? 'inside'
-      if (sandbox === before.sandbox && network.kind === before.network.kind && servers === (before.servers ?? 'inside')) return { setting: before, changed: false }
-      this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, servers = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), servers, this.now(), botId)
+      // An allowance replaces the one for the same reason and network; the oldest go past the limit.
+      const kept = (before.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance &&
+        !(change.addAllowance && allowance.reason === change.addAllowance.reason && allowance.network === change.addAllowance.network))
+      const allowances = [...kept, ...(change.addAllowance ? [change.addAllowance] : [])].slice(-MAX_BOT_SANDBOX_ALLOWANCES)
+      const same = JSON.stringify(allowances) === JSON.stringify(before.allowances ?? [])
+      if (sandbox === before.sandbox && network.kind === before.network.kind && servers === (before.servers ?? 'inside') && same) return { setting: before, changed: false }
+      this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, servers = ?, allowances_json = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), servers, allowances.length ? JSON.stringify(allowances) : null, this.now(), botId)
       return { setting: this.sandboxSetting(botId)!, changed: true }
     })
   }

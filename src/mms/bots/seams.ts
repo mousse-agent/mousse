@@ -272,7 +272,7 @@ export interface BotToolHost {
    * (`BotCommandSandbox.localNetwork`), absent for a network of its own. Absent: none here.
    */
   watchers?: {
-    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy; local?: { enter: readonly string[] } }): { watcherId: string; until: string }
+    start(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy; local?: { enter: readonly string[] }; requestKey?: string }): { watcherId: string; until: string; replayed?: true }
     list(botId: string): Array<{ id: string; title: string; command: string; match?: string; startedAt: string; until: string; lastLine?: string }>
     stop(botId: string, watcherId: string): boolean
     /** All of one command's kept output, while it runs and for a while after it ended (`watch_list` with its id). */

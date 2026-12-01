@@ -15,7 +15,7 @@ import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
 import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY } from '../../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
 import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel } from '../../../bots/seams'
@@ -336,7 +336,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'watch_start',
-    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
+    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Give each new command a fresh clientRequestId. If a call fails or times out, don't just call again: in the same turn, retry it with the same clientRequestId; it starts nothing new and returns the first watcherId with replayed: true. In a later turn, or if you left the id out, check watch_list first, and start the command again only if you can tell the first call started nothing (a command that already ended isn't listed). If Mousse says the command is waiting on your owner's card, leave it there. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
     parameters: Type.Object({
       command: Type.String({ description: 'The command line.' }),
       brief: Type.String({ description: 'What you will do when it ends, standing on its own, as a note to yourself.' }),
@@ -1294,8 +1294,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             brief: args.brief,
             ...(typeof args.title === 'string' ? { title: args.title } : {}),
             ...(typeof args.match === 'string' ? { match: args.match } : {}),
-            ...(typeof args.minutes === 'number' ? { minutes: args.minutes } : {})
+            ...(typeof args.minutes === 'number' ? { minutes: args.minutes } : {}),
+            // The call's key (its clientRequestId): a retry under it starts nothing and gets the first call's answer.
+            requestKey: ctx.toolCallId
           })
+          if (started.replayed) return json({ watcherId: started.watcherId, stopsBy: reminderLabel(new Date(started.until)), replayed: true, note: WATCH_REQUEST_REPLAYED })
           const result = { watcherId: started.watcherId, stopsBy: reminderLabel(new Date(started.until)) }
           call.deps.activity?.onAppResult(call.activity, 'watch_start', result)
           return json(result)

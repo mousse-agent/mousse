@@ -70,6 +70,7 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith('reactions_carried:') ||
     key.startsWith('changelog_carried:') ||
     key.startsWith('transfer:') ||
+    key.startsWith('watch-request:') ||
     key === 'chat_epoch' ||
     key === 'chat_digest_pending'
   )

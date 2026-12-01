@@ -260,7 +260,8 @@ export interface BotsPersonalV2Api {
    * Changes the sandbox switch and/or the network switch, from a Mousse window only. `expectedRevision`: the revision
    * the window showed; a newer one answers `stale` with the setting as it is, and changes nothing.
    */
-  'bots.sandbox.set': { params: { botId: string; sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }; result: BotSandboxView }
+  /** `removeAllowance`: the id of something the owner kept allowing from a card (`BotSandboxAllowance`), removed. */
+  'bots.sandbox.set': { params: { botId: string; sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; removeAllowance?: string; expectedRevision?: number }; result: BotSandboxView }
   /**
    * Install what's missing, from a Mousse window only: the command that adds the missing packages on the bot's
    * computer, for the window to type (never run) in a terminal there. `command` is absent when no package fixes it, or

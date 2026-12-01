@@ -1109,4 +1109,4 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 /* Move bot dialog: destination picker sits cleanly above the confirmation copy. */
 .bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .bot-transfer-row .ui-select { width: 100%; }
-.bot-sandbox-approvals, .bot-sandbox-forward { display: inline-flex; align-items: center; gap: 4px; }
+.bot-sandbox-approvals, .bot-sandbox-forward, .bot-sandbox-allowance { display: inline-flex; align-items: center; gap: 4px; }

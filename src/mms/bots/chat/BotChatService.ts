@@ -450,7 +450,7 @@ export class BotChatService {
   }
 
   /** `bots.sandbox.set`: the owner's change, from a Mousse window (`BotEngine.setSandbox`). */
-  async sandboxSet(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }): Promise<BotSandboxView> {
+  async sandboxSet(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; removeAllowance?: string; expectedRevision?: number }): Promise<BotSandboxView> {
     this.engine.definitionOf(botId)
     return this.engine.setSandbox(botId, change)
   }

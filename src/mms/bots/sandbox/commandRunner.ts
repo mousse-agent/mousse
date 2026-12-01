@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { BotRunnerLifetime, BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
+import type { BotRunnerLifetime, BotSandboxPolicy, BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { mousseCheckoutRoot } from './checkout'
 import { mousseHeldSpawn, type MousseRunnerFolders } from './mousseRunner'
 
@@ -110,6 +110,8 @@ export interface HeldLaunch<T> {
   at: number
   /** What starting it needs (the caller's). */
   start: T
+  /** Why the sandbox couldn't start it: what **Keep allowing** keeps allowing (`BotSandboxAllowance`). */
+  unavailable?: BotSandboxUnavailable
 }
 
 /** How long a held command waits for its owner. */
@@ -125,7 +127,7 @@ export class BotCommandRunnerError extends Error {
 export class BotCommandRunner<T> {
   private readonly held = new Map<string, HeldLaunch<T>>()
   /** Commands running now: the bot and the setting's revision each started under. */
-  private readonly running = new Map<string, { botId: string; revision: number }>()
+  private readonly running = new Map<string, { botId: string; revision: number; allowance?: string }>()
 
   constructor(private readonly deps: { revision(botId: string): number; now?: () => number }) {}
 
@@ -185,13 +187,18 @@ export class BotCommandRunner<T> {
     return launch
   }
 
-  /** A command started under `revision`. */
-  started(id: string, botId: string, revision: number): void {
-    this.running.set(id, { botId, revision })
+  /** A command started under `revision`, and under the owner's allowance `allowance` when one let it start. */
+  started(id: string, botId: string, revision: number, allowance?: string): void {
+    this.running.set(id, { botId, revision, ...(allowance ? { allowance } : {}) })
+  }
+
+  /** The bot's running commands that started under one of `allowances` (the owner removed them). */
+  startedUnder(botId: string, allowances: readonly string[]): string[] {
+    return [...this.running].filter(([, run]) => run.botId === botId && run.allowance !== undefined && allowances.includes(run.allowance)).map(([id]) => id)
   }
 
   /** A command ended: the bot and revision it started under, when it started through the runner. */
-  ended(id: string): { botId: string; revision: number } | undefined {
+  ended(id: string): { botId: string; revision: number; allowance?: string } | undefined {
     const run = this.running.get(id)
     this.running.delete(id)
     return run

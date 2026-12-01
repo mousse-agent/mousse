@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Options, SandboxSettings, Settings, SpawnedProcess, SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
@@ -9,6 +9,7 @@ import type { BotAuthority, BotMcpTool } from '../../../shared/bots/personal/aut
 import { botSandboxRefusal, type BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
 import { claudeSandboxStartFailure } from '../../bots/sandbox/claudeSupport'
 import { claudeHelperFolders } from '../../bots/sandbox/linuxHelpers'
+import { heldToolEnv } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import { canonicalToolCall } from '../../../shared/toolAliases'
 import { runtimeExpandedPath } from '../../bots/authority/botAuthority'
@@ -113,6 +114,33 @@ export function claudeCommandEnvFile(env: NodeJS.ProcessEnv, folder: string): Re
   const path = join(folder, `command-env-${createHash('sha256').update(text).digest('hex').slice(0, 16)}.sh`)
   writeFileSync(path, text, { mode: 0o600 })
   return { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0', CLAUDE_ENV_FILE: path }
+}
+
+/** A value as a POSIX shell word, in single quotes. */
+function shellWord(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+/**
+ * The commands' environment of a bot turn whose commands Claude Code holds in its sandbox: Claude Code runs
+ * `CLAUDE_ENV_FILE` at the start of each command's shell, inside the sandbox, and Mousse's file sets what the tools
+ * the bot runs need there. The owner's home is closed to them, so `gh`, git, npm and pip keep their settings and caches
+ * in the turn's scratch folder (`heldToolEnv`). With the network open, Claude Code names Mousse's proxy in
+ * `HTTP_PROXY` and `HTTPS_PROXY` (on Linux through its own bridge, on another port), and the file hands the same proxy
+ * to npm and pip, and to Node's own `fetch` (`NODE_USE_ENV_PROXY=1`), which ignores those variables without it. The file
+ * holds no secret. It lives in `folder`, a folder of Mousse's that commands can't write (never the bot's scratch, where a
+ * link could turn Mousse's write elsewhere); the sandbox lets them read this one file (`claudeLockedSandbox`'s
+ * `commandFile`). Named by its text. Returns the variables to set on the turn.
+ */
+export function claudeHeldCommandEnvFile(input: { scratch: string; network: ClaudeHeldNetwork['kind']; folder: string }): Record<string, string> {
+  const lines = [`export ${heldToolEnv(input.scratch).map(([name, value]) => `${name}=${shellWord(value)}`).join(' ')}`]
+  if (input.network === 'open')
+    lines.push('if [ -n "${HTTPS_PROXY:-}" ]; then export NODE_USE_ENV_PROXY=1 npm_config_https_proxy="$HTTPS_PROXY" npm_config_proxy="${HTTP_PROXY:-$HTTPS_PROXY}" PIP_PROXY="$HTTPS_PROXY"; fi')
+  const text = `${lines.join('\n')}\n`
+  mkdirSync(input.folder, { recursive: true, mode: 0o700 })
+  const path = join(input.folder, `command-env-${createHash('sha256').update(text).digest('hex').slice(0, 16)}.sh`)
+  writeFileSync(path, text, { mode: 0o600 })
+  return { CLAUDE_ENV_FILE: path }
 }
 
 /**
@@ -245,6 +273,10 @@ export interface ClaudeLockedTurn {
    * keeps its own temporary files in a private folder instead.
    */
   sharedTemp?: readonly string[]
+  /** The bot's private temporary folder (`claudeBotTemp`'s `dir`), which its commands use instead. */
+  privateTemp?: string
+  /** Mousse's command file of a held turn (`claudeHeldCommandEnvFile`), which its commands may read. */
+  commandFile?: string
   /** Each Claude Code process of the turn, as it starts (its active-time supervision). */
   onProcess?(pid: number): void
   /**
@@ -366,14 +398,15 @@ export const CLAUDE_TOPS_UNLISTED = 'Commands are off for this turn: Mousse coul
 const CLAUDE_TMPDIR_MAX_BYTES = 30
 
 /**
- * Where Claude Code keeps a bot turn's own temporary files (`CLAUDE_CODE_TMPDIR`) on Linux, for a bot with "run commands"
+ * Where Claude Code keeps a bot turn's own temporary files (`CLAUDE_CODE_TMPDIR`), for a bot with "run commands". On
+ * macOS, `claudeMacBotTemp`. On Linux,
  * a folder of its own in the user's runtime folder (`$XDG_RUNTIME_DIR/mb<its working folder,
  * hashed>`, mode 700, at most `CLAUDE_TMPDIR_MAX_BYTES` long), which the sandbox closes with the rest of `/run` but for
  * this one folder. Otherwise
  * Claude Code would keep them in the shared `<temporary folder>/claude-<uid>`, where every Claude Code session of this
  * user keeps its commands' output (the owner's own included), and which its sandbox opens to the bot's commands, read
  * and write. `shared`: those shared folders, which the sandbox then closes (`claudeLockedSandbox`'s `sharedTemp`).
- * Undefined elsewhere, and when there is no private runtime folder under `/run` (none set, elsewhere, not a folder of this
+ * Undefined on other systems, and on Linux when there is no private runtime folder under `/run` (none set, elsewhere, not a folder of this
  * user's, open to others, or so long the folder's path would be too long): the turn keeps the shared folder, as Claude
  * Code does, and the service log says so once (`claudeBotTempFallback`).
  *
@@ -382,7 +415,9 @@ const CLAUDE_TMPDIR_MAX_BYTES = 30
  * (`removeClaudeBotTemp`).
  */
 export function claudeBotTemp(authority: Pick<BotAuthority, 'tools' | 'workspace'>, env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform, runtime: string | undefined = env.XDG_RUNTIME_DIR ?? process.env.XDG_RUNTIME_DIR): { dir: string; shared: string[] } | undefined {
-  if (platform !== 'linux' || !authority.tools.has('shell') || !authority.workspace) return undefined
+  if (!authority.tools.has('shell') || !authority.workspace) return undefined
+  if (platform === 'darwin') return claudeMacBotTemp(env, cwd)
+  if (platform !== 'linux') return undefined
   const uid = process.getuid?.()
   const dir = claudeBotTempDir(cwd, runtime, uid)
   if (dir === undefined) {
@@ -417,6 +452,56 @@ function claudeBotTempDir(cwd: string, runtime: string | undefined, uid: number 
   // Claude Code uses a longer one for itself but not for the commands it runs (their sockets' paths would be too long):
   // they would get the shared folder after all.
   return Buffer.byteLength(dir) > CLAUDE_TMPDIR_MAX_BYTES ? undefined : dir
+}
+
+/** Where macOS keeps a bot's private temporary folder (`claudeMacBotTemp`): short, outside the system's temporary folders. */
+export const MAC_BOT_TEMP_ROOT = '/Users/Shared'
+
+/**
+ * `claudeBotTemp` on macOS: `/Users/Shared/mb<its working folder, hashed>`, mode 700 and this user's. Claude Code needs a
+ * folder this short for its commands' temporary files (`CLAUDE_TMPDIR_MAX_BYTES`), and the system's temporary folders,
+ * where it would keep them otherwise (`/tmp/claude-<uid>`), are closed to a bot's writes: every command then failed
+ * after it ran, writing the file that tells Claude Code its working folder ("operation not permitted"). The shared
+ * folders are closed to its commands, read and write. Undefined when the folder can't be this user's alone (made by
+ * another account, or a link): the turn keeps the shared one, and the service log says so once.
+ */
+export function claudeMacBotTemp(env: NodeJS.ProcessEnv, cwd: string, root: string = MAC_BOT_TEMP_ROOT, uid: number | undefined = process.getuid?.()): { dir: string; shared: string[] } | undefined {
+  const dir = claudeMacBotTempDir(cwd, root)
+  if (uid === undefined || Buffer.byteLength(dir) > CLAUDE_TMPDIR_MAX_BYTES) return undefined
+  try {
+    mkdirSync(dir, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      claudeBotTempFallback(`the folder could not be made in ${root}`)
+      return undefined
+    }
+  }
+  try {
+    const stat = lstatSync(dir)
+    if (!stat.isDirectory() || stat.uid !== uid) {
+      claudeBotTempFallback(`${dir} is not a folder of this user's`)
+      return undefined
+    }
+    if ((stat.mode & 0o077) !== 0) chmodSync(dir, 0o700)
+  } catch {
+    claudeBotTempFallback(`${dir} could not be checked`)
+    return undefined
+  }
+  const roots = ['/tmp', '/private/tmp', env.TMPDIR, process.env.TMPDIR, env.CLAUDE_CODE_TMPDIR].filter((place): place is string => Boolean(place) && isAbsolute(place!))
+  const real = (place: string) => {
+    try {
+      return realpathSync(place)
+    } catch {
+      return place
+    }
+  }
+  const shared = [...new Set(roots.flatMap((place) => [join(place, `claude-${uid}`), join(real(place), `claude-${uid}`)]))]
+  return { dir, shared }
+}
+
+/** The macOS private temporary folder of turns run from `cwd`. */
+function claudeMacBotTempDir(cwd: string, root: string = MAC_BOT_TEMP_ROOT): string {
+  return join(root, `mb${createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 10)}`)
 }
 
 let fallbackSaid = false
@@ -462,8 +547,8 @@ export function holdClaudeBotTemp(dir: string): () => void {
  * still runs (that turn's end empties it). Never throws.
  */
 export function removeClaudeBotTemp(cwd: string, runtime: string | undefined = process.env.XDG_RUNTIME_DIR): void {
-  if (process.platform !== 'linux') return
-  const dir = claudeBotTempDir(cwd, runtime, process.getuid?.())
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return
+  const dir = process.platform === 'darwin' ? claudeMacBotTempDir(cwd) : claudeBotTempDir(cwd, runtime, process.getuid?.())
   if (!dir || botTempTurns.has(dir)) return
   try {
     rmSync(dir, { recursive: true, force: true })
@@ -521,7 +606,7 @@ export function claudeCommandsRefusal(authority: Pick<BotAuthority, 'tools' | 'w
  * socat inside the sandbox from there. The folders Mousse keeps in the temporary folders when the turn starts
  * (`mousseTempEntries`) are unreadable too; everything else on that list is in the home folder or a top folder already closed.
  */
-export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork; helpers?: readonly string[] }): SandboxSettings {
+export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority['workspace']>; temps: readonly string[]; home?: string; own?: readonly string[]; platform?: NodeJS.Platform; tops?: () => readonly string[]; sharedTemp?: readonly string[]; privateTemp?: string; commandFile?: string; exists?: (path: string) => boolean; user?: string; network?: ClaudeHeldNetwork; helpers?: readonly string[] }): SandboxSettings {
   const network = input.network ?? { kind: 'blocked' }
   const sharedTemp = input.sharedTemp ?? []
   const platform = input.platform ?? process.platform
@@ -537,11 +622,18 @@ export function claudeLockedSandbox(input: { workspace: NonNullable<BotAuthority
     return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`))
   })
   const linux = platform === 'linux'
+  // macOS: the bot's private temporary folder is outside the system's temporary folders (`claudeMacBotTemp`), so it is
+  // named here; on Linux Claude Code opens its own.
+  const privateTemp = platform === 'darwin' && input.privateTemp ? [input.privateTemp] : []
+  // macOS: every bot's private folder sits in the same place, open to reads outside the home folder: closed but for its own.
+  // Claude Code's paths take no patterns, so all of /Users/Shared is closed to reads, not only the bots' folders there.
+  const otherBots = platform === 'darwin' ? [MAC_BOT_TEMP_ROOT] : []
+  const commandFile = input.commandFile ? [input.commandFile] : []
   const filesystem = {
-    allowWrite: [...writeRoots, scratch],
+    allowWrite: [...writeRoots, scratch, ...privateTemp],
     denyWrite: [...readRoots, ...input.temps, ...sharedTemp],
-    denyRead: [...closedToCommands(input.home ?? homedir(), platform, input.tops ?? rootEntries), ...sharedTemp, ...(linux ? mousseTempEntries(input.temps).filter(notMine) : [])],
-    allowRead: [...roots, scratch, ...own, ...keptOpenUnderRun(platform, input.exists ?? existsSync), ...(input.helpers ?? [])]
+    denyRead: [...closedToCommands(input.home ?? homedir(), platform, input.tops ?? rootEntries), ...sharedTemp, ...otherBots, ...(linux ? mousseTempEntries(input.temps).filter(notMine) : [])],
+    allowRead: [...roots, scratch, ...own, ...privateTemp, ...commandFile, ...keptOpenUnderRun(platform, input.exists ?? existsSync), ...(input.helpers ?? [])]
   }
   return {
     enabled: true,
@@ -601,7 +693,7 @@ export function claudeLockedOptions(turn: ClaudeLockedTurn, input: {
     disallowedTools,
     // Off the command line, in a file (`claudeLockedSettingsFile`): the sandbox of its commands.
     settings: {
-      ...(shell ? { sandbox: claudeLockedSandbox({ workspace: turn.authority.workspace!, temps: turn.temps, network, ...(input.home ? { home: input.home } : {}), ...(turn.own ? { own: turn.own.folders } : {}), ...(turn.sharedTemp ? { sharedTemp: turn.sharedTemp } : {}), ...(process.platform === 'linux' ? { helpers: claudeHelperFolders(input.env) } : {}) }) } : {})
+      ...(shell ? { sandbox: claudeLockedSandbox({ workspace: turn.authority.workspace!, temps: turn.temps, network, ...(input.home ? { home: input.home } : {}), ...(turn.own ? { own: turn.own.folders } : {}), ...(turn.sharedTemp ? { sharedTemp: turn.sharedTemp } : {}), ...(turn.privateTemp ? { privateTemp: turn.privateTemp } : {}), ...(turn.commandFile ? { commandFile: turn.commandFile } : {}), ...(process.platform === 'linux' ? { helpers: claudeHelperFolders(input.env) } : {}) }) } : {})
     },
     permissionMode: 'default',
     // The bot's own system text, rendered as given on every request of the session (never kept from its first one): a
