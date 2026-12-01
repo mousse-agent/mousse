@@ -1233,10 +1233,10 @@ describe('continue after restart (SPEC §16.4)', () => {
       // The run's recorded cause decides the mark, whatever the marker says: a full disk, and a requested restart even
       // when it was forced past its deadline (the epoch never drained, so the marker records a crash).
       it.each([
-        ['storage_full', 'disk_full'],
-        ['requested', 'daemon_restart'],
-        ['crash', 'crash']
-      ] as const)('a run cut off with restartCause %s is marked %s', async (cause, mark) => {
+        ['storage_full', { cause: 'crash', reason: 'disk_full' }],
+        ['requested', { cause: 'daemon_restart' }],
+        ['crash', { cause: 'crash' }]
+      ] as const)('a run cut off with restartCause %s is marked %o', async (cause, mark) => {
         const dir = setupHome()
         const { thread, runId, lease } = await cutOff(dir, 'crash')
         holdLease(lease)
@@ -1247,7 +1247,7 @@ describe('continue after restart (SPEC §16.4)', () => {
         rmSync(lease, { force: true })
         const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
         daemons.push(third)
-        expect(lines(third, thread.id)).toEqual([expect.objectContaining({ turnId: runId, turnEnd: { cause: mark } })])
+        expect(lines(third, thread.id)).toEqual([expect.objectContaining({ turnId: runId, turnEnd: mark })])
       })
     })
   })

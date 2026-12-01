@@ -65,8 +65,7 @@ describe('the mark on a cut-off turn', () => {
     // The Stop of the thread that launched it reached it: never told as the person's own Stop.
     ['launcher', 'Stopped', 'The thread that started this one was stopped, which stopped this turn.'],
     ['daemon_restart', 'Interrupted', 'Mousse restarted during this turn.'],
-    ['crash', 'Interrupted', 'Mousse quit during this turn.'],
-    ['disk_full', 'Interrupted', 'Mousse stopped during this turn because the disk was full.']
+    ['crash', 'Interrupted', 'Mousse quit during this turn.']
   ] as const)('cause %s reads "%s after" the time, with why in its tooltip', (cause, word, title) => {
     show([...turn('r1', 0), stopLine('r1', { cause }, 7, cause === 'user' || cause === 'agent' || cause === 'launcher' ? TURN_STOPPED_TEXT : RESTART_INTERRUPTED_TEXT)])
     expect(headers()).toEqual([`${word} after 7s`])
@@ -74,6 +73,12 @@ describe('the mark on a cut-off turn', () => {
     // The line itself shows nothing of its own.
     expect(host.textContent).not.toContain(TURN_STOPPED_TEXT)
     expect(host.textContent).not.toContain(RESTART_INTERRUPTED_TEXT)
+  })
+
+  // A crash from a full disk carries its reason beside the cause, so a viewer that predates it still reads a crash.
+  it('a crash whose reason was a full disk says so in its tooltip', () => {
+    show([...turn('r1', 0), stopLine('r1', { cause: 'crash', reason: 'disk_full' }, 7, RESTART_INTERRUPTED_TEXT)])
+    expect(marks()).toEqual([{ word: 'Interrupted after 7s', title: 'Mousse stopped during this turn because the disk was full.' }])
   })
 
   it('a crash that may have run tools names them in the tooltip', () => {

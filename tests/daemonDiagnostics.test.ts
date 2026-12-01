@@ -124,7 +124,7 @@ describe('process failure handlers', () => {
   })
 
   it.each([
-    ['storage_full', 'storage_full'], ['uncaughtException', 'crash'],
+    ['storage_full', 'storage_full'], ['uncaughtException', 'crash'], ['startup-failed', 'crash'],
     ['stop-request', 'requested'], ['SIGTERM', 'requested'], ['SIGINT', 'requested'], ['stop-signal', 'requested'], ['electron-quit', 'requested']
   ] as const)('a shutdown for %s records %s, before anything drains, and never throws', (reason, cause) => {
     expect(daemonStopCauseOf(reason)).toBe(cause)

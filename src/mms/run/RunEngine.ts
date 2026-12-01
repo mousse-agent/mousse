@@ -552,6 +552,8 @@ export class RunEngine extends EventEmitter {
   readonly daemonEpochs: DaemonEpoch
   /** Why this daemon is going down, once its shutdown started (`noteEnding`). */
   private endingCause: DaemonEndCause | null = null
+  /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
+  private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
   readonly delegations: Delegations
   /** Remote subagents' tasks and the runs on other computers that do them (issue #469). */
@@ -1007,6 +1009,8 @@ un_time_limits). */
           this.writeTerminal(run, run.epoch, 'uncertain', {
             uncertainReason: 'non_idempotent_tool_in_flight',
             error: `Non-idempotent tools were in flight when the daemon stopped: ${names.join(', ')}.`,
+            // Why the daemon went down still holds for a run left uncertain (its transcript mark reads it).
+            ...(previousCause ? { restartCause: previousCause } : {}),
             ...(retired ? { errorCode: 'binding_stale' } : {})
           })
           uncertain.push(run.runId)
@@ -1078,6 +1082,10 @@ un_time_limits). */
       return { interrupted, uncertain, epoch, orphanedChildren, recoveredWakes, strandedQueued, approvals }
     })
     this.daemonEpoch = report.epoch
+    // A stop that came while the daemon was still starting: recorded on the epoch now open.
+    const pending = this.pendingEndingCause
+    this.pendingEndingCause = null
+    if (pending) this.noteEnding(pending)
     return report
   }
 
@@ -2192,7 +2200,12 @@ un_time_limits). */
    * A row that cannot be written (a full disk under the run database) still leaves this daemon's own cut-offs labelled.
    */
   noteEnding(cause: DaemonEndCause): void {
-    if (this.daemonEpoch === null || this.endingCause) return
+    // Before its boot opened an epoch (a stop during startup): kept, and recorded as soon as the epoch opens.
+    if (this.daemonEpoch === null) {
+      this.pendingEndingCause ??= cause
+      return
+    }
+    if (this.endingCause) return
     this.endingCause = cause
     this.store.restartCause = cause
     try {

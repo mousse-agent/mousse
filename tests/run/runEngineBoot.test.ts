@@ -93,6 +93,37 @@ describe('RunEngine boot (SPEC §12.5)', () => {
       expect(second.store.getRun(run.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: cause } })
     })
 
+    it('a stop noted while the daemon still starts (no epoch yet) is recorded once its boot opens one', async () => {
+      profileHome ??= mkdtempSync(join(tmpdir(), 'mousse-boot-'))
+      const db = new ProfileDatabase({ profileHome })
+      dbs.push(db)
+      const store = new RunStore(db)
+      const engine = new RunEngine({ store, pid: 10, outbox: new EffectOutbox(store, { allowReservedKinds: true }) })
+      engine.noteEnding('requested')
+      engine.reconcileOnBoot()
+      const run = await running(engine, 't', 'req-1')
+      const second = daemon(20)
+      expect(second.store.getRun(run.runId)?.outcome).toMatchObject({ interruptedBy: 'daemon_restart', restartCause: 'requested' })
+    })
+
+    it('a run left uncertain (a tool in flight) keeps the cause too', async () => {
+      const first = daemon(10)
+      const run = await running(first.engine, 't', 'req-1')
+      startTool(first.engine, run, 'call-1', 'bash')
+      first.engine.noteEnding('storage_full')
+      const second = daemon(20)
+      expect(second.store.getRun(run.runId)).toMatchObject({ status: 'uncertain', outcome: { restartCause: 'storage_full' } })
+    })
+
+    it('a writer that names restartCause itself, even unset (a live refusal, no restart), is not stamped', async () => {
+      const first = daemon(10)
+      first.engine.noteEnding('crash')
+      const sent = await first.engine.dispatch({ kind: 'send', threadId: 't', clientRequestId: 'refused', source: 'gui' })
+      if (sent.status !== 'accepted') throw new Error('send rejected')
+      first.engine.markTerminal(sent.runId, 'cancelled', { interruptedBy: 'daemon_restart', error: 'Wait for the current turn to finish.', restartCause: undefined })
+      expect(first.store.getRun(sent.runId)?.outcome?.restartCause).toBeUndefined()
+    })
+
     it('a daemon from before the record cuts its runs off with an unknown cause', async () => {
       const first = daemon(10)
       const run = await running(first.engine, 't', 'req-1')
@@ -129,7 +160,9 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     expect(after.status).toBe('uncertain')
     expect(after.outcome).toEqual({
       uncertainReason: 'non_idempotent_tool_in_flight',
-      error: 'Non-idempotent tools were in flight when the daemon stopped: bash, mcp__fs__write.'
+      error: 'Non-idempotent tools were in flight when the daemon stopped: bash, mcp__fs__write.',
+      // The daemon before died with no shutdown: a crash.
+      restartCause: 'crash'
     })
     expect(second.store.getAttempt(after.activeAttemptId!)!.status).toBe('interrupted')
     expect(second.events.map((event) => event.type)).toEqual([

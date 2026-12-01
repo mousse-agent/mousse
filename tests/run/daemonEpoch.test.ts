@@ -103,6 +103,21 @@ describe('DaemonEpoch', () => {
       expect(open().begin(300, '2026-10-12T00:03:00.000Z')).toMatchObject({ previousCause: 'unknown', previousCrashed: false })
     })
 
+    // The run database's own disk is full: the row cannot commit, but the file beside it, written at boot at its full size,
+    // is overwritten in place, which needs no new space.
+    it('a cause the database cannot commit is still read at the next boot from the file beside it', () => {
+      const epochs = open()
+      epochs.begin(100, '2026-10-12T00:00:00.000Z')
+      const transaction = epochs.store.db.transaction.bind(epochs.store.db)
+      epochs.store.db.transaction = (() => { throw new Error('database or disk is full') }) as typeof transaction
+      expect(() => epochs.noteEnding(1, 'storage_full')).toThrow(/disk is full/)
+      epochs.store.db.transaction = transaction
+      expect(epochs.current()).toMatchObject({ endCause: 'live' })
+      expect(open().begin(200, '2026-10-12T00:01:00.000Z')).toMatchObject({ previousCause: 'storage_full', previousCrashed: true })
+      // The file names one epoch: the next daemon, gone with no shutdown, is a crash again.
+      expect(open().begin(300, '2026-10-12T00:02:00.000Z')).toMatchObject({ previousCause: 'crash' })
+    })
+
     it('the cause is kept after the epoch ended, and a cause the database refuses is refused', () => {
       const epochs = open()
       epochs.begin(100, '2026-10-12T00:00:00.000Z')

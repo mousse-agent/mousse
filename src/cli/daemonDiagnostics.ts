@@ -46,6 +46,8 @@ export function isChildPipeReadFailure(error: unknown): boolean {
 export const STORAGE_FULL_SHUTDOWN_REASON = 'storage_full'
 /** The shutdown reason of any other uncaught failure (a crash). */
 export const CRASH_SHUTDOWN_REASON = 'uncaughtException'
+/** The shutdown reason of a start that failed after the service was built (a crash, unless the disk was full). */
+export const STARTUP_FAILED_SHUTDOWN_REASON = 'startup-failed'
 
 const SQLITE_FULL = 13
 
@@ -72,7 +74,7 @@ export function isStorageFullError(error: unknown): boolean {
  */
 export function daemonStopCauseOf(reason: string): 'requested' | 'crash' | 'storage_full' {
   if (reason === STORAGE_FULL_SHUTDOWN_REASON) return 'storage_full'
-  if (reason === CRASH_SHUTDOWN_REASON) return 'crash'
+  if (reason === CRASH_SHUTDOWN_REASON || reason === STARTUP_FAILED_SHUTDOWN_REASON) return 'crash'
   return 'requested'
 }
 

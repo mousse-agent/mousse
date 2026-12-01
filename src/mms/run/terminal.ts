@@ -50,7 +50,8 @@ export function writeTerminalRun(
     // reconciler, a paused run's end): `user` stays only for a Stop a person aimed at this thread.
     const stopBy = outcome?.interruptedBy === 'user' ? run.outcome?.stopRequestedBy : undefined
     // A restart's cut-off says why the daemon went down (a requested restart, a crash, a full disk), wherever it is written.
-    const restartCause = outcome?.interruptedBy === 'daemon_restart' && !outcome.restartCause && store.restartCause ? store.restartCause : undefined
+    // A writer that names `restartCause` itself (even unset: a live refusal, which is no restart) keeps its own.
+    const restartCause = outcome?.interruptedBy === 'daemon_restart' && !Object.prototype.hasOwnProperty.call(outcome, 'restartCause') && store.restartCause ? store.restartCause : undefined
     const merged =
       outcome || run.outcome
         ? (JSON.parse(

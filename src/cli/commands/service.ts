@@ -32,7 +32,7 @@ import {
   MmsOwnerBusyError,
   resolveOwnerStatus
 } from '../../mms/ownership/MmsOwnerLease'
-import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, noteDaemonStopCause } from '../daemonDiagnostics'
+import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause, STARTUP_FAILED_SHUTDOWN_REASON, STORAGE_FULL_SHUTDOWN_REASON } from '../daemonDiagnostics'
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
@@ -154,6 +154,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
 
   let memoryMonitor: ReturnType<typeof prepareMemoryMonitor> = null
   let stallWatch: DaemonStallWatch | null = null
+  /** The reason of the first shutdown request, kept until the service exists to record it on. */
+  let stopReason: string | undefined
+  /** The service once created, before it is on `state` (while it starts). */
+  let building: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null = null
   const shutdown = async (reason: string, exitCode = 0): Promise<void> => {
     memoryMonitor?.stop()
     memoryMonitor = null
@@ -164,8 +168,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       return
     }
     // Why the daemon is going down, recorded before anything drains, so a stop forced past its deadline keeps it and
-    // the next boot says why its runs were cut off: a requested stop, a crash, or a full disk.
-    noteDaemonStopCause(state, reason)
+    // the next boot says why its runs were cut off: a requested stop, a crash, or a full disk. A stop while startup still
+    // builds the service is recorded once the service exists (below).
+    stopReason ??= reason
+    noteDaemonStopCause({ mms: state.mms ?? building }, reason)
     // Once asked to stop, the process ends within the deadline, even if a teardown step never answers.
     if (exitDeadline) {
       armDaemonExitDeadline(state, {
@@ -247,6 +253,10 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       },
       { start: false, ownerToken }
     ))
+    // Why a stop that comes from now on is happening reaches the service at once, even while it starts (its run engines
+    // keep it until their epochs open), so a stop forced past its deadline mid-start is still recorded.
+    building = opened.mms
+    if (stopReason) noteDaemonStopCause({ mms: building }, stopReason)
     // A stop that came while the owner was being created skips the start. One that comes
     // during the start waits for it: teardown stops the owner only once it is on `state`.
     try {
@@ -356,8 +366,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (await stoppedDuringStartup()) return state
     const message = err instanceof Error ? err.message : String(err)
     log(`MMS failed to start: ${message}`)
-    // CRITICAL: any failure after owner/MMS creation must tear down fully.
-    await shutdown('startup-failed', 1)
+    // CRITICAL: any failure after owner/MMS creation must tear down fully. A failed start is a crash (or a full disk).
+    await shutdown(isStorageFullError(err) ? STORAGE_FULL_SHUTDOWN_REASON : STARTUP_FAILED_SHUTDOWN_REASON, 1)
     return state
   } finally {
     startupTimingEnd()
