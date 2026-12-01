@@ -7,7 +7,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
-import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
+import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 
@@ -284,7 +284,7 @@ export interface BotsPersonalV2Api {
    * servers in the Sandbox dialog, a server ask's card), from a Mousse window only. `expectedRevision`: the setting's
    * revision shown; a newer one answers `stale` and opens nothing. `askId`: the server ask this answers, settled with it.
    */
-  'bots.sandbox.forward': { params: { botId: string; change: BotForwardChange; expectedRevision: number; askId?: string }; result: BotSandboxView }
+  'bots.sandbox.forward': { params: { botId: string; change: BotForwardChange; expectedRevision: number; askId?: string }; result: BotSandboxForwarded }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

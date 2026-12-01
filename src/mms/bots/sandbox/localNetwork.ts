@@ -30,6 +30,9 @@ import { PUBLIC_WEB_NOT_READY, SANDBOX_PROXY_PORT, type LocalNetworkEntry } from
 /** Where `nsenter` (util-linux) is looked for: the system's own folders only, never a command's PATH. */
 const NSENTER_PATHS = ['/usr/bin/nsenter', '/bin/nsenter', '/usr/sbin/nsenter', '/sbin/nsenter']
 
+/** `setpriv` (util-linux), which ends the relay and a forward's socat with Mousse even when Mousse is killed. */
+const SETPRIV_PATHS = ['/usr/bin/setpriv', '/bin/setpriv', '/usr/sbin/setpriv', '/sbin/setpriv']
+
 /** How long the holder, the relay and a forward's socat may take to start. */
 const START_MS = 5_000
 
@@ -54,6 +57,8 @@ interface Holder {
   folder: string
   relay?: ChildProcess
   forwards: Map<string, Forward>
+  /** Forwards being opened now, counted against the most a bot may have. */
+  opening: number
 }
 
 export interface BotLocalNetworksOptions {
@@ -66,6 +71,8 @@ export interface BotLocalNetworksOptions {
   publicWeb(): { relay: string; socket: string }
   /** `nsenter`; by default the system's. */
   nsenter?: string | null
+  /** `setpriv`; by default the system's. */
+  setpriv?: string | null
   spawn?: typeof nodeSpawn
 }
 
@@ -73,6 +80,13 @@ export class BotLocalNetworks {
   private readonly holders = new Map<string, Holder>()
   private readonly starting = new Map<string, Promise<Holder | undefined>>()
   private readonly relays = new Map<string, Promise<void>>()
+  /**
+   * Each bot's count of stops (`stop`, `stopRelay`): a start that awaited across one is stale, since a tighter setting
+   * came in meanwhile, and what it started ends.
+   */
+  private readonly epochs = new Map<string, number>()
+  /** Why the bot's public web relay last failed to start, until one starts: its commands then had networks of their own. */
+  private readonly relayFailures = new Map<string, string>()
   /** Joining a holder failed here once: no shared network until Mousse starts again. */
   private broken: string | undefined
   private readonly spawn: typeof nodeSpawn
@@ -94,6 +108,36 @@ export class BotLocalNetworks {
     return undefined
   }
 
+  private setpriv(): string | undefined {
+    if (this.options.setpriv !== undefined) return this.options.setpriv ?? undefined
+    return SETPRIV_PATHS.find((path) => existsSync(path))
+  }
+
+  /** A program run joined to the bot's network, ended with Mousse where `setpriv` is there. */
+  private joined(pid: number, program: string, args: string[]): { program: string; args: string[] } {
+    const enter = [...this.entryOf(pid).enter.slice(1), program, ...args]
+    const setpriv = this.setpriv()
+    return setpriv ? { program: setpriv, args: ['--pdeathsig', 'KILL', '--', this.nsenter()!, ...enter] } : { program: this.nsenter()!, args: enter }
+  }
+
+  private epoch(botId: string): number {
+    return this.epochs.get(botId) ?? 0
+  }
+
+  private bump(botId: string): void {
+    this.epochs.set(botId, this.epoch(botId) + 1)
+  }
+
+  /** Bots whose network runs or starts now. */
+  bots(): string[] {
+    return [...new Set([...this.holders.keys(), ...this.starting.keys()])]
+  }
+
+  /** Why the bot's commands last got networks of their own instead of its shared one, until that holds again. */
+  problem(botId: string): string | undefined {
+    return this.relayFailures.get(botId)
+  }
+
   private entryOf(pid: number): LocalNetworkEntry {
     return { enter: [this.nsenter()!, '-U', '-n', '--preserve-credentials', '-t', String(pid), '--'] }
   }
@@ -105,9 +149,19 @@ export class BotLocalNetworks {
    */
   async ensure(botId: string, network: 'blocked' | 'public'): Promise<LocalNetworkEntry | undefined> {
     if (this.unavailable()) return undefined
+    const epoch = this.epoch(botId)
     const holder = await this.holderOf(botId)
-    if (!holder) return undefined
-    if (network === 'public') await this.ensureRelay(botId, holder)
+    if (!holder || this.epoch(botId) !== epoch) return undefined
+    if (network === 'public') {
+      try {
+        await this.ensureRelay(botId, holder)
+      } catch (error) {
+        if (this.epoch(botId) === epoch) this.relayFailures.set(botId, `The public web relay could not start, so its commands each got a network of their own: ${error instanceof Error ? error.message : String(error)}`.slice(0, 2_000))
+        throw error
+      }
+      this.relayFailures.delete(botId)
+      if (this.epoch(botId) !== epoch) return undefined
+    }
     return this.entryOf(holder.pid)
   }
 
@@ -128,12 +182,14 @@ export class BotLocalNetworks {
     if (held) this.stop(botId)
     const running = this.starting.get(botId)
     if (running) return running
-    const start = this.startHolder(botId).finally(() => this.starting.delete(botId))
+    const start: Promise<Holder | undefined> = this.startHolder(botId, this.epoch(botId)).finally(() => {
+      if (this.starting.get(botId) === start) this.starting.delete(botId)
+    })
     this.starting.set(botId, start)
     return start
   }
 
-  private async startHolder(botId: string): Promise<Holder | undefined> {
+  private async startHolder(botId: string, epoch: number): Promise<Holder | undefined> {
     const bwrap = this.options.bubblewrap()
     if (!bwrap) return undefined
     const child = this.spawn(bwrap, ['--unshare-net', '--die-with-parent', '--ro-bind', '/', '/', '--info-fd', '3', '--', 'cat'], { stdio: ['pipe', 'ignore', 'pipe', 'pipe'] })
@@ -143,17 +199,22 @@ export class BotLocalNetworks {
     } catch (error) {
       child.kill('SIGKILL')
       // bubblewrap itself can't start here: no shared network; each command's own start reports why.
-      this.broken = `The sandbox network could not start: ${error instanceof Error ? error.message : String(error)}`
+      this.broken = `The sandbox network could not start: ${error instanceof Error ? error.message : String(error)}`.slice(0, 2_000)
       return undefined
     }
     // Joining is tried once: a kernel or policy that refuses it gives no shared network, and commands keep their own.
     const joined = await runToEnd(this.spawn, this.nsenter()!, [...this.entryOf(pid).enter.slice(1), 'true'])
     if (joined.code !== 0) {
       child.kill('SIGKILL')
-      this.broken = `Joining the sandbox network is refused here${joined.output ? `: ${joined.output.trim().split('\n')[0]}` : ''}.`
+      this.broken = `Joining the sandbox network is refused here${joined.output ? `: ${joined.output.trim().split('\n')[0]}` : ''}.`.slice(0, 2_000)
       return undefined
     }
-    const holder: Holder = { child, pid, folder: mkdtempSync(join(tmpdir(), 'mousse-servers-')), forwards: new Map() }
+    // Stopped while it started (a tighter setting, a pause): it ends here.
+    if (this.epoch(botId) !== epoch || !alive(child)) {
+      child.kill('SIGKILL')
+      return undefined
+    }
+    const holder: Holder = { child, pid, folder: mkdtempSync(join(tmpdir(), 'mousse-servers-')), forwards: new Map(), opening: 0 }
     child.once('exit', () => {
       if (this.holders.get(botId) === holder) this.stop(botId)
     })
@@ -165,7 +226,8 @@ export class BotLocalNetworks {
     if (holder.relay && alive(holder.relay)) return Promise.resolve()
     const running = this.relays.get(botId)
     if (running) return running
-    const start = (async () => {
+    const epoch = this.epoch(botId)
+    const start: Promise<void> = (async () => {
       let route: { relay: string; socket: string }
       try {
         route = this.options.publicWeb()
@@ -173,21 +235,32 @@ export class BotLocalNetworks {
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: PUBLIC_WEB_NOT_READY })
       }
       // The relay listens before it starts its command: "ready" means connections are taken.
-      const relay = this.spawn(this.nsenter()!, [...this.entryOf(holder.pid).enter.slice(1), route.relay, '--listen', String(SANDBOX_PROXY_PORT), '--socket', route.socket, '--', '/bin/sh', '-c', 'echo ready; exec cat'], { stdio: ['pipe', 'pipe', 'pipe'] })
+      const run = this.joined(holder.pid, route.relay, ['--listen', String(SANDBOX_PROXY_PORT), '--socket', route.socket, '--', '/bin/sh', '-c', 'echo ready; exec cat'])
+      const relay = this.spawn(run.program, run.args, { stdio: ['pipe', 'pipe', 'pipe'] })
       try {
         await readyLine(relay)
       } catch (error) {
         relay.kill('SIGKILL')
         throw Object.assign(new Error(error instanceof Error ? error.message : String(error)), { code: PUBLIC_WEB_NOT_READY })
       }
+      // The network stopped, or stopped being the public web, while it started: it ends here.
+      if (this.epoch(botId) !== epoch || this.holders.get(botId) !== holder) {
+        relay.kill('SIGKILL')
+        throw Object.assign(new Error('The sandbox changed while it started.'), { code: PUBLIC_WEB_NOT_READY })
+      }
       holder.relay = relay
-    })().finally(() => this.relays.delete(botId))
+    })().finally(() => {
+      if (this.relays.get(botId) === start) this.relays.delete(botId)
+    })
     this.relays.set(botId, start)
     return start
   }
 
   /** Stops the public web's relay, when the network is no longer the public web. */
   stopRelay(botId: string): void {
+    this.bump(botId)
+    this.relays.delete(botId)
+    this.relayFailures.delete(botId)
     const holder = this.holders.get(botId)
     holder?.relay?.kill('SIGKILL')
     if (holder) delete holder.relay
@@ -206,12 +279,23 @@ export class BotLocalNetworks {
   async open(botId: string, port: number, to: 'browser' | number, revision: number): Promise<BotLocalForward> {
     const holder = this.holders.get(botId)
     if (!holder || !alive(holder.child)) throw new LocalNetworkError('not_running', 'Nothing runs in its sandbox now: start the server first.')
-    if (holder.forwards.size >= MAX_BOT_FORWARDS) throw new LocalNetworkError('too_many', `A bot has at most ${MAX_BOT_FORWARDS} open. Remove one first.`)
+    if (holder.forwards.size + holder.opening >= MAX_BOT_FORWARDS) throw new LocalNetworkError('too_many', `A bot has at most ${MAX_BOT_FORWARDS} open. Remove one first.`)
     const socat = this.options.socat()
     if (!socat) throw new LocalNetworkError('no_socat', 'This computer has no socat, which opening a server needs.')
+    holder.opening++
+    try {
+      return await this.openIn(botId, holder, socat, port, to, revision)
+    } finally {
+      holder.opening--
+    }
+  }
+
+  private async openIn(botId: string, holder: Holder, socat: string, port: number, to: 'browser' | number, revision: number): Promise<BotLocalForward> {
+    const epoch = this.epoch(botId)
     const id = randomUUID()
     const path = join(holder.folder, `${id.slice(0, 8)}.sock`)
-    const inner = this.spawn(this.nsenter()!, [...this.entryOf(holder.pid).enter.slice(1), socat, `UNIX-LISTEN:${path},fork,mode=600`, `TCP:127.0.0.1:${port}`], { stdio: ['ignore', 'ignore', 'pipe'] })
+    const run = this.joined(holder.pid, socat, [`UNIX-LISTEN:${path},fork,mode=600`, `TCP:127.0.0.1:${port}`])
+    const inner = this.spawn(run.program, run.args, { stdio: ['ignore', 'ignore', 'pipe'] })
     try {
       await socketReady(path, inner)
     } catch (error) {
@@ -246,6 +330,13 @@ export class BotLocalNetworks {
       if (code === 'EADDRINUSE') throw new LocalNetworkError('port_in_use', `Port ${to} is in use on this computer. Choose another.`)
       throw new LocalNetworkError('start_failed', `It could not be opened: ${code ?? (error instanceof Error ? error.message : String(error))}`)
     }
+    // The network stopped while it opened: nothing stays open.
+    if (this.epoch(botId) !== epoch || this.holders.get(botId) !== holder || !alive(inner)) {
+      server.close()
+      inner.kill('SIGKILL')
+      rmSync(path, { force: true })
+      throw new LocalNetworkError('not_running', 'The sandbox changed while it opened. Ask again.')
+    }
     const address = server.address()
     const hostPort = address && typeof address === 'object' ? address.port : Number(to)
     const info: BotLocalForward = { id, port, hostPort, browser: to === 'browser', revision }
@@ -278,6 +369,10 @@ export class BotLocalNetworks {
 
   /** Ends the bot's network: its forwards, its relay and its holder. Commands still in it keep it until they end. */
   stop(botId: string): void {
+    this.bump(botId)
+    this.starting.delete(botId)
+    this.relays.delete(botId)
+    this.relayFailures.delete(botId)
     const holder = this.holders.get(botId)
     if (!holder) return
     this.closeAll(botId)
@@ -289,7 +384,7 @@ export class BotLocalNetworks {
 
   /** Ends every bot's network (Mousse stopping). */
   stopAll(): void {
-    for (const botId of [...this.holders.keys()]) this.stop(botId)
+    for (const botId of this.bots()) this.stop(botId)
   }
 }
 

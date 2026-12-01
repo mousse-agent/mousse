@@ -256,6 +256,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-01',
     text: "Your owner can now let you read or change folders outside your files folder on each computer. When a task needs one, ask with permission_ask (files: the folder's full path and read or readWrite); never ask them to attach, copy or move a file so you can reach it.",
     gone: [/can't be given any other folder/i, /ask them to attach it or copy it/i]
+  },
+  {
+    id: 48,
+    date: '2026-12-01',
+    text: 'On Linux and WSL 2, with your sandbox on and the network Blocked or Public web, your background and secret commands now share one network: a server one starts on 127.0.0.1 is reached by the next. Your Local servers setting says whether you may ask your owner to open one. Older notes saying sandboxed servers can\'t be reached or opened are out of date.'
   }
 ]
 

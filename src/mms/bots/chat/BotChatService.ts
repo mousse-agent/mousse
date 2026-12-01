@@ -1,4 +1,4 @@
-import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
@@ -469,7 +469,7 @@ export class BotChatService {
   }
 
   /** `bots.sandbox.forward`: the owner opens a server of the bot's sandbox, or closes one (`BotEngine.forwardSandbox`). */
-  async sandboxForward(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxView> {
+  async sandboxForward(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxForwarded> {
     this.engine.definitionOf(botId)
     return this.engine.forwardSandbox(botId, change, expectedRevision, askId)
   }

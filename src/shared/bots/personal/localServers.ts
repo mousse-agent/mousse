@@ -125,9 +125,14 @@ export function forwardChangeProblem(value: unknown): string | undefined {
   return 'Give one change: open or close.'
 }
 
-/** The address a forward is reached at on the bot's computer. */
-export function forwardUrl(forward: Pick<BotLocalForward, 'hostPort'>): string {
-  return `http://127.0.0.1:${forward.hostPort}/`
+/**
+ * The address a forward is reached at on the bot's computer. One opened for the browser gets a name of its own under
+ * `localhost` (`f1a2b3c4d.localhost`), which browsers send to this computer's loopback: its pages get no cookies or
+ * storage of other local apps at `127.0.0.1` or `localhost`, which are shared across ports.
+ */
+export function forwardUrl(forward: Pick<BotLocalForward, 'id' | 'hostPort' | 'browser'>): string {
+  if (!forward.browser) return `http://127.0.0.1:${forward.hostPort}/`
+  return `http://f${forward.id.replace(/[^0-9a-z]/gi, '').slice(0, 8).toLowerCase()}.localhost:${forward.hostPort}/`
 }
 
 /** A forward's row in the dialog: its title and where it goes. */
@@ -185,28 +190,46 @@ export type BotServerAskRefusal =
 /** What a server ask is answered with when it gets no card. */
 export function botServerAskRefusal(refusal: BotServerAskRefusal, port: number, computer: string): string {
   switch (refusal) {
-    case 'on_host': return `Your servers already run on ${computer}'s own network, so there is nothing to ask: your owner can open http://127.0.0.1:${port}/ there.`
-    case 'cant_listen': return `Your commands can't start servers on ${computer} while their network is Blocked. If your owner needs to see it, tell them they can choose another network under Sandbox in About.`
-    case 'unavailable': return `A server can't be opened on ${computer} now. Tell your owner, and carry on without it.`
-    case 'inside_only': return `Your owner keeps your servers inside your sandbox. Don't ask again; if they want to see it, tell them they can choose "Ask to open" under Local servers in Sandbox in About.`
-    case 'not_running': return 'Nothing of yours runs in your sandbox now. Start the server with watch_start first, check it answers, then ask.'
+    case 'on_host': return `Your server uses ${computer}'s own network: your owner can open http://127.0.0.1:${port}/ directly on ${computer}.`
+    case 'cant_listen': return `With the network Blocked on ${computer}, your commands can't listen on a port. If your owner wants local servers, they can choose another network under Sandbox in About.`
+    case 'unavailable': return `Mousse can't open this server to your owner on ${computer}. Tell them, and carry on without showing it.`
+    case 'inside_only': return `Your owner chose "Inside only" under Local servers in Sandbox in About: keep the server inside your sandbox. If they want to see it, tell them they can choose "Ask to open" there.`
+    case 'not_running': return `Nothing is running in your sandbox network yet. Start your server on 127.0.0.1:${port} with watch_start, and ask again once it answers.`
   }
 }
 
-/** What the bot is told once its owner opened its server. */
-export function botServerOpenedLine(forward: Pick<BotLocalForward, 'port' | 'hostPort' | 'browser'>, computer: string): string {
-  return `The owner opened port ${forward.port}: it is at ${forwardUrl(forward)} on ${computer}${forward.browser ? ', and their browser opened it' : ''}. It stays open until they close it.`
+/** What a server ask is answered with when its port is open already. */
+export function botServerAlreadyOpen(forward: Pick<BotLocalForward, 'id' | 'port' | 'hostPort' | 'browser'>, computer: string): string {
+  return `Port ${forward.port} is already open at ${forwardUrl(forward)} on ${computer}. Give your owner that address.`
 }
+
+/** What the bot is told once its owner opened its server. */
+export function botServerOpenedLine(forward: Pick<BotLocalForward, 'id' | 'port' | 'hostPort' | 'browser'>, computer: string): string {
+  const chose = forward.browser ? `"${BOT_SERVER_OPEN_BROWSER}"` : `"${botServerOpenOnPort(forward.hostPort)}"`
+  const give = forward.browser ? '' : ' Give them that address.'
+  return `Your owner chose ${chose}: your server on port ${forward.port} is open at ${forwardUrl(forward)} on ${computer}.${give} It stays open until your owner closes it under Local servers, tightens the sandbox, or Mousse stops.`
+}
+
+/** What the bot is told when its owner chose Don't allow on its server ask. */
+export function botServerDeclinedLine(port: number): string {
+  return `Your owner chose "Don't allow": keep port ${port} inside your sandbox. Don't ask for that port again until your owner writes again.`
+}
+
+/** `permission_ask`'s description of a server ask (its schema). */
+export const BOT_SERVER_ASK_SCHEMA_TEXT = 'Open a server in your sandbox to your owner. port: where it listens inside. hostPort (1024–65535): only when your owner named a port on their computer.'
 
 /**
  * The bot's line on its servers, under its sandbox line, while its commands are held here: where they listen, and how
  * to ask to open one. Undefined where its servers aren't held apart (they run on this computer's network, or can't).
+ * `bash`: its work's shell commands are Mousse's runner's too (Pi); `apart`: the provider whose own shell commands keep
+ * a network of their own (Claude Code, Codex).
  */
-export function botServersSystemLine(hold: BotServersHold, servers: BotSandboxServers, apart: string | undefined): string | undefined {
+export function botServersSystemLine(hold: BotServersHold, servers: BotSandboxServers, apart: string | undefined, bash = false): string | undefined {
   if (hold !== 'inside') return undefined
-  const own = apart ? ` Your ${apart} commands don't share it: start servers with watch_start.` : ''
-  const ask = servers === 'ask'
-    ? ' To show one to your owner, ask with permission_ask, permission {server: {port}}: they open it to their browser or to a port.'
-    : ' Your owner keeps them inside: nothing on this computer reaches them.'
-  return `- Servers your background and secret commands start listen inside your sandbox, where your other commands reach them at 127.0.0.1.${own}${ask}`
+  const reach = `- Start servers on 127.0.0.1 with watch_start: your watch_start and secret_run commands${bash ? ', and bash,' : ''} reach them there.`
+  const own = apart ? ` ${apart}'s own shell commands have a network of their own and can't reach them: check them with another background command.` : ''
+  const choice = servers === 'ask'
+    ? ' Your owner chose "Ask to open" under Local servers: once one is listening, ask with permission_ask, permission {server: {port}}, and one sentence why. After they open it, share the address Mousse gives you.'
+    : ' Your owner chose "Inside only" under Local servers: keep them inside and don\'t ask to open one. If they want to see one, say they can choose "Ask to open" under Local servers in Sandbox in About.'
+  return `${reach}${own}${choice} Never open one another way (a tunnel, ssh -R, binding 0.0.0.0, network settings).`
 }

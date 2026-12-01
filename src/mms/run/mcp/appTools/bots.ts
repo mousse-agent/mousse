@@ -14,6 +14,7 @@ import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
+import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
 import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
@@ -59,7 +60,7 @@ const PERMISSION = Type.Union([
   Type.Object({ files: Type.Object({ folder: Type.String(), access: Type.String() }) }),
   // A server its sandboxed commands run, by its port there, and the port here it asks for (`permissionProblem` checks
   // them; the bot's sandbox line says when it may ask).
-  Type.Object({ server: Type.Object({ port: Type.Integer(), hostPort: Type.Optional(Type.Integer()) }) }),
+  Type.Object({ server: Type.Object({ port: Type.Integer(), hostPort: Type.Optional(Type.Integer()) }) }, { description: BOT_SERVER_ASK_SCHEMA_TEXT }),
   LET_ALONE_PERMISSION,
   Type.Object({ ask: Type.Literal('export_memory') }, { description: 'The owner asked you to export your memory: they pick a folder.' })
 ])

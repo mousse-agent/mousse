@@ -153,11 +153,8 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     set((state) => ({ busy: { ...state.busy, [botId]: true }, errors: without(state.errors, botId) }))
     let stale = false
     try {
-      const view = await botsClient().sandboxForward(botId, change, before.setting.revision, askId)
+      const { opened, ...view } = await botsClient().sandboxForward(botId, change, before.setting.revision, askId)
       set((state) => ({ views: { ...state.views, [botId]: view } }))
-      // The forward it opened: the one the view had not shown before.
-      const known = new Set((before.servers?.forwards ?? []).map((forward) => forward.id))
-      const opened = 'open' in change ? view.servers?.forwards.find((forward) => !known.has(forward.id)) : undefined
       return opened ? { opened } : {}
     } catch (cause) {
       stale = (cause as { code?: unknown } | null)?.code === 'stale'

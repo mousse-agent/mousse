@@ -4,7 +4,7 @@
  * (`BotSandboxPolicy`), and every word the owner and the bot are told about it. Types and pure functions only,
  * browser-safe.
  */
-import type { BotLocalServersView, BotSandboxServers, BotServersHold } from './localServers'
+import type { BotLocalForward, BotLocalServersView, BotSandboxServers, BotServersHold } from './localServers'
 
 /**
  * What a launcher gives sandboxed commands of the network: none (`blocked`); the public web only, through Mousse's
@@ -143,6 +143,9 @@ export type BotSandboxPolicy =
   | ({ kind: 'unavailable'; revision: number } & BotSandboxUnavailable)
 
 /** About → Sandbox's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
+/** `bots.sandbox.forward`'s answer: the view after the change, with the forward it opened. */
+export type BotSandboxForwarded = BotSandboxView & { opened?: BotLocalForward }
+
 export interface BotSandboxView {
   setting: BotSandboxSetting
   /** The bot's computer, by name. */

@@ -17,17 +17,20 @@ import { BOT_ASK_DUPLICATE_TEXT, BOT_SERVER_ASK_CHOOSE_TEXT } from '../../src/mm
 import type { BotLocalNetworks } from '../../src/mms/bots/sandbox/localNetwork'
 import { mousseRunnerSupport } from '../../src/mms/bots/sandbox/runnerSupport'
 import { validateRemoteBotParams } from '../../src/mms/bridge/remote/RemoteBots'
-import { botServerAskRefusal, type BotLocalForward } from '../../src/shared/bots/personal/localServers'
+import { botInstructions } from '../../src/mms/bots/instructions'
+import { botServerAlreadyOpen, botServerAskRefusal, botServersSystemLine, type BotLocalForward } from '../../src/shared/bots/personal/localServers'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
 
 /** A bot's own sandbox network, faked: running once a command asked for it, forwards kept as opened. */
-function fakeNetworks(options: { unavailable?: string } = {}) {
+function fakeNetworks(options: { unavailable?: string; problem?: string } = {}) {
   const running = new Set<string>()
   const forwards = new Map<string, BotLocalForward[]>()
   let next = 0
   const fake = {
     closed: [] as string[],
     unavailable: () => options.unavailable,
+    problem: () => options.problem,
+    bots: () => [...running],
     ensure: async (botId: string) => { running.add(botId); return { enter: ['/usr/bin/nsenter', '--'] } },
     entryNow: (botId: string) => (running.has(botId) ? { enter: ['/usr/bin/nsenter', '--'] } : undefined),
     running: (botId: string) => running.has(botId),
@@ -64,6 +67,7 @@ describe('Local servers: from the ask to the card, the forward and back', () => 
     // Mousse's runner as on that system, starting there (hand-authored: this test may run anywhere).
     const runner = { ...mousseRunnerSupport({ platform: platform as NodeJS.Platform, env: process.env, helpers: {} }), probe: async () => undefined }
     f = botFixture({ platform, localNetworks: networks as unknown as BotLocalNetworks, runnerSandbox: runner })
+    f.host.instructions = (bot) => botInstructions(bot)
     const { botId } = await createBot(f, { name: 'Penny', reply: 'Hello.' })
     const on = await f.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
     return { botId, networks, revision: on.setting.revision }
@@ -98,12 +102,14 @@ describe('Local servers: from the ask to the card, the forward and back', () => 
 
     const opened = await f.bots.service.sandboxForward(botId, { open: { port: 3000, to: 'browser' } }, asking.setting.revision, card.id)
     expect(opened.servers!.forwards).toMatchObject([{ port: 3000, browser: true, revision: asking.setting.revision }])
+    expect(opened.opened).toEqual(opened.servers!.forwards[0])
     expect(f.store.escalation(card.id)!.status).toBe('allowed_bot')
     // A second device answering the same card: answered already, and nothing more opens.
     await expect(f.bots.service.sandboxForward(botId, { open: { port: 3000, to: 3000 } }, asking.setting.revision, card.id)).rejects.toMatchObject({ code: 'ask_answered' })
     expect((await f.bots.service.sandboxGet(botId)).servers!.forwards).toHaveLength(1)
     // Asking for it again: it is open, and the bot is told where.
-    expect(await ask(botId, 'r2', { server: { port: 3000 } })).toContain('http://127.0.0.1:')
+    expect(await ask(botId, 'r2', { server: { port: 3000 } })).toBe(botServerAlreadyOpen(opened.opened!, 'this computer'))
+    expect(opened.opened!.browser && botServerAlreadyOpen(opened.opened!, 'x')).toContain('.localhost:')
 
     const closed = await f.bots.service.sandboxForward(botId, { close: opened.servers!.forwards[0]!.id }, asking.setting.revision)
     expect(closed.servers!.forwards).toEqual([])
@@ -158,6 +164,40 @@ describe('Local servers: from the ask to the card, the forward and back', () => 
     await f.bots.service.sandboxSet(botId, { servers: 'ask', ...(setting === 'off' ? { sandbox: 'off' as const } : { network: { kind: setting } }) })
     expect(await ask(botId, 'r1', { server: { port: 3000 } })).toBe(botServerAskRefusal(refusal, 3000, 'this computer'))
     expect(f.store.openAsks(botId)).toEqual([])
+  })
+
+  it.each(['Run commands switched off', 'the bot deleted'])('%s: its network stops and its forwards close, with no command running', async (action) => {
+    const { botId, networks } = await setUp()
+    await networks.ensure(botId)
+    const view = await f.bots.service.sandboxSet(botId, { servers: 'ask' })
+    await f.bots.service.sandboxForward(botId, { open: { port: 8080, to: 8080 } }, view.setting.revision)
+    if (action === 'the bot deleted') await f.bots.service.delete(botId)
+    else f.bots.service.setPermission(botId, f.bots.service.get(botId).permissions.find((item) => item.title === 'run commands')!.id, false)
+    expect(networks.running(botId)).toBe(false)
+    expect(networks.closed).toHaveLength(1)
+  })
+
+  it("a public web relay that failed: the row says its commands each got their own network, and nothing opens", async () => {
+    const { botId, networks } = await setUp('linux', fakeNetworks({ problem: 'The public web relay could not start.' }))
+    await networks.ensure(botId)
+    const view = await f.bots.service.sandboxSet(botId, { servers: 'ask' })
+    expect(view.servers).toMatchObject({ hold: 'each', note: 'The public web relay could not start.' })
+    expect(await ask(botId, 'r1', { server: { port: 3000 } })).toBe(botServerAskRefusal('unavailable', 3000, 'this computer'))
+  })
+
+  it('the bot is told where its servers listen and what its owner chose; nothing where they are not held apart', async () => {
+    const instructions = async (id: string) => {
+      const activation = await f.bots.activate({ botId, input: 'Start the site', clientRequestId: id })
+      const turn = await start(f, activation.id)
+      await finish(f, turn.payload, 'completed', { text: 'Done.' })
+      return turn.prepared.instructions
+    }
+    const { botId } = await setUp()
+    expect(await instructions('i1')).toContain(botServersSystemLine('inside', 'inside', 'Claude Code')!)
+    await f.bots.service.sandboxSet(botId, { servers: 'ask' })
+    expect(await instructions('i2')).toContain(botServersSystemLine('inside', 'ask', 'Claude Code')!)
+    await f.bots.service.sandboxSet(botId, { network: { kind: 'direct' } })
+    expect(await instructions('i3')).not.toContain('Start servers on 127.0.0.1')
   })
 
   it('nothing running in its sandbox: no card, and the bot is told to start the server first', async () => {

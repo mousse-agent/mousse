@@ -328,9 +328,10 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const before = sandboxOf(botId)
       if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('This setting changed on another device. Look again, then change it.'), { code: 'stale' })
       const servers = before.servers ?? { hold: 'inside' as const, forwards: [] }
-      const forwards = 'close' in change
-        ? servers.forwards.filter((forward) => forward.id !== change.close)
-        : [...servers.forwards, { id: `fw${servers.forwards.length + 1}`, port: change.open.port, hostPort: change.open.to === 'browser' ? 51234 : change.open.to, browser: change.open.to === 'browser', revision: expectedRevision }]
+      const opened = 'open' in change
+        ? { id: `fw${servers.forwards.length + 1}`, port: change.open.port, hostPort: change.open.to === 'browser' ? 51234 : change.open.to, browser: change.open.to === 'browser', revision: expectedRevision }
+        : undefined
+      const forwards = 'close' in change ? servers.forwards.filter((forward) => forward.id !== change.close) : [...servers.forwards, opened!]
       fake.sandboxes[botId] = { ...before, servers: { ...servers, forwards } }
       if (askId !== undefined) {
         const row = (fake.chats[botId] ?? []).find((entry) => entry.ask?.askId === askId)
@@ -340,7 +341,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
           fake.emit.message(botId, next)
         }
       }
-      return structuredClone(fake.sandboxes[botId]!)
+      return { ...structuredClone(fake.sandboxes[botId]!), ...(opened ? { opened } : {}) }
     })),
     sandboxInstall: vi.fn((botId, entry?: string) => record('sandboxInstall', entry !== undefined ? [botId, entry] : [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
     fileAccess: vi.fn((botId) => record('fileAccess', [botId], () => structuredClone(fileAccessOf(botId)))),

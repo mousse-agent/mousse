@@ -315,7 +315,7 @@ describe('the transcript', () => {
       await click(button('Open in browser', ask))
       await settle()
       expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'inbox', { open: { port: 5173, to: 'browser' } }, 6, 'k1']])
-      expect(opened).toHaveBeenCalledWith('http://127.0.0.1:51234/', '_blank', 'noopener,noreferrer')
+      expect(opened).toHaveBeenCalledWith('http://ffw1.localhost:51234/', '_blank', 'noopener,noreferrer')
       expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
       opened.mockRestore()
     })

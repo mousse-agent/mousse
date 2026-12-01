@@ -8,15 +8,18 @@
  * real holder, real commands joining it, and real connections from this computer.
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
+import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BotLocalNetworks, LocalNetworkError } from '../../../src/mms/bots/sandbox/localNetwork'
 import { chosenBubblewrap } from '../../../src/mms/bots/sandbox/linuxHelpers'
-import { bubblewrapArgs, heldStartFailure, mousseHeldSpawn, PUBLIC_WEB_ENV } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { bubblewrapArgs, heldStartFailure, mousseHeldSpawn, PUBLIC_WEB_ENV, PUBLIC_WEB_NOT_READY } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { MAX_BOT_FORWARDS } from '../../../src/shared/bots/personal/localServers'
 import { onChildPath } from '../../../src/mms/bots/sandbox/probe'
 
 const SYSTEM = { exists: (path: string) => ['/usr', '/etc'].includes(path), link: () => undefined }
@@ -61,6 +64,105 @@ describe('where there is no shared network', () => {
     expect(bare.unavailable()).toMatch(/nsenter/)
     expect(await bare.ensure('b1', 'blocked')).toBeUndefined()
     await expect(bare.open('b1', 3000, 'browser', 1)).rejects.toMatchObject({ code: 'not_running' })
+  })
+})
+
+/**
+ * The processes a network starts, hand-authored so the order of events can be chosen: the holder reports its child's pid
+ * when the test writes it, nsenter's join check ends at once, and the relay says "ready" when the test writes it.
+ */
+class FakeChild extends EventEmitter {
+  exitCode: number | null = null
+  signalCode: string | null = null
+  killed = false
+  readonly stdout = new PassThrough()
+  readonly stderr = new PassThrough()
+  readonly info = new PassThrough()
+  readonly stdio = [new PassThrough(), this.stdout, this.stderr, this.info]
+  constructor(readonly program: string, readonly args: string[]) {
+    super()
+  }
+
+  kill(signal = 'SIGTERM'): boolean {
+    if (this.exitCode !== null || this.signalCode !== null) return false
+    this.killed = true
+    this.signalCode = signal
+    setImmediate(() => { this.emit('exit', null, signal); this.emit('close', null, signal) })
+    return true
+  }
+
+  end(code: number): void {
+    this.exitCode = code
+    this.emit('exit', code, null)
+    this.emit('close', code, null)
+  }
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve))
+
+function fakeNetworks(setpriv: string | null = null) {
+  const started: FakeChild[] = []
+  const spawnFake = (program: string, args: string[]) => {
+    const child = new FakeChild(program, args)
+    started.push(child)
+    if (args.at(-1) === 'true') setImmediate(() => child.end(0))
+    return child
+  }
+  const networks = new BotLocalNetworks({
+    platform: 'linux', nsenter: '/usr/bin/nsenter', setpriv, bubblewrap: () => '/usr/bin/bwrap', socat: () => '/usr/bin/socat',
+    publicWeb: () => ({ relay: '/opt/mousse/relay', socket: '/run/mousse/proxy.sock' }), spawn: spawnFake as unknown as typeof spawn
+  })
+  const find = async (what: string, nth = 0) => {
+    for (let i = 0; i < 100; i++) {
+      const found = started.filter((child) => child.args.includes(what))[nth]
+      if (found) return found
+      await tick()
+    }
+    throw new Error(`nothing started with ${what}`)
+  }
+  return { networks, started, holder: (nth = 0) => find('--info-fd', nth), relay: (nth = 0) => find('--listen', nth) }
+}
+
+describe('a tighter setting while the network or its relay starts', () => {
+  it('stopped while its holder starts: the command gets no shared network, and the holder ends', async () => {
+    const fake = fakeNetworks()
+    const entry = fake.networks.ensure('b1', 'blocked')
+    const holder = await fake.holder()
+    fake.networks.stop('b1')
+    holder.info.write('{"child-pid": 4242}')
+    expect(await entry).toBeUndefined()
+    expect(holder.killed).toBe(true)
+    expect(fake.networks.running('b1')).toBe(false)
+  })
+
+  it('the public web narrowed while its relay starts: the relay ends, the command does not start, and it is no failure', async () => {
+    const fake = fakeNetworks()
+    const entry = fake.networks.ensure('b1', 'public')
+    ;(await fake.holder()).info.write('{"child-pid": 4242}')
+    const relay = await fake.relay()
+    fake.networks.stopRelay('b1')
+    relay.stdout.write('ready\n')
+    await expect(entry).rejects.toMatchObject({ code: PUBLIC_WEB_NOT_READY })
+    expect(relay.killed).toBe(true)
+    expect(fake.networks.problem('b1')).toBeUndefined()
+  })
+
+  it('a relay that fails is recorded until one starts; the relay and socat end with Mousse where setpriv is there', async () => {
+    const fake = fakeNetworks('/usr/bin/setpriv')
+    const first = fake.networks.ensure('b1', 'public')
+    ;(await fake.holder()).info.write('{"child-pid": 4242}')
+    const failed = await fake.relay()
+    expect([failed.program, ...failed.args.slice(0, 4)]).toEqual(['/usr/bin/setpriv', '--pdeathsig', 'KILL', '--', '/usr/bin/nsenter'])
+    failed.stderr.write('cannot reach the proxy\n')
+    await tick()
+    failed.end(1)
+    await expect(first).rejects.toMatchObject({ code: PUBLIC_WEB_NOT_READY })
+    expect(fake.networks.problem('b1')).toMatch(/cannot reach the proxy/)
+    const second = fake.networks.ensure('b1', 'public')
+    ;(await fake.relay(1)).stdout.write('ready\n')
+    expect(await second).toMatchObject({ enter: expect.arrayContaining(['-t', '4242']) })
+    expect(fake.networks.problem('b1')).toBeUndefined()
+    fake.networks.stopAll()
   })
 })
 
@@ -177,6 +279,16 @@ describe.runIf(REAL)("Linux: a bot's own sandbox network, for real", () => {
     const other = await networks!.ensure('bot-b', 'blocked')
     const launch = mousseHeldSpawn({ kind: 'held', revision: 1, network: { kind: 'blocked' } }, `curl -s --max-time 3 http://127.0.0.1:${port}/page.txt && echo reached`, { cwd: files, writable: [files], readOnly: [], local: other! }, 'linux')
     expect(spawnSync(launch.program, launch.args, { cwd: files, encoding: 'utf8', timeout: 10_000 }).stdout).not.toContain('reached')
+  })
+
+  it(`opens at most ${MAX_BOT_FORWARDS}, even when asked all at once`, async () => {
+    const { files } = setUp()
+    const port = 26_000 + Math.floor(Math.random() * 2_000)
+    await startServer(files, port)
+    const results = await Promise.allSettled(Array.from({ length: MAX_BOT_FORWARDS + 2 }, () => networks!.open('bot-a', port, 'browser', 1)))
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(MAX_BOT_FORWARDS)
+    expect(results.flatMap((result) => (result.status === 'rejected' ? [(result.reason as LocalNetworkError).code] : []))).toEqual(['too_many', 'too_many'])
+    expect(networks!.forwards('bot-a')).toHaveLength(MAX_BOT_FORWARDS)
   })
 
   it('stopping the network closes its forwards', async () => {

@@ -140,10 +140,10 @@ import { heldStartFailure, mousseHeldSpawn, publicWebRoute, type LocalNetworkEnt
 import { BotLocalNetworks, LocalNetworkError } from '../sandbox/localNetwork'
 import { chosenBubblewrap, linuxSandboxHelpers } from '../sandbox/linuxHelpers'
 import { onChildPath } from '../sandbox/probe'
-import { botServerAskRefusal, botServerOpenedLine, botServersSystemLine, serverAskHostPort, serversHoldText, type BotForwardChange, type BotLocalForward, type BotLocalServersView, type BotSandboxServers, type BotServerAsk, type BotServersHold } from '../../../shared/bots/personal/localServers'
+import { botServerAlreadyOpen, botServerAskRefusal, botServerDeclinedLine, botServerOpenedLine, botServersSystemLine, serverAskHostPort, serversHoldText, type BotForwardChange, type BotLocalForward, type BotLocalServersView, type BotSandboxServers, type BotServerAsk, type BotServersHold } from '../../../shared/bots/personal/localServers'
 import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -1450,7 +1450,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ended = event.activationId ? this.store.activation(event.activationId) : undefined
     if (ended && ENDED_ACTIVATION_STATUSES.has(ended.status)) this.postScheduleCompleted(ended)
     // A change may take "run commands" away (a Remove, a switch): background commands stop with it.
-    if ((this.watchers?.size || this.runner?.bots().length) && !this.checkingWatchers) {
+    if ((this.watchers?.size || this.runner?.bots().length || this.localNetworks?.bots().length) && !this.checkingWatchers) {
       this.checkingWatchers = true
       try {
         this.stopUnheldWatchers()
@@ -1563,6 +1563,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.markDeleted(botId)
       // A deleted bot says nothing more: its reminders are cancelled with it, and its questions no longer wait for an answer.
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.cancelReminders(botId)
       this.store.withdrawQuestions(botId)
       // What it held for its owner goes too: no card, and nothing a Continue could still send.
@@ -1699,6 +1700,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       this.actions.withdrawPaused(botId)
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.run("UPDATE bot_questions SET status = 'withdrawn', next_at = NULL WHERE bot_id = ? AND lane = 'run' AND status = 'open'", botId)
       if (!priorPausedReason) this.store.setPaused(botId, 'owner')
       return running
@@ -1744,6 +1746,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.revoke(botId)
       this.alone.prune(botId)
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.cancelReminders(botId)
       this.store.withdrawQuestions(botId)
       this.store.dropChainHolds(botId)
@@ -4732,7 +4735,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     else if (background.network.kind === 'direct') hold = 'host'
     else if (platform === 'darwin') hold = background.network.kind === 'blocked' ? 'none' : 'host'
     else if (platform === 'linux') {
-      note = this.localNetworks.unavailable()
+      note = this.localNetworks.unavailable() ?? this.localNetworks.problem(botId)
       hold = note ? 'each' : 'inside'
     } else hold = 'unavailable'
     // The work's own commands on a provider's sandbox (Claude Code, Codex) keep a network of their own.
@@ -4752,7 +4755,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private withServersLine(botId: string, line: string): string {
     if (!this.holdsCommands(botId)) return line
     const servers = this.serversNow(botId)
-    const more = botServersSystemLine(servers.hold, servers.setting.servers ?? 'inside', servers.apart)
+    const instanceId = this.sandboxWorkInstance(botId)
+    const bash = (instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined)?.runtime === 'pi'
+    const more = botServersSystemLine(servers.hold, servers.setting.servers ?? 'inside', servers.apart, bash)
     return more ? `${line}\n${more}` : line
   }
 
@@ -4778,7 +4783,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (servers.hold !== 'inside') return botServerAskRefusal('unavailable', server.port, computer)
     if (servers.setting.servers !== 'ask') return botServerAskRefusal('inside_only', server.port, computer)
     const open = servers.forwards.find((forward) => forward.port === server.port)
-    if (open) return botServerOpenedLine(open, computer)
+    if (open) return botServerAlreadyOpen(open, computer)
     if (!this.localNetworks.running(botId)) return botServerAskRefusal('not_running', server.port, computer)
     return { port: server.port, ...(server.hostPort !== undefined ? { hostPort: server.hostPort } : {}) }
   }
@@ -4803,7 +4808,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * and the chat or work waiting at one goes on. A forward is bound to the bot, this computer and that revision: a
    * tighter setting, Inside only, a pause or Mousse stopping closes it.
    */
-  async forwardSandbox(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxView> {
+  async forwardSandbox(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxForwarded> {
     if (!this.store.registry(botId)) throw new BotEngineError('bot_not_found', 'No bot with that id.')
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
@@ -4864,7 +4869,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     this.changed({ botId, ...(ask ? { activationId: ask.activationId } : {}) })
     for (const activationId of walls) await this.advance(activationId)
-    return this.sandboxView(botId)
+    return { ...(await this.sandboxView(botId)), opened: forward }
   }
 
   // -- File access (docs/bots.md "File access") -------------------------------------------------
@@ -8178,7 +8183,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (answer.status === 'withdrawn') return answer.note ?? 'This automation or tool changed. Nothing was allowed. Ask again.'
       if (answer.status === 'denied') return input.ownerText !== undefined
         ? `The owner wrote instead of answering, so the answer is not now: ${title}. Carry on without it.`
-        : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
+        : 'server' in answer.permission ? botServerDeclinedLine(answer.permission.server.port)
+          : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
       if (isSpecialAsk(answer.permission)) return `The owner allowed: ${title}. Mousse saves it now.`
       if ('server' in answer.permission) {
         const forward = this.askForwards.get(answer.id)
@@ -12793,8 +12799,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * started on Full commands, once the bot no longer holds those.
    */
   private stopUnheldWatchers(): void {
-    // Bots with commands running, and those with commands kept for their owner's card.
-    for (const botId of new Set([...this.watchers.list().map((view) => view.botId), ...this.runner.bots()])) {
+    // Bots with commands running, those with commands kept for their owner's card, and those whose sandbox network
+    // still runs (a forward outlives the commands that started its server).
+    for (const botId of new Set([...this.watchers.list().map((view) => view.botId), ...this.runner.bots(), ...this.localNetworks.bots()])) {
       if (this.holdsCommands(botId)) {
         const onFull = this.watchers.list(botId).filter((view) => this.fullWatchers.has(view.id))
         if (!onFull.length || this.holdsFullCommands(botId)) continue
