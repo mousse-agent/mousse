@@ -200,7 +200,7 @@ describe("the chat's sandbox card", () => {
     expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:second'])
   })
 
-  it("a new card for a launcher whose package went missing again offers Install, though an older card of it had nothing to install", async () => {
+  it("a new card for a launcher whose package went missing again installs, though an older card of it had nothing to install", async () => {
     const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
     // The older card's launcher has no state in the view (it stands as posted).
     fake.sandboxes.inbox = { ...started, entries: { claude: started.policy } }
@@ -211,10 +211,11 @@ describe("the chat's sandbox card", () => {
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await settle()
     const cards = () => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-sandbox-card"]')]
-    // Repaired already: nothing to install, and that card stops offering it.
+    // Repaired already: nothing to install, and that card's Repair checks again from then on.
     fake.installCommand = undefined
-    await click(button("Install what's missing", cards()[0]!))
-    expect(button("Install what's missing", cards()[0]!)).toBeUndefined()
+    await click(button('Repair', cards()[0]!))
+    await click(button('Repair', cards()[0]!))
+    expect(fake.calls.filter(([name]) => name === 'sandboxInstall')).toHaveLength(1)
     // Its package goes missing again and a new card for the same launcher is posted: it offers Install.
     fake.sandboxes.inbox = { ...started, entries: { claude: started.policy, 'claude:second': second } }
     fake.chats.inbox = [...fake.chats.inbox, { seq: 2, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
@@ -222,7 +223,9 @@ describe("the chat's sandbox card", () => {
     await act(async () => useBotSandbox.getState().load('inbox'))
     await settle()
     expect(cards()).toHaveLength(2)
-    expect(button("Install what's missing", cards()[1]!)).toBeDefined()
+    fake.installCommand = 'sudo apt-get install -y socat'
+    await click(button('Repair', cards()[1]!))
+    expect(fake.calls.filter(([name]) => name === 'sandboxInstall')).toHaveLength(2)
   })
 
   it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
