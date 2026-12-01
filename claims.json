@@ -193,6 +193,20 @@
       "expiresAt": "2026-12-01T07:12:22.475Z"
     },
     {
+      "task": "perf-undo-idle-summary",
+      "session": "Animatrix-c0deb5",
+      "machine": "Animatrix",
+      "branch": "perf-undo-idle-summary",
+      "paths": [
+        "src/renderer/components/PromptUndoControls.tsx",
+        "src/renderer/utils/threadActionHistory.ts",
+        "src/shared/threadActions.ts",
+        "src/main/mms/protocolEventBridge.ts"
+      ],
+      "claimedAt": "2026-12-01T05:50:08.971Z",
+      "expiresAt": "2026-12-01T07:50:08.971Z"
+    },
+    {
       "task": "provider-cli-rollback",
       "session": "Animatrix-14ab96",
       "machine": "Animatrix",
