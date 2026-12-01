@@ -30,6 +30,7 @@ const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 const { parseThreadLink } = await import('../../src/shared/threadLink')
 const { botThreadReferenceRefusal } = await import('../../src/renderer/lib/threadReference')
+const { MOUSSE_REFERENCE_MIME } = await import('../../src/shared/chatReferences')
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, name: string): Thread => ({ id, name, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1' }) as Thread
@@ -203,6 +204,37 @@ describe('a thread link in a bot\'s message', () => {
       ])
       await click(links()[1]!)
       expect(select).toHaveBeenCalledWith('t-fix')
+    })
+
+    describe('its composer', () => {
+      const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+      const dropThread = async (threadId: string, title: string) => {
+        const data = JSON.stringify({ id: `thread:${threadId}`, kind: 'thread', title, threadId })
+        const event = new Event('drop', { bubbles: true, cancelable: true })
+        Object.defineProperty(event, 'dataTransfer', { value: { types: [MOUSSE_REFERENCE_MIME, 'text/plain'], files: [], getData: (type: string) => (type === MOUSSE_REFERENCE_MIME ? data : type === 'text/plain' ? title : '') } })
+        await act(async () => { box().dispatchEvent(event) })
+        await act(async () => {})
+        return event
+      }
+      const sent = () => fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]
+
+      it('takes a dropped sidebar thread as its chip, sent as a link that names this computer', async () => {
+        await showRemote([])
+        const event = await dropThread('t-fix', 'Fix the login page')
+        expect(event.defaultPrevented).toBe(true)
+        expect([...host.querySelectorAll('.composer-thread-chip')].map((chip) => chip.textContent!.replace(/[\s⁠⁨⁩]+/g, ' ').trim())).toEqual(['Fix the login page'])
+        const send = [...host.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.getAttribute('aria-label') === 'Send message')!
+        await click(send)
+        expect(sent()).toBe(`mousse://thread/${SELF}:t-fix`)
+      })
+
+      it('refuses a dropped private thread and says why', async () => {
+        useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread('t-secret', 'Secret plans'), localOnly: true } as Thread] })
+        await showRemote([])
+        await dropThread('t-secret', 'Secret plans')
+        expect(box().value).toBe('')
+        expect(host.textContent).toContain('“Secret plans” is private: bots can\'t read private threads.')
+      })
     })
   })
 })

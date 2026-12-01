@@ -45,7 +45,7 @@ import type { ChatReference } from '../../shared/chatReferences'
 import { formatChatReferences, MOUSSE_REFERENCE_MIME, parseChatReference, parseReferenceDragData } from '../../shared/chatReferences'
 import { ownFileDrop, startDragOut } from '../lib/fileDragOut'
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from './ReferencePill'
-import { threadIdsInText } from '../lib/threadReference'
+import { referenceIdOf, threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
 import { useDictation } from '../dictation/useDictation'
 import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
@@ -176,8 +176,13 @@ export interface ChatComposerProps {
   browserElements?: BrowserElementAttachment[]
   onRemoveBrowserElement?: (id: string) => void
   references?: ChatReference[]
-  /** Without it the composer takes no references: a dragged chat or thread is not dropped here. */
+  /** Without it the composer takes no references: a dragged chat or thread is not dropped here (see `dropThreadsAsLinks`). */
   onAddReference?: (reference: ChatReference) => void | Promise<void>
+  /**
+   * A composer that takes no references but does take thread links (a bot of another computer): a thread dragged here
+   * goes into the text as its link's chip, as a `#` pick leaves it, named with this computer so the other one finds it.
+   */
+  dropThreadsAsLinks?: boolean
   onRemoveReference?: (id: string) => void
   onReferenceError?: (message: string) => void
   /** Why a pasted thread link may not go in this chat, else null; a refused paste is not inserted. */
@@ -337,6 +342,7 @@ export function ChatComposer({
   onRemoveBrowserElement = () => {},
   references = [],
   onAddReference,
+  dropThreadsAsLinks = false,
   onRemoveReference = () => {},
   onReferenceError = () => {},
   pastedThreadRefusal,
@@ -1567,7 +1573,7 @@ export function ChatComposer({
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled) return
-    if ((onAddReference && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || event.dataTransfer.types.includes('Files')) {
+    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || event.dataTransfer.types.includes('Files')) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
     }
@@ -1627,14 +1633,40 @@ export function ChatComposer({
     return null
   }
 
+  // A thread dropped where references are not taken goes in as its link's chip at the drop point, else at the caret,
+  // with a space either side unless the text has one; a thread this chat may not point at is refused as a paste is.
+  const dropThreadLink = (threadId: string, title: string, at: number | null) => {
+    const node = composerInputRef.current
+    if (!node) return
+    const linkId = referenceIdOf(threadId)
+    const refused = pastedThreadRefusal?.(linkId)
+    if (refused) return onReferenceError(refused)
+    const token = registerThreadChip(threadLink(linkId), threadChipLabel(linkId) ?? { title })
+    const value = node.value
+    const focused = document.activeElement === node
+    const start = at ?? (focused ? node.selectionStart : value.length)
+    const end = at ?? (focused ? node.selectionEnd : value.length)
+    const range = rangeOverChips(atomicChips, Math.min(start, value.length), Math.min(end, value.length))
+    const before = range.start > 0 && !/\s/.test(value[range.start - 1]!) ? ' ' : ''
+    const after = /^[\s.,;:!?)\]}]/.test(value.slice(range.end)) ? '' : ' '
+    if (!focused) node.focus()
+    editRange(node, range.start, range.end, `${before}${token}${after}`)
+  }
+
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled) return
     const at = dropOffset(event)
-    const reference = onAddReference ? parseReferenceDragData(event.dataTransfer) : null
+    const reference = onAddReference || dropThreadsAsLinks ? parseReferenceDragData(event.dataTransfer) : null
     if (reference && onAddReference) {
       event.preventDefault()
       event.stopPropagation()
       dropReference(reference, at)
+      return
+    }
+    if (reference?.kind === 'thread' && reference.threadId) {
+      event.preventDefault()
+      event.stopPropagation()
+      dropThreadLink(reference.threadId, reference.title, at)
       return
     }
     const files = Array.from(event.dataTransfer.files)
