@@ -79,19 +79,6 @@
       "expiresAt": "2026-12-01T10:09:45.857Z"
     },
     {
-      "task": "fix/thread-bot-mentions",
-      "session": "Animatrix-14ef8e",
-      "machine": "Animatrix",
-      "branch": "fix/thread-bot-mentions",
-      "paths": [
-        "src/renderer/components/ChatComposer.tsx",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/mms/run/mcp/appTools"
-      ],
-      "claimedAt": "2026-12-01T03:43:40.576Z",
-      "expiresAt": "2026-12-01T11:06:03.578Z"
-    },
-    {
       "task": "hash-thread-tags",
       "session": "Animatrix-e2d7d1",
       "machine": "Animatrix",
