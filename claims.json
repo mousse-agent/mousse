@@ -82,6 +82,19 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
+      "task": "fix-remote-transcript-refresh",
+      "session": "Animatrix-e31919",
+      "machine": "Animatrix",
+      "branch": "fix-remote-transcript-refresh",
+      "paths": [
+        "src/mms/bridge/routed/attachedThreads.ts",
+        "src/renderer/components/ThreadComputerBar.tsx",
+        "src/main/mms/GuiMmsController.ts"
+      ],
+      "claimedAt": "2026-12-01T03:59:41.989Z",
+      "expiresAt": "2026-12-01T05:59:41.989Z"
+    },
+    {
       "task": "fix-thread-links-carry-computer",
       "session": "Animatrix-cc4343",
       "machine": "Animatrix",
