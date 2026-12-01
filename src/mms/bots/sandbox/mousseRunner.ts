@@ -330,7 +330,8 @@ export function seatbeltProfile(input: { writable: readonly string[]; readable: 
     '(allow default)',
     `(deny file-read* (subpath ${sbString(input.home)}))`,
     // Every bot's own temporary folder of Claude Code's (`claudeMacBotTemp`): never another bot's commands'.
-    '(deny file-read* (regex #"^/Users/Shared/mb[0-9a-f]{10}(/|$)"))',
+    // (Seatbelt's regular expressions have no counted repeats: the ten characters are spelt out.)
+    `(deny file-read* (regex #"^/Users/Shared/mb${'[0-9a-f]'.repeat(10)}(/|$)"))`,
     ...(mine.length ? [`(allow file-read* ${mine.map((path) => `(subpath ${sbString(path)})`).join(' ')})`] : []),
     // The links on the way to the bot's folders, each alone: what they point to stays as the rules above say.
     ...(input.links?.length ? [`(allow file-read* ${input.links.map((path) => `(literal ${sbString(path)})`).join(' ')})`] : []),

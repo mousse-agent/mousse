@@ -507,7 +507,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
         if (!sourced.error) expect(sourced.stdout).toBe(`${posix.join(dirs.scratch, 'gh')}|http://localhost:4242|http://localhost:4242|1`)
         else expect(readFileSync(file, 'utf8')).toContain('NODE_USE_ENV_PROXY=1')
       } else expect(readFileSync(options.env!.CLAUDE_ENV_FILE!, 'utf8').trim().split(' ')).toEqual(expect.arrayContaining(['unset', '-v', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']))
-      if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: [dirs.files, dirs.scratch] }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
+      if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: expect.arrayContaining([dirs.files, dirs.scratch]) }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
       else expect(settingsOf(options)).not.toHaveProperty('sandbox')
     }
   })

@@ -90,7 +90,7 @@ describe('Seatbelt: what a held command reaches on macOS', () => {
     // No local socket either: this computer's services are reached only as Direct reaches them.
     expect(lines.indexOf('(deny network-outbound (remote unix-socket))')).toBeGreaterThan(-1)
     // Other bots' private temporary folders are never readable.
-    expect(profile).toContain('(deny file-read* (regex #"^/Users/Shared/mb[0-9a-f]{10}(/|$)"))')
+    expect(profile).toContain(`(deny file-read* (regex #"^/Users/Shared/mb${'[0-9a-f]'.repeat(10)}(/|$)"))`)
     expect(() => seatbeltProfile({ ...input, network: { kind: 'public' } })).toThrow()
     expect(() => seatbeltProfile({ ...input, network: { kind: 'public' }, proxyPort: 0 })).toThrow()
   })
@@ -368,6 +368,17 @@ describe.runIf(SANDBOX_EXEC)("macOS: a held command with the public web reaches 
     })
     expect(await run(`curl -sS -m 5 -x http://127.0.0.1:${proxy.port} http://127.0.0.1:${port}/`)).toContain('hello from the site')
     expect(await run(`curl -sS -m 5 --noproxy '*' http://127.0.0.1:${port}/ || echo refused`)).toContain('refused')
+    // Another bot's private temporary folder of Claude Code's is never readable (`claudeMacBotTemp`).
+    if (existsSync('/Users/Shared')) {
+      const other = join('/Users/Shared', `mb${Math.random().toString(16).slice(2, 12).padEnd(10, '0')}`)
+      mkdirSync(other, { mode: 0o700 })
+      try {
+        writeFileSync(join(other, 'out.txt'), 'another bot\'s output')
+        expect(await run(`cat "${other}/out.txt" || echo refused`)).not.toContain("another bot's output")
+      } finally {
+        rmSync(other, { recursive: true, force: true })
+      }
+    }
     // A local socket of a service on this computer is closed too.
     const socket = join(base, 'svc.sock')
     const service = createNetServer((connection) => connection.end('hello from the socket'))
