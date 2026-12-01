@@ -21,7 +21,8 @@ import { extractAppletParts } from '../../../shared/applets'
 import { pullRequestWakeEvent, threadWakeEvent, type WakePullRequestState, type WakeThreadState } from '../wakeSources'
 import { WakeDetector, type WakeCheckOnly } from '../../wakes/wakeDetector'
 import type { BotMemoryStore } from '../memory/BotMemoryStore'
-import { OwnerAsks, type OwnerAskLaunch } from '../ownerAsks'
+import { botItem } from '../memory/items'
+import { OwnerAsks, ownerAskBindingsOf, type OwnerAskBinding, type OwnerAskLaunch, type OwnerAskOperation, type OwnerAskTarget } from '../ownerAsks'
 import { OwnerReplies } from '../ownerReplies'
 import { parseJournalRef } from '../../../shared/bots/personal/items'
 import { isQualifiedId } from '../../../shared/threadRef'
@@ -50,7 +51,7 @@ import { launchedActive, type BotChatMessage, type BotChip, type BotError, type 
 import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
-import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { describePermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import type { BotLevel } from '../../../shared/net/local'
 import {
   BOT_ASK_DENY_COOLDOWN_MS,
@@ -98,6 +99,7 @@ import {
   type BotAcknowledgement,
   type BotActivationSummary,
   type BotActivationTrigger,
+  type BotIssuedFor,
   type BotCustomSlot,
   type BotOwnerTurn,
   type BotDefinition,
@@ -125,7 +127,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
@@ -147,7 +149,7 @@ import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, botSandboxAllowanceOf, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
-import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_KEY_PREFIX, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
@@ -303,7 +305,31 @@ const EPOCH = new Date(0).toISOString()
 
 /** A held wake: what `addWake` would have set. */
 /** `device`: the other device the turn that set it was held to; the wake, once continued, keeps it. */
-interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn; ownerAsks?: string[] }
+interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn; ownerAsks?: OwnerAskBinding[] }
+/**
+ * What a turn may act on of its owner's asks and threads (`assignedOwnerWork`): the asks, each with what the event that
+ * started the turn was issued for (`bindings`), the threads it was given, whether it is held to them (`limited`), the
+ * threads an owner's restart tap restarts (`restarts`), the run per thread the event was issued for (`runs`, and whether
+ * to carry it on after a restart: `recover`), and the asks it was issued for whose attempt moved on since (`stale`, why).
+ */
+interface OwnerWorkScope {
+  asks: Set<string>
+  threads: Set<string>
+  limited: boolean
+  restarts: Set<string>
+  bindings: Map<string, OwnerAskBinding>
+  runs: Map<string, { run: string; recover: boolean }>
+  stale: Map<string, string>
+}
+/** How a job's run was cut off by a restart, as its notice says (`jobStopCauseOf`): a Stop is never one. */
+const RESTART_STOP_CAUSES: ReadonlySet<string> = new Set(['requested_restart', 'crash', 'disk_full', 'restart'])
+/**
+ * The most a choice's detail Mousse writes for an owner action may hold (`actionChoices`): shown in full, wrapped, never
+ * clipped. A handoff's (an ask's line and a bot's name) and a start's always fit; a restart of many jobs may not.
+ */
+const MAX_ACTION_DETAIL_CHARS = 600
+/** A job's title on a restart choice beyond this shows its start and the job's id. */
+const MAX_RESTART_TITLE_CHARS = 80
 /** Why a background command the runner kept never ran. */
 type HeldEndReason = Extract<BotWakeEndReason, 'held_changed' | 'held_expired' | 'held_restart' | 'held_paused' | 'held_unpermitted' | 'held_failed'>
 /** A checked background command, as `spawnWatcher` starts it; its wake (`bot_reminders`) is written already. */
@@ -2261,7 +2287,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
    * starts the activation after the commit.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: boolean; spoken?: true }): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: boolean; spoken?: true; issued?: BotIssuedFor }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -2280,7 +2306,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(options?.fromBot ? { fromBot: options.fromBot } : {}),
       ...(options?.fromThread ? { fromThread: options.fromThread } : {}),
       ...(options?.fast ? { fast: true } : {}),
-      ...(options?.spoken ? { spoken: true } : {})
+      ...(options?.spoken ? { spoken: true } : {}),
+      ...(options?.issued ? { issued: options.issued } : {})
     }
     // Said at once: the chat shows the owner's reply coming (`BotSummary.chat`) from the moment their message is kept.
     if (this.insertQueued(botId, activationId, key, trigger, 'chat', admitted)) this.store.db.afterCommit(() => this.changed({ botId }))
@@ -3857,7 +3884,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const pack = this.packs.get(row.id)
     // A chat turn that only reads the owner's threads (no typed message of theirs started it) is told so, and why, in
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
-    const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && threadsReadOnlyOf(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
+    const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && !this.threadsActFor(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
     const spoken = dispatch.kind === 'start' && row.lane === 'chat' && row.trigger.kind === 'manual' && row.trigger.spoken
     const preamble = [pack, readOnlyThreads, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
@@ -5667,7 +5694,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: repeatedAskText(permission), askId: '' } }
       return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission, reason: wallMessage(decided.wall) }) }
     }
-    const readOnly = input.threadsReadOnly ? 'not_owner' as const : threadsReadOnlyOf(row)
+    const readOnly = input.threadsReadOnly ? 'not_owner' as const : this.threadsActFor(row) ? undefined : 'not_owner' as const
     const authority: BotAuthority = {
       ...base,
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
@@ -5728,6 +5755,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(row.lane === 'chat' && input.role === 'activation' ? { quickCalls: this.quickCallsOf(row) } : {}),
       // Why a start, message or Stop of the owner's threads is refused in this turn, in its own words.
       ...(readOnly ? { threadsReadOnly: readOnly } : {}),
+      ...(!readOnly && input.role === 'activation' && this.handedOnlyAsk(row) !== undefined ? { threadsAsk: this.handedOnlyAsk(row)! } : {}),
       // What the turn holds but its start may not call (`BOT_TURN_KINDS`): a chat turn is offered every chat tool
       // whatever started it, so the start's cells are refused at the call.
       ...(input.role === 'activation' && turnRefusalsOf(row, base.appTools).size ? { turnRefusals: turnRefusalsOf(row, base.appTools) } : {}),
@@ -9034,7 +9062,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         prompt: input.text,
         instanceId: input.spec.selection.instanceId,
         model: input.spec.selection.model,
-        bot: { botId: current.botId, rootActivationId: current.id, access: above ? above.access : owned?.limit ?? null, readOnly: above ? above.readOnly : owned === undefined },
+        bot: { botId: current.botId, rootActivationId: current.id, access: above ? above.access : owned?.limit ?? null, readOnly: above ? above.readOnly : owned === undefined || this.handedOnlyAsk(current) !== undefined },
         subagent: input.spec
       })
       this.changed({ botId: current.botId, activationId: current.id })
@@ -10685,17 +10713,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const seen = this.host.jobThread(threadId)
       const state = seen ? jobStateOf(seen.status) : undefined
       if (state !== 'running' && state !== 'needs_input') return
+      // A send of an owner's ask is on its way to this thread (reserved, or its reply not back yet): the run is that ask's
+      // work, so its one job takes it now, before the send settles, and no second row opens for it in either order.
+      const ask = this.ownerAsks.pendingSendOn(botId, threadId)
+      if (ask && this.ownerAskJob(botId, ask, threadId)) return
       const earlier = this.store.latestJobOn(botId, threadId)
       const title = jobLine(seen?.title?.trim() || earlier?.title || 'Untitled thread', 200)
       // A follow-up of a follow-up keeps the first request's line instead of quoting it again.
       const request = jobLine(earlier ? (earlier.request.startsWith('More work after "') ? earlier.request : `More work after "${earlier.request}"`) : 'Work in a thread you started')
       // It is held to the device of the job it follows, as that job's notices were.
       const device = earlier ? this.jobDevice(earlier) : undefined
-      this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: '', threadId, title, request, askedBy: 'owner', ...(earlier?.project ? { project: earlier.project } : {}), ...(device ? { device } : {}) })
+      this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: '', threadId, title, request, askedBy: 'owner', ...(earlier?.project ? { project: earlier.project } : {}), ...(device ? { device } : {}), ...(ask ? { ownerAsk: ask } : {}) })
       this.changed({ botId })
     } catch (error) {
       console.warn('a follow-up job could not be opened', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  /**
+   * The one job of the owner's ask `ask` on `threadId`, running again for more of its work (a continuation, a restart's
+   * recovery): the job it already has there keeps its id, reopened if its earlier run ended. A follow-up row the observer
+   * opened there on its own first gives way to it. Undefined when the ask has no job on that thread yet (its first send:
+   * the caller opens it) or the thread is held by other work.
+   */
+  private ownerAskJob(botId: string, ask: string, threadId: string, runId?: string): { jobId: string } | undefined {
+    const open = this.store.openJobOn(botId, threadId)
+    if (open?.ownerAsk === ask) return { jobId: open.id }
+    if (open && !this.store.dropObservedFollowUp(open.id)) return undefined
+    const job = this.store.jobsOfOwnerAsk(botId, ask).find((entry) => entry.threadId === threadId)
+    // A send settled after its run ended and the job's notice for that run went out (the observer took the run first):
+    // the job's end covers it, so it is not reopened, or the same end would be reported again.
+    if (job?.endedAt && runId && this.store.noticeIssuedFor(job.id, runId)) return { jobId: job.id }
+    const reopened = job && this.store.reopenJob(job.id)
+    if (!reopened) return undefined
+    this.changed({ botId })
+    return { jobId: reopened.id }
   }
 
   // -- Jobs: the ledger of work handed to threads (docs/plans/bot-context.md §16) ---------------------------------
@@ -10719,66 +10771,208 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return { jobId: job.id }
   }
 
-  /** The targets of the actual triggers received by this dispatch, never targets taken from chat history. */
-  private assignedOwnerWork(botId: string, from: string): { asks: Set<string>; threads: Set<string>; limited: boolean } {
-    const asks = new Set<string>()
-    const threads = new Set<string>()
+  /**
+   * The owner's own tap that started turn `from`, and the choice it tapped (`BotQuestionChoice`): only a tap of the
+   * owner's on a choice of the bot's question, never a default, an answer in words or a question of another bot.
+   */
+  private tappedChoice(botId: string, from: string): { question: BotQuestionRow; choice?: BotQuestionChoice; answer: string } | undefined {
     const row = this.store.activation(from)
-    if (!row || row.botId !== botId) return { asks, threads, limited: true }
+    if (!row || row.botId !== botId || row.provenance !== 'owner_tap') return undefined
+    const answer = this.ownerMessageOf(from)
+    const questionId = answer ? this.store.message(answer)?.questionId : undefined
+    const question = questionId ? this.store.question(questionId) : undefined
+    if (!answer || !question || question.botId !== botId) return undefined
+    const tapped = question.answerMessage === answer && question.answer?.tapped && question.answer.by === 'owner' ? question.answer.choice : undefined
+    const choice = tapped === undefined ? undefined : question.spec.choices.find((entry) => entry.label === tapped)
+    return { question, answer, ...(choice ? { choice } : {}) }
+  }
+
+  /**
+   * The targets of the actual triggers received by this dispatch, never targets taken from chat history, each bound to
+   * what it was issued for (`OwnerAskBinding`): an ask only while the attempt the event was issued for is still the
+   * ask's current one, and only for the bot the ask is assigned to now. `restarts`: the threads of the jobs an owner's
+   * tap on a restart choice restarts (`BotQuestionChoice.restart`), which that tap may start again even after a Stop: the
+   * owner chose exactly those. `runs`: per thread, the run the event was issued for, and whether it was issued to carry
+   * that run on after a restart cut it off (`recover`): a recovery of any other run is not this turn's. `stale`: asks an
+   * event was issued for whose attempt has moved on since, with why, for the refusal.
+   */
+  private assignedOwnerWork(botId: string, from: string): OwnerWorkScope {
+    const scope: OwnerWorkScope = { asks: new Set(), threads: new Set(), limited: true, restarts: new Set(), bindings: new Map(), runs: new Map(), stale: new Map() }
+    const row = this.store.activation(from)
+    if (!row || row.botId !== botId) return scope
+    const bind = (binding: OwnerAskBinding, at: string) => {
+      if (this.ownerAsks.assignee(binding.ask) !== botId) return
+      // An older wake kept the ask's id only: it was issued for the attempt current when it was set.
+      const exact: OwnerAskBinding = binding.legacy ? { ask: binding.ask, ...(this.ownerAsks.attemptAt(binding.ask, at) ? { attempt: this.ownerAsks.attemptAt(binding.ask, at)! } : {}) } : binding
+      if (!this.ownerAsks.bindingHolds(exact, from)) {
+        const now = this.ownerAsks.currentThread(botId, binding.ask)
+        scope.stale.set(binding.ask, `It was issued for an earlier attempt of saved ask ${binding.ask}${now ? `, which a newer request of your owner's now runs in thread ${now}` : ''}.`)
+        return
+      }
+      scope.asks.add(binding.ask)
+      if (!scope.bindings.has(binding.ask)) scope.bindings.set(binding.ask, exact)
+    }
     const ask = this.ownerAsks.forWork(botId, from)
       ?? (row.idempotencyKey.startsWith('work:') ? this.ownerAsks.byKey(botId, row.idempotencyKey.slice(5)) : undefined)
-    if (ask) asks.add(ask)
+    if (ask) scope.asks.add(ask)
     if (row.provenance === 'owner_tap') {
-      const answer = this.ownerMessageOf(from)
-      const questionId = answer ? this.store.message(answer)?.questionId : undefined
-      const question = questionId ? this.store.question(questionId) : undefined
-      if (question?.botId === botId && question.spec.ownerAsk) asks.add(question.spec.ownerAsk)
+      const tap = this.tappedChoice(botId, from)
+      // The owner's own tap on a question about the ask is their action on it now, unless the choice carries a typed
+      // action: that tap approves exactly its action, never the question's ask besides.
+      const typed = Boolean(tap?.choice?.restart || tap?.choice?.handoff || tap?.choice?.start)
+      if (!typed && tap?.question.spec.ownerAsk && this.ownerAsks.assignee(tap.question.spec.ownerAsk) === botId) scope.asks.add(tap.question.spec.ownerAsk)
+      // A start choice's one line, saved as the owner's ask from that tapped answer (`asks_save`): its turn starts it.
+      if (tap?.choice?.start) for (const saved of this.ownerAsks.forMessage(botId, tap.answer)) scope.asks.add(saved)
+      // Each job a restart choice names may be restarted, and nothing more: no Stop, no other message, no other work of
+      // its ask. Only with the run the card checked when it was asked: a card whose job has run on since restarts nothing.
+      for (const id of tap?.choice?.restart ?? []) {
+        const job = this.store.job(id)
+        const run = tap?.choice?.restartRuns?.[id]
+        // Still that job's thread: a newer job there (the thread reused) is not what the owner tapped.
+        if (job?.botId !== botId || job.state === 'gone' || !run || this.store.latestJobOn(botId, job.threadId)?.id !== job.id) continue
+        scope.restarts.add(job.threadId)
+        scope.runs.set(job.threadId, { run, recover: false })
+      }
     }
     if (!ask && row.trigger.kind === 'work') {
       const parent = this.store.activation(row.trigger.from)
       if (parent && parent.botId === botId && unattendedChatTurn(parent))
-        return this.assignedOwnerWork(botId, parent.id)
+        return { ...this.assignedOwnerWork(botId, parent.id), limited: true }
     }
-    const limited = unattendedChatTurn(row) || ask !== undefined || (row.lane === 'chat' && !ownerChatTurn(row) && row.provenance !== 'first_message')
-    if (!unattendedChatTurn(row)) return { asks, threads, limited }
+    scope.limited = unattendedChatTurn(row) || ask !== undefined || (row.lane === 'chat' && !ownerChatTurn(row) && row.provenance !== 'first_message')
+    // Resume's retry of a turn that another bot's message handed a saved ask to (`chatToRetry`) is that handoff again,
+    // while it is still the ask's assignment (`handoffOfKey`).
+    if (row.lane === 'chat' && row.idempotencyKey.startsWith(RESUME_KEY_PREFIX)) {
+      const handed = this.handoffOfKey(botId, row.idempotencyKey)
+      if (handed) bind({ ask: handed.ask, handoff: handed.key }, row.createdAt)
+    }
+    if (!unattendedChatTurn(row)) return scope
     const main = this.store.dispatch(row.id, 1)?.prompt
-    const keys = [row.idempotencyKey, ...(main?.merged ?? []).map((id) => this.store.activation(id)?.idempotencyKey ?? '')]
-    for (const key of keys) {
+    const events = [row, ...(main?.merged ?? []).map((id) => this.store.activation(id)).filter((entry): entry is BotActivationRow => entry !== undefined)]
+    for (const event of events) {
+      const key = event.idempotencyKey
+      const issued = event.trigger.kind === 'manual' ? event.trigger.issued : undefined
       if (key.startsWith('job:')) {
         const job = this.store.job(key.slice(4).split(':')[0]!)
         if (job?.botId !== botId || this.store.latestJobOn(botId, job.threadId)?.id !== job.id) continue
         if (job.ownerAsk) {
           if (!this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId) ||
               this.ownerAsks.forThread(botId, job.threadId) !== job.ownerAsk) continue
-          asks.add(job.ownerAsk)
+          // A notice is bound to the attempt it was delivered for; one an older build delivered, to the attempt then.
+          bind(issued?.ask === job.ownerAsk ? { ask: job.ownerAsk, ...(issued.attempt ? { attempt: issued.attempt } : {}) } : { ask: job.ownerAsk, legacy: true }, event.createdAt)
         }
-        threads.add(job.threadId)
+        if (issued?.run) scope.runs.set(job.threadId, { run: issued.run, recover: issued.recover === true })
+        scope.threads.add(job.threadId)
       } else if (key.startsWith(THREAD_MESSAGE_KEY_PREFIX)) {
         const threadId = key.slice(THREAD_MESSAGE_KEY_PREFIX.length).split(':')[0]!
-        if (this.store.openJobOn(botId, threadId) || this.ownerAsks.forThread(botId, threadId)) threads.add(threadId)
+        const tracked = this.ownerAsks.forThread(botId, threadId)
+        // A message from the ask's thread, while that thread still is the ask's: bound to the attempt that held the thread
+        // when it came, never to an ask that took the thread over since.
+        const attempt = tracked && this.ownerAsks.isCurrentThread(botId, tracked, threadId) ? this.ownerAsks.attemptOnThreadAt(tracked, threadId, event.createdAt) : undefined
+        if (tracked && attempt) bind({ ask: tracked, attempt }, event.createdAt)
+        if (this.store.openJobOn(botId, threadId) || tracked) scope.threads.add(threadId)
       } else if (key.startsWith('wake:')) {
         const wake = this.store.reminder(key.slice(5))
         if (wake?.botId !== botId) continue
-        if (wake.event?.kind === 'thread') threads.add(wake.event.threadId)
-        for (const ask of wake.ownerAsks ?? []) asks.add(ask)
+        const bindings = ownerAskBindingsOf(wake.ownerAsks)
+        if (wake.event?.kind === 'thread') {
+          const threadId = wake.event.threadId
+          scope.threads.add(threadId)
+          // The ask the thread held when the wake was set, frozen then (`thread`); for an older wake, only an ask proven
+          // to have held the thread at that time, never one that took the thread over since.
+          if (!bindings.some((binding) => binding.thread === threadId)) {
+            const tracked = this.ownerAsks.forThread(botId, threadId)
+            const attempt = tracked ? this.ownerAsks.attemptOnThreadAt(tracked, threadId, wake.createdAt) : undefined
+            if (tracked && attempt) bind({ ask: tracked, attempt }, wake.createdAt)
+          }
+        }
+        for (const binding of bindings) {
+          bind(binding, wake.createdAt)
+          const thread = scope.bindings.get(binding.ask) === undefined ? undefined : this.ownerAsks.currentThread(botId, binding.ask)
+          if (thread && binding.run) scope.runs.set(thread, { run: binding.run, recover: binding.recover === true })
+        }
+      } else {
+        // Another bot's message grants nothing, unless it carried a handoff the owner's tap approved for this bot.
+        const handed = this.handoffOfKey(botId, key)
+        if (handed) bind({ ask: handed.ask, handoff: handed.key }, event.createdAt)
       }
     }
-    for (const threadId of threads) {
-      const ask = this.ownerAsks.forThread(botId, threadId)
-      if (ask) asks.add(ask)
-    }
-    return { asks, threads, limited }
+    return scope
   }
 
+  /**
+   * The saved ask the chat turn keyed `key` (also as Resume retried it) was handed with: another bot's message that
+   * carried a handoff the owner's tap approved (`OwnerAsks.handedBy`), while that handoff is still the ask's assignment.
+   */
+  private handoffOfKey(botId: string, key: string): { ask: string; key: string } | undefined {
+    let rest = key
+    while (rest.startsWith(RESUME_KEY_PREFIX)) rest = rest.slice(RESUME_KEY_PREFIX.length)
+    if (!rest.startsWith(BOT_MESSAGE_KEY_PREFIX)) return undefined
+    const body = rest.slice(BOT_MESSAGE_KEY_PREFIX.length)
+    const cut = body.lastIndexOf(':')
+    if (cut <= 0 || cut === body.length - 1) return undefined
+    try {
+      return this.ownerAsks.handedBy(botId, body.slice(0, cut), body.slice(cut + 1))
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * `threadsActOf`, and also a turn another bot's message started when that message handed this bot a saved ask with
+   * the owner's tap (`handoffOfKey`): that turn does the ask's work, held to the tapping device (issue #2541). Any other
+   * bot message still only reads.
+   */
+  private threadsActFor(row: BotActivationRow): boolean {
+    return threadsActOf(row) || this.handedOnlyAsk(row) !== undefined
+  }
+
+  /**
+   * The one saved ask a turn may act on the owner's threads for when only a handoff lets it act (`threadsActFor`): it
+   * starts or continues that ask's work and nothing else (`BotAuthority.threadsAsk`); its subagents only read.
+   */
+  private handedOnlyAsk(row: BotActivationRow): string | undefined {
+    if (threadsActOf(row) || row.lane !== 'chat' || !row.idempotencyKey) return undefined
+    return this.handoffOfKey(row.botId, row.idempotencyKey)?.ask
+  }
+
+  /**
+   * The exact words a typed tap approved as ask `ask`'s first work, for turn `from`: a start choice's line, when the ask
+   * was saved from that tapped answer, or a handed-on ask's words as its choice showed them (`OwnerAsks.handoffText`).
+   * Undefined for anything else (the owner's own words bind nothing here).
+   */
+  private approvedFirstWork(botId: string, from: string, ask: string, scope: OwnerWorkScope): string | undefined {
+    const handoff = scope.bindings.get(ask)?.handoff
+    if (handoff) return this.ownerAsks.handoffText(handoff)
+    const tap = this.tappedChoice(botId, from)
+    if (tap?.choice?.start && this.ownerAsks.forMessage(botId, tap.answer).includes(ask)) return tap.choice.start
+    return undefined
+  }
+
+  /** An ask turn `from` may act on: the owner's own message acts on any ask assigned to the bot; any other, its binding. */
   private mayUseOwnerAsk(botId: string, from: string, ask: string): boolean {
     const row = this.store.activation(from)
-    return Boolean(row?.botId === botId && ownerChatTurn(row)) || this.assignedOwnerWork(botId, from).asks.has(ask)
+    if (row?.botId === botId && ownerChatTurn(row)) return this.ownerAsks.assignee(ask) === botId
+    return this.assignedOwnerWork(botId, from).asks.has(ask)
   }
 
-  /** The receipt can be used only by a current turn assigned to the saved request. */
+  /**
+   * The receipt can be used only by a current turn assigned to the saved request, checked again where the effect is made
+   * (`OrchestratorService.assertOwnerAskLaunch`): the ask's assignment, the binding of the event the turn was issued
+   * for, and, for a recovery, the run that event was issued to carry on.
+   */
   ownerAskLaunchAllowed(botId: string, from: string, key: string): boolean {
     const launch = this.ownerAsks.currentLaunch(key)
-    return launch?.botId === botId && this.mayUseOwnerAsk(botId, from, launch.ask)
+    if (launch?.botId !== botId) return false
+    const row = this.store.activation(from)
+    const owner = Boolean(row && row.botId === botId && ownerChatTurn(row))
+    const scope = owner ? undefined : this.assignedOwnerWork(botId, from)
+    // A restart tap's one operation: a continuation of the ask on the job's thread it names, and nothing else.
+    const restart = Boolean(scope && launch.operation && launch.activationId === from && scope.restarts.has(launch.destination))
+    if (!restart && !this.mayUseOwnerAsk(botId, from, launch.ask)) return false
+    if (!launch.after || !launch.thread || owner) return true
+    const bound = scope!.runs.get(launch.thread)
+    return !bound || bound.run === launch.after
   }
 
   ownerAskLaunchLimit(botId: string, key: string): PermissionMode | undefined {
@@ -10798,12 +10992,83 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return limit !== null && (!limit || !isStricter(limit, mode))
   }
 
+  /**
+   * What more work for an owner's ask (or a send with none) does to the thread it goes to, from where that thread stands
+   * (`target`, read by the tool from the run engine): `continue` it (joining or waiting behind a running turn, or starting
+   * one on an idle thread), or `recover` the run a restart cut off there, which the thread admits once and never after a
+   * Stop (`RunEngine.continuationRefusal`). Only the owner goes on past their Stop: their message, or their tap on a
+   * restart choice naming the job (`restart`). A run cut off with a tool call that may have run is never sent again by a
+   * bot. `bound`: the run the event that started a turn the owner did not was issued for (`OwnerWorkScope.runs`): one
+   * issued to recover it recovers exactly that run, or nothing (never an ordinary message in its place); any other never
+   * recovers a later run, and a restart card whose job ran on since is out of date. Refusals name what to do instead.
+   * `strict` false (the owner's own message with no saved ask): the Stop and tool-call rules are left to the send.
+   */
+  private continuationOf(botId: string, threadId: string, target: OwnerAskTarget | undefined, owner: boolean, restart: boolean, bound: { run: string; recover: boolean } | undefined, strict = true): { operation: OwnerAskOperation; after?: string; fence?: string } {
+    const active = target?.active
+    const last = active ? undefined : target?.last
+    const restartCut = (run: typeof last) => run?.status === 'interrupted' && run.cause === 'daemon_restart'
+    // A thread on another computer has no state here (`target` absent): `remoteSend` refuses a bound recovery there.
+    if (bound && !owner && target) {
+      if (bound.recover) {
+        if (active) throw new Error(`What woke this turn was issued to carry on run ${bound.run} after a restart, but the thread runs again (run ${active}): it was carried on already. Nothing was sent; read the thread.`)
+        if (!last || last.runId !== bound.run || !restartCut(last))
+          throw new Error(`What woke this turn was issued to carry on run ${bound.run} after a restart, and the thread has moved on since${last ? ` (run ${last.runId})` : ''}. Nothing was sent; read the thread and tell your owner where it stands. They can press Continue there.`)
+        if (last.stoppedSince) {
+          const job = this.store.latestJobOn(botId, threadId)
+          throw new Error(`Run ${bound.run} was stopped after the restart cut it off, so only your owner restarts it. Nothing was sent. Ask them with question_ask, giving a choice that carries restart: ["${job?.id ?? '<job id>'}"].`)
+        }
+        return { operation: 'recover', after: bound.run }
+      }
+      if (restart && (active || (last && last.runId !== bound.run)))
+        throw new Error(`The restart your owner tapped is spent or out of date: that job ran since the choice was asked (run ${active ?? last!.runId}), by this tap's earlier turn or otherwise. Nothing was sent; read the thread, and if it still needs a restart ask them again with a new restart choice.`)
+      if (last && last.runId !== bound.run && restartCut(last))
+        throw new Error(`What woke this turn was issued for run ${bound.run}, not run ${last.runId}, which a restart cut off since. Nothing was sent: your owner can press Continue in the thread, or tell you to.`)
+    }
+    if (!last) return { operation: 'continue' }
+    const { runId, status, cause, stoppedSince } = last
+    if (restartCut(last) && !stoppedSince) return { operation: 'recover', after: runId }
+    if (!strict) return { operation: 'continue' }
+    if (status === 'uncertain')
+      throw new Error(`Run ${runId} was cut off while a tool call may have been running, so a bot does not start it again. Ask your owner to open the thread and press Continue: it shows what may have run.`)
+    const stopped = stoppedSince || ((status === 'interrupted' || status === 'cancelled') && (cause === 'user' || cause === 'launcher'))
+    if (stopped && !owner && !restart) {
+      const job = this.store.latestJobOn(botId, threadId)
+      throw new Error(`Run ${runId} was stopped, so only your owner restarts this work. Ask them with question_ask, giving a choice that carries restart: ["${job?.id ?? '<job id>'}"]; their tap restarts exactly that job.`)
+    }
+    // A restart the owner tapped starts the thread again after exactly the run the choice checked (`fence`): the Run
+    // Engine refuses it if any run came after that one meanwhile, whatever started it.
+    return { operation: 'continue', ...(restart && bound && !owner && target ? { fence: bound.run } : {}) }
+  }
+
+  /** Why a turn may not act on work it was not given (`ask`, when it named one), and the step open to it instead. */
+  private notAssignedText(botId: string, from: string, ask?: string, scope?: OwnerWorkScope): string {
+    const stale = ask ? (scope ?? this.assignedOwnerWork(botId, from)).stale.get(ask) : undefined
+    if (stale) return `${stale} Nothing was done: tell your owner what you found; their next message decides.`
+    const row = this.store.activation(from)
+    if (row?.provenance === 'owner_tap')
+      return 'The question your owner tapped named no such work. To restart jobs, ask once more with a choice that carries restart: ["<job id>", …]; to start new work, one that carries start: "<the work in one line>". Their tap on it does exactly that.'
+    if (row?.provenance === 'botmsg')
+      return 'Another bot\'s message grants nothing. If the work is a saved ask of that bot\'s owner, that bot hands it to you with its owner\'s tap (a handoff choice); otherwise say in one line what you would do.'
+    return 'This turn can act only on the work it was given (the jobs and saved asks of what woke it). To tell another thread something, send intent "note": it changes nothing there and starts nothing. For new work, ask your owner.'
+  }
+
   private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
     attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
     save: (botId, from, texts, memory) => {
       const row = this.store.activation(from)
       const messageId = row?.botId === botId && ownerChatTurn(row) ? this.answeredOwnerMessageOf(from) : undefined
-      if (!messageId) throw new Error("Only a turn your owner's message started can save its asks.")
+      // The owner's tap on a start choice approved exactly its one line of work: that, and only that, is saved as their
+      // ask, from the tapped answer, so the same tap (its turn again, or retried) saves it once.
+      const tap = messageId ? undefined : this.tappedChoice(botId, from)
+      if (tap?.choice?.start) {
+        if (texts.length > 1) throw new Error(`Your owner's tap approved one piece of work: "${tap.choice.start}". Save just that.`)
+        return this.ownerAsks.save(botId, tap.answer, from, [tap.choice.start], memory, this.deviceOfId(botId, from)?.limit)
+      }
+      if (!messageId) throw new Error(row?.provenance === 'owner_tap'
+        ? 'This tap approved no new work. To start work, ask again with a choice that carries start: "<the work in one line>"; your owner\'s tap on it saves and starts exactly that.'
+        : row?.provenance === 'botmsg'
+        ? 'Only a turn your owner\'s message started can save asks. Another bot\'s message grants nothing: if its owner asked for this work, that bot hands you its saved ask with their tap.'
+        : 'Only a turn your owner\'s message started can save asks.')
       return this.ownerAsks.save(botId, messageId, from, texts, memory, this.deviceOfId(botId, from)?.limit)
     },
     reserve: (botId, from, caller, input) => {
@@ -10811,39 +11076,119 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!row || row.botId !== botId) throw new Error('This turn cannot start work for that bot.')
       const owner = ownerChatTurn(row)
       const scope = this.assignedOwnerWork(botId, from)
-      if (!input.ask) {
-        if (input.kind === 'send') {
-          const job = this.store.openJobOn(botId, input.destination)
-          const tracked = this.ownerAsks.forThread(botId, input.destination)
-          if (!tracked && (scope.threads.has(input.destination) || (owner && job))) return undefined
-          if (tracked) throw new Error('Send a note to the active run, or use the saved ask for an owner-requested retry.')
-        }
+      // The owner's tap on a restart choice restarts the job's thread: a send there, for the ask that thread works on.
+      const restarting = (candidate: string) => !owner && input.kind === 'send' && input.retryFrom === undefined &&
+        scope.restarts.has(input.destination) && this.ownerAsks.currentThread(botId, candidate) === input.destination
+      let ask = input.ask
+      if (!ask && input.kind === 'send') {
+        const tracked = this.ownerAsks.forThread(botId, input.destination)
+        const current = tracked ? this.ownerAsks.currentThread(botId, tracked) : undefined
+        if (tracked && current !== input.destination)
+          throw new Error(`That thread belongs to an earlier attempt of saved ask ${tracked}${current ? `, which now works in thread ${current}` : ''}. Send its work there.`)
+        // More work on the thread an ask works in is that ask's: a turn the ask is assigned to continues it there.
+        if (tracked && (owner ? this.ownerAsks.assignee(tracked) === botId : scope.asks.has(tracked) || restarting(tracked))) ask = tracked
+        else if (tracked)
+          throw new Error(`That thread works on saved ask ${tracked}, which this turn was not given. ${this.notAssignedText(botId, from, tracked, scope)} To tell it something, send intent "note": a note changes nothing there and starts nothing.`)
+        else if (scope.threads.has(input.destination) || scope.restarts.has(input.destination) || (owner && this.store.openJobOn(botId, input.destination))) return undefined
+      }
+      if (!ask) {
         if (owner) throw new Error('Save this message’s asks with asks_save first, then use the returned ask.')
-        if (scope.limited) throw new Error('This turn can continue only its assigned work.')
+        if (scope.limited) throw new Error(this.notAssignedText(botId, from, undefined, scope))
         return undefined
       }
-      if (!owner && !scope.asks.has(input.ask)) throw new Error('This ask is not assigned to this turn.')
-      const mayStart = owner || (row.provenance === 'owner_tap' && input.retryFrom === undefined && scope.asks.has(input.ask))
-      if (input.kind === 'send') {
-        const current = this.ownerAsks.forThread(botId, input.destination)
-        if (current !== input.ask && this.store.openJobOn(botId, input.destination))
-          throw new Error('That thread is already working on a different ask.')
+      const assignee = this.ownerAsks.assignee(ask)
+      if (assignee && assignee !== botId) {
+        const name = this.botName(assignee)
+        throw new Error(name
+          ? `Saved ask ${ask} was handed to ${name} with your owner's tap; that bot does its work now.`
+          : `Saved ask ${ask} was handed with your owner's tap to a bot that is no longer on this computer, so nobody here works on it. If it still needs doing, tell your owner: their new message saves it again.`)
       }
-      return this.ownerAsks.reserve({
-        ...input, ask: input.ask, mayStart, botId, from, caller, limit: this.deviceOfId(botId, from)?.limit,
-        workEnded: (id) => {
-          const work = this.store.activation(id)
-          return work?.botId === botId && ENDED_ACTIVATION_STATUSES.has(work.status)
+      if (!owner && !scope.asks.has(ask) && !restarting(ask)) throw new Error(`Saved ask ${ask} is not assigned to this turn. ${this.notAssignedText(botId, from, ask, scope)}`)
+      const workEnded = (id: string) => {
+        const work = this.store.activation(id)
+        return work?.botId === botId && ENDED_ACTIVATION_STATUSES.has(work.status)
+      }
+      const limit = this.deviceOfId(botId, from)?.limit
+      if (input.kind === 'send') {
+        const current = this.ownerAsks.currentThread(botId, ask)
+        // More work for the ask on the thread it works in: the same job, a new delivery on its one assignment.
+        if (current === input.destination && input.retryFrom === undefined) {
+          // The same turn asking again: its one continuation there, replayed as it was frozen.
+          const replay = this.ownerAsks.ownContinuation<typeof input.payload>(ask, from, input.destination)
+          if (replay) return replay
+          const restart = !owner && scope.restarts.has(input.destination)
+          const step = this.continuationOf(botId, input.destination, input.target, owner, restart, scope.runs.get(input.destination))
+          // A restart the owner tapped carries on that work and nothing else: its frozen message is fixed, whatever was written.
+          const payload = restart ? { ...(input.payload as Record<string, unknown>), content: RESTART_CHOICE_MESSAGE } as typeof input.payload : input.payload
+          return this.ownerAsks.reserve({ ...input, payload, ask, ...step, mayStart: false, botId, from, caller, limit, workEnded })
         }
-      })
+        const other = this.ownerAsks.forThread(botId, input.destination)
+        if (other !== ask && ((other && this.ownerAsks.currentThread(botId, other) === input.destination) || this.store.openJobOn(botId, input.destination)))
+          throw new Error(`That thread works on ${other ? `saved ask ${other}` : 'another job'}. To tell it about this ask, send intent "note": a note changes nothing there and starts nothing. ${current ? `This ask works in thread ${current}: send its work there.` : 'Start this ask in a thread of its own.'}`)
+      }
+      // The ask's first launch: the owner's message, their tap on its question, or the turn their tap handed it to.
+      const mayStart = owner || (input.retryFrom === undefined && scope.asks.has(ask) && (row.provenance === 'owner_tap' || scope.bindings.get(ask)?.handoff !== undefined))
+      // Work a typed tap approved (a start choice's line, a handed-on ask's words) starts with exactly those words: the
+      // first effect never carries other work under that ask.
+      const approved = owner ? undefined : this.approvedFirstWork(botId, from, ask, scope)
+      if (approved !== undefined && !this.ownerAsks.currentAttempt(ask)) {
+        const payload = input.payload as { firstMessage?: unknown; content?: unknown; brief?: unknown }
+        // Exactly, character for character: what is frozen and sent is the caller's text, and a file, branch or name may
+        // differ by case or a dot alone.
+        const given = [payload.firstMessage, payload.content, payload.brief].find((text): text is string => typeof text === 'string')
+        if (given !== approved)
+          throw new Error(`Your owner's tap approved exactly this work: "${approved}". Start it with exactly those words as its first message (thread_create message, thread_send content or work_start brief) and nothing else; add details in later messages to that work. Nothing was started.`)
+      }
+      return this.ownerAsks.reserve({ ...input, ask, mayStart, botId, from, caller, limit, workEnded })
+    },
+    unsavedSend: (botId, from, threadId, target) => {
+      const row = this.store.activation(from)
+      if (!row || row.botId !== botId) return {}
+      const scope = this.assignedOwnerWork(botId, from)
+      const restart = scope.restarts.has(threadId)
+      // Only the owner's own message goes past a Stop or a run cut off mid tool call with no saved ask: any other turn
+      // (a job's notice, a wake, a tap) meets the same rules as a saved ask's work, and is told the owner's way on.
+      const owner = ownerChatTurn(row)
+      const step = this.continuationOf(botId, threadId, target, owner, restart, scope.runs.get(threadId), !owner)
+      return { ...(step.operation === 'recover' && step.after ? { recover: step.after } : {}), ...(step.fence ? { fence: step.fence } : {}), ...(restart ? { key: `restart:${threadId}` } : {}) }
+    },
+    remoteSend: (botId, from, threadId, input) => {
+      const row = this.store.activation(from)
+      if (!row || row.botId !== botId) throw new Error('This turn cannot send work for that bot.')
+      // Mousse can't read here how a thread on another computer stands, and that computer can't be asked to carry on a
+      // cut-off run exactly once: a restart, a turn bound to recover a run, and a turn the owner did not start on a job
+      // that was stopped (by a person, or cut off by a restart) or is gone are refused before anything is sent, never
+      // sent as a plain message in their place. Ordinary follow-ups (a running, waiting, done or failed job) go.
+      const scope = this.assignedOwnerWork(botId, from)
+      const restart = scope.restarts.has(threadId)
+      if (restart || scope.runs.get(threadId)?.recover)
+        throw new Error(`That thread is on ${input.computer}, and Mousse can't check from here whether its run was cut off, stopped or carried on since, so it is not restarted from here. Nothing was sent. Ask your owner to open it on ${input.computer} and press Continue there.`)
+      if (!ownerChatTurn(row)) {
+        const job = this.store.latestJobOn(botId, threadId)
+        if (job && (job.state === 'stopped' || job.state === 'gone'))
+          throw new Error(`That thread is on ${input.computer} and its work ${job.state === 'gone' ? 'is gone' : 'was stopped'}; Mousse can't check from here whether it was cut off or carried on since, and only your owner carries it on. Nothing was sent. Ask your owner to open it on ${input.computer} and press Continue there, or to message it.`)
+      }
+      // Held to the device the owner wrote or tapped from, and to the saved ask's: the mode that computer gave the thread
+      // must be within it, and a thread whose mode is not known here is refused rather than guessed.
+      const limits = [this.deviceOfId(botId, from)?.limit, input.key ? this.ownerAsks.limit(botId, input.key) : undefined].filter((limit): limit is PermissionMode => limit !== undefined)
+      const limit = limits.reduce<PermissionMode | undefined>((narrowest, next) => narrowest ? narrowPermissionMode(narrowest, next) : next, undefined)
+      if (limit && limit !== 'full') {
+        if (!input.mode) throw new Error(`Your owner wrote from a device held to ${describePermissionMode(limit)}, and the mode of that thread on ${input.computer} isn't known here. Nothing was sent: ask your owner to message it from the computer.`)
+        if (isStricter(limit, input.mode)) throw new Error(`That thread runs in ${describePermissionMode(input.mode)} on ${input.computer}, more than the device your owner wrote from may run (${describePermissionMode(limit)}). Nothing was sent: ask your owner to message it from the computer.`)
+      }
     },
     settle: (botId, from, launch, result) => {
       const job = this.store.db.transaction(() => {
         if (!this.ownerAsks.settle(botId, launch.key, result)) return undefined
         if (result.uncertain || result.failure) return undefined
         const memory = this.host.ownerAskMemory
-        if (memory) this.ownerAsks.linkItem(memory, botId, launch.ask, result.threadId)
+        // The ask's one item is kept by the bot that saved it, whichever bot does the work.
+        const home = this.ownerAsks.homeOf(launch.ask)
+        if (memory && home) this.ownerAsks.linkItem(memory, home, launch.ask, result.threadId)
         if (!result.threadId || !result.sent || launch.threadId) return undefined
+        // More work for the ask on its thread keeps the ask's one job, reopened when its earlier run had ended.
+        const kept = launch.operation ? this.ownerAskJob(botId, launch.ask, result.threadId, result.runId) : undefined
+        if (kept) return kept
         return this.openJob(botId, from, {
           threadId: result.threadId, title: result.title ?? '', sent: result.sent, project: result.project, ownerAsk: launch.ask
         })
@@ -10851,25 +11196,36 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId })
       return job
     },
-    checkThread: (botId, from, threadId) => {
+    checkThread: (botId, from, threadId, options) => {
       const scope = this.assignedOwnerWork(botId, from)
       const ask = this.ownerAsks.forThread(botId, threadId)
-      if (ask && !this.ownerAsks.isCurrentThread(botId, ask, threadId))
-        throw new Error('This thread belongs to an earlier attempt.')
+      if (ask && !this.ownerAsks.isCurrentThread(botId, ask, threadId)) {
+        const current = this.ownerAsks.currentThread(botId, ask)
+        throw new Error(`This thread belongs to an earlier attempt of saved ask ${ask}${current ? `, which now works in thread ${current}` : ''}.`)
+      }
+      // A restart the owner's tap chose is admitted as the message that restarts it, never as a Stop or anything else.
+      if (options?.send && scope.restarts.has(threadId)) return
       if (scope.limited && !(ask ? scope.asks.has(ask) : scope.threads.has(threadId)) && ![...scope.asks].some((ask) => this.ownerAsks.workThread(botId, ask) === threadId))
-        throw new Error('This thread is not assigned to this turn.')
+        throw new Error(`This thread is not assigned to this turn. ${this.notAssignedText(botId, from)}`)
     },
-    trackedThread: (botId, threadId) => this.ownerAsks.forThread(botId, threadId),
+    // The ask a thread works for now: never one whose newer attempt left it (a note is then pinned to nothing of it).
+    trackedThread: (botId, threadId) => {
+      const ask = this.ownerAsks.forThread(botId, threadId)
+      return ask && this.ownerAsks.isCurrentThread(botId, ask, threadId) ? ask : undefined
+    },
     remoteEnded: (botId, threadId, runId, status, stoppedBy) => {
       const job = this.store.openJobOn(botId, threadId)
+      // The run that computer confirmed ended, and how: its notice is issued for exactly that run (`BotIssuedFor`).
       if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
-        this.stepJob(job, { status, title: job.title, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
+        this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
     },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)
       const ask = input.ask ?? (input.id ? this.ownerAsks.askForItem(botId, input.id) : undefined)
       if (ask) {
         const id = this.ownerAsks.item(botId, ask)
+        if (!id && this.ownerAsks.assignee(ask) === botId)
+          throw new Error('This ask was handed to you: its item is kept by the bot that saved it, and follows your work by itself.')
         if (!id || (input.id && input.id !== id) || (scope.limited && !scope.asks.has(ask)))
           throw new Error('This item is not assigned to this turn.')
         if (input.source) throw new Error('The source of a saved ask cannot change.')
@@ -10973,12 +11329,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = Boolean(registry.pausedReason)
     const activationId = newActivationId()
+    // What the notice is issued for, fixed now (`BotIssuedFor`): its ask's attempt, the run that ended, and whether a
+    // restart cut that run off. Its turn acts on that and nothing its ask or thread takes on since.
+    const attempt = job.ownerAsk ? this.ownerAsks.currentAttempt(job.ownerAsk) : undefined
+    const restartCut = state === 'stopped' && seen.stoppedBy !== undefined && RESTART_STOP_CAUSES.has(seen.stoppedBy)
+    const issued: BotIssuedFor | undefined = job.ownerAsk || seen.runId
+      ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}) }
+      : undefined
     let refused: BotEngineError | undefined
     const started = this.store.db.transaction(() => {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts before other notices that wait.
       // Held to the device the turn that started the thread was held to, as that turn was.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input' })
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input', ...(issued ? { issued } : {}) })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       // A run that never started says why, as the job's line keeps it: the owner sees it with no turn of the bot's.
@@ -11139,7 +11502,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     } catch {
       return undefined
     }
-    if (!row || !threadsActOf(row) || held === null) return undefined
+    if (!row || !this.threadsActFor(row) || held === null) return undefined
     const own = held
     // A subagent's turn holds no more than its delegation inherited when it started (`BotDelegation`), whatever its work
     // may do now: read-only stays read-only, and a device's limit stays the narrower one. A read that fails refuses.
@@ -11399,7 +11762,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.newestActivation(botId, 'chat')
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     const owner = ['chat:', 'answer:'].find((start) => row.idempotencyKey.startsWith(start))
-    const key = owner ? `${owner}${RESUME_KEY_PREFIX}${row.id}` : `${RESUME_KEY_PREFIX}${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`
+    // Another bot's message that handed this bot a saved ask by the owner's tap keeps its key behind the `resume:`, so
+    // the retry is that handoff again (`handoffOfKey`, checked again then against the ask's current assignment).
+    const handed = owner ? undefined : this.handoffOfKey(botId, row.idempotencyKey)
+    const key = owner
+      ? `${owner}${RESUME_KEY_PREFIX}${row.id}`
+      : handed ? `${RESUME_KEY_PREFIX}${row.idempotencyKey}` : `${RESUME_KEY_PREFIX}${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`
     try {
       return { row, key, admitted: this.admissible(botId) }
     } catch {
@@ -11775,7 +12143,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Held to the device the holding turn acted for (a schedule's, or work's, too), and still to its limit there now; and
     // to the device whose tap answered it (`answered_from_json`), as a message from it would be.
     const device = this.resultDevice(origin, action.answered_from_json)
-    const readOnly = threadsReadOnlyOf(origin)
+    // A turn that acts only through a handoff (`handedOnlyAsk`) gives its result turn reading only: that turn's key no
+    // longer names the handoff, so it could not be held to that one ask, and owner-wide rights are never its.
+    const readOnly = threadsActOf(origin) ? undefined : 'not_owner' as const
     const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
@@ -11916,6 +12286,75 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * A question's choices with their owner actions checked (`BotQuestionChoice.restart`, `handoff`, issue #2541): only in
+   * the chat, never on a thread's question. A restart names jobs of this bot that still have a thread, and keeps the run
+   * each had (`restartRuns`), so a tap after the job ran on restarts nothing. A handoff names a saved ask of this bot's
+   * owner that has no work yet and is this bot's, and exactly one other bot of the owner's on this computer: an ask is
+   * not handed to another computer (its owner messages the bot there instead). A start names one line of new work, saved
+   * as the owner's ask by the tap's turn. Each such choice's detail says what the tap does, in Mousse's words and in full
+   * (never clipped: every job and the bot it goes to show), so the owner sees exactly what they approve; the bot's own
+   * detail gives way to it. A restart choice whose jobs would not all fit is refused, with how to split it.
+   */
+  private actionChoices(botId: string, row: BotActivationRow, spec: BotQuestionSpec): BotQuestionChoice[] | { problem: string } {
+    if (!spec.choices.some((choice) => choice.restart || choice.handoff || choice.start)) return spec.choices
+    if (row.lane !== 'chat' || spec.relay) return { problem: 'Restart, handoff and start choices are for questions in your chat, never in work or on a thread\'s question.' }
+    const choices: BotQuestionChoice[] = []
+    for (const choice of spec.choices) {
+      if (choice.restart) {
+        const jobs = choice.restart.map((id) => this.store.job(id))
+        const unknown = choice.restart.filter((_id, index) => jobs[index]?.botId !== botId || jobs[index]?.state === 'gone')
+        if (unknown.length) return { problem: `${unknown.join(', ')} ${unknown.length === 1 ? 'is not a job' : 'are not jobs'} of yours with a thread. Name the ids of your jobs (job_…) to restart.` }
+        // Each job's run now, checked: only a job whose run has ended can be restarted, and only that run.
+        const runs: Record<string, string> = {}
+        const named: string[] = []
+        for (const job of jobs as BotJob[]) {
+          const title = job.title.trim() || job.id
+          if (isQualifiedId(job.threadId))
+            return { problem: `${job.id} ("${title}") runs on another computer, and Mousse can't restart it from here. Leave it out, and tell your owner to open it there and press Continue.` }
+          // The thread's run is that job's only while the job is still the thread's latest.
+          const latest = this.store.latestJobOn(botId, job.threadId)
+          if (latest?.id !== job.id)
+            return { problem: `${job.id} ("${title}") is an earlier job of its thread${latest ? `, which now works on ${latest.id}` : ''}. Leave it out${latest ? `, or name ${latest.id}` : ''}.` }
+          let seen: JobThreadView | undefined
+          try {
+            seen = this.host.jobThread?.(job.threadId)
+          } catch {
+            seen = undefined
+          }
+          if (!seen?.runId) return { problem: `${job.id} ("${title}") has no ended run to restart now${seen?.status ? ` (it is ${seen.status})` : ''}. Leave it out.` }
+          runs[job.id] = seen.runId
+          // A long title shows its start and the job's id, so every job stays named in full.
+          named.push(title.length > MAX_RESTART_TITLE_CHARS ? `"${title.slice(0, MAX_RESTART_TITLE_CHARS - 1)}…" (${job.id})` : `"${title}"`)
+        }
+        const detail = `Restarts ${named.join(', ')}`
+        if (detail.length > MAX_ACTION_DETAIL_CHARS)
+          return { problem: `The names of those ${jobs.length} jobs don't fit on one choice (${detail.length} of ${MAX_ACTION_DETAIL_CHARS} characters). Split them into restart choices of fewer jobs each, and ask again.` }
+        choices.push({ label: choice.label, restart: choice.restart, restartRuns: runs, detail })
+      } else if (choice.start) {
+        choices.push({ label: choice.label, start: choice.start, detail: `Starts "${choice.start}"` })
+      } else if (choice.handoff) {
+        const { ask, to } = choice.handoff
+        if (this.ownerAsks.homeOf(ask) !== botId || this.ownerAsks.assignee(ask) !== botId)
+          return { problem: `${ask} is not a saved ask of yours to hand on. Name one asks_save returned.` }
+        if (this.ownerAsks.currentAttempt(ask) || this.store.jobsOfOwnerAsk(botId, ask).some((job) => !job.endedAt))
+          return { problem: `${ask} already has work, so it stays with you. Carry it on yourself.` }
+        const named = to.replace(/\s+/g, ' ').trim()
+        const matches = this.otherBots(botId).filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
+        if (matches.length !== 1) return { problem: `Name exactly one of your owner's other bots to hand it to (${this.otherBots(botId).map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer })).join(', ') || 'none'}).` }
+        const target = matches[0]!
+        if (target.elsewhere)
+          return { problem: `${target.name} is on ${target.elsewhere.computer}: an ask isn't handed to another computer. Tell your owner to message ${target.name} there instead.` }
+        const memory = this.host.ownerAskMemory
+        const itemId = this.ownerAsks.item(botId, ask)
+        const text = (memory && itemId ? botItem(memory, botId, itemId)?.text : undefined) ?? ask
+        // The words shown are frozen with the choice: a later edit of the ask's item never changes what the tap approved.
+        choices.push({ label: choice.label, handoff: { ask, to: target.botId, text }, detail: `Hands "${text}" to ${target.name}` })
+      } else choices.push(choice)
+    }
+    return choices
+  }
+
+  /**
    * `question_ask` (issue #1123): a chat turn asks its owner one question with answers to tap, or up to
    * `MAX_QUESTIONS_PER_CALL` together. They are kept now and shown under the turn's reply when the turn ends (`postReply`);
    * nothing waits on them, and they grant nothing. A turn that asked for a permission first (`escalate`) asks once the
@@ -11938,9 +12377,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (card && 'problem' in card) return { asked: false, text: `card: ${card.problem}` }
       // A thread's question is the thread's, never an owner ask's.
       const ownerAsk = ask.spec.relay ? undefined : ask.spec.ownerAsk ?? (given.length === 1 && registered.length === 1 ? registered[0] : undefined)
-      if (ownerAsk && (row.lane !== 'chat' || !this.ownerAsks.item(botId, ownerAsk) || !this.mayUseOwnerAsk(botId, activationId, ownerAsk)))
+      if (ownerAsk && (row.lane !== 'chat' || !this.mayUseOwnerAsk(botId, activationId, ownerAsk)))
         return { asked: false, text: 'This ask is not assigned to this turn.' }
-      asks.push({ spec: { ...ask.spec, ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}) }, follow: ask.follow })
+      const choices = this.actionChoices(botId, row, ask.spec)
+      if ('problem' in choices) return { asked: false, text: choices.problem }
+      asks.push({ spec: { ...ask.spec, choices, ...(card ? { card } : {}), ...(ownerAsk ? { ownerAsk } : {}) }, follow: ask.follow })
     }
     // A run whose schedule the owner removed while it ran would park on a question nobody's answer could carry on.
     if (this.scheduleGone(row)) return { asked: false, text: SCHEDULE_GONE_TEXT }
@@ -12484,9 +12925,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const scope = this.assignedOwnerWork(botId, from)
     if (setting && !workWait && input.event?.kind === 'thread')
       this.ownerAskTools.checkThread(botId, from, input.event.threadId)
-    if (input.ask && (!this.ownerAsks.item(botId, input.ask) || !this.mayUseOwnerAsk(botId, from, input.ask)))
+    if (input.ask && !this.mayUseOwnerAsk(botId, from, input.ask))
       throw new BotEngineError('invalid_params', 'This ask is not assigned to this turn.')
-    const ownerAsks = input.ask ? [input.ask] : [...scope.asks]
+    // Each ask the wake carries on is bound now to what it is issued for (`OwnerAskBinding`): the binding of the event
+    // the setting turn was itself issued for, or else the ask's current attempt and the run its thread last ended with.
+    // When it fires it acts on that and nothing newer.
+    const ownerAsks = (input.ask ? [input.ask] : [...scope.asks]).map((ask) => this.wakeBinding(botId, ask, scope))
+    // A wake on a thread is frozen to the ask that thread works for now (`thread`): if that ask leaves it and another
+    // takes it over, the wake acts for neither.
+    const watched = input.event?.kind === 'thread' ? input.event.threadId : undefined
+    const held = watched ? this.ownerAsks.forThread(botId, watched) : undefined
+    if (watched && held && this.ownerAsks.isCurrentThread(botId, held, watched) && this.mayUseOwnerAsk(botId, from, held)) {
+      const index = ownerAsks.findIndex((binding) => binding.ask === held)
+      const frozen = { ...(index >= 0 ? ownerAsks[index]! : this.wakeBinding(botId, held, scope)), thread: watched }
+      if (index >= 0) ownerAsks[index] = frozen
+      else ownerAsks.push(frozen)
+    }
     if (workWait) {
       if (setting?.lane === 'chat') throw new BotEngineError('invalid_params', 'Use wake here; work_wait is only for work.')
       if (setting?.trigger.kind === 'manual') throw new BotEngineError('invalid_params', 'A run started by hand ends with its report. Start work from chat to wait for a time or event.')
@@ -12536,6 +12990,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.armDue()
     this.changed({ botId })
     return { wakeId, dueAt, label: event ? wakeEventLabel(event) : '' }
+  }
+
+  /** What a wake set now carries on of saved ask `ask` (`addWake`): see `OwnerAskBinding`. */
+  private wakeBinding(botId: string, ask: string, scope: OwnerWorkScope): OwnerAskBinding {
+    const issued = scope.bindings.get(ask)
+    const attempt = issued ? issued.attempt : this.ownerAsks.currentAttempt(ask)
+    const base: OwnerAskBinding = { ask, ...(attempt ? { attempt } : {}), ...(issued?.handoff ? { handoff: issued.handoff } : {}) }
+    const thread = this.ownerAsks.currentThread(botId, ask)
+    const bound = thread ? scope.runs.get(thread) : undefined
+    if (bound) return { ...base, run: bound.run, ...(bound.recover ? { recover: true as const } : {}) }
+    let seen: JobThreadView | undefined
+    try {
+      seen = thread ? this.host.jobThread?.(thread) : undefined
+    } catch {
+      seen = undefined
+    }
+    if (!seen?.runId) return base
+    const restartCut = seen.status === 'stopped' && seen.stoppedBy !== undefined && RESTART_STOP_CAUSES.has(seen.stoppedBy)
+    return { ...base, run: seen.runId, ...(restartCut ? { recover: true as const } : {}) }
   }
 
   private resetWorkWaitChain(workId: string): void {
@@ -13108,13 +13581,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * guard: a retry, under `bot_send` or `thread_send` to `bot:<name>`, sends and holds nothing more and counts against no
    * limit. One to another bot under that key is `client_request_id_conflict`.
    */
-  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }> {
+  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }> {
     const row = this.store.activation(from)
     if (!row || row.botId !== botId || !turnRightsOf(row).botSend) throw new BotEngineError('invalid_params', "Only your chat, your work and your scheduled runs message your owner's other bots. Say in your report what you would have told it.")
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
     const messageId = input.requestKey ? requestedMessageId(`bot:${botId}:thread:${row.threadId ?? from}`, input.requestKey) : randomUUID()
     const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to, input.message.trim()) : undefined
-    if (replayed) return replayed
+    if (replayed) {
+      // A handoff replays only the handoff it made: a key that sent a plain message never reads as having handed an ask.
+      if (input.handoff !== undefined && !this.ownerAsks.handedWith(botId, input.handoff, messageId))
+        throw new BotEngineError('client_request_id_conflict', `This clientRequestId already sent ${replayed.to} a message that handed nothing on, so the ask is still yours. Nothing more was sent: use a new clientRequestId for the handoff.`)
+      return replayed
+    }
     const message = input.message.trim()
     if (!message) throw new BotEngineError('invalid_params', 'bot_send needs a message.')
     if (message.length > MAX_BOT_MESSAGE_CHARS) throw new BotEngineError('invalid_params', `A message to another bot is at most ${MAX_BOT_MESSAGE_CHARS} characters. Shorten it; nothing was sent.`)
@@ -13136,6 +13614,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         : `Your owner has ${matches.length} bots named "${plainLabel(named, 60)}", so the message can't go to one of them. Nothing was sent: tell your owner instead.`)
     }
     const target = matches[0]!
+    // A handoff of a saved ask (issue #2541): only with the owner's tap on the choice that named that ask and this bot,
+    // only to a bot on this computer, and only when it would go now. Checked again where it is written (`OwnerAsks.handoff`).
+    if (input.handoff !== undefined) {
+      const tapped = this.tappedChoice(botId, from)?.choice?.handoff
+      if (!tapped || tapped.ask !== input.handoff || tapped.to !== target.botId)
+        throw new BotEngineError('invalid_params', `Handing saved ask ${input.handoff} on needs your owner's tap on a choice that names it and ${target.name}: ask them with question_ask, giving a choice that carries handoff: { ask: "${input.handoff}", to: "${target.name}" }. Nothing was sent.`)
+      if (target.elsewhere)
+        throw new BotEngineError('invalid_params', `${target.name} is on ${target.elsewhere.computer}: an ask isn't handed to another computer. Nothing was sent: tell your owner to message ${target.name} there.`)
+      // The work the owner saw on the choice is what is handed: if the ask's words changed since, the tap approved other work.
+      const memory = this.host.ownerAskMemory
+      const itemId = this.ownerAsks.item(botId, input.handoff)
+      const now = (memory && itemId ? botItem(memory, botId, itemId)?.text : undefined) ?? input.handoff
+      if (tapped.text === undefined || tapped.text !== now)
+        throw new BotEngineError('invalid_params', `Saved ask ${input.handoff} reads differently from the choice your owner tapped. Nothing was sent: ask them again with a new handoff choice.`)
+    }
     const chain = this.unownedChainOf(row) + 1
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
     if (target.elsewhere?.offline) throw new BotEngineError('computer_offline', `${target.elsewhere.computer} is offline, so ${target.name} can't get messages now. Nothing was sent: tell your owner instead.`)
@@ -13150,6 +13643,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // while the bot holds a message, what it sends next waits behind it, so Continue sends them in order.
     const held = this.store.heldChainSteps(botId).filter((hold) => hold.kind === 'message')
     const budgetFrom = this.store.chainBudgetFrom(botId).seq
+    // A handoff goes now or not at all: never held, and never joined to a held copy of the same words.
+    if (input.handoff !== undefined && (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER))
+      throw new BotEngineError('invalid_params', `Your messages to bots wait for your owner's Continue now, so the handoff can't go. Nothing was sent: tell your owner.`)
     // The same message to the same bot while its first copy waits for the owner, since the same owner message or
     // Continue, becomes that copy (issue #2044): the repeat's id replays it from now on. One held before the owner wrote
     // again is another chain's: this one is a new message, held behind it.
@@ -13174,7 +13670,31 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return { to: target.name, ...(sent.replayed ? { replayed: true as const } : {}) }
     }
     const activationId = newActivationId()
-    const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId))
+    // A handoff moves the ask's assignment in the transaction that delivers the message, so the sender's own launch and
+    // the recipient's never both happen; the recipient's turn is held to the device the owner tapped from.
+    const device = input.handoff !== undefined ? this.deviceOfId(botId, from) : undefined
+    if (device?.readOnly) throw new BotEngineError('invalid_params', `This turn only reads your owner's threads, so it can't hand an ask on. Nothing was sent.`)
+    let handed: string | undefined
+    const refused = this.store.db.transaction(() => {
+      if (input.handoff !== undefined) {
+        const ask = input.handoff
+        try {
+          // The approved words go with the handoff: the recipient's first work is exactly that (`approvedFirstWork`).
+          handed = this.tappedChoice(botId, from)!.choice!.handoff!.text!
+          this.ownerAsks.handoff({ botId, ask, from, caller: row.threadId ?? from, to: target.botId, messageId, text: handed, ...(device?.limit ? { limit: device.limit } : {}) })
+        } catch (error) {
+          throw new BotEngineError('invalid_params', `${error instanceof Error ? error.message : String(error)} Nothing was sent.`)
+        }
+        const undelivered = this.deliverBotMessageInTx(botId, target.botId, sender, `${message}\n\n[Mousse] Your owner's tap handed you their saved ask ${ask} ("${handed}"). It is yours now: start its work with thread_create or thread_send and ask: ${ask}, with exactly "${handed}" as its first message; add details in later messages.`, activationId, messageId, device ? { device } : undefined)
+        // Not delivered: the handoff is undone with it, so the ask stays yours and nothing half happened.
+        if (undelivered) throw new BotEngineError(undelivered.code, `${target.name} can't take messages now, so nothing was sent and the ask is still yours. Tell your owner; once ${target.name} can take messages, hand it on again, or do the work yourself.`)
+        // A full queue drops the newest turn as it is queued: the turn that would do the ask's work must be waiting.
+        if (this.store.activation(activationId)?.status !== 'queued')
+          throw new BotEngineError('queue_full', `${target.name} has too many messages waiting, so nothing was sent and the ask is still yours. Tell your owner, or hand it on again once ${target.name} has caught up.`)
+        return undefined
+      }
+      return this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId)
+    })
     if (refused) throw new BotEngineError(refused.code, `${target.name} can't take messages now. Nothing was sent: tell your owner instead.`)
     this.changed({ botId: target.botId })
     await this.startQueuedChat(target.botId, activationId)

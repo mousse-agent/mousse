@@ -169,6 +169,21 @@ describe('a bot answers for the threads it started', () => {
     expect(result).not.toContain('drawChart')
   })
 
+  it('a run that never left the queue is not a run that ended: the job\'s view names no run for it', async () => {
+    const w = world()
+    const done = await w.runIn(w.job.id)
+    w.d.engine.markTerminal(done, 'completed')
+    // A run stranded in the queue: its start ended without starting it, and no queued message carries it.
+    const stranded = w.d.engine.store.createRun({ threadId: w.job.id, source: 'gui' })
+    const start = w.d.engine.outbox.enqueue({ threadId: w.job.id, runId: stranded.runId, kind: 'turn.start', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { kind: 'wake', threadId: w.job.id, runId: stranded.runId, inboxIds: [] } })
+    w.d.engine.outbox.cancel(start.effectId, new Date().toISOString(), 'test')
+    expect(w.d.engine.getRun(stranded.runId)!.status).toBe('queued')
+    const view = jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, w.job.id)
+    expect(view.status).toBe('stopped')
+    expect(view.runId).toBeUndefined()
+    expect(view.stoppedBy).toBeUndefined()
+  })
+
   it('approves on a thread it started, named as itself, no wider than the thread\'s own mode', async () => {
     const w = world()
     await w.runIn(w.job.id)

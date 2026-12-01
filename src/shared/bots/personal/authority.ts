@@ -370,6 +370,12 @@ export interface BotAuthority {
    */
   threadsReadOnly?: 'not_owner'
   /**
+   * The one saved ask this turn may act on the owner's threads for: a turn another bot's message started that handed
+   * the bot that ask with the owner's tap (issue #2541). A start or message without that ask, a Stop, an archive and
+   * scheduled-job changes are refused (`botAppToolRefusal`). Absent: `threadsReadOnly` decides.
+   */
+  threadsAsk?: string
+  /**
    * The tools this turn holds that what started it may not call, each with what the bot is told (`BOT_TURN_KINDS`): a
    * chat turn is offered the same tools whatever started it, and a cell that says no is refused here, at the call.
    */

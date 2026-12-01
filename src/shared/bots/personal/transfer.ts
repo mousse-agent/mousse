@@ -287,6 +287,19 @@ export interface BotTransferOwnerLaunchRow {
   workEnded: boolean
   createdAt: string
   updatedAt: string
+  /**
+   * A continuation of the ask on its thread (`OwnerAskOperation`), or its handoff to another bot, not a launch: kept so
+   * the destination still tells the ask's launch from what followed it. Such a row is sent `transferred` whatever its
+   * state: an older build, which reads every row as a launch, then refuses a new attempt of the ask there. An older build
+   * leaves this field out.
+   */
+  operation?: 'continue' | 'recover' | 'handoff'
+  /**
+   * A continuation or recovery whose outcome is known (`launched`, `refused`, `failed`): that state, for a build that
+   * reads `operation`, while `state` says `transferred` to one that does not. Absent while it is unconfirmed, and for a
+   * handoff, which always arrives `transferred`.
+   */
+  operationState?: 'launched' | 'refused' | 'failed'
 }
 
 export interface BotTransferTurnUsageRow {

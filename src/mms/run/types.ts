@@ -587,6 +587,11 @@ export interface AgentNotePayload {
   quote?: { from: string; text: string }
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn. */
   attention: 'needed' | 'none'
+  /**
+   * A personal bot's note that waits on a thread working for one of its owner's asks: that ask, the work the note was
+   * about. Another ask taking the thread over drops it unread (`thread_send`), so it never reaches work it was not for.
+   */
+  assignment?: string
 }
 
 export function isAgentNoteRow(row: Pick<InboxRecord, 'kind' | 'payload'>): boolean {

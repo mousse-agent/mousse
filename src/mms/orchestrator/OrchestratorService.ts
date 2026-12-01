@@ -212,6 +212,7 @@ import {
   type TransferRecord,
   type WakeTurnPayload,
   type AgentNotePayload,
+  isQuietNoteRow,
   isRetiredInboxRow
 } from '../run/types'
 import {
@@ -688,6 +689,10 @@ export interface OrchestratorSendOptions extends TurnSender {
   continuationOfRunId?: string
   /** Required when `continuationOfRunId` names an `uncertain` run. */
   acknowledgeUncertain?: boolean
+  /** With `continuationOfRunId`: a recovery of work a restart cut off, refused after a Stop (`RunEngine.continuationRefusal`). */
+  restartRecovery?: boolean
+  /** Admitted only while this run is still the thread's latest (a restart the owner tapped): `RunEngine.continuationRefusal`. */
+  predecessorRunId?: string
   /** A follow-up on a subagent (`continue_subagent`): the run and its delegation row are written together. */
   delegation?: SendDelegation
   /**
@@ -852,7 +857,11 @@ class StaleActivitySkipped extends Error {}
 const CONTINUATION_REFUSALS: ReadonlySet<string> = new Set([
   'continuation_not_found',
   'continuation_source_active',
-  'uncertain_not_acknowledged'
+  'uncertain_not_acknowledged',
+  'continuation_exists',
+  'continuation_not_restart',
+  'continuation_stopped',
+  'continuation_superseded'
 ])
 
 /**
@@ -931,6 +940,13 @@ interface AgentSendOptions {
   chainHold?: string
   notify?: { messageKey: string }
   runningMinutes?: number
+  /**
+   * A bot's message that carries on a run of the thread cut off by a restart (its assigned recovery): the run it continues,
+   * refused once that run was continued or stopped (`RunEngine.continuationRefusal`).
+   */
+  continuation?: { runId: string; restartRecovery: true }
+  /** A restart the owner tapped: admitted only while this run is still the thread's latest (`RunEngine.continuationRefusal`). */
+  predecessor?: string
 }
 
 /**
@@ -5961,7 +5977,7 @@ export class OrchestratorService extends EventEmitter {
   private async admitAgentMessage(
     threadId: string,
     input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number },
+    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number; continuation?: AgentSendOptions['continuation']; predecessor?: string },
     ctx: { bot?: { botId: string; name: string }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
   ): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
@@ -6007,6 +6023,8 @@ export class OrchestratorService extends EventEmitter {
         ...(options.forceQueue ? { forceQueue: true } : {}),
         ...(options.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
         ...(options.chainHold ? { chainHold: options.chainHold } : {}),
+        ...(options.continuation ? { continuationOfRunId: options.continuation.runId, restartRecovery: true } : {}),
+        ...(options.predecessor ? { predecessorRunId: options.predecessor } : {}),
         onAdmit: () => this.claimAgentMessage(repeatKey, claim)
       }
     )).catch((error: unknown) => {
@@ -8263,6 +8281,11 @@ export class OrchestratorService extends EventEmitter {
     const run = engine.getRun(runId)
     // A person's run-bound steer is saved with the queue while it waits (`durable`); a notice or an agent's steer is not.
     if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, undefined, sender, { durable: true })) return
+    // Notes sent with `attention: none` alone never start a turn: they go back to wait for a turn something else starts.
+    if (carried && this.quietRowsOnly(carried.inboxIds)) {
+      engine.inbox.release(carried.inboxIds, effect.effectId)
+      return
+    }
     // The run's provider turn is over while it still saves its answer: the steer is the next turn, ahead of what was
     // queued, as a steer the turn never read is.
     this.enqueueLateSteer(threadId, content, carried, notice, runId, origin, limit, sender, this.turnInputClosed(threadId, runId))
@@ -8640,6 +8663,14 @@ export class OrchestratorService extends EventEmitter {
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
       }
     }
+  }
+
+  /** Whether every row of `inboxIds` is a note sent with `attention: none` (`isQuietNoteRow`): such notes never start a turn. */
+  private quietRowsOnly(inboxIds: readonly string[]): boolean {
+    const engine = this.runEngine
+    if (!engine || inboxIds.length === 0) return false
+    const rows = engine.inbox.getMany([...inboxIds])
+    return rows.length === inboxIds.length && rows.every(isQuietNoteRow)
   }
 
   /**
@@ -15076,6 +15107,11 @@ export class OrchestratorService extends EventEmitter {
         }
         flush()
         const [entry] = remaining.splice(at, 1)
+        // Notes sent with `attention: none` alone never start a turn: they wait for the thread's next one.
+        if (this.quietRowsOnly(entry.inboxIds)) {
+          this.runEngine?.inbox.release(entry.inboxIds, entry.effectId)
+          continue
+        }
         try {
           this.enqueueCarrying(session.threadId, { content: entry.text, mode }, { source: 'steer-followup', internal: true }, [entry], entry.subagentNotice)
         } catch {
@@ -15660,7 +15696,8 @@ export class OrchestratorService extends EventEmitter {
         } : {}),
         ...(opts?.agent ? { actor: opts.agent } : {}),
         ...(opts?.delegation ? { delegation: opts.delegation } : {}),
-        ...(opts?.continuationOfRunId ? { continuationOfRunId: opts.continuationOfRunId, acknowledgeUncertain: opts.acknowledgeUncertain === true } : {}),
+        ...(opts?.continuationOfRunId ? { continuationOfRunId: opts.continuationOfRunId, acknowledgeUncertain: opts.acknowledgeUncertain === true, ...(opts.restartRecovery ? { restartRecovery: true } : {}) } : {}),
+        ...(opts?.predecessorRunId ? { predecessorRunId: opts.predecessorRunId } : {}),
         ...(deniesApprovals
           ? { settleApprovals: { ...(opts?.continuationOfRunId || opts?.source === 'wake' || !text.trim() ? {} : { feedback: text }), answeredBy: opts?.actor ?? { kind: 'user' as const } } }
           : {}),

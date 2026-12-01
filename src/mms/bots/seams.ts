@@ -15,7 +15,8 @@ import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResu
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
-import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult } from './ownerAsks'
+import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult, OwnerAskTarget } from './ownerAsks'
+import type { PermissionMode } from '../../shared/permissionMode'
 
 /**
  * The seams between Bot Phase 1's work packages (docs/plans/bot-architecture.md §7.1). `BotEngine`
@@ -79,12 +80,25 @@ export interface BotToolHost {
   ownerAsks?: {
     save(botId: string, from: string, texts: readonly string[], memory: BotMemoryStore): Array<{ ask: string; item: string; text?: string }>
     reserve<T>(botId: string, from: string, caller: string, input: {
-      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string
+      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string; target?: OwnerAskTarget
     }): OwnerAskLaunch<T> | undefined
+    /**
+     * A send with no saved ask that `reserve` let through, to a thread here: the run a restart cut off there that it
+     * carries on (`recover`), and, for a restart the owner's tap chose, the key that makes it that tap's one operation on
+     * the thread (`key`, after the turn's request prefix). Throws when the turn may not send it now, with the next step.
+     */
+    unsavedSend(botId: string, from: string, threadId: string, target: OwnerAskTarget): { recover?: string; fence?: string; key?: string }
+    /**
+     * Work to a thread on another computer, whose state can't be read here: throws, before anything is sent, unless the
+     * turn is the owner's own message or the work is ordinary work on a job known to have ended by itself, and unless
+     * the mode that computer gave the thread (`mode`, when known) is within the turn's and the saved ask's (`key`) device.
+     */
+    remoteSend(botId: string, from: string, threadId: string, input: { computer: string; mode?: PermissionMode; key?: string }): void
     settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined
-    checkThread(botId: string, from: string, threadId: string): void
+    /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; no other call is one. */
+    checkThread(botId: string, from: string, threadId: string, options?: { send?: true }): void
     trackedThread(botId: string, threadId: string): string | undefined
     /** A job's thread on another computer ended (`thread_wait` there); `stoppedBy`: who or what stopped it, when known. */
     remoteEnded(botId: string, threadId: string, runId: string, status: 'done' | 'failed' | 'stopped', stoppedBy?: BotJobStopCause): void
@@ -204,7 +218,7 @@ export interface BotToolHost {
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
      * (`replayed`), whether it was delivered or held, and sends nothing.
      */
-    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
+    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string; handoff?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
     /**
      * `bot_offer` (issue #2490): the chat turn `from`, started by the owner's message from another computer, offers a
      * message for a bot there, kept in this bot's chat for the owner to send from that computer. `computer`: its name.

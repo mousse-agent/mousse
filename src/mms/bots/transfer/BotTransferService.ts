@@ -57,6 +57,7 @@ import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotPauseReason, BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
+import { ownerAskOperationOf } from '../ownerAsks'
 
 /** Transient memory state keys tied to source threads, runtime processes, or in-flight activations. */
 function isTransientMemoryStateKey(key: string): boolean {
@@ -884,11 +885,17 @@ export class BotTransferService {
       ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
       callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
       key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
-      state: row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+      // A continuation, a recovery or a handoff leaves as `transferred`, whatever its state here: an older build reads every
+      // row as a launch, and must never take a refused continuation for a refused launch it may start again.
+      state: ownerAskOperationOf(row.payload_json) === undefined && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
       threadId: typeof row.thread_id === 'string' ? row.thread_id : null, runId: typeof row.run_id === 'string' ? row.run_id : null,
       workId: typeof row.work_id === 'string' ? row.work_id : null,
       workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
-      createdAt: String(row.created_at), updatedAt: String(row.updated_at)
+      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+      ...(ownerAskOperationOf(row.payload_json) ? { operation: ownerAskOperationOf(row.payload_json) } : {}),
+      // Its known outcome, for a build that reads `operation`; an unconfirmed one (reserved, uncertain) stays unknown.
+      ...((ownerAskOperationOf(row.payload_json) === 'continue' || ownerAskOperationOf(row.payload_json) === 'recover') &&
+        (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? { operationState: row.state } : {})
     }))
 
     const usageSince = this.host.now() - BOT_USAGE_WINDOW_MS
@@ -1444,12 +1451,18 @@ export class BotTransferService {
             row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
         }
         for (const row of bundle.ownerLaunches ?? []) {
-          // The original computer owns the create/send receipts. No request payload moves with the bot.
+          // The original computer owns the create/send receipts. No request payload moves with the bot, only whether the
+          // row continued the ask rather than launching it.
           store.run(
             `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
-            row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination, row.limit,
-            row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
+            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
+            // A launch keeps its known state; a continuation or recovery its known outcome (`operationState`); anything
+            // unconfirmed, and a handoff, arrives `transferred`.
+            row.operation === undefined
+              ? (row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred')
+              : (row.operation !== 'handoff' && (row.operationState === 'launched' || row.operationState === 'refused' || row.operationState === 'failed') ? row.operationState : 'transferred'),
             row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )
         }

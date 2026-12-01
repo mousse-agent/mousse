@@ -531,9 +531,11 @@ export interface AppToolHost extends DelegationToolsHost {
    * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
    * the caller's permission mode when that is stricter than the thread's, queued behind a running turn, never
    * a steer, and refused while the thread waits on a question or approval or is paused. A retry with the same
-   * `clientRequestId` returns the first result.
+   * `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
+   * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
    */
-  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string } }): Promise<AgentSendResult>
+  /** `predecessor`: a restart the owner tapped, admitted only while that run is still the thread's latest. */
+  sendToThread?(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: { messageKey: string }; continuation?: { runId: string; restartRecovery: true }; predecessor?: string }): Promise<AgentSendResult>
   /**
    * Counts a note that asks for attention as one message of `actor`'s chain (issue #1442). Past the chain's budget the
    * note is kept for the person's Continue or Stop and `AgentMessageHeld` is thrown.

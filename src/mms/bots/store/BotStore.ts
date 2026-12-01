@@ -886,7 +886,8 @@ function questionOf(row: Row): BotQuestionRow {
 
 /** One one-off reminder (`bot_reminders`): a message at a time, or work started then. */
 export interface BotReminderRow {
-  ownerAsks?: readonly string[]
+  /** The owner's asks a wake carries on, each with what it was issued for (`OwnerAskBinding`); an older build's are plain ids. */
+  ownerAsks?: readonly unknown[]
   id: string
   botId: string
   dueAt: string
@@ -953,7 +954,7 @@ function reminderOf(row: Row): BotReminderRow {
   const title = str(row.work_title)
   const brief = str(row.work_brief)
   return {
-    ownerAsks: jsonOf<string[]>(row.owner_asks_json) ?? [],
+    ownerAsks: jsonOf<unknown[]>(row.owner_asks_json) ?? [],
     id: row.id as string,
     botId: row.bot_id as string,
     dueAt: row.due_at as string,
@@ -2360,6 +2361,40 @@ export class BotStore {
       )
       return this.job(row.id)!
     })
+  }
+
+  /**
+   * Job `id` works again for its owner's ask (a continuation or a restart's recovery on its thread): the same row runs
+   * again, its earlier result line kept until the thread reports anew, so the ask keeps one job however often its thread
+   * goes idle. A job whose thread is gone stays gone, and one row of the ask open already is returned as it is. Undefined
+   * when it can't run again.
+   */
+  reopenJob(id: string): BotJob | undefined {
+    return this.db.transaction(() => {
+      const job = this.job(id)
+      if (!job || job.state === 'gone') return undefined
+      if (!job.endedAt) return job
+      if (job.ownerAsk && this.get('SELECT 1 FROM bot_jobs WHERE owner_ask_id = ? AND ended_at IS NULL AND id <> ?', job.ownerAsk, id)) return undefined
+      this.run("UPDATE bot_jobs SET state = 'running', ended_at = NULL, updated_at = ? WHERE id = ? AND ended_at IS NOT NULL", this.now(), id)
+      return this.job(id)
+    })
+  }
+
+  /** Whether job `id` has a notice turn issued for run `runId` (`BotIssuedFor.run`): that run's end was reported. */
+  noticeIssuedFor(id: string, runId: string): boolean {
+    const prefix = `job:${id}:`
+    return Boolean(this.get(
+      "SELECT 1 FROM bot_activations WHERE substr(idempotency_key, 1, length(?)) = ? AND json_extract(trigger_json, '$.issued.run') = ? LIMIT 1",
+      prefix, prefix, runId
+    ))
+  }
+
+  /**
+   * Removes a follow-up row the thread observer opened on its own (no turn, no ask, no notice sent yet) when it turns
+   * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
+   */
+  dropObservedFollowUp(id: string): boolean {
+    return this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
   }
 
   /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */

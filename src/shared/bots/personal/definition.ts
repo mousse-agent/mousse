@@ -410,6 +410,18 @@ export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | und
   return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
+/**
+ * What a job's notice turn was issued for (issue #2541), fixed when the notice was delivered: the saved ask of its job and
+ * the attempt current then, the run whose end it reports, and whether a restart cut that run off (`recover`). The turn
+ * acts on that and nothing newer: a notice never adopts work its ask or thread took on since.
+ */
+export interface BotIssuedFor {
+  ask?: string
+  attempt?: string
+  run?: string
+  recover?: true
+}
+
 export type BotActivationTrigger =
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
@@ -417,7 +429,7 @@ export type BotActivationTrigger =
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**

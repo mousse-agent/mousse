@@ -74,7 +74,7 @@ export function botTurnOffers(bot: Pick<BotAuthority, 'appTools'> | undefined, n
  * Why a bot may not run the Mousse app tool `name` with `args` (its wall in plain words), or
  * undefined when its grant holds the call. The registry checks this on every call of a bot turn.
  */
-export function botAppToolRefusal(bot: Pick<BotAuthority, 'check' | 'skills' | 'escalate'> & Partial<Pick<BotAuthority, 'appTools' | 'threadsReadOnly' | 'allSkills' | 'turnRefusals'>>, name: string, args: Record<string, unknown>): string | undefined {
+export function botAppToolRefusal(bot: Pick<BotAuthority, 'check' | 'skills' | 'escalate'> & Partial<Pick<BotAuthority, 'appTools' | 'threadsReadOnly' | 'threadsAsk' | 'allSkills' | 'turnRefusals'>>, name: string, args: Record<string, unknown>): string | undefined {
   // What started the turn decides some tools (a turn whose start no build names only reads): said in its own words.
   const byStart = bot.turnRefusals?.get(name)
   if (byStart) return byStart
@@ -83,8 +83,11 @@ export function botAppToolRefusal(bot: Pick<BotAuthority, 'check' | 'skills' | '
   // asked. A turn of a bot without the permission falls through to the check below, which asks for it.
   if (THREAD_ACT.has(name) && (bot.threadsReadOnly || (bot.appTools && !bot.appTools.has(name) && BOT_THREAD_READ_TOOLS.some((tool) => bot.appTools!.has(tool)))))
     return BOT_THREADS_NOT_OWNER_TEXT
+  // A turn a handoff lets act does that ask's work only: a start or message that carries it.
+  if (THREAD_ACT.has(name) && bot.threadsAsk !== undefined && ((name !== 'thread_create' && name !== 'thread_send') || args.ask !== bot.threadsAsk))
+    return `Not on this turn: another bot's message handed you your owner's saved ask ${bot.threadsAsk}, and this turn only starts or continues its work (thread_create or thread_send with ask: "${bot.threadsAsk}"). Say what else you would do, and do it once your owner writes.`
   // Making and changing scheduled jobs likewise: such a turn lists them only.
-  if (SCHEDULE_ACT.has(name) && ((bot.threadsReadOnly && bot.appTools?.has(name)) || (bot.appTools && !bot.appTools.has(name) && bot.appTools.has('schedule_list'))))
+  if (SCHEDULE_ACT.has(name) && (((bot.threadsReadOnly || bot.threadsAsk !== undefined) && bot.appTools?.has(name)) || (bot.appTools && !bot.appTools.has(name) && bot.appTools.has('schedule_list'))))
     return BOT_SCHEDULES_NOT_OWNER_TEXT
   if (SKILL_TOOLS.has(name)) {
     // The skill tools come with skills. Which skill loads is held by the turn itself: a bot turn's skills are every skill
@@ -110,7 +113,7 @@ export const BOT_SCHEDULES_NOT_OWNER_TEXT = "Not on this turn: it did not start 
  * What a chat turn that no message of the owner started (another bot's message) is told when it tries
  * to start, message or stop one of the owner's threads.
  */
-export const BOT_THREADS_NOT_OWNER_TEXT = "Not on this turn: it did not start with a message from your owner, and you start, message, stop or archive their threads only when their own message asks for it. You may list, search, read and wait on them now. Say what you would do, and do it once your owner replies."
+export const BOT_THREADS_NOT_OWNER_TEXT = "Not on this turn: it did not start with your owner's message or tap (another bot's message grants nothing), so you may only list, search, read and wait on their threads now. To restart jobs now, ask your owner with question_ask, giving a choice that carries restart: [\"<job id>\"]: their tap restarts exactly those. Other work starts with your owner's own message, or when the bot that saved their ask hands it to you with their tap."
 
 /**
  * What a bot's call of a browser tool returns when its turn does not hold the browser (a bot's thread lists the browser

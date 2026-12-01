@@ -1,0 +1,271 @@
+/**
+ * A saved ask's work carried on across a real restart (issue #2541, docs/plans/bot-owner-ask-continuation.md, rule 4):
+ * the whole daemon (`MousseMainService`) over a temporary home, stopped while the ask's thread runs and booted again
+ * from the same files. Nothing is marked or granted by hand after the reboot: the Run Engine's boot recovery ends the
+ * run, the bot's job pass delivers its notice, and the bot's turn calls `thread_send` over the daemon's own MCP server.
+ *
+ * The provider is scripted (a stand-in for the bot's and the thread's model, as the other daemon tests do): a real
+ * provider cannot be made to stop at a chosen point mid-run, or to make the same tool calls on every run, and these tests
+ * must never sign in to anyone's account. Everything past the provider is the shipped code.
+ */
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MousseMainService } from '../../src/mms/MousseMainService'
+import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
+import type { BotStore } from '../../src/mms/bots/store/BotStore'
+import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
+import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import type { BotDefinition } from '../../src/shared/bots/personal/definition'
+import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
+import { callTool, type Mcp, type ToolCallResult } from '../run/appToolVendorFixture'
+
+vi.setConfig({ testTimeout: 120_000 })
+
+const MODEL = { instanceId: 'pi:openai', model: 'gpt-replay' }
+const BOT = 'restart-bot'
+const OWNER_TEXT = 'Fix the login page.'
+
+/** A model reply: what the turn says, or a turn the daemon's stop cuts off (`hold`). */
+type Reply = string | { hold: true }
+
+/**
+ * The scripted provider: each turn gets the Mousse MCP server its bridge attached, with the turn token stamped on each
+ * call, as Claude Code calls Mousse's tools. `script` is its model.
+ */
+class ScriptedRuntime implements ProviderAdapter {
+  readonly driver = 'pi' as const
+  // As Pi's engine runs under Mousse: Mousse runs and contains every tool, so a bot's turn may run on it.
+  readonly capabilities: ProviderAdapter['capabilities'] = { steer: 'none', interrupt: true, rollback: 'none', fork: 'portable', events: 'rich', containment: 'strong', historyInjection: 'prompt', mcp: true, childPolicy: 'enforced' }
+
+  constructor(private readonly script: (input: TurnInput, mcp: Mcp) => Promise<Reply>) {}
+
+  configured(): boolean {
+    return true
+  }
+
+  async startTurn(input: TurnInput, sink: TurnSink, _ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
+    const providerRef = { provider: input.llmProvider, model: input.model }
+    sink.providerRef(providerRef)
+    const bridge = host.bridge
+    if (!bridge?.mcp) throw new Error('expected the turn to carry the Mousse MCP server')
+    const reply = await this.script(input, { ...bridge.mcp, turnToken: bridge.turnToken })
+    const result = (text: string, aborted: boolean): TurnResult => ({
+      text, aborted, modelName: 'scripted', totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextSignature: 'scripted', nativeMessages: [], providerRef
+    })
+    if (typeof reply !== 'string') {
+      // Held until the daemon stops under it: the turn never ends on its own.
+      await new Promise<void>((resolve) => {
+        if (input.signal.aborted) return resolve()
+        input.signal.addEventListener('abort', () => resolve(), { once: true })
+        held.add(resolve)
+      })
+      return result('', true)
+    }
+    sink.text({ phase: 'complete', content: reply, contentIndex: 0 })
+    host.context.nativeHistoryAfterTurn(reply)
+    return result(reply, false)
+  }
+
+  async interrupt(): Promise<'interrupted' | 'not_active'> {
+    return 'not_active'
+  }
+}
+
+/** Turns still held when a test ends: released so nothing waits past it. */
+const held = new Set<() => void>()
+const cleanup: Array<() => unknown> = []
+afterEach(async () => {
+  for (const resolve of held) resolve()
+  held.clear()
+  for (const close of cleanup.splice(0).reverse()) await close()
+  vi.restoreAllMocks()
+})
+
+interface Call { daemon: number; tool: string; result: ToolCallResult }
+
+async function world() {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-owner-ask-restart-')))
+  const previousHome = process.env.MOUSSE_HOME
+  process.env.MOUSSE_HOME = home
+  cleanup.push(() => {
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    rmSync(home, { recursive: true, force: true })
+  })
+  const folder = join(home, 'project')
+  mkdirSync(folder)
+
+  /** Every tool call the bot made, with its result, by daemon. */
+  const calls: Call[] = []
+  /** What each turn on the ask's thread was asked, by daemon. */
+  const jobTurns: Array<{ daemon: number; prompt: string }> = []
+  /** `mms`: the daemon booted last (the notice's turn may start while it boots). */
+  const state = { daemon: 0, mms: undefined as MousseMainService | undefined, jobThread: undefined as string | undefined, projectId: '', ask: undefined as string | undefined }
+  /** Runs before the notice's turn sends: where the owner's Stop or a revoke lands. */
+  let beforeRecovery: ((mms: MousseMainService) => Promise<unknown> | unknown) | undefined
+  let recovery: ToolCallResult | undefined
+  let attempted = false
+
+  const call = async (daemon: number, mcp: Mcp, tool: string, args: Record<string, unknown>) => {
+    const result = await callTool(mcp, tool, args)
+    calls.push({ daemon, tool, result })
+    return result
+  }
+  const script = (daemon: number) => async (input: TurnInput, mcp: Mcp): Promise<Reply> => {
+    if (input.threadId === state.jobThread) {
+      jobTurns.push({ daemon, prompt: input.prompt })
+      // The first daemon stops while the ask's work runs; on the next boot it finishes.
+      return daemon === 1 ? { hold: true } : 'Fixed the login page.'
+    }
+    if (!state.jobThread && input.prompt.includes(OWNER_TEXT)) {
+      const saved = await call(daemon, mcp, 'asks_save', { asks: [OWNER_TEXT] })
+      state.ask = (JSON.parse(saved.text!) as { asks: Array<{ ask: string }> }).asks[0]!.ask
+      const created = await call(daemon, mcp, 'thread_create', { kind: 'thread', ask: state.ask, title: 'Login page', message: OWNER_TEXT, projectId: state.projectId })
+      state.jobThread = (JSON.parse(created.text!) as { threadId: string }).threadId
+      return 'Started on the login page.'
+    }
+    // The job's notice after the reboot: it carries the work on, as told.
+    if (daemon === 2 && state.jobThread && !attempted && input.prompt.includes(state.jobThread)) {
+      attempted = true
+      await beforeRecovery?.(state.mms!)
+      try {
+        recovery = await call(daemon, mcp, 'thread_send', { threadId: state.jobThread, content: 'Carry on where you stopped.' })
+      } catch (error) {
+        // A turn whose credential went with its grant reaches no tool at all.
+        recovery = { status: 0, isError: true, text: error instanceof Error ? error.message : String(error) }
+      }
+      return recovery.isError || recovery.error ? 'I could not carry it on.' : 'Carried on.'
+    }
+    return 'Noted.'
+  }
+
+  const boot = async (daemon: number) => {
+    const mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    let stopped = false
+    const stop = async () => {
+      if (stopped) return
+      stopped = true
+      await mms.stop()
+    }
+    cleanup.push(stop)
+    let instances: unknown = { [MODEL.instanceId]: { driver: 'pi', enabled: true } }
+    const harness = testHarness({
+      drivers: [{ ...adapterDriver(new ScriptedRuntime(script(daemon)), { toolControl: 'exact', runtime: { configured: () => true } }), botAuthority: () => true }],
+      instances: new ProviderInstanceService({ store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } }),
+      profileHome: home
+    })
+    mms.harness = harness
+    mms.orchestrator.setHarness(harness)
+    // The bot engine checks its turns against the same gateway the orchestrator runs them on.
+    const host = (mms.personalBots as unknown as { host: BotEngineHost }).host
+    host.models = { resolve: async () => ({ selection: MODEL }), markLimited: () => {} }
+    host.harness = harness
+    mms.settings.set({ provider: { instanceId: MODEL.instanceId, llmProvider: 'openai', model: MODEL.model } })
+    state.daemon = daemon
+    state.mms = mms
+    await mms.start()
+    return { mms, stop, store: (mms as unknown as { botStore: BotStore }).botStore }
+  }
+
+  return {
+    home, folder, calls, jobTurns, state, boot,
+    get recovery() { return recovery },
+    set beforeRecovery(fn: typeof beforeRecovery) { beforeRecovery = fn }
+  }
+}
+
+const definition: BotDefinition = {
+  format: 2, id: BOT, name: 'Restart bot', description: 'test', look: { colour: 'coral', accessory: 'none' },
+  owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' }, role: 'test',
+  main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+  context: [], triggers: { manual: true },
+  permissions: { tools: [], appTools: [BOT_THREADS_PERMISSION], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 600_000 }, audience: 'owner' }
+}
+
+/** The first daemon: the owner asks, the bot saves the ask and starts it, and the daemon stops while that work runs. */
+async function launchAndStop(w: Awaited<ReturnType<typeof world>>) {
+  const first = await w.boot(1)
+  const bots = first.mms.personalBots!
+  const draft = bots.save(definition)
+  bots.publish(BOT, draft.draftHash)
+  bots.approve(BOT, botManifestDigest(definition.permissions))
+  w.state.projectId = first.mms.projects.openProject(w.folder).id
+  await bots.service.chatSend({ botId: BOT, text: OWNER_TEXT, clientRequestId: `owner-${randomUUID()}` })
+  await vi.waitFor(() => expect(w.jobTurns).toHaveLength(1), { timeout: 30_000 })
+  const threadId = w.state.jobThread!
+  const [firstRun] = first.mms.runEngine.store.listRuns(threadId, { limit: 5 })
+  expect(firstRun!.status).toBe('running')
+  const [job] = first.store.jobsOfOwnerAsk(BOT, w.state.ask!)
+  expect(job).toMatchObject({ threadId, ownerAsk: w.state.ask })
+  await first.stop()
+  return { threadId, firstRun: firstRun!.runId, jobId: job!.id, ask: w.state.ask! }
+}
+
+/** What the owner did in the chat: their messages and taps. */
+const ownerActions = (store: BotStore) => store.all("SELECT provenance FROM bot_activations WHERE bot_id = ? AND provenance IN ('owner_message', 'owner_tap')", BOT)
+
+describe('a saved ask\'s work across a real restart (issue #2541)', () => {
+  it('the job\'s notice after the reboot carries the cut-off run on once, on the same job, ask and thread, with nothing from the owner', async () => {
+    const w = await world()
+    const before = await launchAndStop(w)
+
+    const second = await w.boot(2)
+    const runs = () => second.mms.runEngine.store.listRuns(before.threadId, { limit: 10 })
+    await vi.waitFor(() => expect(runs().some((run) => run.status === 'completed')).toBe(true), { timeout: 30_000 })
+
+    // Boot recovery cut the first run off; the notice's turn recovered exactly that run, once.
+    const [recovered, cut, ...older] = runs()
+    expect(older).toEqual([])
+    expect(cut).toMatchObject({ runId: before.firstRun, status: 'interrupted', outcome: expect.objectContaining({ interruptedBy: 'daemon_restart' }) })
+    expect(recovered).toMatchObject({ status: 'completed', outcome: expect.objectContaining({ continuationOf: before.firstRun }) })
+    expect(w.recovery?.isError).toBeFalsy()
+    expect(JSON.parse(w.recovery!.text!)).toMatchObject({ ask: before.ask, runId: recovered!.runId, job: { jobId: before.jobId } })
+    expect(w.jobTurns.map((turn) => turn.daemon)).toEqual([1, 2])
+
+    // The same job and ask; nothing new from the owner after the reboot (one message, no tap), and nothing held for them.
+    const jobs = second.store.jobsOfOwnerAsk(BOT, before.ask)
+    expect(jobs.map((job) => job.id)).toEqual([before.jobId])
+    expect(ownerActions(second.store)).toEqual([{ provenance: 'owner_message' }])
+    expect(second.mms.questions.listPendingForThread(before.threadId)).toEqual([])
+    expect(w.calls.filter((entry) => entry.daemon === 2).map((entry) => entry.tool)).toEqual(['thread_send'])
+  })
+
+  /** The rebooted daemon once the notice's turn has tried to carry the work on and every bot turn has ended. */
+  async function afterNotice(w: Awaited<ReturnType<typeof world>>, before: Awaited<ReturnType<typeof launchAndStop>>) {
+    const second = await w.boot(2)
+    await vi.waitFor(() => {
+      expect(w.recovery).toBeDefined()
+      expect(second.store.all("SELECT 1 FROM bot_activations WHERE bot_id = ? AND status IN ('queued', 'running')", BOT)).toEqual([])
+    }, { timeout: 30_000 })
+    const runs = second.mms.runEngine.store.listRuns(before.threadId, { limit: 10 })
+    // Nothing carried the work on: the cut-off run is still the thread's last, and its model never ran again.
+    expect(runs.map((run) => [run.runId, run.status])).toEqual([[before.firstRun, 'interrupted']])
+    expect(w.jobTurns.map((turn) => turn.daemon)).toEqual([1])
+    expect(second.store.jobsOfOwnerAsk(BOT, before.ask).map((job) => job.id)).toEqual([before.jobId])
+    return second
+  }
+
+  it('the owner\'s Stop after the reboot, before the notice\'s turn acts, still holds: nothing is recovered', async () => {
+    const w = await world()
+    const before = await launchAndStop(w)
+    w.beforeRecovery = (mms) => mms.orchestrator.stopThread(before.threadId, 'user', { clientRequestId: `stop-${randomUUID()}` })
+    await afterNotice(w, before)
+    expect(w.recovery!.isError).toBe(true)
+    expect(w.recovery!.text).toMatch(/stopped after the restart cut it off, so only your owner restarts it\. Nothing was sent/)
+  })
+
+  it('a revoked grant after the reboot, before the notice\'s turn acts, still holds: nothing is recovered', async () => {
+    const w = await world()
+    const before = await launchAndStop(w)
+    w.beforeRecovery = (mms) => mms.personalBots!.revoke(BOT)
+    await afterNotice(w, before)
+    expect(w.recovery!.isError).toBe(true)
+    expect(JSON.parse(w.recovery!.text!)).toMatchObject({ refused: { code: 'not_granted' } })
+  })
+})

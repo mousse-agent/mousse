@@ -78,7 +78,10 @@ describe('personal bot owner asks', () => {
       const after = new OwnerAsks(reopened)
       const reopenedMemory = new BotMemoryStore({ db: reopened.db })
       expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
-      expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(intent)
+      // The same frozen launch, now a replay: only the call that reserved it is `fresh`.
+      const { fresh, ...frozen } = intent
+      expect(fresh).toBe(true)
+      expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(frozen)
       expect(() => after.reserve({ ...request, retryFrom: intent.key })).toThrow('must know the previous attempt has ended')
       const other = after.reserve({ ...request, ask: asks[1]!.ask })
       expect(other.key).not.toBe(intent.key)
@@ -89,6 +92,25 @@ describe('personal bot owner asks', () => {
     } finally {
       reopened.close()
     }
+  })
+
+  it('a continuation waits while another ask\'s send to the same thread is not confirmed, as a first launch does', () => {
+    const f = fixture = botFixture()
+    const botId = 'example'
+    const memory = new BotMemoryStore({ db: f.store.db })
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:message', text: 'Two things.' })
+    const ledger = new OwnerAsks(f.store)
+    const [login, docs] = ledger.save(botId, 'message', 'chat', ['Fix login', 'Write docs'], memory)
+    const send = (ask: string, from: string) => ({ botId, ask, from, caller: 'home', kind: 'send' as const, destination: 'thread-1', payload: { content: 'Work.' }, mayStart: true, workEnded: () => false })
+    const first = ledger.reserve(send(login!.ask, 'chat'))
+    ledger.settle(botId, first.key, { threadId: 'thread-1', runId: 'run-1', sent: 'Work.' })
+    // Another ask's send there, not confirmed yet (as the ledger alone allows once the first send settled).
+    const other = ledger.reserve(send(docs!.ask, 'chat-2'))
+    ledger.settle(botId, other.key, { threadId: 'thread-1', uncertain: true })
+    expect(() => ledger.reserve({ ...send(login!.ask, 'notice'), operation: 'continue' })).toThrow('Another ask has a pending send to this thread.')
+    // Once it is confirmed, the continuation goes.
+    ledger.settle(botId, other.key, { threadId: 'thread-1', runId: 'run-2', sent: 'Work.' })
+    expect(ledger.reserve({ ...send(login!.ask, 'notice'), operation: 'continue' })).toMatchObject({ ask: login!.ask, operation: 'continue', fresh: true })
   })
 
   it.each([
