@@ -197,8 +197,8 @@ import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, typ
  */
 
 /** Why an older build's file ask can't be allowed: "use files on this computer" was removed. */
-/** A plain Allow on a folder ask (an older window): file access is chosen on a device that shows the choice. */
-export const BOT_FILE_ASK_CHOOSE_TEXT = 'Choose how far to allow this folder on a device with the newest Mousse: its card asks Read only or Read and write.'
+/** A plain Allow on a folder ask (a list row, an older window): file access is chosen on the card, which shows the choice. */
+export const BOT_FILE_ASK_CHOOSE_TEXT = "Answer this on the folder's card in the bot's chat: Read only or Read and write. An older Mousse can't."
 export const BOT_FILE_ASK_GONE_TEXT = 'A bot can no longer use files outside its own files folder, so there is nothing to allow.'
 
 // Unknown tools are deliberately effects: only these recorded calls can leave an unsent draft.
