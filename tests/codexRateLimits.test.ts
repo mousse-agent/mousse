@@ -86,5 +86,7 @@ describe('Codex usage-limit errors', () => {
     expect(isUsageLimitFailure(kind, DROPPED)).toBe(withOtherText)
     expect(isUsageLimitFailure(kind, SHARING)).toBe(false)
     expect(isUsageLimitFailure(kind, DROPPED, JSON.stringify({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }))).toBe(false)
+    expect(isUsageLimitFailure(kind, 'stream disconnected before completion: Codex is at capacity, please try again later')).toBe(false)
+    expect(isUsageLimitFailure(kind, DROPPED, JSON.stringify({ error: { type: 'turn_rate_limit_exceeded', message: 'Codex is at capacity, please try again later' } }))).toBe(false)
   })
 })

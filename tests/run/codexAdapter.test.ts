@@ -2180,6 +2180,48 @@ describe('CodexAdapter', () => {
     expect(sink.calls.filter(([name]) => name === 'retry').map(([, attempt]) => attempt)).toEqual([1])
   })
 
+  it('forwards retry maxAttempts and cause from Codex and fails fast on 503 auth_unavailable through the adapter', async () => {
+    const replay = transport([
+      ...handshake(),
+      ...threadStart(4),
+      ...turnStart(5, 'hello'),
+      note('error', {
+        threadId: T,
+        turnId: 'turn-1',
+        error: {
+          message: 'Reconnecting... 1/5',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+          additionalDetails: 'exceeded retry limit, last status: 429 Too Many Requests'
+        },
+        willRetry: true
+      }),
+      note('error', {
+        threadId: T,
+        turnId: 'turn-1',
+        error: {
+          message: 'Reconnecting... 2/5',
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+          additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+        },
+        willRetry: true
+      }),
+      out({ id: 6, method: 'turn/interrupt', params: { threadId: T, turnId: 'turn-1' } }),
+      inn({ id: 6, result: {} }),
+      completed('interrupted', 'turn-1')
+    ])
+    const codex = service(replay)
+    const retryEvents: Array<{ attempt: number; detail?: unknown }> = []
+    const sink = { ...recordingSink(), retry: (attempt: number, detail?: unknown) => retryEvents.push({ attempt, detail }) }
+    await expect(new CodexAdapter(() => codex).startTurn(input(), sink, control(), host())).rejects.toMatchObject({
+      code: 'provider_api_error',
+      message: '503 · no auth available',
+      errorInfo: { category: 'unavailable', retryable: false },
+      details: { provider: 'codex', status: 503 }
+    })
+    replay.assertDone()
+    expect(retryEvents).toEqual([{ attempt: 1, detail: { maxAttempts: 5, cause: 'rate limited' } }])
+  })
+
   it('a turn that fails after the model answered still reports what it used, once', async () => {
     const replay = transport([
       ...handshake(),

@@ -233,4 +233,33 @@ describe('a turn whose provider requests fail', () => {
     expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: expect.stringMatching(/^\[orchestrator_turn_failed\] Something went wrong\. .*Reference: /) } })
     expect(messages().filter((message) => message.error)).toHaveLength(1)
   })
+
+  it('fails cleanly on attempt 1 without entering the 10-retry loop for proxy 503 auth_unavailable and 429 capacity cooldowns', async () => {
+    const adapter = new RetryAdapter()
+    adapter.steps.push(() => {
+      throw providerStatusError(503, 'no auth available', { provider: 'codex', errorInfo: { category: 'unavailable', retryable: false } })
+    })
+    const { runOf, messages } = await run(adapter)
+    expect(adapter.calls).toBe(1)
+    expect(retryRows(messages())).toEqual([])
+    expect(runOf()).toMatchObject({ status: 'failed', outcome: { error: '[provider_api_error] 503 · no auth available' } })
+
+    const cooldownAdapter = new RetryAdapter()
+    cooldownAdapter.steps.push((sink) => {
+      sink.retry(1, { maxAttempts: 5, cause: 'rate limited' })
+      throw providerStatusError(429, 'Rate limited by provider (wait exceeded 45s; Codex may be at capacity or on cooldown — try again later)', {
+        provider: 'codex',
+        code: 'provider_rate_limited',
+        errorInfo: { category: 'unavailable', retryable: false }
+      })
+    })
+    const second = await run(cooldownAdapter)
+    expect(cooldownAdapter.calls).toBe(1)
+    expect(retryRows(second.messages())).toEqual([])
+    expect(second.runOf()).toMatchObject({
+      status: 'failed',
+      outcome: { error: expect.stringContaining('429 · Rate limited by provider') }
+    })
+    expect(second.runOf().outcome?.error).toContain('(after 1/5 retries)')
+  })
 })

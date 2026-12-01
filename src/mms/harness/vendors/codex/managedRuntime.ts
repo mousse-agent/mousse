@@ -78,6 +78,8 @@ export function managedCodexConfigArgs(helper: Pick<CliCommand, 'command' | 'arg
     base_url: options.baseUrl ?? CHATGPT_API_BASE_URL,
     wire_api: 'responses',
     supports_websockets: false,
+    // Surface 5xx/Retry-After to the outer stream loop immediately instead of sleeping silently inside inner HTTP retries.
+    request_max_retries: 0,
     auth: { command: helper.command, args: helper.args, timeout_ms: TOKEN_COMMAND_TIMEOUT_MS, refresh_interval_ms: 0 }
   }
   return [

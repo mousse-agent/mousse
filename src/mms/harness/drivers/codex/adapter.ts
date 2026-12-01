@@ -22,7 +22,7 @@ import type {
   TurnResult,
   TurnSink
 } from '../../adapter'
-import { providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
+import { isAuthUnavailableText, isCapacityLimitText, providerStatusError, readProviderStatus, readUsageLimit } from '../../../orchestrator/providerErrors'
 import { isMousseServerTool } from '../../../run/mcp/attachment'
 import { createRuntimeToolMapper, promptStreams } from '../../../run/transcript/promptRuntime'
 import { retryContextOverflowOnce } from '../../../run/transcript/retryContextOverflow'
@@ -78,6 +78,16 @@ export function codexHarnessError(error: unknown, instanceId?: string): unknown 
     return fail('auth_expired', 'Mousse could not give Codex a ChatGPT token. Sign in again in Settings → Providers.')
   if (kind === 'unauthorized' || status === 401)
     return fail('auth_expired', 'ChatGPT did not accept this sign-in. Sign in again in Settings → Providers.')
+  // Capacity refusals ("Codex is at capacity, please try again later") are not personal ChatGPT plan limits.
+  if (isCapacityLimitText(error.message, error.additionalDetails)) {
+    const read = readProviderStatus(error.message)
+    return providerStatusError(status ?? read?.status, read?.body ?? error.message, {
+      provider: 'codex',
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: error
+    })
+  }
   if (kind === 'usageLimitExceeded' || status === 429) return codexUsageLimitHarnessError(instanceId)
   // Any other refusal with a status (a plan that cannot use this, a bad request, an outage): the provider's status
   // and message. A busy server stays one to try again.
@@ -99,12 +109,22 @@ export function codexProviderError(error: CodexTurnFailure): AppError | undefine
   if (kind === 'contextWindowExceeded') return undefined
   const read = readProviderStatus(error.message)
   const status = error.httpStatus ?? read?.status
+  // OpenAI capacity refusals can arrive as an SSE stream disconnect with no HTTP status (`codexErrorInfo: "other"`).
+  if (isCapacityLimitText(error.message, error.additionalDetails)) {
+    return providerStatusError(status, read?.body ?? error.message, {
+      provider: 'codex',
+      code: 'provider_rate_limited',
+      errorInfo: { category: 'unavailable', retryable: false },
+      cause: error
+    })
+  }
   // The request got no answer after Codex's own retries (a refused or dropped connection): what Codex said, as the
   // provider being unreachable.
   if (status === undefined && (kind === 'httpConnectionFailed' || kind === 'responseStreamConnectionFailed' || kind === 'responseStreamDisconnected'))
     return providerStatusError(undefined, error.message, { provider: 'codex', code: 'provider_unavailable', cause: error, errorInfo: { category: 'unavailable', retryable: true } })
   if (status === undefined || status < 400) return undefined
-  const busy = status === 503 || kind === 'serverOverloaded'
+  const authUnavailable = isAuthUnavailableText(error.message, error.additionalDetails)
+  const busy = !authUnavailable && (status === 503 || kind === 'serverOverloaded')
   return providerStatusError(status, read?.body ?? error.message, { provider: 'codex', cause: error, ...(busy ? { errorInfo: { category: 'unavailable', retryable: true } } : {}) })
 }
 
@@ -298,9 +318,9 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onHeartbeat: () => ctl.heartbeat(),
       onLineEdits: (lines) => sink.lineEdits(lines),
-      onRetry: (attempt) => {
+      onRetry: (attempt, detail) => {
         ctl.heartbeat()
-        sink.retry(attempt)
+        sink.retry(attempt, detail)
       },
       onSession: ({ codexThreadId, turnId }) => {
         ctl.heartbeat()
