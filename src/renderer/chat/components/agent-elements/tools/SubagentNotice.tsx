@@ -4,7 +4,7 @@ import type { SettleNoticeItem } from "../../../../../shared/settleNotice";
 import { settleNoticeName, settleNoticeOutcome } from "../../../adapters/settleNotice";
 import { backgroundNoticeName } from "../../../adapters/nativeSubagents";
 import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine, type ShownNoticeItem } from "../../../adapters/subagentNotice";
-import { openThread } from "../../../../lib/openThread";
+import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { ThreadChip } from "../../../../components/ThreadChip";
 import "./subagent-card.css";
 
@@ -96,7 +96,7 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Shown
 }
 
 export function SubagentNotice({ items }: { items: readonly SubagentNoticeItem[] }) {
-  return <SubagentNoticeView items={items} onOpen={(threadId) => void openThread(threadId)} />;
+  return <SubagentNoticeView items={items} onOpen={(threadId) => void openSubagentThread(threadId)} />;
 }
 
 /**

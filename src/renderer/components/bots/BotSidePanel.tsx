@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { Bot, FolderOpen, Globe, Plus, Settings, Terminal, X } from '../../lib/icons'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
+import { Bot, FolderOpen, Globe, MessageSquare, Plus, Settings, Terminal, X } from '../../lib/icons'
 import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
 import { botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
@@ -11,6 +11,8 @@ import { useBotBrowserStore } from '../../stores/botBrowserStore'
 import { useThreadBrowser, useThreadBrowserStore } from '../../stores/threadBrowserStore'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
+import { useOpenBotSideThread, useSideThreadStore } from '../../stores/sideThreadStore'
+import { openLinkedThread } from '../../utils/chatLinks'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { joinFolder } from '../../utils/filesBrowse'
@@ -25,6 +27,8 @@ import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
 import '../filesPanel.css'
 import './botSidePanel.css'
 
+const SideThreadColumn = lazy(() => import('../sideChats/SideThreadColumn').then((module) => ({ default: module.SideThreadColumn })))
+
 /**
  * A bot's side panel: its own column docked right of the chat pane, as the app panel docks beside a thread. It opens
  * on the app panel's empty picker (`PanelPicker`): the bot's Browser, its Files folder and Agent settings (the About
@@ -35,7 +39,7 @@ import './botSidePanel.css'
  * opens. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
  */
 
-export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings'
+export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings' | 'thread'
 
 const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Globe }> = [
   { view: 'browser', label: 'Browser', icon: Globe },
@@ -156,14 +160,16 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     const index = state.tabs.findIndex((tab) => tab.id === tabId)
     if (index < 0) return
     // A Terminal tab closing ends its shell; nothing else does.
-    const terminal = state.tabs[index]!.terminal
+    const tab = state.tabs[index]!
+    if (tab.view === 'thread') useSideThreadStore.getState().closeBotThread(botId)
+    const terminal = tab.terminal
     if (terminal) useBotTerminals.getState().close(terminal)
     const tabs = state.tabs.filter((tab) => tab.id !== tabId)
     // The last tab closed closes the panel, which opens on the picker next time.
     if (tabs.length === 0) return apply(pickerOnly(nextId.current++))
     const active = state.active === tabId ? tabs[Math.max(0, index - 1)]!.id : state.active
     apply({ ...state, tabs, active })
-  }, [apply])
+  }, [apply, botId])
 
   const addPicker = useCallback(() => {
     const state = current.current
@@ -210,6 +216,12 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     current.current = reset
     setSide(reset)
   }, [botId])
+
+  const threadId = useOpenBotSideThread(botId)
+  const threadRequest = useSideThreadStore((s) => s.botThreadSeq[botId])
+  useEffect(() => {
+    if (threadId) show('thread')
+  }, [threadId, threadRequest, show])
 
   // Opened from elsewhere, the panel shows that view; closed from elsewhere while in front, its tab closes.
   const wasAbout = useRef(aboutOpen)
@@ -474,6 +486,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
     setWidth(width + (event.key === 'ArrowLeft' ? 16 : -16), rowWidthOf(event.currentTarget))
   }
 
+  const sideThreadId = useOpenBotSideThread(bot.id)
+  const threadTitle = useAppStore((s) => s.threads.find((thread) => thread.id === sideThreadId)?.name)
+    ?? bot.threads?.find((thread) => thread.threadId === sideThreadId)?.title
+    ?? 'Thread'
   if (!mounted) return null
 
   const browsers = useBotBrowserStore.getState
@@ -490,6 +506,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
   /** The strip's tabs: each panel tab, the Browser one as each page of the bot's browser and each started thread's browser. */
   const stripItems = (panelTabs: readonly BotSideTab[]): StripItem[] => panelTabs.flatMap((tab): StripItem[] => {
     const front = tab.id === state.active
+    if (tab.view === 'thread') return [{
+      key: `panel:${tab.id}`, label: threadTitle, icon: MessageSquare, selected: front,
+      select: () => state.select(tab.id), close: () => state.closeTab(tab.id)
+    }]
     if (tab.view !== 'browser') {
       const entry = VIEWS.find((item) => item.view === tab.view)
       const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
@@ -527,7 +547,13 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
 
   let body: ReactNode
   // A view no longer offered (a bot of another computer down to Use) shows nothing until another is picked.
-  if (view !== null && views && !views.includes(view)) body = null
+  if (view === 'thread') body = open && sideThreadId ? (
+    <Suspense fallback={null}>
+      <SideThreadColumn key={sideThreadId} threadId={sideThreadId} kind="botThread" fallbackTitle={threadTitle}
+        onOpenFull={() => { state.closeTab(state.active); openLinkedThread(sideThreadId) }} />
+    </Suspense>
+  ) : null
+  else if (view !== null && views && !views.includes(view)) body = null
   else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
   else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}

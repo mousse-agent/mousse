@@ -5,6 +5,7 @@ import type { BotChip, BotLaunchedThread, BotSummary, BotWatcherItem, BotWorkIte
 import { formatAgo } from '../../lib/formatAgo'
 import { setThreadHidden } from '../../lib/threadActions'
 import { openBotThread } from '../../lib/botThread'
+import { showBotSideThread } from '../../lib/sideThreadActions'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
@@ -86,7 +87,7 @@ const TONE_ICONS: Record<LaunchedTone, typeof Circle> = { working: CircleDotDash
 
 /**
  * A thread the bot started, in the header's list: its title, where it stands (an icon and a word, the row tinted to
- * match), its project and when it last changed. The whole row opens it in the bot's chat pane (`openBotThread`). Rows
+ * match), its project and when it last changed. The whole row opens the thread. Rows
  * that no longer work are dimmed. A thread the bot keeps out of the sidebar says "Hidden", and has Show in sidebar beside it
  * (the computer that runs the thread shows it: `threads.setHidden` routes there).
  * `tooltip: false` (the hover card): no "Open …" tooltip, which would cover the row above.
@@ -104,7 +105,10 @@ export const BotThreadLine = memo(function BotThreadLine({ botId, thread, now, o
   ]
   return <li className="bot-thread-item">
     <button type="button" className="bot-thread-line" data-tone={tone} data-hidden={thread.hidden || undefined} data-nav title={tooltip ? `Open ${thread.title}` : undefined}
-      onClick={() => { onOpen(); void openBotThread(botId, thread.threadId) }} {...refMenu.bind}>
+      onClick={(event) => {
+        onOpen()
+        if (!showBotSideThread(botId, thread.threadId, event)) void openBotThread(botId, thread.threadId)
+      }} {...refMenu.bind}>
       <span className="bot-thread-top">
         <span className="bot-thread-title">{thread.title}</span>
         <span className="bot-thread-state"><Icon size={12} aria-hidden />{label}</span>

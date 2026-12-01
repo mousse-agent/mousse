@@ -253,20 +253,20 @@ const noChange = (): number => 0
  * follows the composer's project pick, so every surface agrees with the card.
  * Keeps unresolved lookups distinct from a confirmed standalone thread.
  */
-export function useActiveProjectLocation(): ActiveProject {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+export function useActiveProjectLocation(threadId?: string | null): ActiveProject {
+  const activeThreadId = useAppStore((s) => threadId ?? s.activeThreadId)
   const profileId = useAppStore((s) => s.profileId)
   const projects = useAppStore((s) => s.projects)
-  const threadProjectId = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId)?.projectId ?? null)
-  const isNewChat = useAppStore((s) => isNewEmptyThread(
+  const threadProjectId = useAppStore((s) => s.threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null)
+  const isNewChat = useAppStore((s) => s.activeThreadId === activeThreadId && isNewEmptyThread(
     s.activeThreadId,
     s.threads.find((thread) => thread.id === s.activeThreadId),
     s.messages.length
   ))
   const { projectId: draftProjectId, worktreeEnabled: draftWorktree, baseBranch: draftBaseBranch } = useAppStore(useShallow((s) => {
     const { projectId, worktreeEnabled, baseBranch } = localWorkspaceFor(
-      s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'],
-      s.threads.find((thread) => thread.id === s.activeThreadId),
+      s.composerWorkspaceDrafts[activeThreadId ?? '__blank__'],
+      s.threads.find((thread) => thread.id === activeThreadId),
       s.projects
     )
     return { projectId, worktreeEnabled, baseBranch }
@@ -290,14 +290,14 @@ export function useActiveProjectLocation(): ActiveProject {
   const retry = useCallback(() => setRetried({ scope, fresh: nextFresh() }), [scope])
   // A thread of another computer whose lookup failed (that computer was offline, or did not answer) is looked up again
   // when the computers are read again and list it online: at most once per read, never in a loop.
-  const node = useAppStore((s) => (s.activeThreadId && isQualifiedId(s.activeThreadId) ? s.threads.find((thread) => thread.id === s.activeThreadId)?.node : undefined))
+  const node = useAppStore((s) => (activeThreadId && isQualifiedId(activeThreadId) ? s.threads.find((thread) => thread.id === activeThreadId)?.node : undefined))
   const computer = useComputer(node)
   const lookupFailed = Boolean(node) && resolved?.scope === scope && Boolean(resolved.unavailable) && !resolved.path
   useEffect(() => {
     if (lookupFailed && computer?.online) retry()
     // `computer` is a new object each time the computers are read.
   }, [computer, lookupFailed, retry])
-  const turnPhase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase ?? null : null))
+  const turnPhase = useAppStore((s) => (activeThreadId ? s.turnStates[activeThreadId]?.phase ?? null : null))
   // The warm start's thread is not looked up until the window knows its profile (showWarmView).
   const warmOnly = useAppStore((s) => !s.profileReady && s.warmView !== null)
   // A new worktree thread's worktree is made when its first turn starts: look again as that turn moves on.
@@ -334,8 +334,8 @@ export function useActiveProjectLocation(): ActiveProject {
   return { ...location, retry }
 }
 
-export function useActiveProjectPath(): string | null {
-  return useActiveProjectLocation().path
+export function useActiveProjectPath(threadId?: string | null): string | null {
+  return useActiveProjectLocation(threadId).path
 }
 
 /** Said when a thread of another computer has no folder there (no project). */

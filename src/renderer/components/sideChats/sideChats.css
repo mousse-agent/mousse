@@ -160,3 +160,131 @@
 .main-view-tab.is-side-chat .main-view-tab-icon {
   color: var(--text-secondary);
 }
+
+[data-side-thread-kind]:not([data-side-thread-kind='sideChat']) {
+  --font-mono: var(--font-sans, sans-serif);
+}
+
+/* Header for a thread shown beside its host conversation. */
+.side-thread-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8, 8px);
+  flex: none;
+  min-height: 40px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--border-subtle, var(--ui-hairline));
+  font-family: inherit;
+}
+
+.side-thread-heading {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 1px;
+}
+
+.side-thread-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.side-thread-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.side-thread-meta > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-thread-computer {
+  flex: none;
+}
+
+.side-thread-show-sidebar {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.side-thread-show-sidebar:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.side-thread-show-sidebar:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.side-thread-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.side-thread-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--ui-row-radius, 8px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.side-thread-action:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.side-thread-state {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.side-thread-state > p {
+  margin: 0;
+  max-width: 280px;
+}
+
+/* Inside the bot side panel, give the side thread the same lifted surface as the bot chat and terminal panes. */
+.bot-side .side-chat {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--pane-radius, 12px);
+  overflow: clip;
+  background: var(--pane-backdrop);
+  box-shadow: var(--pane-shadow);
+}

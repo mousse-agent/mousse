@@ -2423,6 +2423,7 @@ export const MessageList = memo(function MessageList({
             return (
               <TurnRow
                 key={turnKey}
+                threadId={threadId}
                 turn={turn}
                 turnKey={turnKey}
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
@@ -2555,6 +2556,7 @@ function useFoldingIn(running: boolean): boolean {
 }
 
 type TurnRowProps = {
+  threadId?: string | null;
   turn: Turn;
   turnKey: string;
   rowRef?: (el: HTMLDivElement | null) => void;
@@ -2663,6 +2665,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
  * every other turn keeps its props and is not rendered again.
  */
 const TurnRow = memo(function TurnRow({
+  threadId,
   turn,
   turnKey,
   rowRef,
@@ -3270,7 +3273,7 @@ const TurnRow = memo(function TurnRow({
                 )}
               </div>
               {!isTurnStreaming && (
-                <TurnEditSummary messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
+                <TurnEditSummary threadId={threadId} messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
               )}
               {showToolbar ? (
                 <MessageToolbar

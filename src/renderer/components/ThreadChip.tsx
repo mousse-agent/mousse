@@ -9,6 +9,7 @@ import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useAppStore } from '../stores/appStore'
 import { openLinkedThread } from '../utils/chatLinks'
+import { isBotStartedThread, isSubagentOfActiveThread, openSubagentThread, showBotSideThread } from '../lib/sideThreadActions'
 import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
 import { ThreadCardBody } from './ThreadsSidebar'
@@ -184,7 +185,12 @@ function unreachableText(state: ThreadChipState): string {
  * a listed one, and one that cannot be opened says why instead: deleted, or on a computer that is not connected or not
  * sharing.
  */
-export function ThreadChip({ threadId: linked, label, sender }: { threadId: string; label?: ReactNode; sender?: { title?: string } }) {
+export function ThreadChip({ threadId: linked, label, botId, sender }: {
+  threadId: string
+  label?: ReactNode
+  botId?: string
+  sender?: { title?: string }
+}) {
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
   const qualified = parseQualifiedId(linked)
   const self = useSelfNode(qualified !== undefined)
@@ -238,8 +244,16 @@ export function ThreadChip({ threadId: linked, label, sender }: { threadId: stri
   const onClick = (event: MouseEvent<HTMLAnchorElement>) => {
     event.preventDefault()
     hideCard()
-    if (openable) openLinkedThread(threadId)
-    else showToast({ key: 'thread-link-missing', message: unreachableText(state) })
+    if (!openable) {
+      showToast({ key: 'thread-link-missing', message: unreachableText(state) })
+      return
+    }
+    if (botId && isBotStartedThread(botId, threadId, thread) && showBotSideThread(botId, threadId, event)) return
+    if (!botId && isSubagentOfActiveThread(threadId)) {
+      void openSubagentThread(threadId, event, openLinkedThread)
+      return
+    }
+    openLinkedThread(threadId)
   }
   // Right-click: Copy reference, to point another chat's agent at this thread.
   const refMenu = useThreadRefMenu(threadId)

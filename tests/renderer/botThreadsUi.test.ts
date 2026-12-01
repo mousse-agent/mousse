@@ -7,6 +7,8 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
+import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { BotSteps } from '../../src/renderer/components/bots/BotSteps'
 import { ThreadStartedByBar } from '../../src/renderer/components/ThreadStartedByBar'
 import { useAppStore } from '../../src/renderer/stores/appStore'
@@ -31,10 +33,17 @@ describe('a bot\'s threads, as the owner sees them', () => {
     root = createRoot(host)
     ;(window as unknown as { mousse: unknown }).mousse = { threads: { select } }
     select.mockClear()
+    useChatsStore.setState({ activeBotId: 'b1', botThread: null })
+    useAppStore.setState({ sidebarMode: 'chats', threadsSidebarOpen: false })
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   })
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+    useSideThreadStore.getState().clear()
+    useChatsStore.setState(useChatsStore.getInitialState())
+    useAppStore.setState(useAppStore.getInitialState())
+    setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   })
 
   it('a thread the bot started is a step with its title; Open shows the thread', async () => {
@@ -51,14 +60,23 @@ describe('a bot\'s threads, as the owner sees them', () => {
       ['started thread', 'Fix the login page', 't-new'],
       ['messaged', 'Signup', 't-old']
     ])
-    act(() => root.render(createElement(BotSteps, { chips })))
+    act(() => root.render(createElement(BotSteps, { botId: 'b1', chips })))
     expect(host.textContent).toContain('Started thread: Fix the login page')
     const open = [...host.querySelectorAll('button')].filter((button) => button.textContent === 'Open')
     expect(open).toHaveLength(2)
     useAppStore.setState({ threadsSidebarView: 'chats' })
     await act(async () => { open[0]!.click() })
+    expect(useSideThreadStore.getState().botThreadByBot.b1).toBe('t-new')
+    expect(useChatsStore.getState().activeBotId).toBe('b1')
+    expect(select).not.toHaveBeenCalled()
+
+    await act(async () => { open[1]!.click() })
+    expect(select).toHaveBeenCalledWith('t-old')
+
+    setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
+    useAppStore.setState({ sidebarMode: 'chats', threadsSidebarView: 'chats' })
+    await act(async () => { open[0]!.click() })
     expect(select).toHaveBeenCalledWith('t-new')
-    // The sidebar shows the projects, where the thread is listed.
     expect(useAppStore.getState().threadsSidebarView).toBe('projects')
   })
 
