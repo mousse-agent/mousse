@@ -85,7 +85,7 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_FEATURES_REFUSED, codexBotRulesNote, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -102,7 +102,7 @@ import {
   type HelperEnd
 } from './codexActivity'
 import { NativeHelpers, type StrayThread } from './nativeHelpers'
-import { readCodexUserSetup, type CodexUserSetup } from './userSetup'
+import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
 import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
@@ -3915,7 +3915,7 @@ export class CodexProviderService {
       ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
-    const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
+    let botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
       const setup = await readCodexUserSetup(conn, cwd)
@@ -3936,6 +3936,9 @@ export class CodexProviderService {
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+      // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: while
+      // there are any, the bot has no command tool, and is told why (`codexBotRulesNote`).
+      if (botSandbox) botSandbox = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]))
     } else if (input.child?.readOnly) {
       // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
       // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
@@ -4295,6 +4298,7 @@ export class CodexProviderService {
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
+        (thread.botSandbox?.commands === 'off' && thread.botSandbox.rules ? codexBotRulesNote(thread.botSandbox.rules) + '\n\n' : '') +
         (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
         (!thread.continued && input.history
           ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`

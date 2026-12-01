@@ -60,12 +60,13 @@ export function codexTurnPolicy(child: ChildTurnPolicy | undefined, permissionMo
 /**
  * What a bot's grant and its sandbox policy decide about its Codex commands (`codexTurnPolicy`). `revision`: the
  * owner's setting it was read from, so a loaded thread is never reused across a change (`codexBotSandboxKey`).
- * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which).
+ * - `off`: no command tool (no "run commands", or the sandbox can't start here; the bot's system text says which), or
+ *   `rules`: the owner's Codex rules files that would let a command skip the bot's approvals (`codexRulesFiles`).
  * - `open`: the sandbox is off; commands run without one, each still asking the bot's authority.
  * - `held`: in the sandbox, with the network the owner set.
  */
 export type CodexBotSandbox =
-  | { commands: 'off'; revision?: number }
+  | { commands: 'off'; revision?: number; rules?: string[] }
   | { commands: 'open'; revision: number }
   | {
       commands: 'held'
@@ -117,6 +118,21 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
   const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : [])])]
   return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [] } }
+}
+
+/**
+ * A bot's commands as `codexBotSandbox` gave them, with no command tool while the owner's Codex rules files (`rules`,
+ * from `codexRulesFiles`) are there: Codex checks a command against them before any approval, so an `allow` rule would
+ * run it without asking the bot's authority and, with the sandbox on, outside it. Already without commands: unchanged.
+ */
+export function codexBotSandboxUnderRules(sandbox: CodexBotSandbox, rules: readonly string[]): CodexBotSandbox {
+  if (sandbox.commands === 'off' || !rules.length) return sandbox
+  return { commands: 'off', revision: sandbox.revision, rules: [...rules] }
+}
+
+/** What a bot is told at the start of each turn whose commands are off for the owner's Codex rules (`codexBotSandboxUnderRules`). */
+export function codexBotRulesNote(rules: readonly string[]): string {
+  return `<mousse_note>Commands can't run on Codex here: Codex rules files on this computer (${rules.join(', ')}) let matching commands skip your approvals and your sandbox. Tell your owner, if a task needs commands; they run again once those files are gone, or on another provider. Don't try to work around it.</mousse_note>`
 }
 
 /**
