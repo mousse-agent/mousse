@@ -1794,7 +1794,7 @@ export class PiRpcEngine implements ProviderAdapter {
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
     // A bot whose `bash` is held: its commands join its own sandbox network, started now (none: each its own).
-    if (host.bot?.sandbox.policy.kind === 'held' && builtins.includes('bash')) {
+    if (host.bot?.sandbox?.policy.kind === 'held' && builtins.includes('bash')) {
       try {
         turn.localNetwork = await host.bot.sandbox.localNetwork?.(host.bot.sandbox.policy)
       } catch {
