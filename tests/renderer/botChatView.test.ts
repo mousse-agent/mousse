@@ -2318,6 +2318,24 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
 
     const recent = () => host.querySelector('.bot-thread-recent')?.textContent
 
+    it('shows each thread’s provider when you click typing, with a generic icon when the provider is unavailable', async () => {
+      const active = threads.filter((item) => item.status === 'running' || item.status === 'needs_input')
+      const before = useAppStore.getState().threads
+      onTestFinished(() => useAppStore.setState({ threads: before }))
+      useAppStore.setState({ threads: [
+        { id: 't1', name: 'Dictation', createdAt: ago(1), updatedAt: ago(1), modelOverride: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-5', name: 'GPT-5' } },
+        { id: 't2', name: 'Typing dots', createdAt: ago(3), updatedAt: ago(3), modelOverride: { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'claude-sonnet-4', name: 'Claude Sonnet 4' } }
+      ] })
+      await open({ ...inbox, state: 'working', chat: { activationId: 'act_c1' }, threads: [...active, thread('t7', 'Quick check', 'running', 2)] })
+      expect(presence().textContent).toBe('typing…')
+      await click(presence())
+      const list = host.querySelector('[aria-label="Threads it started"]')!
+      const icon = (title: string) => list.querySelector(`[title="Open ${title}"] [data-provider-icon]`)?.getAttribute('data-provider-icon')
+      expect(icon('Dictation')).toBe('openai')
+      expect(icon('Typing dots')).toBe('claude')
+      expect(icon('Quick check')).toBe('generic')
+    })
+
     it('lists working threads first, then those waiting on you, each with its state, project and last update; the rest under Recent', async () => {
       await open({ ...inbox, state: 'working', stateText: 'Managing 2 threads', threads })
       expect(presence().textContent).toBe('Managing 2 threads')
