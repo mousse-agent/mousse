@@ -51,7 +51,7 @@
         "docs/plans/bot-sandbox-setting.md"
       ],
       "claimedAt": "2026-11-30T22:43:32.128Z",
-      "expiresAt": "2026-12-01T01:30:10.071Z"
+      "expiresAt": "2026-12-01T02:34:46.013Z"
     },
     {
       "task": "codex-plan-usage-via-cliproxy",
@@ -85,22 +85,6 @@
       ],
       "claimedAt": "2026-11-30T22:06:19.778Z",
       "expiresAt": "2026-12-01T00:06:19.778Z"
-    },
-    {
-      "task": "issue-2282-git-section-quick-fixes",
-      "session": "Animatrix-0c1ce5",
-      "machine": "Animatrix",
-      "branch": "issue-2282-git-section-quick-fixes",
-      "paths": [
-        "src/renderer/lib/activeProject.ts",
-        "src/renderer/hooks/useActiveProjectPath.ts",
-        "src/renderer/components/sideCard/GitSection.tsx",
-        "src/mms/workspace/threadHeads.ts",
-        "src/renderer/stores/gitStatusStore.ts",
-        "src/renderer/hooks/useStillPending.ts"
-      ],
-      "claimedAt": "2026-11-29T20:14:51.347Z",
-      "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
       "task": "issue-565-pill-menu-placement",
@@ -215,19 +199,6 @@
       ],
       "claimedAt": "2026-11-30T04:44:21.649Z",
       "expiresAt": "2026-11-30T06:44:21.649Z"
-    },
-    {
-      "task": "provider-rollback",
-      "session": "Animatrix-1dc891",
-      "machine": "Animatrix",
-      "branch": "provider-rollback",
-      "paths": [
-        "src/mms/harness/gateway.ts",
-        "src/renderer/components/providers/CliSections.tsx",
-        "src/mms/harness/workedVersions.ts"
-      ],
-      "claimedAt": "2026-11-29T22:17:18.908Z",
-      "expiresAt": "2026-11-30T00:17:18.908Z"
     },
     {
       "task": "remote-view-bots-terminals",
