@@ -80,6 +80,7 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     const [, run] = secretTools({ secrets: () => host, botHomeOf: (id: string) => (id === 'work' ? 'home' : undefined) } as unknown as AppToolHost)
     const runner = vi.fn(async () => options.policy ?? OPEN)
     const startFailed = vi.fn()
+    const runnerFailed = vi.fn()
     const call = (args: Record<string, unknown>, caller: 'bot' | 'thread') => run!.handler(args, {
       caller: { threadId: caller === 'bot' ? 'work' : 'home', runId: 'r', provider: 'pi', accessLevel: 'manage' },
       turn: {
@@ -88,14 +89,14 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
         modeFacts: { readOnly: false, agent: true, build: false },
         ...(caller === 'bot'
           // The bot's check allows the command (an ordinary one, `commandRisk`).
-          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }), sandbox: { policy: OPEN, computer: 'Studio', runner, startFailed } } }
+          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }), sandbox: { policy: OPEN, computer: 'Studio', runner, startFailed, runnerFailed } } }
           : { projectPath: files })
       } as never,
       toolCallId: 'c',
       signal: new AbortController().signal,
       transport: 'mcp'
     } as ToolCallContext)
-    return Object.assign(call, { runner, startFailed })
+    return Object.assign(call, { runner, startFailed, runnerFailed })
   }
 
   /** Prints the ambient variable, reads the owner's file, prints the secret (masked), and leaves a mark where it ran. */
@@ -134,12 +135,14 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     expect(existsSync(join(files, 'ran.txt'))).toBe(false)
   })
 
-  it('a sandbox that failed to start is reported as the sandbox\'s, never as the command\'s failure', async () => {
+  it('a sandbox that failed to start is reported as the runner\'s, never as the command\'s failure or the provider\'s', async () => {
     const failed: BotSandboxUnavailable = { reason: 'userns_blocked', provider: 'Mousse', repair: 'none', detail: 'bwrap: setting up uid map: Permission denied' }
     const host: SecretToolHost = { usableIn: () => true, masker: () => undefined, request: async () => ({ status: 'cancelled' }) as never, endThread: () => {}, run: async () => ({ exitCode: 1, output: 'bwrap: setting up uid map: Permission denied', timedOut: false, stopped: false, truncated: false, sandboxFailed: failed }) }
     const run = tool({ policy: { kind: 'held', revision: 3, network: { kind: 'open' } }, host })
     const ran = await run({ command: 'gh api user', secrets: [{ name: 'API_TOKEN' }] }, 'bot')
-    expect(run.startFailed).toHaveBeenCalledWith(failed)
+    // Mousse's runner failed to start, not the turn's provider entry.
+    expect(run.runnerFailed).toHaveBeenCalledWith(failed)
+    expect(run.startFailed).not.toHaveBeenCalled()
     expect(ran).toEqual({ text: botSandboxRefusal(failed, 'Studio'), isError: true })
   })
 

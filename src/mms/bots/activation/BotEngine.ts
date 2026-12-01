@@ -134,9 +134,9 @@ import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
-import { onChildPath } from '../sandbox/probe'
+import { oldSecretRunnerBubblewrap } from '../sandbox/probe'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxLaunch, type BotSandboxRuntime, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, botSandboxUpgradeNotice, type BotSandboxLaunch, type BotSandboxRuntime, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -270,6 +270,15 @@ const EPOCH = new Date(0).toISOString()
 /** `device`: the other device the turn that set it was held to; the wake, once continued, keeps it. */
 interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn; ownerAsks?: string[] }
 
+/** The launcher a sandbox policy is for, as a card and a waiting work name it: a provider entry, or Mousse's runner. */
+const RUNNER_ENTRY = 'mousse'
+function sandboxEntry(target: BotSandboxTarget): string {
+  return 'instanceId' in target ? target.instanceId : RUNNER_ENTRY
+}
+function sandboxTargetOf(entry: string): BotSandboxTarget {
+  return entry === RUNNER_ENTRY ? { runner: 'mousse' } : { instanceId: entry }
+}
+
 export class BotEngineError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message)
@@ -324,8 +333,11 @@ export interface BotEngineHost {
   pullRequestState?(repo: string, number: number, fresh?: { notBefore: number }): Promise<WakePullRequestState | { none: true } | { problem: string }>
   /** Starts a watcher's command (tests); default `child_process.spawn`. */
   spawnWatcher?: (command: string, options: SpawnOptions, args?: readonly string[]) => ChildProcess
-  /** Whether bubblewrap is on PATH here (Linux), for the one-time sandbox setting of a bot from before it; tests set it. */
-  bubblewrapOnPath?: () => boolean
+  /**
+   * Whether bubblewrap was where the old secret runner looked (`oldSecretRunnerBubblewrap`), for the one-time sandbox
+   * setting of a bot from before it; tests set it.
+   */
+  bubblewrapFound?: () => boolean
   /** The profile's background jobs, shared with threads' monitors; absent: the engine keeps its own. */
   backgroundJobs?: BackgroundJobService
   harness: {
@@ -1121,7 +1133,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Work whose commands met a sandbox that can't start: it waits for the sandbox when its turn ends. */
   private readonly sandboxWaits = new Set<string>()
   /** The sandbox card each bot shows now, by revision and reason: one per reason. */
-  private readonly sandboxCards = new Map<string, string>()
+  /** The sandbox cards posted, by bot and launcher (`sandboxEntry`): once per reason until that launcher starts. */
+  private readonly sandboxCards = new Map<string, Map<string, string>>()
+  /** The launchers each waiting work met unavailable (`sandboxEntry`): it carries on only once every one of them starts. */
+  private readonly sandboxNeeds = new Map<string, Set<string>>()
 
   constructor(private readonly host: BotEngineHost) {
     this.ownerAsks = new OwnerAsks(host.store)
@@ -3550,7 +3565,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // starts now carries on work that waited for it (docs/plans/bot-sandbox-setting.md, "Detection").
       current && selection && payload.delegationId === undefined
         ? this.sandboxes.resolve(current.botId, { instanceId: selection.instanceId }, current.lane === 'chat' ? 'chat' : 'work')
-          .then((policy) => { if (policy.kind !== 'unavailable') this.sandboxStarts(current.botId) }, () => undefined)
+          .then((policy) => { if (policy.kind !== 'unavailable') this.sandboxStarts(current.botId, sandboxEntry({ instanceId: selection.instanceId })) }, () => undefined)
         : undefined,
       // A subagent's turn probes its own entry, as a work's turn does (a failure kept from before is probed again).
       current && payload.delegationId !== undefined && subagentSpecOf(payload.subagent)
@@ -4393,10 +4408,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try {
         const { runtimes, platform, bubblewrap } = this.sandboxUpgradeFacts(botId)
         const setting = botSandboxUpgradeDefault(runtimes, platform, bubblewrap)
-        this.store.initSandboxSetting(botId, setting)
-        // One notice in its chat, where a command path that ran outside any sandbox before is held now.
+        // One notice in its chat, where a command path that ran outside any sandbox before is held now: written in the
+        // same transaction as the setting, so a crash leaves both or neither (and the next start writes both).
         const notice = botSandboxUpgradeNotice(setting, runtimes, platform, bubblewrap)
-        if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
+        this.store.db.transaction(() => {
+          this.store.initSandboxSetting(botId, setting)
+          if (notice) this.chat.post({ id: `bm_sandbox_upgrade_${botId}`, botId, author: 'bot', kind: 'notice', text: notice })
+        })
       } catch (error) {
         console.warn("a bot's command sandbox setting could not be written", { botId, error: error instanceof Error ? error.message : String(error) })
       }
@@ -4430,7 +4448,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {
       runtimes: [...instances].map((id) => this.host.harness.botSandbox?.(id)?.runtime),
       platform,
-      bubblewrap: platform === 'linux' && (this.host.bubblewrapOnPath?.() ?? Boolean(onChildPath('bwrap', process.env)))
+      bubblewrap: platform === 'linux' && (this.host.bubblewrapFound?.() ?? Boolean(oldSecretRunnerBubblewrap(process.env.PATH ?? '')))
     }
   }
 
@@ -4462,24 +4480,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const policy = this.sandboxes.resolveNow(row.botId, target, launch)
     const computer = this.sandboxComputer()
     // A chat turn runs no command (it hands them to work): only a launch that runs them meets the sandbox.
-    if (policy.kind === 'unavailable' && launch !== 'chat' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy)
+    const entry = sandboxEntry(target)
+    if (policy.kind === 'unavailable' && launch !== 'chat' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy, entry)
+    const failed = (failedTarget: BotSandboxTarget, unavailable: BotSandboxUnavailable): void => {
+      try {
+        this.sandboxes.startFailed(row.botId, failedTarget, unavailable)
+        this.sandboxUnavailable(row, { kind: 'unavailable', revision: policy.revision, ...unavailable }, sandboxEntry(failedTarget))
+      } catch (error) {
+        console.warn("a bot's sandbox failure could not be recorded", { botId: row.botId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
     return {
       policy,
       computer,
       runner: async (runnerLaunch) => {
         const runnerPolicy = await this.sandboxForRunner(row.botId, runnerLaunch)
-        // As a launch of the turn's own: the card, and work that needed it waits for it.
-        if (runnerPolicy.kind === 'unavailable') this.sandboxUnavailable(row, runnerPolicy)
+        // As a launch of the turn's own: the card, and work that needed it waits for the runner.
+        if (runnerPolicy.kind === 'unavailable') this.sandboxUnavailable(row, runnerPolicy, RUNNER_ENTRY)
         return runnerPolicy
       },
-      startFailed: (unavailable) => {
-        try {
-          this.sandboxes.startFailed(row.botId, target, unavailable)
-          this.sandboxUnavailable(row, { kind: 'unavailable', revision: policy.revision, ...unavailable })
-        } catch (error) {
-          console.warn("a bot's sandbox failure could not be recorded", { botId: row.botId, error: error instanceof Error ? error.message : String(error) })
-        }
-      }
+      startFailed: (unavailable) => failed(target, unavailable),
+      runnerFailed: (unavailable) => failed({ runner: 'mousse' }, unavailable)
     }
   }
 
@@ -4492,17 +4513,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The sandbox can't start for a turn of `row`: the owner's card, once per reason until it starts or is turned off, and
    * work that runs commands waits for it when its turn ends.
    */
-  private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): void {
-    if (row.lane === 'run') this.sandboxWaits.add(row.id)
-    this.sandboxCard(row.botId, policy)
+  private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>, entry: string): void {
+    if (row.lane === 'run') {
+      this.sandboxWaits.add(row.id)
+      const needs = this.sandboxNeeds.get(row.id) ?? new Set<string>()
+      needs.add(entry)
+      this.sandboxNeeds.set(row.id, needs)
+    }
+    this.sandboxCard(row.botId, policy, entry)
   }
 
-  /** The owner's card for `policy`, once per reason until the sandbox starts or is turned off. */
-  private sandboxCard(botId: string, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): void {
+  /** The owner's card for `policy` on launcher `entry`, once per reason until that launcher starts or the sandbox is turned off. */
+  private sandboxCard(botId: string, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>, entry: string): void {
     const key = `${policy.revision}:${policy.reason}:${policy.provider}`
-    if (this.sandboxCards.get(botId) === key) return
-    this.sandboxCards.set(botId, key)
-    const card = botSandboxCard(policy, this.sandboxComputer())
+    const posted = this.sandboxCards.get(botId) ?? new Map<string, string>()
+    if (posted.get(entry) === key) return
+    posted.set(entry, key)
+    this.sandboxCards.set(botId, posted)
+    const card = botSandboxCard(policy, this.sandboxComputer(), entry)
     try {
       this.store.db.transaction(() => this.chat.post({ id: `bm_sandbox_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: '', cards: [card] }))
     } catch (error) {
@@ -4542,10 +4570,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const policy = await this.sandboxes.resolve(botId, target, 'work')
     // Background and secret commands run on Mousse's runner whatever the work's provider: About and the cards read it too.
     const runner = instanceId && this.holdsCommands(botId) ? await this.sandboxes.resolve(botId, { runner: 'mousse' }, 'watcher') : undefined
-    if (policy.kind !== 'unavailable' && runner?.kind !== 'unavailable') this.sandboxStarts(botId)
+    if (policy.kind !== 'unavailable') this.sandboxStarts(botId, sandboxEntry(target))
+    if (runner && runner.kind !== 'unavailable') this.sandboxStarts(botId, RUNNER_ENTRY)
+    // Every other launcher a card was posted for, read as it stands: its card shows its own state (`BotSandboxView.entries`).
+    const entries: Record<string, BotSandboxPolicy> = {}
+    for (const entry of this.sandboxCards.get(botId)?.keys() ?? []) entries[entry] = this.sandboxes.resolveNow(botId, sandboxTargetOf(entry), entry === RUNNER_ENTRY ? 'watcher' : 'work')
+    entries[sandboxEntry(target)] = policy
+    if (runner) entries[RUNNER_ENTRY] = runner
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
     const provider = support ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : instanceId ? (this.host.providerLabel?.(instanceId) ?? 'This provider') : 'Mousse'
-    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}) }
+    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries }
   }
 
   /**
@@ -4579,9 +4613,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The bot's sandbox starts now (or is off): its card may show again later, and work that waited for it carries on. */
-  private sandboxStarts(botId: string): void {
-    this.sandboxCards.delete(botId)
-    const woken = this.store.run("UPDATE bot_activations SET end_reason = 'sandbox_ready' WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox'", botId)
+  private sandboxStarts(botId: string, entry?: string): void {
+    // Its card may show again later; every card when the setting changed (`entry` undefined).
+    if (entry === undefined) this.sandboxCards.delete(botId)
+    else this.sandboxCards.get(botId)?.delete(entry)
+    let woken = 0
+    for (const waiting of this.store.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox'", botId)) {
+      const id = String(waiting.id)
+      // It carries on once every launcher it met unavailable starts (or the sandbox is off); one met before a restart, as
+      // its provider's.
+      const row = this.store.activation(id)
+      const needs = this.sandboxNeeds.get(id) ?? new Set([row?.selection ? sandboxEntry({ instanceId: row.selection.instanceId }) : RUNNER_ENTRY])
+      if ([...needs].some((need) => this.sandboxes.resolveNow(botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').kind === 'unavailable')) continue
+      woken += this.store.run("UPDATE bot_activations SET end_reason = 'sandbox_ready' WHERE id = ? AND status = 'blocked' AND end_reason = 'sandbox'", id)
+      this.sandboxNeeds.delete(id)
+    }
     if (woken > 0) {
       this.changed({ botId })
       this.pumpLater(botId)
@@ -12052,7 +12098,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     try {
       this.sandboxes.startFailed(botId, { runner: 'mousse' }, failure)
       const policy = this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')
-      if (policy.kind === 'unavailable') this.sandboxCard(botId, policy)
+      if (policy.kind === 'unavailable') this.sandboxCard(botId, policy, RUNNER_ENTRY)
     } catch (error) {
       console.warn("a bot's sandbox failure could not be recorded", { botId, error: error instanceof Error ? error.message : String(error) })
     }

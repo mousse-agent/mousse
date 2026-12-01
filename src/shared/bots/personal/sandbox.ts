@@ -100,6 +100,8 @@ export interface BotSandboxView {
    * provider's sandbox instead; absent where the work's launcher is the runner, or the bot can't run commands.
    */
   runner?: BotSandboxPolicy
+  /** What each launcher the bot has a card for runs with now, by entry (`BotSandboxCard.entry`), the work's and the runner's included. */
+  entries?: Record<string, BotSandboxPolicy>
 }
 
 /** The launcher that can't start now, the work's first, then Mousse's runner: what About shows and repairs. */
@@ -109,7 +111,9 @@ export function botSandboxProblem(view: Pick<BotSandboxView, 'policy' | 'runner'
 }
 
 /** What the launcher a card was posted for runs with now: Mousse's runner for a card of the runner, else the work's. */
-export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runner'>, card: Pick<BotSandboxCard, 'provider'>): BotSandboxPolicy {
+export function botSandboxCardPolicy(view: Pick<BotSandboxView, 'policy' | 'runner' | 'entries'>, card: Pick<BotSandboxCard, 'provider' | 'entry'>): BotSandboxPolicy | undefined {
+  // A card that names its launcher reads that launcher's own state, and stands as posted while the view has none.
+  if (card.entry !== undefined) return view.entries?.[card.entry]
   return card.provider === BOT_SANDBOX_RUNNER_PROVIDER && view.runner ? view.runner : view.policy
 }
 
@@ -209,13 +213,16 @@ export interface BotSandboxCard {
   repair: 'install' | 'none'
   /** The launcher that couldn't start (`BotSandboxUnavailable.provider`); absent on cards from before it was kept. */
   provider?: string
+  /** Which launcher, as the view keys them (`BotSandboxView.entries`): a provider entry's id, or `mousse` for Mousse's runner. */
+  entry?: string
   /** What the sandbox printed (`start_failed`), shown under Details. */
   detail?: string
 }
 
 /** The card for `unavailable` on `computer`. */
-export function botSandboxCard(unavailable: BotSandboxUnavailable, computer: string): BotSandboxCard {
+export function botSandboxCard(unavailable: BotSandboxUnavailable, computer: string, entry?: string): BotSandboxCard {
   return {
+    ...(entry ? { entry } : {}),
     type: 'sandbox',
     computer,
     reason: unavailable.reason,

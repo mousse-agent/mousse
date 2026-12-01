@@ -217,7 +217,7 @@ export function BotSandboxCardRow({ botId, card }: { botId: string; card: BotSan
   return <section className="bot-card bot-sandbox" data-testid="bot-sandbox-card" aria-label={botSandboxCardTitle(card.computer)}>
     <p className="bot-card-title">{botSandboxCardTitle(card.computer)}</p>
     <p className="bot-sandbox-text">{card.text}</p>
-    <p className="bot-sandbox-state">{settled ? botSandboxStatusLine({ computer: view!.computer, policy: now }) : BOT_SANDBOX_WAITING}</p>
+    <p className="bot-sandbox-state">{settled ? botSandboxStatusLine({ computer: view!.computer, policy: now! }) : BOT_SANDBOX_WAITING}</p>
     {card.detail ? <details className="bot-sandbox-detail"><summary>Details</summary><pre>{card.detail}</pre></details> : null}
     {settled ? null : <Repairs botId={botId} install={install} blocked={blocked} />}
     {error ? <p className="bot-sandbox-state is-bad" role="alert">{error}</p> : null}

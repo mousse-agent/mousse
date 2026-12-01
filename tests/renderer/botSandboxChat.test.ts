@@ -129,6 +129,20 @@ afterEach(() => {
 })
 
 describe("the chat's sandbox card", () => {
+  it("a card of another provider entry reads that entry's own state, never the work's", async () => {
+    const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
+    // The work's entry starts; the second entry (a subagent's) has no state in the view yet: the card stands as posted.
+    fake.sandboxes.inbox = { ...started, entries: { claude: started.policy } }
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_2', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [botSandboxCard(second, 'Ubuntu box', 'claude:second')] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    expect(lines().at(-1)).toBe("This bot's work is waiting. Mousse checks again on the next turn.")
+    expect(button('Turn off sandbox for this bot', card()!)).toBeDefined()
+  })
+
   it("a card of Mousse's runner keeps its buttons while the runner can't start, though the work's provider can", async () => {
     const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
     fake.sandboxes.inbox = { ...started, runner }

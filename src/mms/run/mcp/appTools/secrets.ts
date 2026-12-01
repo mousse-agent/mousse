@@ -180,7 +180,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       const result = await service.run({ threadId, cwd, command, secrets: wanted, timeoutMs, signal: ctx.signal, ...(contain ? { contain } : {}) })
       if (result.sandboxFailed && ctx.turn.bot) {
         // The sandbox itself failed to start: nothing ran. The owner gets the card; the bot, the same words.
-        ctx.turn.bot.sandbox.startFailed?.(result.sandboxFailed)
+        // Mousse's runner failed to start, not the turn's provider: recorded against the runner.
+        ctx.turn.bot.sandbox.runnerFailed?.(result.sandboxFailed)
         throw new SandboxRefusal(botSandboxRefusal(result.sandboxFailed, ctx.turn.bot.sandbox.computer))
       }
       const status = result.stopped ? 'Stopped.' : result.timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)} seconds.` : `Exit code ${result.exitCode ?? 'unknown'}.`

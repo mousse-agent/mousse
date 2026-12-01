@@ -10,7 +10,7 @@
  * - the sandbox here: starts, or can't (a missing package);
  * - turns: a chat turn, work (twice), the work's end.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngineError } from '../../src/mms/bots/activation/BotEngine'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import type { BotSandboxSupport } from '../../src/mms/bots/sandbox/BotSandboxResolver'
@@ -24,6 +24,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 import { STARTING_SANDBOX } from './sandboxSupport'
+import { oldSecretRunnerBubblewrap } from '../../src/mms/bots/sandbox/probe'
 
 describe('the one-time setting of a bot from before the switch', () => {
   const ON_BLOCKED = { sandbox: 'on', network: { kind: 'blocked' } }
@@ -54,6 +55,15 @@ describe('the one-time setting of a bot from before the switch', () => {
     expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['claude'], 'darwin', false)).toBe("Sandbox commands is now on for this bot. This bot's background commands and secret commands now run in the sandbox too, without the network. You can change this in About → Can use.")
     expect(botSandboxUpgradeNotice({ sandbox: 'on' }, ['codex'], 'win32', false)).toBe("Sandbox commands is now on for this bot. On Windows, Mousse has no sandbox of its own, so this bot's background commands and secret commands can't run while it's on. You can change this in About → Can use.")
     expect(botSandboxUpgradeNotice({ sandbox: 'off' }, ['claude'], 'win32', false)).toBeUndefined()
+  })
+})
+
+describe('bubblewrap, as the secret runner before the setting found it', () => {
+  it('in /usr/bin or /bin even when PATH leaves them out, else on PATH', () => {
+    expect(oldSecretRunnerBubblewrap('', (file) => file === '/usr/bin/bwrap')).toBe('/usr/bin/bwrap')
+    expect(oldSecretRunnerBubblewrap('/opt/x', (file) => file === '/bin/bwrap')).toBe('/bin/bwrap')
+    expect(oldSecretRunnerBubblewrap('/opt/tools:/opt/x', (file) => file === '/opt/tools/bwrap')).toBe('/opt/tools/bwrap')
+    expect(oldSecretRunnerBubblewrap('/opt/x', () => false)).toBeUndefined()
   })
 })
 
@@ -102,6 +112,18 @@ describe("a bot's command sandbox setting", () => {
     expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
     // Its owner is told once, in its chat, which paths are held now.
     expect(upgradeNotices()).toEqual([expect.stringContaining("This bot's background commands")])
+    // Written with the setting, in one transaction: a notice that can't be written leaves no setting either, so the next
+    // start writes both.
+    f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
+    f.store.run('DELETE FROM bot_messages WHERE id = ?', `bm_sandbox_upgrade_${botId}`)
+    const chat = (f.bots as unknown as { chat: { post: (...args: unknown[]) => unknown } }).chat
+    const post = vi.spyOn(chat, 'post').mockImplementationOnce(() => { throw new Error('disk full') })
+    await f.bots.reconcileOnStartup()
+    expect(f.store.sandboxSetting(botId)).toBeUndefined()
+    post.mockRestore()
+    await f.bots.reconcileOnStartup()
+    expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 1 })
+    expect(upgradeNotices()).toHaveLength(1)
     await f.bots.reconcileOnStartup()
     expect(upgradeNotices()).toHaveLength(1)
   })
@@ -134,7 +156,7 @@ describe("a bot's command sandbox setting", () => {
     const first = await work('w1')
     expect(first.prepared.authority.sandbox.policy).toMatchObject({ kind: 'unavailable', reason: 'missing_packages', missing: ['socat'], repair: 'install' })
     expect(first.prepared.instructions).toContain("Your command sandbox can't start on Laptop: Claude Code needs socat to start sandboxed commands. Commands can't run now.")
-    expect(sandboxCards()).toEqual([{ type: 'sandbox', computer: 'Laptop', reason: 'missing_packages', text: 'Claude Code needs socat to start sandboxed commands.', repair: 'install', provider: 'Claude Code' }])
+    expect(sandboxCards()).toEqual([{ type: 'sandbox', computer: 'Laptop', reason: 'missing_packages', text: 'Claude Code needs socat to start sandboxed commands.', repair: 'install', provider: 'Claude Code', entry: expect.any(String) }])
     expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', repair: 'install' })
     // Its turn ends: it waits for the sandbox, holding no run slot, and says what it found.
     await finish(f, first.payload, 'completed', { text: "I couldn't run commands on Laptop." })
@@ -166,6 +188,11 @@ describe("a bot's command sandbox setting", () => {
     expect(view.runner).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
     // Reading About while the runner still can't start leaves the work waiting.
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    // So does another turn whose provider starts: the runner, which parked it, still can't.
+    const next = await work('runner-2')
+    expect(next.prepared.authority.sandbox.policy.kind).toBe('held')
+    expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
+    await finish(f, next.payload, 'completed', { text: 'Done without it.' })
     await f.bots.service.sandboxSet(botId, { sandbox: 'off' })
     expect(f.store.activation(turn.id)!.status).not.toBe('blocked')
   })

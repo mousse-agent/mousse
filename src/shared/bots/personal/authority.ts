@@ -391,6 +391,11 @@ export interface BotCommandSandbox {
    */
   startFailed?(unavailable: BotSandboxUnavailable): void
   /**
+   * A command of Mousse's own runner (a secret command) whose sandbox failed to start for real: recorded against the
+   * runner, not the turn's provider entry, with the owner's card and the work waiting for the runner.
+   */
+  runnerFailed?(unavailable: BotSandboxUnavailable): void
+  /**
    * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
    * now, not the turn's provider's. One that can't start posts the owner's card too.
    */
