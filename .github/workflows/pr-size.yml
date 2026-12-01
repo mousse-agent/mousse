@@ -1,0 +1,43 @@
+name: PR size
+
+# Gives each pull request one size label (size:XS to size:XXL); scripts/pr-size.mjs has the counting rule.
+# pull_request_target runs this workflow and the script from the base branch, so fork PRs get labels too.
+# The PR head is fetched only as git data for the diff. Never check it out, install dependencies or run
+# anything from it here.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+
+# Each PR has one writer at a time. Every run reads the current PR before calculating its size.
+concurrency:
+  group: pr-size-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  label:
+    name: Label PR size
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # create a missing size:* label
+      pull-requests: write # add and remove size:* labels on the PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - run: node scripts/pr-size.mjs
+        env:
+          # Use the built-in token so size labels don't start other Actions workflows.
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
