@@ -20,7 +20,7 @@ import type { DriverContext } from '../../src/mms/harness/driver'
 import type { InstanceEnv } from '../../src/mms/harness/env'
 import type { CodexProviderService } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 
-const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, codexPackage: '/opt/codex' }
+const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin', CODEX_HOME: '/home/me/.codex' }, args: [], codexPackage: '/opt/codex' }
 
 /** A probe runner that answers `result`, keeping what it was asked to start and whether its folder existed then. */
 function runner(result: ProbeRun) {
@@ -75,17 +75,42 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     expect(await elevated.probe({ kind: 'blocked' })).toBeUndefined()
   })
 
+  it("reads the app-server's own config overrides as its launch passes them: config.toml's elevated sandbox an entry's -c turns off holds no block, and the probe runs under the same overrides", async () => {
+    const { run, calls } = runner({ code: 0, output: '' })
+    const elevatedFile = () => '[windows]\nsandbox = "elevated"\n'
+    const turnedOff = { ...program, args: ['--listen', 'stdio://', '-c', 'windows.sandbox="unelevated"'] }
+    expect(await codexBotSandboxSupport({ platform: 'win32', program: turnedOff, run, readConfig: elevatedFile }).probe({ kind: 'blocked' })).toMatchObject({ reason: 'network_mode' })
+    const turnedOn = { ...program, args: ['-c', 'model="gpt-x"', '--config', 'windows.sandbox="elevated"'] }
+    expect(await codexBotSandboxSupport({ platform: 'win32', program: turnedOn, run, readConfig: () => undefined }).probe({ kind: 'blocked' })).toBeUndefined()
+    // The entry's overrides come before the profile's, so the probe loads the config a bot's commands run under; a flag
+    // only the app-server takes (`--listen`) is left out.
+    expect(calls[0]!.args.slice(0, 6)).toEqual(['sandbox', '-c', 'model="gpt-x"', '-c', 'windows.sandbox="elevated"', '-P'])
+    // A change of the overrides probes again.
+    expect(codexBotSandboxSupport({ platform: 'win32', program: turnedOff }).key).not.toBe(codexBotSandboxSupport({ platform: 'win32', program }).key)
+  })
+
+  const ELEVATED = '[windows]\nsandbox = "elevated"\n'
   it.each([
-    ['[windows]\nsandbox = "elevated"\n', 'elevated'],
-    ['[windows]\nsandbox = "unelevated"\n', 'unelevated'],
-    ['[features]\nelevated_windows_sandbox = true\n', 'elevated'],
-    ['[windows]\nsandbox = "unelevated"\n[features]\nelevated_windows_sandbox = true\n', 'unelevated'],
-    ['model = "gpt-x"\n', 'unelevated'],
-    ['not toml [', 'unelevated'],
-    [undefined, 'unelevated']
-  ] as const)('the Windows sandbox an entry runs, from its config.toml %#', (text, mode) => {
+    [ELEVATED, [], 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n', [], 'unelevated'],
+    ['[features]\nelevated_windows_sandbox = true\n', [], 'elevated'],
+    ['[windows]\nsandbox = "unelevated"\n[features]\nelevated_windows_sandbox = true\n', [], 'unelevated'],
+    ['model = "gpt-x"\n', [], 'unelevated'],
+    ['not toml [', [], 'unelevated'],
+    [undefined, [], 'unelevated'],
+    // The app-server's own overrides, read as Codex reads a -c (TOML, else the text itself); a later one wins.
+    [ELEVATED, ['-c', 'windows.sandbox="unelevated"'], 'unelevated'],
+    [undefined, ['-c', 'windows.sandbox=elevated'], 'elevated'],
+    [undefined, ['--config=windows.sandbox="elevated"'], 'elevated'],
+    [undefined, ['-cwindows.sandbox="elevated"'], 'elevated'],
+    [undefined, ['-c', 'windows={ sandbox = "elevated" }'], 'elevated'],
+    [undefined, ['-c', 'features.elevated_windows_sandbox=true'], 'elevated'],
+    [undefined, ['--enable', 'elevated_windows_sandbox'], 'elevated'],
+    [ELEVATED, ['-c', 'windows.sandbox="unelevated"', '-c', 'windows.sandbox="elevated"'], 'elevated'],
+    ['not toml [', ['-c', 'windows.sandbox="elevated"'], 'unelevated']
+  ] as const)('the Windows sandbox an entry runs, from its config.toml and its app-server arguments %#', (text, args, mode) => {
     const read: string[] = []
-    expect(codexWindowsSandboxMode({ CODEX_HOME: 'C:\\codex-home' }, (path) => (read.push(path), text))).toBe(mode)
+    expect(codexWindowsSandboxMode({ CODEX_HOME: 'C:\\codex-home' }, args, (path) => (read.push(path), text))).toBe(mode)
     expect(read).toEqual([expect.stringMatching(/codex-home[\\/]config\.toml$/)])
   })
 
@@ -155,7 +180,7 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
   it('starts with the network open', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
     try {
-      const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home } }
+      const live: CodexSandboxProgram = { launch: { path: LIVE!, command: LIVE!, args: [] }, env: { ...process.env, CODEX_HOME: home }, args: [] }
       expect(await codexBotSandboxSupport({ platform: process.platform, program: live }).probe({ kind: 'open' })).toBeUndefined()
     } finally {
       rmSync(home, { recursive: true, force: true })

@@ -23,6 +23,11 @@ export interface CodexSandboxProgram {
   launch: CliLaunch
   /** The environment its app-server gets: the command's own, with `CODEX_HOME` resolved. */
   env: NodeJS.ProcessEnv
+  /**
+   * The arguments its app-server starts with after `app-server` (`CodexProviderService.appServerArgs`, the one list the
+   * launch uses too): their config overrides decide the sandbox as much as `config.toml` does, so the probe reads them.
+   */
+  args: readonly string[]
   /** The folder of the Codex package (`codexPackageOf`), which its sandbox runs Codex's own executable from again. */
   codexPackage?: string
 }
@@ -47,7 +52,7 @@ export function codexBotSandboxSupport(input: {
   const windows = platform === 'win32'
   return {
     runtime: 'codex',
-    key: program ? [platform, program.launch.command, ...program.launch.args, program.env.PATH ?? program.env.Path ?? '', program.env.CODEX_HOME ?? ''].join('\u0000') : `${platform}\u0000none`,
+    key: program ? [platform, program.launch.command, ...program.launch.args, program.env.PATH ?? program.env.Path ?? '', program.env.CODEX_HOME ?? '', ...codexConfigOverrideArgs(program.args)].join('\u0000') : `${platform}\u0000none`,
     ...(windows ? { readsAll: true } : {}),
     unsupported: () => {
       if (platform !== 'linux' && platform !== 'darwin' && !windows) return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
@@ -56,12 +61,12 @@ export function codexBotSandboxSupport(input: {
     },
     probe: async (network) => {
       if (!program) return { reason: 'start_failed', provider: PROVIDER, detail: "Mousse couldn't find Codex for this provider entry.", repair: 'none' }
-      if (windows && network.kind === 'blocked' && codexWindowsSandboxMode(program.env, input.readConfig) !== 'elevated')
+      if (windows && network.kind === 'blocked' && codexWindowsSandboxMode(program.env, program.args, input.readConfig) !== 'elevated')
         return { reason: 'network_mode', provider: PROVIDER, network: 'blocked', repair: 'none' }
       let dir: string | undefined
       try {
         dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mousse-codex-sandbox-')))
-        const result = await run(program.launch.command, [...program.launch.args, ...codexSandboxProbeArgs({ platform, dir, network, codexPackage: program.codexPackage })], program.env, CODEX_SANDBOX_PROBE_TIMEOUT_MS)
+        const result = await run(program.launch.command, [...program.launch.args, ...codexSandboxProbeArgs({ platform, dir, network, codexPackage: program.codexPackage, overrides: codexConfigOverrideArgs(program.args) })], program.env, CODEX_SANDBOX_PROBE_TIMEOUT_MS)
         if (result.code === 0) return undefined
         return platform === 'linux' ? linuxStartFailure(result.output, PROVIDER) : { reason: 'start_failed', provider: PROVIDER, repair: 'none', ...(result.output.trim() ? { detail: result.output.trim().slice(-600) } : {}) }
       } catch (error) {
@@ -78,9 +83,10 @@ export function codexBotSandboxSupport(input: {
 /**
  * `codex sandbox` running a harmless command under a profile like a bot's (`CODEX_BOT_PROFILE`), in `dir`: on Linux and
  * macOS reading Codex's `:minimal` and its package, writing `dir`; on Windows reading every file (as the
- * `workspaceWrite` sandbox does) and writing `dir`. The network as the owner set it.
+ * `workspaceWrite` sandbox does) and writing `dir`. The network as the owner set it. `overrides`: the app-server's own config
+ * overrides (`codexConfigOverrideArgs`), before the profile's, so the probe loads the config a bot's commands run under.
  */
-export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxNetwork; codexPackage?: string }): string[] {
+export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxNetwork; codexPackage?: string; overrides?: readonly string[] }): string[] {
   const windows = input.platform === 'win32'
   const profile = codexBotProfile(
     { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: [] },
@@ -88,7 +94,7 @@ export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: s
     input.network.kind === 'open'
   )
   const command = windows ? ['cmd.exe', '/d', '/c', 'exit 0'] : ['true']
-  return ['sandbox', '-P', CODEX_BOT_PROFILE, '-c', `permissions.${CODEX_BOT_PROFILE}=${inlineToml(profile)}`, '-C', input.dir, '--', ...command]
+  return ['sandbox', ...(input.overrides ?? []), '-P', CODEX_BOT_PROFILE, '-c', `permissions.${CODEX_BOT_PROFILE}=${inlineToml(profile)}`, '-C', input.dir, '--', ...command]
 }
 
 /** A value as TOML on one line (a `-c` override): tables inline, strings quoted as JSON writes them, which TOML reads. */
@@ -100,22 +106,76 @@ function inlineToml(value: unknown): string {
 }
 
 /**
- * Which Windows sandbox the entry's Codex runs commands in, from its `config.toml` (`windows.sandbox`, or the older
- * `features.elevated_windows_sandbox` / `features.experimental_windows_sandbox`): `elevated` (its own offline account
- * and firewall rules, set up once by the owner), else the ordinary one, whose network block is only proxy variables.
+ * The config overrides among an app-server's arguments (`CodexSandboxProgram.args`), in order, as `-c key=value` pairs:
+ * `-c` and `--config` in each of their forms, and `--enable` / `--disable` as the `features.<name>` they stand for.
+ * Everything else (`--listen`, a flag of a later Codex) is left out: `codex sandbox` takes only these.
  */
-export function codexWindowsSandboxMode(env: NodeJS.ProcessEnv, read: (path: string) => string | undefined = readText): 'elevated' | 'unelevated' {
+export function codexConfigOverrideArgs(args: readonly string[]): string[] {
+  const out: string[] = []
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    const next = (): string | undefined => args[++index]
+    const value = arg === '-c' || arg === '--config' ? next() : arg.startsWith('--config=') ? arg.slice('--config='.length) : /^-c[^-]/.test(arg) ? arg.slice(2) : undefined
+    if (value !== undefined) {
+      if (value.includes('=')) out.push('-c', value)
+      continue
+    }
+    const toggle = /^--(enable|disable)(?:=(.*))?$/.exec(arg)
+    if (!toggle) continue
+    const feature = toggle[2] ?? next()
+    if (feature) out.push('-c', `features.${feature}=${toggle[1] === 'enable'}`)
+  }
+  return out
+}
+
+/**
+ * Which Windows sandbox the entry's Codex runs commands in: from its `config.toml`, then each of the app-server's own
+ * config overrides (`args`, read as Codex reads a `-c`: the value as TOML, else as a string; a later one wins), the
+ * same list its launch passes. `windows.sandbox`, or the older `features.elevated_windows_sandbox`: `elevated` (its own
+ * offline account and firewall rules, set up once by the owner), else the ordinary one, whose network block is only
+ * proxy variables.
+ */
+export function codexWindowsSandboxMode(env: NodeJS.ProcessEnv, args: readonly string[] = [], read: (path: string) => string | undefined = readText): 'elevated' | 'unelevated' {
   const home = env.CODEX_HOME || join(homedir(), '.codex')
   const text = read(join(home, 'config.toml'))
-  if (!text) return 'unelevated'
+  let config: Record<string, unknown> = {}
   try {
-    const config = parse(text) as { windows?: { sandbox?: unknown }; features?: Record<string, unknown> }
-    const mode = config.windows?.sandbox
-    if (mode !== undefined) return mode === 'elevated' ? 'elevated' : 'unelevated'
-    return config.features?.elevated_windows_sandbox === true ? 'elevated' : 'unelevated'
+    if (text) config = parse(text) as Record<string, unknown>
   } catch {
+    // A config.toml Codex can't read doesn't start: nothing here counts as elevated, whatever the overrides say.
     return 'unelevated'
   }
+  const overrides = codexConfigOverrideArgs(args)
+  for (let index = 1; index < overrides.length; index += 2) {
+    const pair = overrides[index]!
+    const at = pair.indexOf('=')
+    setPath(config, pair.slice(0, at).trim().split('.'), tomlOrString(pair.slice(at + 1)))
+  }
+  const windows = config.windows as { sandbox?: unknown } | undefined
+  const mode = windows && typeof windows === 'object' ? windows.sandbox : undefined
+  if (mode !== undefined) return mode === 'elevated' ? 'elevated' : 'unelevated'
+  const features = config.features as Record<string, unknown> | undefined
+  return features && typeof features === 'object' && features.elevated_windows_sandbox === true ? 'elevated' : 'unelevated'
+}
+
+/** A `-c` value as Codex reads it: TOML, else the text itself. */
+function tomlOrString(raw: string): unknown {
+  try {
+    return (parse(`value = ${raw}`) as { value: unknown }).value
+  } catch {
+    return raw
+  }
+}
+
+/** Sets `path` in `table`, making each table on the way (a value that isn't one is replaced, as an override does). */
+function setPath(table: Record<string, unknown>, path: readonly string[], value: unknown): void {
+  let at = table
+  for (const key of path.slice(0, -1)) {
+    const inner = at[key]
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) at[key] = {}
+    at = at[key] as Record<string, unknown>
+  }
+  at[path[path.length - 1]!] = value
 }
 
 function readText(path: string): string | undefined {

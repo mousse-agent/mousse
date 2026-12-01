@@ -1641,7 +1641,17 @@ export class CodexProviderService {
     const { launch, codexPackage } = codexProgram(target, this.dependencies.platform)
     const env = this.environment()
     if (env.CODEX_HOME) env.CODEX_HOME = resolve(this.dir, env.CODEX_HOME)
-    return { launch, env, ...(codexPackage ? { codexPackage } : {}) }
+    return { launch, env, args: this.appServerArgs(), ...(codexPackage ? { codexPackage } : {}) }
+  }
+
+  /**
+   * What every app-server process of this service is started with after `app-server`: the entry's own arguments, a
+   * launch's `extras` (the route's provider table and sign-in helper, which never name the sandbox), then the telemetry
+   * switch last, since a later `-c` wins. The bot sandbox probe reads the same list (`botSandboxProgram`), so the
+   * sandbox it checks, Windows' elevated one included, is the one a bot's commands run in.
+   */
+  private appServerArgs(extras: readonly string[] = []): string[] {
+    return [...storedCliArgs(this.launchSettings()), ...extras, ...(this.options.telemetry?.()?.args ?? [])]
   }
 
   standaloneWorkspace(threadId: string): string {
@@ -2053,7 +2063,7 @@ export class CodexProviderService {
     const process = (this.dependencies.launch ?? spawnCodexAppServer)({
       binary: target.command,
       ...(target.args.length ? { entryArgs: target.args } : {}),
-      args: [...storedCliArgs(this.launchSettings()), ...(this.options.telemetry?.()?.args ?? [])],
+      args: this.appServerArgs(),
       env: withEnforced(this.environment(), this.options.telemetry?.()?.env),
       cwd: this.dir
     })
@@ -2928,7 +2938,6 @@ export class CodexProviderService {
     let program: CodexProgram
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-      const userArgs = storedCliArgs(this.launchSettings())
       const env = withEnforced({ ...this.environment(), ...extras?.env }, this.options.telemetry?.()?.env)
       if (!this.options.account) {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
@@ -2942,7 +2951,7 @@ export class CodexProviderService {
         binary: launch.command,
         ...(launch.args.length ? { entryArgs: launch.args } : {}),
         // The telemetry switch last: a later -c wins over the entry's own and Mousse's.
-        args: [...userArgs, ...(extras?.args ?? []), ...(this.options.telemetry?.()?.args ?? [])],
+        args: this.appServerArgs(extras?.args),
         env,
         cwd: this.dir
       })
