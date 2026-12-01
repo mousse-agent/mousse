@@ -11,6 +11,7 @@ import { assertInsideRoots } from '../../agents/WorkspaceAccessPolicy'
 import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { localPathOf } from '../../data/closedPlaces'
 import type { BotPermissions } from '../grants/compile'
+import type { BotFileDecision, BotFileScope } from '../../../shared/bots/personal/fileAccess'
 
 /**
  * A bot activation's authority over one turn (PR 6 §4), checked on every call by each check point:
@@ -46,6 +47,8 @@ export interface BotAuthorityInput {
   permissions: BotPermissions
   /** What the turn's commands run with (`BotAuthority.sandbox`). */
   sandbox: BotCommandSandbox
+  /** The owner's file access for this bot on this computer (`BotFileAccess.scopeOf`), read on every call. */
+  files: BotFileScope
   /** Whether the activation waits for its owner's answer (`waiting_grant`), read at call time. */
   waiting(): boolean
   /**
@@ -93,6 +96,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     activationId: input.activationId,
     role: input.role,
     sandbox: input.sandbox,
+    files: input.files,
     tools,
     appTools,
     skills,
@@ -229,7 +233,10 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
       try {
         assertInsideRoots(workspace.roots, raw, scratch)
       } catch {
-        return { ok: false, wall: { kind: 'path', tool: nativeName, path: raw, access } }
+        // Not in the bot's own folders: the owner's file access on this computer decides, by the real path.
+        const decided = input.files.decide(resolve(scratch, raw), access)
+        if (decided.ok) continue
+        return { ok: false, wall: fileWall(nativeName, raw, access, decided) }
       }
       // Write access is per folder: the path must sit inside a root granted for writing, and not
       // inside a read-only root (a write folder nested in a read folder stays read-only, as the
@@ -336,6 +343,16 @@ export function pathFormWall(tool: string, raw: string, home: string = homedir()
   const rest = /^(?:~|\$HOME|\$\{HOME\}|%USERPROFILE%)(?:[\\/]+(.*))?$/s.exec(trimmed)
   const full = rest ? (rest[1] ? join(home, rest[1]) : home) : undefined
   return { kind: 'path_form', tool, path: raw, home, ...(full !== undefined ? { full } : {}) }
+}
+
+/** The wall for a path the owner's file access refuses: with the folder to ask for, unless no grant can reach it. */
+function fileWall(tool: string, path: string, access: 'read' | 'write', decided: Exclude<BotFileDecision, { ok: true }>): WallReason {
+  if (decided.reason === 'protected') return { kind: 'path', tool, path, access }
+  return {
+    kind: 'path', tool, path, access, folder: decided.folder,
+    ...(decided.reason === 'read_only' ? { readOnly: true as const } : {}),
+    ...(decided.reason === 'unavailable' ? { unavailable: true as const } : {})
+  }
 }
 
 /** The compiled workspace as the authority checks it: the files folder joins the roots, writable. */

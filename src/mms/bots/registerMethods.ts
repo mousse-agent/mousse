@@ -1,4 +1,5 @@
 import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../shared/bots/personal/sandbox'
+import { fileAccessChangeProblem, type BotFileAccessChange } from '../../shared/bots/personal/fileAccess'
 import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH } from '../../shared/bots/personal/remoteFiles'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
@@ -222,6 +223,13 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.sandbox.get':
       if (p.recheck !== undefined && typeof p.recheck !== 'boolean') throw new DomainRpcError('invalid_params', 'recheck must be true or false')
       break
+    case 'bots.fileAccess.set': {
+      const problem = fileAccessChangeProblem(p.change)
+      if (problem) throw new DomainRpcError('invalid_params', problem)
+      if (!(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 0)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
+      if (p.askId !== undefined && !text(p.askId, 200)) throw new DomainRpcError('invalid_params', 'askId is an ask id')
+      break
+    }
     case 'bots.sandbox.set':
       if (p.sandbox !== undefined && p.sandbox !== 'on' && p.sandbox !== 'off') throw new DomainRpcError('invalid_params', 'sandbox is on or off')
       if (p.network !== undefined && !(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)) throw new DomainRpcError('invalid_params', 'network is { kind: blocked }, { kind: public } or { kind: direct }')
@@ -257,6 +265,8 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
     case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
     case 'bots.sandbox.install': return bots.sandboxInstall(botId, typeof p.entry === 'string' ? p.entry : undefined)
+    case 'bots.fileAccess.get': return bots.fileAccessGet(botId)
+    case 'bots.fileAccess.set': return bots.fileAccessSet(botId, p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)

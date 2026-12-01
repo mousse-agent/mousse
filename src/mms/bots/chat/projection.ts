@@ -849,7 +849,7 @@ export function grantedPermissions(manifest: BotManifest): BotPermissionRequest[
 export function withoutPermission(manifest: BotManifest, permission: BotPermissionRequest): BotManifest {
   const starter = starterManifest()
   const next: BotManifest = { ...manifest, tools: [...manifest.tools], appTools: [...manifest.appTools], mcp: manifest.mcp.map((pair) => ({ ...pair })), skills: [...manifest.skills], budget: { ...manifest.budget } }
-  if ('path' in permission) return canonicalManifest(next)
+  if ('path' in permission || 'files' in permission) return canonicalManifest(next)
   if ('tool' in permission) {
     // "Full commands" is "Run commands" without asking: without commands it gives nothing, so it goes too.
     next.tools = next.tools.filter((tool) => tool !== permission.tool && !(permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL))
@@ -868,7 +868,7 @@ export function withoutPermission(manifest: BotManifest, permission: BotPermissi
 /** Restore exactly what this row kept, including older grants that hold a web tool in both lists. */
 export function restorePermission(manifest: BotManifest, remembered: BotManifest, permission: BotPermissionRequest): BotManifest {
   const next = withoutPermission(manifest, permission)
-  if ('path' in permission) return next
+  if ('path' in permission || 'files' in permission) return next
   if ('tool' in permission) {
     next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool || (permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL)))
     next.appTools.push(...remembered.appTools.filter((tool) => tool === permission.tool))

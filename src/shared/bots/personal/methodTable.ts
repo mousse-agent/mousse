@@ -88,6 +88,7 @@ export const BOT_PERSON_KEY = 'window'
 /** A bot's system instructions are read and edited in a Mousse window only. */
 const SYSTEM_TEXT_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's system instructions in the Mousse window." }
 /** A bot's command sandbox is changed in a Mousse window only. */
+const FILE_ACCESS_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's file access in the Mousse window." }
 const SANDBOX_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's command sandbox in the Mousse window." }
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
@@ -210,6 +211,8 @@ export const BOT_METHODS = {
   'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
   'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'expectedRevision']) },
   'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
+  'bots.fileAccess.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
+  'bots.fileAccess.set': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], FILE_ACCESS_CALLERS), remote: writes(['botId', BOT_PERSON_KEY, 'change', 'expectedRevision'], ['askId']) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 
