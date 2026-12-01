@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { parse } from 'smol-toml'
 import { describe, expect, it } from 'vitest'
 import { codexBotSandboxSupport, codexSandboxProbeArgs, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
 import { CODEX_BOT_PROFILE, codexBotShellEnvironment } from '../../src/mms/harness/vendors/codex/childPolicy'
@@ -205,17 +206,18 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
   }, 30_000)
 
   // What `codexBotShellEnvironment` gives a bot's thread, applied by the real Codex to a command it runs: the owner's
-  // tokens in Codex's own environment and the owner's own `set` (both forms of its filters) never reach it.
+  // tokens in Codex's own environment and the owner's own `set` (both forms of its filters, and its PATH) never reach it.
   it.each([
     ['its own set', 'set = { OWNER_SECRET = "owner-value" }\n'],
-    ['filters', 'set = { OWNER_SECRET = "owner-value" }\nfilters = { GH_TOKEN = "include", OWNER_SECRET = "include" }\n']
+    ['filters', 'set = { OWNER_SECRET = "owner-value" }\nfilters = { GH_TOKEN = "include", OWNER_SECRET = "include" }\n'],
+    ['its own PATH', 'set = { OWNER_SECRET = "owner-value", PATH = "/owner-only-bin" }\n']
   ])("a bot's command gets only its filtered environment, with the owner's policy using %s", (_form, policy) => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
     const dir = mkdtempSync(join(tmpdir(), 'mousse-codex-env-'))
     try {
       writeFileSync(join(home, 'config.toml'), `[shell_environment_policy]\n${policy}`)
       const env = { ...process.env, CODEX_HOME: home, GH_TOKEN: 'gh-secret' }
-      const owner = policy.includes('filters') ? { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', OWNER_SECRET: 'include' } } : { set: { OWNER_SECRET: 'owner-value' } }
+      const owner = parse(policy) as Record<string, unknown>
       const shell = codexBotShellEnvironment(lockedEnv({ platform: process.platform, base: env, driver: 'codex', credential: 'unknown', scratch: dir }), owner)
       const probe = codexSandboxProbeArgs({ platform: process.platform, dir, network: { kind: 'open' } })
       const command = process.platform === 'win32' ? ['cmd.exe', '/d', '/c', 'set'] : ['env']
@@ -228,6 +230,7 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
       expect(has('GH_TOKEN')).toBe(false)
       expect(has('OWNER_SECRET')).toBe(false)
       expect(has('CODEX_HOME')).toBe(false)
+      expect(result.output).not.toContain('owner-only-bin')
     } finally {
       rmSync(home, { recursive: true, force: true })
       rmSync(dir, { recursive: true, force: true })

@@ -2780,8 +2780,15 @@ describe('a bot turn on Codex', () => {
       form: 'filters (the keyed form: with it Codex ignores an include_only list)',
       owner: { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', path: 'include' } },
       keep: { 'shell_environment_policy.filters': { GH_TOKEN: 'exclude', path: 'include', HOME: 'include', TMPDIR: 'include' } }
+    },
+    // Codex merges `set` last, so the owner's own PATH would win over Codex's: the bot's PATH is set over it.
+    {
+      form: 'its own PATH',
+      owner: { set: { PATH: '/home/me/owner-bin' } },
+      keep: { 'shell_environment_policy.include_only': ['PATH', 'HOME', 'TMPDIR'] },
+      path: { PATH: '/usr/bin' }
     }
-  ])("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep }) => {
+  ] as Array<{ form: string; owner: Record<string, unknown>; keep: Record<string, unknown>; path?: Record<string, string> }>)("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep, path }) => {
     const failed: BotSandboxUnavailable[] = []
     const { bot, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 }, (unavailable) => failed.push(unavailable))
     // The owner's own Codex rules: with the sandbox off they apply as in the owner's own threads, and commands still run.
@@ -2797,7 +2804,7 @@ describe('a bot turn on Codex', () => {
           ...BOT_FEATURES,
           'shell_environment_policy.inherit': 'core',
           'shell_environment_policy.experimental_use_profile': false,
-          'shell_environment_policy.set': { HOME: '/home/me', TMPDIR: posix.join(scratch, 'tmp') },
+          'shell_environment_policy.set': { HOME: '/home/me', TMPDIR: posix.join(scratch, 'tmp'), ...path },
           ...keep,
           allow_login_shell: false,
           model_provider: 'openai'
