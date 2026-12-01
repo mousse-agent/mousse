@@ -15,7 +15,8 @@ import { botPathLabel, joinCodeToPunctuation, linkBotPaths, pathName } from './b
 import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
-import { ensureQualified, parseQualifiedId } from '../../../shared/threadRef'
+import { parseQualifiedId, qualifyId, unqualifyId } from '../../../shared/threadRef'
+import { useAppStore } from '../../stores/appStore'
 
 /**
  * Files a bot names in its chat: each path is a chip with the file's name (its full path on hover). A click opens it
@@ -107,13 +108,24 @@ export const BOT_IMAGES: MarkdownImages = { Image: BotMarkdownImage }
 /**
  * The thread a link in a chat's message names, as this window names it. A bot of another computer names that
  * computer's threads by their own ids there (`<bot's node>:<id>` here); a link it already qualified keeps its computer,
- * this one's included, which the chip reads as this computer's thread. The owner's own message (`byOwner`) keeps its
- * links as written: a plain id there names a thread of this computer.
+ * this one's included, which the chip reads as this computer's thread. A plain id is not always one of its computer's,
+ * though: a bot also writes the plain id of a thread it read on another computer, this one included. So a plain id this
+ * window lists (`listed`) on no thread of the bot's computer but on another one (thread ids are unique on every
+ * computer) names that one; an id it lists nowhere is the bot's computer's, which is asked for it. The owner's own
+ * message (`byOwner`) keeps its links as written: a plain id there names a thread of this computer.
  */
-export function chatThreadId(threadId: string, botId: string | undefined, remote: boolean, byOwner: boolean): string {
-  if (!remote || byOwner || !botId) return threadId
+export function chatThreadId(threadId: string, botId: string | undefined, remote: boolean, byOwner: boolean, listed: readonly { id: string }[] = []): string {
+  if (!remote || byOwner || !botId || parseQualifiedId(threadId)) return threadId
   const node = parseQualifiedId(botId)?.node
-  return node ? ensureQualified(node, threadId) : threadId
+  if (!node) return threadId
+  const there = qualifyId(node, threadId)
+  if (listed.some((thread) => thread.id === there)) return there
+  return listed.find((thread) => unqualifyId(thread.id) === threadId)?.id ?? there
+}
+
+/** `chatThreadId` against the threads this window lists, kept current as they change. */
+export function useChatThreadId(threadId: string | undefined, botId: string | undefined, remote: boolean, byOwner: boolean): string | undefined {
+  return useAppStore((state) => (threadId === undefined ? undefined : chatThreadId(threadId, botId, remote, byOwner, state.threads)))
 }
 
 /**
@@ -123,14 +135,15 @@ export function chatThreadId(threadId: string, botId: string | undefined, remote
 export function BotLink({ href: written, children, byOwner = false, ...props }: { href?: string; children?: ReactNode; byOwner?: boolean } & Record<string, unknown>) {
   const host = useContext(BotFilesContext)
   const path = linkedPath(written)
-  if (path) return <BotPathChip path={path} />
   const href = written && restoreMousseHref(written)
-  const route = href ? classifyLink(href) : undefined
+  const route = !path && href ? classifyLink(href) : undefined
+  const threadId = useChatThreadId(route?.kind === 'thread' ? route.threadId : undefined, host?.botId, host?.remote === true, byOwner)
+  if (path) return <BotPathChip path={path} />
   if (!href || !route || route.kind === 'reject') return <span>{children}</span>
   // A bot of another computer links no file here.
   if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
-  if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={chatThreadId(route.threadId, host?.botId, host?.remote === true, byOwner)} label={threadLinkLabel(href, children)} />
+  if (route.kind === 'thread') return <ThreadChip {...(host?.botId ? { botId: host.botId } : {})} threadId={threadId ?? route.threadId} label={threadLinkLabel(href, children)} />
   // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
   if (route.kind === 'bot' && !route.messageId) return <BotTag botId={route.botId}>{children}</BotTag>
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>

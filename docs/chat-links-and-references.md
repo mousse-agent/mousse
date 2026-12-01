@@ -88,7 +88,9 @@ The agent gets the thread by reference, never its transcript. In a thread chat, 
 | `recent` | Its last turns (3 by default, `turns` up to 10): each prompt, one line per step before the final answer, and the final answer, trimmed; `fromIndex` says where to page the full messages from |
 | `messages` | The full transcript, paged |
 
-In a bot chat, a pasted link shows as its chip where it was pasted and is sent as the link there, and each pill is sent as the thread's link on a line of its own, which the chat draws as the thread's chip; the bot reads it the same way with "use your threads", and asks for that permission without it.
+In a bot chat, a pasted link shows as its chip where it was pasted and is sent as the link there, and each pill is sent as the thread's link on a line of its own, which the chat draws as the thread's chip; the bot reads it the same way with "use your threads", and asks for that permission without it. A bot of another computer takes no pills: a thread dragged onto its composer goes into the text as its link's chip, as a `#` pick leaves it, with this computer's node, so that computer finds it (`dropThreadsAsLinks`).
+
+In a bot of another computer's message, a plain link is read as that computer's thread, unless this window lists no thread of that computer by the id but lists one elsewhere (here, or on a third computer), which it then names: a bot also writes the plain id of a thread it read on another computer (`chatThreadId` in `src/renderer/components/bots/BotFiles.tsx`). The Open of a step that names a thread follows the same rule.
 
 The usual reach applies to every view. A private thread can be referenced only from a private thread, and a bot is never given a private thread; the composer refuses one with one line, and a refused paste is not inserted (`pastedThreadRefusal`). A bot reads a subagent as far as it reaches the thread that started it. A thread of another computer is read there, as that computer allows.
 

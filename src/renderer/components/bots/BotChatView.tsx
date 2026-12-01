@@ -1507,15 +1507,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
             mentionBots={mentionBots}
             commandSuggestions={commandSuggestions}
-            // A bot of another computer takes words, files and the `/` commands (run there): no dropped references, and a
-            // pasted secret goes as typed (keeping one is its own computer's). Every bot takes thread links and `#` tags,
-            // whose links name each thread's computer, and none is given a private thread.
-            {...(!remote && {
+            // A bot of another computer takes words, files and the `/` commands (run there): no dropped references (a
+            // dropped thread goes in as its link instead), and a pasted secret goes as typed (keeping one is its own
+            // computer's). Every bot takes thread links and `#` tags, whose links name each thread's computer, and none is
+            // given a private thread.
+            {...(!remote ? {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
-              onRemoveReference: (id: string) => store().removeReference(bot.id, id),
-              onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })
-            })}
+              onRemoveReference: (id: string) => store().removeReference(bot.id, id)
+            } : { dropThreadsAsLinks: true })}
+            onReferenceError={(message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })}
             pastedThreadRefusal={botThreadReferenceRefusal}
             threadTagRefusal={botTagRefusal}
             messageLimit={MAX_BOT_CHAT_TEXT}
