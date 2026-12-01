@@ -1280,7 +1280,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * this turn (`taggedBotsOf`), which arrives in that bot's chat as from this thread, through the same way in as
    * `message_parent` to the bot that started a thread (`BotToolHost.jobs.message`, `tagged`), with its replay key and its
    * flood guard. No other bot: not one the person named without a tag, one tagged in an earlier turn, one an agent's
-   * message tagged, nor one matched by its name alone. A bot of another computer is refused: no thread reaches one yet.
+   * message tagged, nor one matched by its name alone. A bot of another computer gets it there (`jobs.messageElsewhere`).
    */
   const sendTaggedBot = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Message another bot with bot_send.')
