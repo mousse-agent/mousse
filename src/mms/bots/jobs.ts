@@ -1,5 +1,5 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
-import { jobLine, type BotJob, type BotJobAsker, type BotJobState, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
 import type { BotActivationRow } from './store/BotStore'
@@ -20,6 +20,24 @@ export interface JobThreadView {
   asks?: BotThreadAsk[]
   /** Why its last run never started: setting up its worktree failed (`Thread.setupFailure` of that run). */
   setupFailure?: JobSetupFailure
+  /** With `status` `stopped`: who or what stopped its last run (`jobStopCauseOf`), when that is known. */
+  stoppedBy?: BotJobStopCause
+}
+
+/**
+ * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`):
+ * only a Stop aimed at that thread (`user`) is the owner's. A Stop that reached it from the thread that launched it is
+ * the launcher's, and a restart's cut-off (a clean shutdown or the boot after a crash) is a restart. Unknown otherwise.
+ */
+export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string } | null } | undefined): BotJobStopCause | undefined {
+  if (!run || (run.status !== 'interrupted' && run.status !== 'cancelled')) return undefined
+  switch (run.outcome?.interruptedBy) {
+    case 'user': return 'owner'
+    case 'launcher': return 'launcher'
+    case 'agent': return 'agent'
+    case 'daemon_restart': return 'restart'
+    default: return undefined
+  }
 }
 
 /**
@@ -54,10 +72,15 @@ export function jobStep(job: Pick<BotJob, 'state'>, next: BotJobState | undefine
 
 /**
  * The line a job keeps once its thread ended as `seen` says (`BotJob.line`): why its run never started when its worktree
- * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`).
+ * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`), else
+ * why it stopped (`stoppedBy`), so the ledger never leaves "stopped" to be read as the owner's Stop.
  */
-export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure'>): string | undefined {
-  return seen.setupFailure?.reason.trim() ? jobLine(seen.setupFailure.reason) : resultLine(seen.result)
+export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure' | 'stoppedBy'>): string | undefined {
+  if (seen.setupFailure?.reason.trim()) return jobLine(seen.setupFailure.reason)
+  const answer = resultLine(seen.result)
+  if (answer || !seen.stoppedBy) return answer
+  const why = jobStopWords(seen.stoppedBy)
+  return jobLine(`Stopped: ${why}.`)
 }
 
 /** A line that only lays the answer out: a heading, a rule, or a code fence. */

@@ -71,12 +71,17 @@ export interface RunOutcome {
   /**
    * `bot_wall`: a personal bot's dispatch ended at a wall (PR 6 §5); the run engine never retries it.
    * `agent`: another thread's agent stopped the run (`thread_stop`); it settles as a user's Stop does (`stoppedByPerson`).
+   * `launcher`: the thread that launched this one was stopped and the Stop reached this thread with it; nobody stopped
+   * this thread itself. It settles as a user's Stop does. `user` is only a Stop aimed at this thread.
    */
-  interruptedBy?: 'user' | 'agent' | 'daemon_restart' | 'provider' | 'bot_wall'
+  interruptedBy?: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'provider' | 'bot_wall'
   uncertainReason?: string
   stopRequested?: boolean
-  /** Set with `stopRequested` (or on a paused run a Stop ends) when an agent asked for the Stop; the terminal write then records `interruptedBy: 'agent'`. */
-  stopRequestedBy?: 'agent'
+  /**
+   * Set with `stopRequested` (or on a paused run a Stop ends) when the Stop was not aimed at this thread by a person: an
+   * agent asked for it, or it reached the thread from its launcher. The terminal write then records that as `interruptedBy`.
+   */
+  stopRequestedBy?: 'agent' | 'launcher'
   /**
    * Another thread's agent sent the message this run answers (`thread_send`). Such a run never ends a usage-limit
    * pause by starting, and `agentHops` is how many agent messages in a row led to it.
@@ -192,12 +197,13 @@ export interface ThreadEvent {
 export const LOCAL_ACTION_SOURCES: ReadonlySet<string> = new Set(['undo', 'revert', 'clear', 'compact'])
 
 /**
- * A Stop ended the run, whether a person pressed it or another thread's agent asked for it
- * (`interruptedBy` `user` or `agent`). Everything that treats "the user stopped it" specially (no
- * wake, no integration notice, no redelivery) asks this, so an agent's Stop is never taken for a failure.
+ * A Stop ended the run, whether a person pressed it, another thread's agent asked for it, or it reached the thread
+ * from the thread that launched it (`interruptedBy` `user`, `agent` or `launcher`). Everything that treats "the user
+ * stopped it" specially (no wake, no integration notice, no redelivery) asks this, so such a Stop is never taken for a
+ * failure. Who stopped it is `interruptedBy` itself: only `user` means a person stopped this thread.
  */
 export function stoppedByPerson(outcome: { interruptedBy?: string } | null | undefined): boolean {
-  return outcome?.interruptedBy === 'user' || outcome?.interruptedBy === 'agent'
+  return outcome?.interruptedBy === 'user' || outcome?.interruptedBy === 'agent' || outcome?.interruptedBy === 'launcher'
 }
 
 export const runId = (threadId: string, ordinal: number): string =>

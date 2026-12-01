@@ -83,6 +83,25 @@ export interface JobSetupFailure {
   retryable: boolean
 }
 
+/**
+ * Why a job's thread stopped (`JobThreadView.stoppedBy`), from how its last run ended: the owner's Stop of that thread
+ * (`owner`), a Stop of the thread that launched it reaching it (`launcher`), another agent's Stop (`agent`), or a Mousse
+ * restart that cut its turn off, crash or not (`restart`). Only `owner` means the owner stopped it.
+ */
+export type BotJobStopCause = 'owner' | 'launcher' | 'agent' | 'restart'
+
+const STOP_CAUSE_WORDS: Record<BotJobStopCause, string> = {
+  owner: 'your owner stopped it',
+  launcher: 'the turn that started it was stopped, which stopped it too; nobody stopped this thread itself',
+  agent: 'an agent stopped it, not your owner',
+  restart: 'Mousse restarted and cut its turn off; nobody stopped it'
+}
+
+/** Why a job stopped, in words for the bot: "your owner stopped it", "Mousse restarted and cut its turn off; …". */
+export function jobStopWords(cause: BotJobStopCause): string {
+  return STOP_CAUSE_WORDS[cause]
+}
+
 /** Most requests of a thread one notice shows (`jobNoticeInput`), oldest first. */
 export const BOT_NOTICE_ASKS = 3
 /** Most characters of one request a notice shows. */
@@ -170,9 +189,10 @@ function askText(ask: BotThreadAsk): string {
  * as Mousse's, with the thread's words as data: its answer held to `BOT_REPORT_MAX_CHARS` once its turn ended
  * (`result`), or what it asks while it waits (`asks`, its own requests, at most `BOT_NOTICE_ASKS`). `onHold`: it waits
  * on a pause only a person ends. `setupFailure`: its run never started because its worktree could not be set up, with
- * why. What to tell the owner is the bot's call (the standing instructions); the turn may act on threads (`threadsActOf`).
+ * why. `stoppedBy`: who or what stopped it, so a restart or a launcher's Stop is never taken for the owner's. What to
+ * tell the owner is the bot's call (the standing instructions); the turn may act on threads (`threadsActOf`).
  */
-export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean; setupFailure?: JobSetupFailure } = {}): string {
+export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean; setupFailure?: JobSetupFailure; stoppedBy?: BotJobStopCause } = {}): string {
   const report = jobReport(job)
   const parts: NoticePart[] = []
   const asks = job.state === 'needs_input' && !seen.onHold ? (seen.asks ?? []).slice(0, BOT_NOTICE_ASKS) : []
@@ -183,6 +203,8 @@ export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: read
     parts.push('A thread you handed work to was deleted before it finished.')
   else if (setup)
     parts.push('A thread you handed work to did not start: its worktree could not be set up.')
+  else if (job.state === 'stopped' && seen.stoppedBy)
+    parts.push(`A thread you handed work to finished its turn (stopped: ${jobStopWords(seen.stoppedBy)}).`)
   else
     parts.push(`A thread you handed work to finished its turn (${jobStateWords(job.state)}).`)
   for (const ask of asks) parts.push(quoted(`${ask.approval ? 'approval' : 'question'} ${ask.requestId}`, askText(ask)))

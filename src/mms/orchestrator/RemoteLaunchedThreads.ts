@@ -732,13 +732,15 @@ export class RemoteLaunchedThreads {
   /**
    * A person stopped these launchers, or they are deleted or expired: their threads on other computers are stopped there
    * too. Each Stop is kept before it is sent, so one that cannot be delivered now is sent once that computer answers.
+   * `only`: just these of them (by their thread id there, or qualified as `<node>:<thread id>`); the others carry on.
    */
-  stopLaunchedBy(launcherThreadIds: readonly string[], reason: RemoteLaunchStop['reason']): void {
+  stopLaunchedBy(launcherThreadIds: readonly string[], reason: RemoteLaunchStop['reason'], only?: ReadonlySet<string>): void {
     let kept = 0
     const deadline = new Date(this.now() + REMOTE_STOP_DEADLINE_MS).toISOString()
     for (const launcherThreadId of new Set(launcherThreadIds)) {
       for (const row of this.deps.records.listForLauncher(launcherThreadId)) {
         if (!row.remoteThreadId || row.state === 'abandoned') continue
+        if (only && !only.has(row.remoteThreadId) && !only.has(`${row.node}:${row.remoteThreadId}`)) continue
         this.deps.records.requestStop(row.creationKey, { key: `${row.creationKey}:stop:${this.now()}`, reason, deadline })
         kept += 1
       }

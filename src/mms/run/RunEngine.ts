@@ -216,10 +216,16 @@ export type CommandResult =
 
 export type { RunTerminalStatus } from './terminal'
 
+/**
+ * The reason of a Stop that reached a thread from the thread that launched it (`OrchestratorService.stopLaunchedThreads`):
+ * the runs it ends record `interruptedBy: 'launcher'`, never a person's Stop.
+ */
+export const LAUNCHER_STOP_REASON = 'launcher_stopped'
+
 /** A Stop of one thread and everything below it (`RunEngine.stopSubtree`). */
 export interface StopRequest {
   threadId: string
-  /** Why: `user`, `cli`, `remote`, `task_cancel`, `thread_deleted`, `archived`. Recorded on the runs it cancels. */
+  /** Why: `user`, `cli`, `remote`, `task_cancel`, `thread_deleted`, `archived`, `launcher_stopped`. Recorded on the runs it cancels. */
   reason: string
   /** A repeat with the same id returns the first result and raises no generation. */
   clientRequestId?: string
@@ -1385,26 +1391,28 @@ un_time_limits). */
 
       const activeRuns: StopResult['activeRuns'] = []
       const cancelledRuns: StopResult['cancelledRuns'] = []
-      // A Stop an agent asked for ends everything in the subtree as the agent's (`interruptedBy: 'agent'`).
+      // A Stop an agent asked for ends everything in the subtree as the agent's (`interruptedBy: 'agent'`), and one that
+      // reached the thread from its launcher as the launcher's (`interruptedBy: 'launcher'`): never as a person's.
       const asAgent = request.actor !== undefined || request.byAgent === true
+      const stopBy = asAgent ? 'agent' as const : request.reason === LAUNCHER_STOP_REASON ? 'launcher' as const : undefined
       for (const run of this.store.listNonTerminalRuns().filter((entry) => depths.has(entry.threadId))) {
         // A paused run has no turn to abort: the Stop ends the pause, and with it the timer.
         if (run.status === 'paused') {
-          if (asAgent) this.noteStoppedByAgent(run)
+          if (stopBy) this.noteStoppedBy(run, stopBy)
           this.endPause(run.runId, 'stop')
           cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue
         }
         if (run.status === 'queued') {
           if (this.survivesStop(run, request.clearQueue === true)) continue
-          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: asAgent ? 'agent' : 'user' }, claimed))
+          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user' }, claimed))
             cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue
         }
         if (!ACTIVE_STATUSES.has(run.status)) continue
         // A Stop already asked for (by a person) stays theirs.
         if (!run.outcome?.stopRequested) {
-          const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequested: true, ...(asAgent ? { stopRequestedBy: 'agent' as const } : {}) } })
+          const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequested: true, ...(stopBy ? { stopRequestedBy: stopBy } : {}) } })
           if (this.epochs.has(run.runId)) this.epochs.set(run.runId, next.epoch)
         }
         // A steer still waiting for the run it was meant for is part of what the Stop ends (the executor
@@ -1458,10 +1466,10 @@ un_time_limits). */
     })
   }
 
-  /** Marks a run a Stop is about to end as stopped by an agent; the terminal write turns `user` into `agent`. */
-  private noteStoppedByAgent(run: RunRecord): void {
-    if (run.outcome?.stopRequestedBy === 'agent') return
-    const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequestedBy: 'agent' } })
+  /** Marks a run a Stop is about to end as stopped by an agent or its launcher; the terminal write turns `user` into that. */
+  private noteStoppedBy(run: RunRecord, by: NonNullable<RunOutcome['stopRequestedBy']>): void {
+    if (run.outcome?.stopRequestedBy === by) return
+    const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequestedBy: by } })
     if (this.epochs.has(run.runId)) this.epochs.set(run.runId, next.epoch)
   }
 
@@ -2451,7 +2459,7 @@ un_time_limits). */
       const activeRunId = store.getActiveRun(threadId)?.runId ?? null
       // A Stop that names the paused run ends the pause: there is no turn to signal and nothing to mark.
       if (kind === 'stop' && run?.threadId === threadId && run.status === 'paused') {
-        if (command.actor) this.noteStoppedByAgent(run)
+        if (command.actor) this.noteStoppedBy(run, 'agent')
         this.endPause(runId, 'stop')
         if (command.actor) this.recordAgentAction(threadId, runId, command.actor, 'stopped_run', { runId })
         const sequence = store.maxSeq(threadId)
