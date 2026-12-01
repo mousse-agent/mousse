@@ -415,7 +415,7 @@ export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string,
 }
 
 /** What the bot is told of the tools it runs with the public web: how they reach it, and `gh`'s sign-in. */
-export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is not signed in as your owner: public reads work as they are; for anything that needs their GitHub account, run gh with secret_run and a GitHub token secret they gave you, as GH_TOKEN. Don't run gh auth login."
+export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is never signed in as your owner and needs a token for every call: run it with secret_run and a GitHub token secret they gave you, as GH_TOKEN. Without one, read public GitHub pages with curl or git instead. Don't run gh auth login."
 
 /** One allowance the owner keeps, as the bot's system line says it (`botSandboxSystemLine`). */
 export function botSandboxAllowanceForBot(allowance: BotSandboxAllowance, computer: string): string {
