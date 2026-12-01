@@ -1003,6 +1003,7 @@ export class MmsProfileServices {
       schedulesChanged: () => { this.scheduled?.wake() },
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
+      deviceLevel: (node) => this.botReach?.level(node),
       otherComputersBots: () => this.otherComputersBots,
       deviceName: (node) => this.deviceName?.(node),
       // The shared store, through the book made once the scheduler exists below (nothing reads it before that).

@@ -508,6 +508,48 @@ describe('the ledger in the bot engine', () => {
     await expect(f.bots.threadMessage(botId, 't7', { message: 'Hello?', title: 'Other', requestKey: 'p1' })).rejects.toMatchObject({ code: 'bot_paused' })
     expect(messageTurns()).toHaveLength(6)
   })
+
+  it('a message from a thread whose person tagged the bot (thread_send to bot:<id>) says so, not that the bot started it', async () => {
+    expect(await f.bots.threadMessage(botId, 't8', { message: 'Please review PR 12.', title: 'Desk', requestKey: 'k1', tagged: true })).toEqual({ bot: 'Alpha', replayed: false })
+    await flush()
+    const turn = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith('threadmsg:t8:'))!
+    const input = (turn.trigger as { input: string }).input
+    expect(input).toContain('Your owner tagged you')
+    expect(input).not.toContain('A thread you started')
+    expect(input).toContain('<quoted from="its message">\nPlease review PR 12.\n</quoted>')
+    expect(chatOf(f, botId)).toContainEqual(expect.objectContaining({ text: 'Please review PR 12.', fromThread: { threadId: 't8', title: 'Desk' } }))
+    // No job: the bot did not start this thread, so it is not told when it finishes.
+    expect(f.store.openJobsOn('t8')).toEqual([])
+  })
+
+  it('a tagged message whose turn a person on another computer wrote goes only when that computer reaches the bot, held to its limit', async () => {
+    const STUDIO = 'nod_00000000000000000000000002'
+    const levels = new Map<string, 'off' | 'use' | 'full'>()
+    const limits = new Map<string, 'ask' | 'accept_edits' | null>()
+    f.host.deviceLevel = (node) => levels.get(node)
+    f.host.deviceLimit = (_botId, node) => limits.get(node)
+    const tell = (requestKey: string) => f.bots.threadMessage(botId, 't9', { message: 'Please review PR 12.', title: 'Desk', requestKey, tagged: true, from: [STUDIO] })
+    const turns = () => f.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith('threadmsg:t9:'))
+
+    // Bot level Off there, the bot's Devices leaving it out (null), or nothing readable: refused, and nothing is kept.
+    levels.set(STUDIO, 'off')
+    await expect(tell('k1')).rejects.toMatchObject({ code: 'bots_off_there' })
+    levels.set(STUDIO, 'use')
+    limits.set(STUDIO, null)
+    await expect(tell('k1')).rejects.toMatchObject({ code: 'bot_not_shared' })
+    levels.delete(STUDIO)
+    limits.set(STUDIO, 'accept_edits')
+    await expect(tell('k1')).rejects.toMatchObject({ code: 'bot_not_shared' })
+    expect(turns()).toEqual([])
+    expect(chatOf(f, botId).filter((row) => row.text.includes('Desk'))).toEqual([])
+
+    levels.set(STUDIO, 'use')
+    limits.set(STUDIO, 'ask')
+    expect(await tell('k1')).toEqual({ bot: 'Alpha', replayed: false })
+    await flush()
+    expect(turns()).toHaveLength(1)
+    expect(turns()[0]!.trigger).toMatchObject({ owner: { limit: 'ask', node: STUDIO } })
+  })
 })
 
 describe('wake-ups and thread notices stay out of the chat', () => {

@@ -249,6 +249,12 @@ export const BOT_METHODS = {
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
   'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
+  // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
+  // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
+  // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
+  // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
+  // here as the calling computer is.
+  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true } },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.

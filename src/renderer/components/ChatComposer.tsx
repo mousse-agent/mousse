@@ -212,7 +212,7 @@ export interface ChatComposerProps {
   /** A row above the input, such as a subagent asking a question; it brings its own layout. */
   banner?: ReactNode
   /**
-   * Bots the `@` list offers to tag (a bot's chat: the owner's other bots). A pick leaves the bot's chip, its face and
+   * Bots the `@` list offers to tag (a bot's chat: the owner's other bots; a thread: the owner's bots). A pick leaves the bot's chip, its face and
    * name, which goes as the bot's tag (`lib/composerBotChips.ts`); a tag of one of them typed, pasted or brought back
    * by Up becomes its chip too.
    */
@@ -580,7 +580,7 @@ export function ChatComposer({
   const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
-  // Bots to tag come first, when this composer offers any (a bot's chat).
+  // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
   const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
   const mentionItems: ComposerMention[] = botMentions.length
     ? [...botMentions.map((bot) => ({ kind: 'bot' as const, bot })), ...fileMentions]
@@ -2046,16 +2046,21 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
   )
 }
 
-/** A bot in the `@` list: its face, its name with the typed part marked, and what it does. */
+/**
+ * A bot in the `@` list: its face, its name with the typed part marked, and what it does. A bot of another computer
+ * says which, and while that computer is offline its face is away and the line says so.
+ */
 function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
+  const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
+  const line = [where, bot.description].filter(Boolean).join(' · ')
   return (
-    <span className="composer-suggestion-row">
+    <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">
-        <BotFace look={bot.look} state="idle" size={18} view="head" still />
+        <BotFace look={bot.look} state="idle" size={18} view="head" still away={bot.offline === true} />
       </span>
       <span className="composer-suggestion-text">
         <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(bot.name, query)} /></span>
-        {bot.description ? <span className="composer-command-suggestion-description">{bot.description}</span> : null}
+        {line ? <span className="composer-command-suggestion-description">{line}</span> : null}
       </span>
     </span>
   )

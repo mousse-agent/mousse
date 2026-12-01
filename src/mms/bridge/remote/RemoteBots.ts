@@ -1,7 +1,8 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
+import { PARENT_MESSAGE_MAX_CHARS } from '../../../shared/bots/personal/jobs'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
-import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -18,7 +19,7 @@ import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
-import type { PermissionMode } from '../../../shared/permissionMode'
+import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
@@ -159,6 +160,10 @@ const TRANSFER_CHUNK_B64 = Math.ceil(BOT_TRANSFER_CHUNK_BYTES / 3) * 4
 const SHA256_HEX = /^[a-f0-9]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A thread of the calling computer, by its own id there: never qualified. */
+const THREAD_ID = /^[A-Za-z0-9_-]{1,200}$/
+/** The most computers a thread's message names as having written its turn (`bots.threadMessage.send` `from`). */
+const MAX_THREAD_MESSAGE_FROM = 8
 /** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
@@ -279,6 +284,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      break
+    }
+    case 'bots.threadMessage.send': {
+      // The thread there, by its own id there and its title; the message, as long as `message_parent`'s.
+      const thread = p.thread as Record<string, unknown> | null
+      ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
+      ok(text(p.message, PARENT_MESSAGE_MAX_CHARS))
+      ok(UUID.test(p.clientRequestId as string))
+      // The other computers whose person wrote the turn: each a node, at most a few, none twice.
+      if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order.
@@ -774,6 +789,8 @@ function refusal(error: unknown): never {
   }
   // A message between bots the bot here does not take now: the sending bot is told why, in these words.
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
+  // A thread's message past the bot's flood guard (`BotEngine.threadMessage`): the thread is told so.
+  if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
@@ -847,9 +864,11 @@ export function remoteBotMethods(options: {
   deviceLimit?(node: string): PermissionMode
   /**
    * Which bots the calling device reaches and what it may do with them (`BotReachPort`): its bot level here, and each
-   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full.
+   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full. `turnLimit`: the
+   * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
+   * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1379,6 +1398,39 @@ export function remoteBotMethods(options: {
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
+    method('bots.threadMessage.send', async (p, port, context) => {
+      const thread = p.thread as { id: string; title: string }
+      // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): that computer
+      // must reach the bot here too, as a bot turn held to it must (`turnLimit`: not blocked here, still on the account,
+      // its bot level not Off, the bot's Devices include it), and the turn is held to the narrower limit. It only
+      // narrows: the calling computer was checked as it always is.
+      let limit = limitOf(context)
+      for (const node of (p.from as string[] | undefined) ?? []) {
+        admit(node, 'use')
+        reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
+        let theirs: PermissionMode | null = 'ask'
+        try {
+          theirs = options.reach?.turnLimit ? options.reach.turnLimit(botId(p), node) : options.deviceLimit?.(node) ?? 'ask'
+        } catch {
+          theirs = null
+        }
+        if (theirs === null) return absent()
+        if (isStricter(theirs, limit)) limit = theirs
+      }
+      try {
+        // Named by the calling computer's node, which the link authenticated, never by anything the call says; a retry
+        // with the same `clientRequestId` is the same message.
+        return await port.threadMessageAccept({
+          botId: botId(p),
+          thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          from: { limit, node: context.caller.node }
+        })
+      } catch (error) {
         refusal(error)
       }
     }),

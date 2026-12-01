@@ -67,6 +67,7 @@ describe('the bot method table', () => {
       'bots.offers.outcome': 'use',
       // A message from a bot of the owner's on the calling computer: a message to the bot, as chat is.
       'bots.botMessage.send': 'use',
+      'bots.threadMessage.send': 'use',
       'bots.chat.stop': 'use',
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',

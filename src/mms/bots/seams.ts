@@ -249,10 +249,20 @@ export interface BotToolHost {
     launched?(botId: string, threadId: string): { jobId: string } | undefined
     /**
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
-     * turn in the bot's chat, keyed by `requestKey` so a retry replays. Throws, with why in words for the thread, when
-     * it can't be sent. Absent: threads here can't message their bot.
+     * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
+     * person tagged the bot in the message that opened the thread's turn (`thread_send` to `bot:<id>`). Throws, with why
+     * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
+     * (`run.sent_from`); each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
+     * can't message their bot.
      */
-    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }>
+    message?(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
+    /**
+     * `message` with `tagged` to bot `botId` of another of the owner's computers (`node`), from thread `threadId` here
+     * (`bots.threadMessage.send` there). Throws, with a typed code (`OtherComputerBotRefusal`), when it did not go:
+     * offline, too old, bot access off, not shared, not confirmed, or the bot there refused it. `from`: the other
+     * computers whose person wrote that turn; that computer checks each as it checks this one. Absent: none here.
+     */
+    messageElsewhere?(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }>
   }
   /**
    * Background commands (`watch_start`, `watch_list`, `watch_stop`): a command that runs beside the bot and wakes it in its

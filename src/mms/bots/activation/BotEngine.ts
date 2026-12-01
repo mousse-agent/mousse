@@ -51,6 +51,7 @@ import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import type { BotLevel } from '../../../shared/net/local'
 import {
   BOT_ASK_DENY_COOLDOWN_MS,
   askProblem,
@@ -404,6 +405,11 @@ export interface BotEngineHost {
    * limit saved with the turn holds alone.
    */
   deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
+  /**
+   * Another device's bot level here now (Settings, Devices), as `BotReachPort.level` reads it. Undefined, or absent: it
+   * can't be read now (Net is not running).
+   */
+  deviceLevel?(node: string): BotLevel | undefined
   /**
    * The bots of the owner's other computers (`bot_list`, `bot_send`), while Bridge is on: those each computer lets this
    * one reach, and a message sent to the bot's own computer. Absent, or undefined now: only this computer's bots.
@@ -10739,9 +10745,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * that can't run now; or
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages since the owner last wrote, with no person in between.
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; tagged?: true; device?: BotOwnerTurn; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
-    if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'The bot that started this thread was deleted, so nothing was sent. Ask the user with question_ask if you need an answer.')
+    if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', `${input.tagged ? 'That bot is gone' : 'The bot that started this thread was deleted'}, so nothing was sent. Ask the user with question_ask if you need an answer.`)
     let name = 'The bot'
     try {
       name = this.definitionOf(botId).name
@@ -10751,24 +10757,65 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const key = `${THREAD_MESSAGE_KEY_PREFIX}${threadId}:${input.requestKey}`
     if (this.store.activationByKey(key)) return { bot: name, replayed: true }
     if (registry.pausedReason) throw new BotEngineError('bot_paused', `${name} is paused, so it reads no messages now. Nothing was sent: carry on, or ask the user with question_ask.`)
+    // A tag a person on another computer sent (`from`): each such computer must reach the bot here as any call of theirs
+    // must, and the turn is held to the narrowest of their limits.
+    const fromDevice = input.from?.length ? this.taggedFromDevice(botId, name, input.from) : undefined
     const rowPrefix = `${WAKE_LINE_PREFIX}threadmsg_${threadId}_`
     const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId))
     if (sent >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)
       throw new BotEngineError('agent_hops_exceeded', `This thread has sent ${name} ${sent} messages since the user last wrote to it, with no person in between. Nothing was sent: carry on with your work, and put what is left in your final answer.`)
     const activationId = newActivationId()
     const refused = this.store.db.transaction(() => {
-      // Held to the device the thread's job is held to (`jobDevice`), as its notices are.
-      const job = this.store.latestJobOn(botId, threadId)
+      // A tagged send is held to the sending computer's limit, or to the device the thread's job is held to.
+      const device = input.device ?? fromDevice
+      const job = device ? undefined : this.store.latestJobOn(botId, threadId)
       const fromThread = { threadId, title: jobLine(input.title, 200) }
-      const error = this.queueChatInTx(botId, key, threadMessageInput({ threadId, title: input.title, message: input.message }), activationId, job ? this.jobDevice(job) : undefined, { fromThread })
+      const messageInput = threadMessageInput({ threadId, title: input.title, message: input.message, ...(input.tagged ? { tagged: true as const } : {}) })
+      const error = this.queueChatInTx(botId, key, messageInput, activationId, device ?? (job ? this.jobDevice(job) : undefined), { fromThread })
       // Keep the same id prefix for the flood guard. Older notice rows still stay out of sight.
       if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: 'text', text: input.message.trim(), external: true, quiet: true, lane: 'chat' })
       return error
     })
     if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now: ${refused.message} Nothing was sent: carry on, or ask the user with question_ask.`)
     this.changed({ botId })
-    await this.startQueuedChat(botId, activationId)
+    // Another computer waits for the message to be kept, not for the turn it starts.
+    if (input.device) void this.startQueuedChat(botId, activationId).catch((error: unknown) => this.chatError(botId, error instanceof Error ? error.message : String(error)))
+    else await this.startQueuedChat(botId, activationId)
     return { bot: name, replayed: false }
+  }
+
+  /**
+   * The device a tagged thread message is held to when people on other computers (`nodes`) wrote the turn that tagged
+   * bot `botId`: each must reach the bot here (its bot level not Off, the bot's Devices include it, as
+   * `BotReachPort.turnLimit` reads them), checked before anything is kept. Throws `bots_off_there` or `bot_not_shared`,
+   * and `bot_not_shared` too when that can't be read now.
+   */
+  private taggedFromDevice(botId: string, name: string, nodes: readonly string[]): BotOwnerTurn {
+    let device: BotOwnerTurn | undefined
+    for (const node of nodes) {
+      const level = this.host.deviceLevel?.(node)
+      if (level === 'off')
+        throw new BotEngineError('bots_off_there', `This computer doesn't let the computer this turn's message came from reach its bots, so ${name} can't take it. Nothing was sent: tell the person.`)
+      const limit = level === undefined ? undefined : this.host.deviceLimit?.(botId, node)
+      if (!limit) throw new BotEngineError('bot_not_shared', `${name} isn't shared with the computer this turn's message came from. Nothing was sent: tell the person.`)
+      if (!device || isStricter(limit, device.limit!)) device = { limit, node }
+    }
+    return device!
+  }
+
+  /**
+   * `threadMessage` with `tagged` to bot `botId` of the owner's computer `node`, from thread `threadId` here
+   * (`OtherComputersBotsPort.threadMessage`): by that bot's exact id there, never by its name. The message's id comes
+   * from the thread and `requestKey`, so a retry is the same message there. Refused with a typed code
+   * (`OtherComputerBotRefusal`): no Bridge here, the bot not shared with this computer, its computer offline or too old,
+   * its bot access for this one Off, or the bot there refusing it.
+   */
+  async threadMessageElsewhere(node: string, botId: string, threadId: string, input: { message: string; title: string; requestKey: string; from?: readonly string[] }): Promise<{ bot: string; replayed: boolean }> {
+    const port = this.host.otherComputersBots?.()
+    const bot = port?.list().bots.find((row) => row.node === node && row.botId === botId)
+    if (!port?.threadMessage || !bot) throw new OtherComputerBotRefusal('bot_not_shared', "That bot isn't shared with this computer, or its computer can't be reached from here. Nothing was sent.")
+    const sent = await port.threadMessage(node, botId, { threadId, title: input.title, message: input.message, messageId: requestedMessageId(`thread:${threadId}`, input.requestKey), ...(input.from?.length ? { from: input.from } : {}) })
+    return { bot: botAddressName({ name: bot.name, computer: bot.computer }), replayed: sent.replayed === true }
   }
 
   /** The bot `threadId` belongs to, with its name and look now (`BotThreads.botOf`). Never throws. */
@@ -11350,7 +11397,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const job = this.store.firstJobOn(botId, threadId)
         return job ? { jobId: job.id } : undefined
       },
-      message: (botId, threadId, input) => this.threadMessage(botId, threadId, input)
+      message: (botId, threadId, input) => this.threadMessage(botId, threadId, input),
+      messageElsewhere: (node, botId, threadId, input) => this.threadMessageElsewhere(node, botId, threadId, input)
     },
     wakes: {
       add: (botId, from, input) => this.addWake(botId, from, input),

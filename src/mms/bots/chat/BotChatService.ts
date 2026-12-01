@@ -3,6 +3,7 @@ import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bot
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
+import { qualifyId } from '../../../shared/threadRef'
 import { botScheduleProblem } from '../../scheduled/botJobs'
 import { BOT_SETUP_REFUSALS, customSlotName, MODEL_UNAVAILABLE_TEXT, type BotSetupRefusal } from '../setupRefusals'
 import { BotActionChanged } from '../actions/BotActions'
@@ -714,6 +715,18 @@ export class BotChatService {
    */
   async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
     return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  }
+
+  /**
+   * `bots.threadMessage.send` from another computer: a thread's agent there, whose person tagged bot `botId`, sends it a
+   * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there, held to
+   * that computer's limit (`from`). Answered once the turn is queued; a retry under the same id is `replayed`.
+   */
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
+    const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
+      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from
+    })
+    return sent.replayed ? { replayed: true } : {}
   }
 
   async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {

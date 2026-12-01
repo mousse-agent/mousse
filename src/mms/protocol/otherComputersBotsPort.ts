@@ -36,7 +36,7 @@ export interface OtherComputerBotMessage {
 
 /** Why a message to a bot of another computer did not go, with the words the sending bot is told. */
 export class OtherComputerBotRefusal extends Error {
-  constructor(readonly code: BotMessageElsewhereRefusal | 'bot_paused' | 'bot_message_loop', message: string) {
+  constructor(readonly code: BotMessageElsewhereRefusal | 'bot_paused' | 'bot_message_loop' | 'agent_hops_exceeded', message: string) {
     super(message)
     this.name = 'OtherComputerBotRefusal'
   }
@@ -57,4 +57,20 @@ export interface OtherComputersBotsPort {
    * `OtherComputerBotRefusal` when it did not go.
    */
   send(node: string, botId: string, message: OtherComputerBotMessage): Promise<{ replayed?: true }>
+  /**
+   * Sends bot `botId` on `node` a message from thread `threadId` here, whose person tagged that bot (`thread_send` to
+   * `bot:<id>`; `bots.threadMessage.send` there): never as a bot or the owner. `messageId`: a retry under it is the same
+   * message there. Throws `OtherComputerBotRefusal` when it did not go. Absent: no thread here messages a bot there.
+   */
+  threadMessage?(node: string, botId: string, message: OtherComputerThreadMessage): Promise<{ replayed?: true }>
+}
+
+/** A thread's message to a bot of another computer (`bots.threadMessage.send` there). */
+export interface OtherComputerThreadMessage {
+  threadId: string
+  title: string
+  message: string
+  messageId: string
+  /** The other computers whose person wrote the turn that tagged the bot: that computer checks each (`from`). */
+  from?: readonly string[]
 }
