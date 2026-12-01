@@ -1,5 +1,6 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
-import { jobLine, type BotJob, type BotJobAsker, type BotJobState, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
 import type { BotActivationRow } from './store/BotStore'
@@ -20,7 +21,10 @@ export interface JobThreadView {
   asks?: BotThreadAsk[]
   /** Why its last run never started: setting up its worktree failed (`Thread.setupFailure` of that run). */
   setupFailure?: JobSetupFailure
+  /** With `status` `stopped`: who or what stopped its last run (`jobStopCauseOf`), when that is known. */
+  stoppedBy?: BotJobStopCause
 }
+
 
 /**
  * A thread's standing as a job state: it works (its run, a queued message or its subagents go on, or a usage limit
@@ -54,10 +58,15 @@ export function jobStep(job: Pick<BotJob, 'state'>, next: BotJobState | undefine
 
 /**
  * The line a job keeps once its thread ended as `seen` says (`BotJob.line`): why its run never started when its worktree
- * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`).
+ * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`), else
+ * why it stopped (`stoppedBy`), so the ledger never leaves "stopped" to be read as the owner's Stop.
  */
-export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure'>): string | undefined {
-  return seen.setupFailure?.reason.trim() ? jobLine(seen.setupFailure.reason) : resultLine(seen.result)
+export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure' | 'stoppedBy'>): string | undefined {
+  if (seen.setupFailure?.reason.trim()) return jobLine(seen.setupFailure.reason)
+  const answer = resultLine(seen.result)
+  if (answer || !seen.stoppedBy) return answer
+  const why = jobStopWords(seen.stoppedBy)
+  return jobLine(`Stopped: ${why}.`)
 }
 
 /** A line that only lays the answer out: a heading, a rule, or a code fence. */

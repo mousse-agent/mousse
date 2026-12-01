@@ -7,7 +7,7 @@ import { listPendingQueue } from '../queue/ThreadMessageQueue'
 import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadActivitySnapshot, ThreadActivityState, ThreadLineage } from '../../shared/types'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import type { BotThreadAsk } from '../../shared/bots/personal/jobs'
-import { jobResultOf, type JobThreadView } from './jobs'
+import { jobResultOf, jobStopCauseOf, type JobThreadView } from './jobs'
 import type { RemoteListsPort } from '../protocol/remoteListsPort'
 
 /** What the launched-thread lookup reads of a thread: its title, project, times and the thread that started it. */
@@ -360,7 +360,9 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   // That run never started: its worktree could not be set up, and the thread keeps why for that run (a Retry clears it).
   const failure = listed.status === 'failed' && run && thread.setupFailure?.runId === run.runId ? thread.setupFailure : undefined
   const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}) }
+  // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
+  const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
+  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}) }
 }
 
 /**

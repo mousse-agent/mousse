@@ -370,8 +370,12 @@ export interface BotEngineHost {
   platform?: string
   /** Wakes the effect worker after a `turn.start` was written. */
   notifyEffects(): void
-  /** Stops what runs on a thread (a running dispatch). */
-  stopThread?(threadId: string): Promise<unknown> | void
+  /**
+   * Stops what runs on a thread (a running dispatch). `onlyLaunched` and `launchedSince`: of the threads it launched,
+   * only those named and those launched since then stop with it (recorded as stopped by their launcher, never by the
+   * owner); absent both, all of them do.
+   */
+  stopThread?(threadId: string, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**
@@ -2651,9 +2655,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { runs!.markTerminal(run.runId, 'cancelled', { error: 'bot_activation_ended' }) } catch { /* it started meanwhile */ }
     }
     try {
-      await this.host.stopThread?.(row.threadId)
+      // A chat turn's Stop reaches the jobs it handed off: those it recorded, and a launch since it began whose job is
+      // not recorded yet. The bot's jobs from other turns go on.
+      await this.host.stopThread?.(row.threadId, row.lane === 'chat' ? { onlyLaunched: this.jobThreadsOf(row), launchedSince: row.createdAt } : undefined)
     } catch (error) {
       console.warn('bot dispatch could not be stopped', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  /**
+   * The threads of the jobs a chat turn handed off itself that still go on. Its chat thread launched every job the bot
+   * ever handed off, from any turn: a Stop of this turn reaches only these, and the bot's other jobs carry on.
+   */
+  private jobThreadsOf(row: BotActivationRow): string[] {
+    try {
+      return [...new Set(this.store.openJobs().filter((job) => job.botId === row.botId && job.activationId === row.id).map((job) => job.threadId))]
+    } catch {
+      return []
     }
   }
 
@@ -10581,10 +10599,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         throw new Error('This thread is not assigned to this turn.')
     },
     trackedThread: (botId, threadId) => this.ownerAsks.forThread(botId, threadId),
-    remoteEnded: (botId, threadId, runId, status) => {
+    remoteEnded: (botId, threadId, runId, status, stoppedBy) => {
       const job = this.store.openJobOn(botId, threadId)
       if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
-        this.stepJob(job, { status, title: job.title })
+        this.stepJob(job, { status, title: job.title, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
     },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)
@@ -10691,7 +10709,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = Boolean(registry.pausedReason)
     const activationId = newActivationId()
     let refused: BotEngineError | undefined

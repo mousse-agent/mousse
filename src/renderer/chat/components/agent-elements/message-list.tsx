@@ -442,6 +442,7 @@ function FoldedSubagentsCount({ count }: { count: number }) {
 const TURN_END_WORDS: Record<TurnEnd["cause"], { word: string; detail: string }> = {
   user: { word: "Stopped", detail: "You stopped this turn before it finished." },
   agent: { word: "Stopped", detail: "An agent in another thread stopped this turn." },
+  launcher: { word: "Stopped", detail: "The thread that started this one was stopped, which stopped this turn." },
   daemon_restart: { word: "Interrupted", detail: "Mousse restarted during this turn." },
   crash: { word: "Interrupted", detail: "Mousse quit during this turn." },
 };
@@ -854,7 +855,7 @@ const turnEndMarks = new WeakMap<UIMessage, TurnEndMark>();
 function turnEndMark(marker: UIMessage, end: TurnEnd): TurnEndMark {
   let mark = turnEndMarks.get(marker);
   if (!mark) {
-    const stoppedAt = end.cause === "user" || end.cause === "agent" ? readCreatedAt(marker) : null;
+    const stoppedAt = end.cause === "user" || end.cause === "agent" || end.cause === "launcher" ? readCreatedAt(marker) : null;
     mark = {
       messageId: marker.id,
       cause: end.cause,

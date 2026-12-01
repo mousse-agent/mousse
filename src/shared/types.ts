@@ -928,7 +928,8 @@ export interface MessageModelSelection {
  * `uncertain` run may have run without a recorded result.
  */
 export interface TurnEnd {
-  cause: 'user' | 'agent' | 'daemon_restart' | 'crash'
+  /** `launcher`: the Stop of the thread that launched this one reached it; nobody stopped this thread itself. */
+  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
   tools?: string[]
 }
 
