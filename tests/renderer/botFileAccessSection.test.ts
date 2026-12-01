@@ -6,7 +6,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BotFileAccessSection } from '../../src/renderer/components/bots/BotFileAccessSection'
+import { BotSandboxControls } from '../../src/renderer/components/bots/BotSandboxSettings'
 import { BOT_FILE_ACCESS_STALE, useBotFileAccess } from '../../src/renderer/stores/botFileAccessStore'
 import { setBotsClient, useBotsStore } from '../../src/renderer/stores/botsStore'
 import type { BotFileAccessView } from '../../src/shared/bots/personal/fileAccess'
@@ -40,7 +40,8 @@ const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(a
 const sets = () => fake.calls.filter(([name]) => name === 'setFileAccess')
 
 async function mount() {
-  await act(async () => root.render(createElement(BotFileAccessSection, { botId: 'inbox' })))
+  // As the Sandbox dialog shows it: its controls, with the made bot's id handed to the Files section.
+  await act(async () => root.render(createElement(BotSandboxControls, { value: { sandbox: 'on', network: { kind: 'public' } }, onChange: () => {}, botId: 'inbox' })))
   await settle()
 }
 
@@ -111,11 +112,19 @@ describe('the Files section', () => {
     expect(sets()).toEqual([['setFileAccess', 'inbox', { remove: 'wholeComputer' }, 2]])
   })
 
-  it('a change made on another device meanwhile: the section reads it again and says so in one line', async () => {
+  // This computer refuses with `stale`; another computer's refusal reaches the window as a conflict carrying `stale`.
+  it.each([
+    ['on this computer', undefined],
+    ['on another computer', { code: 'conflict', details: { reason: 'stale' } }]
+  ])('a change made on another device meanwhile (%s): the section reads it again and says so in one line', async (_where, refusal) => {
     fake.fileAccess.inbox = view(3, [{ kind: 'folder', path: 'F:\\Photos', access: 'read' }])
     await mount()
     // Another device removed the folder and added one since this was read.
     fake.fileAccess.inbox = view(5, [{ kind: 'folder', path: 'G:\\Music', access: 'read' }])
+    if (refusal) vi.mocked(fake.client.setFileAccess).mockImplementationOnce(async (...args) => {
+      fake.calls.push(['setFileAccess', ...args])
+      throw Object.assign(new Error('File access changed on another device.'), refusal)
+    })
     await click(button('Read and write', row('F:\\Photos')))
     await settle()
     expect(sets()).toEqual([['setFileAccess', 'inbox', { access: { path: 'F:\\Photos', access: 'readWrite' } }, 3]])

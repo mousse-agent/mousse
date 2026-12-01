@@ -11,7 +11,7 @@
  * - actors: the owner's change at a stale revision, two devices answering one card, Don't allow then asking again
  *   (same, inside, wider) before and after the owner writes, a plain Allow from an older window.
  */
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotFileAccess, BotFileAccessError } from '../../src/mms/bots/files/BotFileAccess'
@@ -96,6 +96,35 @@ describe('the decision, by the real path of what is opened', () => {
     expect(() => service.change('b', { add: { path: join(base, 'profile'), access: 'read' } }, revision)).toThrow(BotFileAccessError)
   })
 
+  it("Mousse's installation folder and a sign-in folder a tool's own variable moved stay closed in a granted folder", () => {
+    mkdirSync(join(base, 'install', 'profiles', 'p1'), { recursive: true })
+    mkdirSync(join(base, 'codex'), { recursive: true })
+    writeFileSync(join(base, 'install', 'mousse.conf'), 'c')
+    writeFileSync(join(base, 'codex', 'auth.json'), 'k')
+    service = new BotFileAccess({ store: memoryStore(), profileHome: join(base, 'install', 'profiles', 'p1'), home: join(base, 'home'), env: { CODEX_HOME: join(base, 'codex') } })
+    add(base, 'readWrite')
+    expect(service.decide('b', join(base, 'install', 'mousse.conf'), 'read')).toMatchObject({ ok: false, reason: 'protected' })
+    expect(service.decide('b', join(base, 'codex', 'auth.json'), 'write')).toMatchObject({ ok: false, reason: 'protected' })
+    expect(service.decide('b', join(base, 'docs', 'a.txt'), 'write').ok).toBe(true)
+  })
+
+  it('a file with other names (a hard link) in a granted folder is not opened', () => {
+    add(join(base, 'docs'), 'read')
+    linkSync(join(base, 'elsewhere', 'secret.txt'), join(base, 'docs', 'hard.txt'))
+    expect(service.decide('b', join(base, 'docs', 'hard.txt'), 'read')).toMatchObject({ ok: false, reason: 'protected' })
+  })
+
+  it('a wider folder added gives the folder inside it the access chosen; one inside that keeps more access stays', () => {
+    add(join(base, 'docs'), 'read')
+    add(base, 'readWrite')
+    expect(service.decide('b', join(base, 'docs', 'a.txt'), 'write').ok).toBe(true)
+    expect(service.entries('b', {}).map((entry) => entry.path)).toEqual([base])
+    add(join(base, 'docs', 'drafts'), 'readWrite')
+    add(base, 'read')
+    expect(service.decide('b', join(base, 'docs', 'drafts', 'b.txt'), 'write').ok).toBe(true)
+    expect(service.decide('b', join(base, 'docs', 'a.txt'), 'write')).toMatchObject({ ok: false, reason: 'read_only' })
+  })
+
   it('a folder removed, or another folder made at its path, is unavailable; the whole computer reaches the rest', () => {
     add(join(base, 'docs'), 'read')
     rmSync(join(base, 'docs'), { recursive: true })
@@ -148,7 +177,7 @@ describe('the folder ask, from the bot to the card and back', () => {
     first.prepared.authority.escalate!({ permission: { files: { folder: photos, access: 'readWrite' } }, reason: 'To sort them.' })
     await finish(f, first.payload, 'completed', { text: 'Asked.' })
     const ask = f.store.openAsks(botId)[0]!
-    expect(ask.permission).toEqual({ files: { folder: photos, access: 'readWrite' } })
+    expect(ask.permission).toEqual({ files: { folder: photos, access: 'readWrite', real: realpathSync.native(photos) } })
     expect(ask.title).toMatch(/^read and change .*Photos/)
     // An older window's plain Allow grants nothing and says where to answer.
     await expect(f.bots.service.answer(botId, ask.id, 'allow')).rejects.toThrow(BOT_FILE_ASK_CHOOSE_TEXT)
@@ -179,9 +208,9 @@ describe('the folder ask, from the bot to the card and back', () => {
     await f.bots.service.fileAccessSet(botId, { add: { path: f.base, access: 'read' } }, 0).catch(() => undefined)
     await f.bots.service.fileAccessSet(botId, { remove: f.base }, f.bots.service.fileAccessGet(botId).setting.revision).catch(() => undefined)
     const second = await run('r2')
+    // The same folder and the folder holding it: the repeat guard, in the run as in the chat (no 24-hour hold).
     for (const folder of [join(photos, '2026'), photos])
-      // The same folder meets the run's 24-hour hold first; the folder holding it, the repeat guard.
-      expect(second.prepared.authority.escalate!({ permission: { files: { folder, access: 'read' } }, reason: 'Again.' }), folder).toMatch(folder === photos ? BOT_ASK_DUPLICATE_TEXT : /not now/i)
+      expect(second.prepared.authority.escalate!({ permission: { files: { folder, access: 'read' } }, reason: 'Again.' }), folder).toBe(BOT_ASK_DUPLICATE_TEXT)
     await finish(f, second.payload, 'completed', { text: 'Skipped.' })
     expect(f.store.openAsks(botId)).toEqual([])
     await f.bots.service.chatSend({ botId, text: 'ok, try again', clientRequestId: 'm1' })
@@ -189,7 +218,37 @@ describe('the folder ask, from the bot to the card and back', () => {
     const third = await run('r3')
     third.prepared.authority.escalate!({ permission: { files: { folder: photos, access: 'read' } }, reason: 'Now?' })
     await finish(f, third.payload, 'completed', { text: 'Asked.' })
-    expect(f.store.openAsks(botId).map((ask) => ask.permission)).toEqual([{ files: { folder: photos, access: 'read' } }])
+    expect(f.store.openAsks(botId).map((ask) => ask.permission)).toEqual([{ files: { folder: photos, access: 'read', real: realpathSync.native(photos) } }])
+  })
+
+  it("a link to a declined folder is that folder; a link that leads elsewhere since the ask can't be allowed from its card", async () => {
+    const link = join(f.base, 'Shortcut')
+    try {
+      symlinkSync(photos, link, 'junction')
+    } catch {
+      return // No right to make links here (#2251).
+    }
+    const first = await run('r1')
+    first.prepared.authority.escalate!({ permission: { files: { folder: photos, access: 'read' } }, reason: 'To sort them.' })
+    await finish(f, first.payload, 'completed', { text: 'Asked.' })
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'not_now')
+    const second = await run('r2')
+    expect(second.prepared.authority.escalate!({ permission: { files: { folder: link, access: 'read' } }, reason: 'Again.' })).toBe(BOT_ASK_DUPLICATE_TEXT)
+    await finish(f, second.payload, 'completed', { text: 'Skipped.' })
+
+    // After the owner writes, the bot asks by the link; the link then leads to another folder before the answer.
+    await f.bots.service.chatSend({ botId, text: 'ok, try again', clientRequestId: 'm1' })
+    f.clock.now += 60_000
+    const third = await run('r3')
+    third.prepared.authority.escalate!({ permission: { files: { folder: link, access: 'read' } }, reason: 'Now?' })
+    await finish(f, third.payload, 'completed', { text: 'Asked.' })
+    const ask = f.store.openAsks(botId)[0]!
+    const other = join(f.base, 'Other')
+    mkdirSync(other)
+    rmSync(link)
+    symlinkSync(other, link, 'junction')
+    await expect(f.bots.service.fileAccessSet(botId, { add: { path: link, access: 'read' } }, 0, ask.id)).rejects.toMatchObject({ code: 'ask_changed' })
+    expect(f.bots.service.fileAccessGet(botId).setting.revision).toBe(0)
   })
 
   it('a folder that is not there, or written with ~, is refused with no card', async () => {
