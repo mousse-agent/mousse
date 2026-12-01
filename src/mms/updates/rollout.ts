@@ -425,11 +425,16 @@ export class UpdateRollouts {
     const until = Math.max(row.installAt ?? 0, this.now() + this.limits.countdownMs) + this.limits.callDeadlineMs
     while (row.phase === 'installing' && row.job === job && this.live(rollout) && (this.now() < until || otherInstallsPending())) {
       const status = await this.statusOf(row)
-      if (status === UNREACHABLE || !this.live(rollout) || row.phase !== 'installing' || row.job !== job) return
-      const before = JSON.stringify(row)
-      this.apply(row, status)
-      if (JSON.stringify(row) !== before) this.save(rollout)
-      if (status.phase !== 'countdown' && status.phase !== 'waiting') return
+      if (!this.live(rollout) || row.phase !== 'installing' || row.job !== job) return
+      if (status === UNREACHABLE) {
+        // A missed poll can be a brief disconnect. Keep checking while there is time to show the result here.
+        if (!otherInstallsPending() && (row.installAt ?? 0) <= this.now()) return
+      } else {
+        const before = JSON.stringify(row)
+        this.apply(row, status)
+        if (JSON.stringify(row) !== before) this.save(rollout)
+        if (status.phase !== 'countdown' && status.phase !== 'waiting') return
+      }
       await this.sleep(this.limits.pollMs)
     }
   }

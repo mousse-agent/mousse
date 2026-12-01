@@ -289,6 +289,12 @@ it('publishes each countdown and cancellation while another install reply and SS
     await w.until(() => w.ssh.length === 1, 'SSH install started')
     await w.until(() => w.row('fast')?.waiting === true, 'fast peer waiting for its turn')
     await w.sleep(LIMITS.countdownMs + LIMITS.callDeadlineMs)
+    fast.online = false
+    const statusCalls = () => w.asked.filter(({ node, step }) => node === 'fast' && step === 'status').length
+    const beforeOffline = statusCalls()
+    await w.sleep(LIMITS.pollMs)
+    expect(statusCalls()).toBeGreaterThan(beforeOffline)
+    fast.online = true
     fast.hub.cancelHere(job.id)
     await w.sleep(2 * LIMITS.pollMs)
     expect(w.row('fast')).toMatchObject({ phase: 'failed', error: 'Cancelled' })
