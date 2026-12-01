@@ -72,6 +72,17 @@ export interface BotThreadAsk {
   questions: Array<{ id: string; text: string; options: Array<{ id: string; label: string }> }>
 }
 
+/**
+ * Why a job's run never started (`JobThreadView.setupFailure`): setting up its thread's worktree failed. `reason` is
+ * Mousse's plain line (`setupFailureReason`), `detail` what Git said, `retryable` whether the thread kept the message
+ * for its Retry button (`Thread.setupFailure`).
+ */
+export interface JobSetupFailure {
+  reason: string
+  detail?: string
+  retryable: boolean
+}
+
 /** Most requests of a thread one notice shows (`jobNoticeInput`), oldest first. */
 export const BOT_NOTICE_ASKS = 3
 /** Most characters of one request a notice shows. */
@@ -158,17 +169,20 @@ function askText(ask: BotThreadAsk): string {
  * The text a job's notice turn starts with (a chat turn of the bot's own, `job:<id>:<n>`): how the job stands, framed
  * as Mousse's, with the thread's words as data: its answer held to `BOT_REPORT_MAX_CHARS` once its turn ended
  * (`result`), or what it asks while it waits (`asks`, its own requests, at most `BOT_NOTICE_ASKS`). `onHold`: it waits
- * on a pause only a person ends. What to tell the owner is the bot's call (the standing instructions); the turn may act
- * on threads (`threadsActOf`).
+ * on a pause only a person ends. `setupFailure`: its run never started because its worktree could not be set up, with
+ * why. What to tell the owner is the bot's call (the standing instructions); the turn may act on threads (`threadsActOf`).
  */
-export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean } = {}): string {
+export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: readonly BotThreadAsk[]; onHold?: boolean; setupFailure?: JobSetupFailure } = {}): string {
   const report = jobReport(job)
   const parts: NoticePart[] = []
   const asks = job.state === 'needs_input' && !seen.onHold ? (seen.asks ?? []).slice(0, BOT_NOTICE_ASKS) : []
+  const setup = job.state === 'failed' ? seen.setupFailure : undefined
   if (job.state === 'needs_input')
     parts.push(seen.onHold ? 'A thread you handed work to is paused; only your owner can resume it.' : asks.length ? 'A thread you handed work to asks:' : 'A thread you handed work to waits for a person (a question or an approval, in it or in a subagent of it).')
   else if (job.state === 'gone')
     parts.push('A thread you handed work to was deleted before it finished.')
+  else if (setup)
+    parts.push('A thread you handed work to did not start: its worktree could not be set up.')
   else
     parts.push(`A thread you handed work to finished its turn (${jobStateWords(job.state)}).`)
   for (const ask of asks) parts.push(quoted(`${ask.approval ? 'approval' : 'question'} ${ask.requestId}`, askText(ask)))
@@ -176,7 +190,11 @@ export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: read
   parts.push(`Link: ${report.link}\nWho asked: ${jobAskerWords(job.askedBy)}.`)
   if (job.ownerAsk) parts.push(`Saved ask assigned to this job: ${job.ownerAsk}`)
   parts.push(quoted('the request', jobLine(job.request)))
-  if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
+  if (setup) {
+    parts.push(quoted('why it did not start', jobLine(setup.reason, 400)))
+    if (setup.detail?.trim()) parts.push(quoted('what Git said', jobLine(setup.detail, 400)))
+    parts.push(`The thread shows this reason${setup.retryable ? ' and a Retry button that sends the same message again' : ''}. Tell your owner in one line, with the link.`)
+  } else if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
   else if (job.state !== 'needs_input' && job.state !== 'gone') parts.push('It ended without a final answer: thread_read shows what happened (view "events" for why a run failed).')
   if (asks.length) parts.push("Answer what you can with request_answer; only a real owner's call goes to them, as your own short question.")
   return notice({ kind: 'job_update', reply: 'if-needed', ref: job.threadId }, parts)

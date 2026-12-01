@@ -18,13 +18,18 @@ import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RunSettings } from '../../src/shared/settings'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
 import { ThreadJournal } from '../../src/mms/data/ThreadJournal'
-import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
+import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
+import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
+import { botManifestDigest, compileBotThread } from '../../src/mms/bots/grants/compile'
+import { ThreadWorkspaceManager } from '../../src/mms/workspace/ThreadWorkspaceManager'
+import { resolveRepositoryIdentity } from '../../src/mms/git/RepositoryIdentity'
+import { defaultThreadWorktreePath } from '../../src/mms/worktree/worktreeLayout'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { AgentActor } from '../../src/mms/run/types'
 import type { EventEmitter } from 'node:events'
-import { launchedThreadsIn, watchLaunchedThreads } from '../../src/mms/bots/launchedThreads'
+import { jobThreadIn, launchedThreadsIn, watchLaunchedThreads } from '../../src/mms/bots/launchedThreads'
 import { BOT_LAUNCHED_RECENT_MS, launchedActive } from '../../src/shared/bots/personal/chat'
-import { appTurn } from './appToolsFixture'
+import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
@@ -796,5 +801,99 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // The refused turn changes no run's status: the summary is read again when the queue stops.
     await waitFor(() => JSON.stringify(refreshes.at(-1)) === JSON.stringify([['on_hold', false]]), 'a refresh once the queue stopped')
     unwatch()
+  })
+
+  /**
+   * A Git project whose new worktrees wait on `gate` and then fail (something already at the worktree's place), and the
+   * real `thread_create` tool under a bot chat turn that holds "use your threads", with the bot's ledger (`jobs`).
+   */
+  const gitWorld = async (jobs: Record<string, unknown>) => {
+    const w = world()
+    const repo = join(w.home, 'repo')
+    mkdirSync(repo)
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+    git('init', '-q'); git('config', 'user.name', 'Test'); git('config', 'user.email', 'test@example.test')
+    writeFileSync(join(repo, 'README'), 'base\n'); git('add', '.'); git('commit', '-qm', 'base')
+    const project = w.d.projects.openProject(repo)
+    const started = await w.d.engine.dispatch({ kind: 'send', threadId: w.chat.id, clientRequestId: 'bot-chat', source: 'gui' })
+    if (started.status !== 'accepted') throw new Error('the bot chat run was refused')
+    w.d.engine.markStarting(started.runId)
+    w.d.engine.markRunning(started.runId)
+    const starter = botStarterManifest()
+    const grant = { ...starter, appTools: [...starter.appTools, BOT_THREADS_PERMISSION] }
+    const scratch = join(w.home, 'bots', 'scratch', 'act-1')
+    mkdirSync(scratch, { recursive: true })
+    const compiled = compileBotThread({
+      grant, digest: botManifestDigest(grant), thread: {}, scratch, profileHome: w.home,
+      nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 60_000 },
+      botTools: { escalate: true, consult: false, memory: true, threads: 'all' }
+    })
+    if (!compiled.ok) throw new Error(compiled.error.message)
+    const authority = createBotAuthority({
+      activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
+      counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
+    })
+    w.d.orch.appToolTurns.register(appTurn({ threadId: w.chat.id, runId: started.runId, bot: authority }))
+    const activation = { botId: 'b1', activationId: 'act-1', lane: 'chat', memoryLane: 'chat', role: 'home' }
+    w.d.orch.setBotAppTools({ bots: { host: { activationOf: (id: string) => (id === w.chat.id ? activation : undefined), jobs } } as never, memory: { activationOf: () => undefined } as never })
+    const gate = Promise.withResolvers<void>()
+    const key = resolveRepositoryIdentity(repo).key
+    const provision = ThreadWorkspaceManager.prototype.provision
+    vi.spyOn(ThreadWorkspaceManager.prototype, 'provision').mockImplementation(async function (this: ThreadWorkspaceManager, ...args) {
+      await gate.promise
+      const place = defaultThreadWorktreePath(w.home, key, args[0], args[1])
+      mkdirSync(join(place, '..'), { recursive: true })
+      writeFileSync(place, 'in the way\n')
+      return provision.apply(this, args)
+    })
+    const { request } = appToolRegistry(w.d.engine, fakeAppToolHost().host)
+    const create = async (key: string) => {
+      const response = await w.d.orch.mcpToolRegistry().call('thread_create', {
+        kind: 'thread', projectId: project.id, title: 'Fix login', workspace: 'new_worktree', message: 'Look at the login page.', clientRequestId: key
+      }, request({ threadId: w.chat.id, runId: started.runId }))
+      expect(response.isError, response.text).toBeFalsy()
+      return JSON.parse(response.text) as Record<string, any>
+    }
+    const done = () => {
+      vi.restoreAllMocks()
+      w.d.engine.markTerminal(started.runId, 'completed')
+    }
+    return { w, gate, create, done }
+  }
+
+  it('a thread it starts answers with its job before its worktree is set up; a worktree that can\'t be made ends that job once, with why', async () => {
+    const setupFailed = vi.fn()
+    const { w, gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }), setupFailed })
+    try {
+      // Answered while the worktree is still being set up: the job, and no setup line to wait for.
+      const made = await create('c1')
+      expect(made).toMatchObject({ job: { jobId: 'job-1' }, firstMessage: { sent: true } })
+      expect(made.setup).toBeUndefined()
+      expect(setupFailed).not.toHaveBeenCalled()
+      gate.resolve()
+      await waitFor(() => setupFailed.mock.calls.length > 0, 'the job told of the failed setup')
+      expect(setupFailed).toHaveBeenCalledWith('b1', 'job-1', expect.objectContaining({ reason: expect.stringMatching(/^Couldn't/), detail: expect.stringMatching(/already exists/), retryable: true }))
+      // The thread keeps the same failure for that run, with its Retry.
+      expect(w.d.store.getThread(made.threadId)?.setupFailure).toMatchObject({ runId: made.firstMessage.runId, retryable: true })
+      // The ledger's own read of the thread (after a lost reply or a restart) finds the same failure for that run.
+      await w.settled(made.firstMessage.runId)
+      expect(jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, made.threadId)).toMatchObject({ status: 'failed', setupFailure: { reason: expect.stringMatching(/^Couldn't/), retryable: true } })
+      // A retry of the call replays the thread, waits on nothing and tells the job nothing more.
+      expect(await create('c1')).toMatchObject({ threadId: made.threadId, replayed: true })
+      expect(setupFailed).toHaveBeenCalledOnce()
+    } finally {
+      done()
+    }
+  })
+
+  it('a bot whose ledger can\'t take a setup failure still waits for setup and is told why', async () => {
+    const { gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }) })
+    try {
+      gate.resolve()
+      const made = await create('c1')
+      expect(made).toMatchObject({ job: { jobId: 'job-1' }, setup: 'failed', setupError: expect.stringMatching(/already exists/) })
+    } finally {
+      done()
+    }
   })
 })

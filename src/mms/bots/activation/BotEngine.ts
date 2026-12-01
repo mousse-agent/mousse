@@ -48,7 +48,7 @@ import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem } from '../../../shared/bots/personal/chat'
 import { jobAskerOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../jobs'
-import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState } from '../../../shared/bots/personal/jobs'
+import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
@@ -10370,6 +10370,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * The run that started job `jobId` never started its agent: setting up its thread's worktree failed (`thread_create`
+   * follows the run it started instead of waiting on it). The job ends as failed with why, once: a job that already
+   * moved on its own (`checkJobs` read the failure when the run ended) or ended is left as it is. A Retry that already
+   * started a newer run does not hide this run's failure; that run's work opens a follow-up job (`followUpJob`).
+   * Never throws.
+   */
+  jobSetupFailed(botId: string, jobId: string, failure: JobSetupFailure): void {
+    let job: BotJob | undefined
+    try {
+      job = this.store.job(jobId)
+    } catch {
+      return
+    }
+    if (!job || job.botId !== botId || job.endedAt || BOT_JOB_ENDED.has(job.state)) return
+    void this.deliverJobNotice(job, 'failed', undefined, { status: 'failed', setupFailure: failure }).catch((error: unknown) => {
+      console.warn('a bot job\'s notice could not be delivered', { jobId, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
   /** The jobs not ended on `threadId` look at their thread now. Never throws. */
   checkJobs(threadId: string): void {
     // The local thread store has no view of a remote worker. Its absence here doesn't prove the worker stopped.
@@ -10433,7 +10453,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = Boolean(registry.pausedReason)
     const activationId = newActivationId()
     let refused: BotEngineError | undefined
@@ -11064,6 +11084,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     jobs: {
       open: (botId, from, input) => this.openJob(botId, from, input),
+      setupFailed: (botId, jobId, failure) => this.jobSetupFailed(botId, jobId, failure),
       message: (botId, threadId, input) => this.threadMessage(botId, threadId, input)
     },
     wakes: {
