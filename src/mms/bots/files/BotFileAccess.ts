@@ -1,5 +1,6 @@
-import { constants, lstatSync, realpathSync, statSync } from 'node:fs'
+import { constants, lstatSync, realpathSync, statSync, type Dirent } from 'node:fs'
 import { lstat, open, readdir, realpath, type FileHandle } from 'node:fs/promises'
+import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
@@ -116,7 +117,7 @@ export class BotFileAccess {
    * file) is decided by its nearest existing folder. The deepest granted folder that holds it decides its access.
    */
   decide(botId: string, path: string, access: 'read' | 'write'): BotFileDecision {
-    const real = this.realOf(path)
+    const real = realPathOf(path)
     const folder = folderToAsk(real, this.isFolder(real))
     if (this.isClosed(real)) return { ok: false, reason: 'protected', real, folder }
     const { scope } = this.setting(botId)
@@ -131,82 +132,19 @@ export class BotFileAccess {
     return { ok: true, real }
   }
 
-  /**
-   * Opens `path` to read for `botId`, only as the plain file the decision was made on: opened without following a link
-   * put at the name since, the same device and file id at the name as in the handle, its real path unchanged, and
-   * decided again by that real path. A file with other names (a hard link) is refused. Undefined: not there.
-   */
-  async openRead(botId: string, path: string): Promise<{ handle: FileHandle; size: number; real: string } | BotFileDecision & { ok: false }> {
-    const decided = this.decide(botId, path, 'read')
-    if (!decided.ok) return decided
-    let handle: FileHandle
-    try {
-      handle = await open(decided.real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    } catch {
-      return { ok: false, reason: 'outside', real: decided.real, folder: folderToAsk(decided.real) }
-    }
-    try {
-      const [opened, named, real] = await Promise.all([handle.stat({ bigint: true }), lstat(decided.real, { bigint: true }), realpath(decided.real)])
-      const again = this.decide(botId, real, 'read')
-      if (!opened.isFile() || !named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev || real !== decided.real || !again.ok || opened.nlink > 1n) {
-        await handle.close()
-        return again.ok ? { ok: false, reason: 'outside', real, folder: folderToAsk(real) } : again
-      }
-      return { handle, size: Number(opened.size), real }
-    } catch {
-      await handle.close().catch(() => undefined)
-      return { ok: false, reason: 'outside', real: decided.real, folder: folderToAsk(decided.real) }
-    }
+  /** Opens `path` to read for `botId` as a checked handle (`openReadChecked`). */
+  openRead(botId: string, path: string): Promise<BotFileOpened | BotFileUnusable | BotFileRefusal> {
+    return openReadChecked(this.scopeOf(botId), path)
   }
 
-  /**
-   * Writes `data` to `path` for `botId`: into a granted folder held read and write, as a new file or over a plain file,
-   * never through a link (the folder it lands in is decided by its real path, and the file is opened without following
-   * one). Returns the real path written, or the refusal.
-   */
-  async write(botId: string, path: string, data: Buffer): Promise<{ real: string } | BotFileDecision & { ok: false }> {
-    const decided = this.decide(botId, path, 'write')
-    if (!decided.ok) return decided
-    const parent = dirname(decided.real)
-    let realParent: string
-    try {
-      realParent = await realpath(parent)
-    } catch {
-      return { ok: false, reason: 'outside', real: decided.real, folder: folderToAsk(parent, true) }
-    }
-    const target = join(realParent, basename(decided.real))
-    const again = this.decide(botId, target, 'write')
-    if (!again.ok) return again
-    let handle: FileHandle
-    try {
-      handle = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0), 0o644)
-    } catch (error) {
-      throw new BotFileAccessError('invalid', `${path} could not be written: ${(error as NodeJS.ErrnoException).code ?? 'error'}.`)
-    }
-    try {
-      const opened = await handle.stat({ bigint: true })
-      if (!opened.isFile() || opened.nlink > 1n) return { ok: false, reason: 'outside', real: target, folder: folderToAsk(target) }
-      await handle.writeFile(data)
-      return { real: target }
-    } finally {
-      await handle.close()
-    }
+  /** Writes `data` to `path` for `botId` (`writeChecked`). */
+  write(botId: string, path: string, data: Buffer): Promise<{ real: string } | BotFileUnusable | BotFileRefusal> {
+    return writeChecked(this.scopeOf(botId), path, data)
   }
 
-  /** The entries of a folder the bot may read: names, with `/` after a folder. */
-  async list(botId: string, path: string): Promise<{ entries: string[]; real: string } | BotFileDecision & { ok: false }> {
-    const decided = this.decide(botId, path, 'read')
-    if (!decided.ok) return decided
-    const names = await readdir(decided.real, { withFileTypes: true })
-    const entries: string[] = []
-    for (const entry of names) {
-      // A link is listed by its name only: following it is a decision of its own when the bot opens it.
-      const shown = entry.isDirectory() ? `${entry.name}/` : entry.name
-      // Mousse's protected places are not shown inside a granted folder.
-      if (this.isClosed(join(decided.real, entry.name))) continue
-      entries.push(shown)
-    }
-    return { entries: entries.sort(), real: decided.real }
+  /** The entries of a folder `botId` may read (`listChecked`). */
+  list(botId: string, path: string): Promise<{ entries: string[]; real: string } | BotFileUnusable | BotFileRefusal> {
+    return listChecked(this.scopeOf(botId), path)
   }
 
   // -- Inner workings --------------------------------------------------------------------------
@@ -274,23 +212,182 @@ export class BotFileAccess {
     }
   }
 
-  /** `path`'s real path: links followed; a path not there yet, its nearest existing folder's real path and the rest. */
-  private realOf(path: string): string {
-    const absolute = resolve(path)
-    let current = absolute
-    const rest: string[] = []
-    for (;;) {
-      try {
-        const real = realpathSync.native(current)
-        return rest.length ? join(real, ...rest.reverse()) : real
-      } catch {
-        const parent = dirname(current)
-        if (parent === current) return absolute
-        rest.push(basename(current))
-        current = parent
-      }
+}
+
+/** `path`'s real path: links followed; a path not there yet, its nearest existing folder's real path and the rest. */
+export function realPathOf(path: string): string {
+  const absolute = resolve(path)
+  let current = absolute
+  const rest: string[] = []
+  for (;;) {
+    try {
+      const real = realpathSync.native(current)
+      return rest.length ? join(real, ...rest.reverse()) : real
+    } catch {
+      const parent = dirname(current)
+      if (parent === current) return absolute
+      rest.push(basename(current))
+      current = parent
     }
   }
+}
+
+/** A refusal by the file check (`BotFileScope.decide`). */
+export type BotFileRefusal = Exclude<BotFileDecision, { ok: true }>
+
+/**
+ * Allowed, but not something the operation can use: `missing` (not there), `no_folder` (the folder a new file goes in
+ * is not there), `folder` (a folder where a file was meant), `not_folder` (a file where a folder was meant), `not_file`
+ * (a device, a pipe), `linked` (a file with other names, a hard link, which may be a file outside the folder).
+ */
+export interface BotFileUnusable {
+  unusable: 'missing' | 'no_folder' | 'folder' | 'not_folder' | 'not_file' | 'linked'
+  real: string
+}
+
+/** A checked handle to read: the caller closes it. */
+export interface BotFileOpened {
+  handle: FileHandle
+  size: number
+  real: string
+}
+
+/**
+ * `rest` with the bot's own folders (its files folder, the turn's scratch folder) open to read and write: a path whose
+ * real path is in one of them is allowed, any other is decided by `rest` (the owner's file access). A write that
+ * touches Git metadata is refused wherever it is (`touchesGitMetadata`), as the bot's file check refuses it.
+ */
+export function withOwnFolders(own: readonly string[], rest: BotFileScope): BotFileScope {
+  const roots = own.map(realOrSelf)
+  return {
+    decide(path, access) {
+      const real = realPathOf(path)
+      if (access === 'write' && (touchesGitMetadata(path, path) || touchesGitMetadata(real, real))) return { ok: false, reason: 'protected', real, folder: folderToAsk(real) }
+      if (roots.some((root) => inside(root, real))) return { ok: true, real }
+      return rest.decide(path, access)
+    }
+  }
+}
+
+const RACED = (real: string): BotFileRefusal => ({ ok: false, reason: 'outside', real, folder: folderToAsk(real) })
+
+/**
+ * Opens `path` to read under `scope`, only as the plain file the decision was made on: opened without following a link
+ * put at the name since, the same device and file id at the name as in the handle, its real path unchanged, and
+ * decided again by that real path. A file with other names (a hard link) is `linked`.
+ */
+export async function openReadChecked(scope: BotFileScope, path: string): Promise<BotFileOpened | BotFileUnusable | BotFileRefusal> {
+  const decided = scope.decide(path, 'read')
+  if (!decided.ok) return decided
+  let handle: FileHandle
+  try {
+    handle = await open(decided.real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { unusable: 'missing', real: decided.real }
+    if (code === 'EISDIR') return { unusable: 'folder', real: decided.real }
+    return RACED(decided.real)
+  }
+  try {
+    const [opened, named, real] = await Promise.all([handle.stat({ bigint: true }), lstat(decided.real, { bigint: true }), realpath(decided.real)])
+    if (opened.isDirectory()) {
+      await handle.close()
+      return { unusable: 'folder', real }
+    }
+    const again = scope.decide(real, 'read')
+    if (!again.ok) {
+      await handle.close()
+      return again
+    }
+    if (!opened.isFile()) {
+      await handle.close()
+      return { unusable: 'not_file', real }
+    }
+    if (!named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev || !samePath(real, decided.real)) {
+      await handle.close()
+      return RACED(real)
+    }
+    if (opened.nlink > 1n) {
+      await handle.close()
+      return { unusable: 'linked', real }
+    }
+    return { handle, size: Number(opened.size), real }
+  } catch {
+    await handle.close().catch(() => undefined)
+    return RACED(decided.real)
+  }
+}
+
+/**
+ * Writes `data` to `path` under `scope`: as a new file or over a plain file, in a folder that is there, never through a
+ * link (the folder it lands in is decided by its real path, and the file is opened without following one). The file is
+ * emptied only after it is known to be the plain file decided on. Returns the real path written, or why not.
+ */
+export async function writeChecked(scope: BotFileScope, path: string, data: Buffer): Promise<{ real: string } | BotFileUnusable | BotFileRefusal> {
+  const decided = scope.decide(path, 'write')
+  if (!decided.ok) return decided
+  const parent = dirname(decided.real)
+  let realParent: string
+  try {
+    realParent = await realpath(parent)
+  } catch {
+    return { unusable: 'no_folder', real: decided.real }
+  }
+  const target = join(realParent, basename(decided.real))
+  const again = scope.decide(target, 'write')
+  if (!again.ok) return again
+  let handle: FileHandle
+  try {
+    handle = await open(target, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o644)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EISDIR') return { unusable: 'folder', real: target }
+    if (code === 'ELOOP') return RACED(target)
+    throw new BotFileAccessError('invalid', `${path} could not be written: ${code ?? 'error'}.`)
+  }
+  try {
+    const [opened, real] = await Promise.all([handle.stat({ bigint: true }), realpath(target)])
+    if (opened.isDirectory()) return { unusable: 'folder', real: target }
+    if (!opened.isFile()) return { unusable: 'not_file', real: target }
+    if (!samePath(real, target)) return RACED(real)
+    if (opened.nlink > 1n) return { unusable: 'linked', real: target }
+    await handle.truncate(0)
+    await handle.write(data, 0, data.length, 0)
+    return { real: target }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * The entries of a folder `scope` lets the bot read: names, with `/` after a folder. A link is listed by its name only:
+ * following it is a decision of its own when the bot opens it. Mousse's protected places are not shown.
+ */
+export async function listChecked(scope: BotFileScope, path: string): Promise<{ entries: string[]; real: string } | BotFileUnusable | BotFileRefusal> {
+  const decided = scope.decide(path, 'read')
+  if (!decided.ok) return decided
+  let names: Dirent[]
+  try {
+    names = await readdir(decided.real, { withFileTypes: true })
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return { unusable: 'missing', real: decided.real }
+    if (code === 'ENOTDIR') return { unusable: 'not_folder', real: decided.real }
+    return RACED(decided.real)
+  }
+  // A folder swapped for a link between the decision and the read is not listed.
+  try {
+    if (!samePath(await realpath(decided.real), decided.real)) return RACED(decided.real)
+  } catch {
+    return { unusable: 'missing', real: decided.real }
+  }
+  const entries: string[] = []
+  for (const entry of names) {
+    const seen = scope.decide(join(decided.real, entry.name), 'read')
+    if (!seen.ok && seen.reason === 'protected') continue
+    entries.push(entry.isDirectory() ? `${entry.name}/` : entry.name)
+  }
+  return { entries: entries.sort(), real: decided.real }
 }
 
 /** Whether `path` is `root` or inside it, a drive root (`F:\`) included. Case-insensitive on Windows. */
@@ -299,6 +396,11 @@ export function inside(root: string, path: string, platform: NodeJS.Platform = p
   const b = platform === 'win32' ? path.toLowerCase() : path
   const child = relative(a, b)
   return child === '' || (!isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`))
+}
+
+/** Whether `a` and `b` name the same place (case-insensitive on Windows, as `inside` compares). */
+function samePath(a: string, b: string): boolean {
+  return inside(a, b) && inside(b, a)
 }
 
 /** The folder to ask for to reach `path`: the folder itself, or the folder that holds a file. */

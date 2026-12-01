@@ -346,7 +346,7 @@ export function pathFormWall(tool: string, raw: string, home: string = homedir()
 }
 
 /** The wall for a path the owner's file access refuses: with the folder to ask for, unless no grant can reach it. */
-function fileWall(tool: string, path: string, access: 'read' | 'write', decided: Exclude<BotFileDecision, { ok: true }>): WallReason {
+export function fileWall(tool: string, path: string, access: 'read' | 'write', decided: Exclude<BotFileDecision, { ok: true }>): WallReason {
   if (decided.reason === 'protected') return { kind: 'path', tool, path, access }
   return {
     kind: 'path', tool, path, access, folder: decided.folder,
