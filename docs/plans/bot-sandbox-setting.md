@@ -37,6 +37,8 @@ Off removes only the bot sandbox. Commands run like the owner's own threads on t
 - the bot's identity;
 - a filtered command environment: the service's environment and the provider's credentials never reach a bot's command.
 
+Claude Code with the sandbox off also runs without its own subprocess scrub (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0`): on Linux the scrub needs bubblewrap and socat and sandboxes every command itself, so it would bring back the very failures Off is for. Mousse's command file (`CLAUDE_ENV_FILE`, which Claude Code runs before each command) unsets the provider's credentials instead.
+
 Codex with the sandbox off keeps the command grant gate and read-only children: a bot without **Run commands** still can't run a command or edit a file.
 
 ## On, per launcher

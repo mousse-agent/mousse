@@ -21,6 +21,8 @@ import { readRefusal } from '../../run/mcp/appTools/refusal'
 import type { ToolHost } from '../adapter'
 import { CLAUDE_LOCKED_TOOLS_ITEMS, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_TURN_EXTRA_ARGS } from '../vendors/claude/turnFrames'
+import { isClaudeCloudSignInVariable } from '../vendors/claude/accountSubject'
+import { isClaudeSignInVariable } from './apiKey'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../windowsProviderProcess'
 import { trackChildProcess } from '../../diagnostics/liveCounts'
 import { LINUX_RUN_KEPT_OPEN, LINUX_SYSTEM_FOLDERS } from '../linuxFolders'
@@ -72,18 +74,51 @@ export const CLAUDE_BUILTIN_TOOLS: readonly string[] = Object.freeze([
 export const CLAUDE_PLAN_TOOLS: readonly string[] = Object.freeze(['EnterPlanMode', 'ExitPlanMode'])
 
 /**
- * Variables that hold Claude Code's credential: never visible to a sandboxed command (`credentials.envVars`). Every bot
- * command, sandboxed or not, also runs with Claude Code's own subprocess scrub (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`,
- * set on every bot turn), which removes these and the other credentials it knows of from the environment of each
- * process it starts.
+ * Variables that hold Claude Code's credential: never visible to a sandboxed command (`credentials.envVars`). A held
+ * turn's commands also run with Claude Code's own subprocess scrub (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`), which removes
+ * these and the other credentials it knows of from the environment of each process it starts. Commands outside the
+ * sandbox lose them through `claudeCommandEnvFile` instead.
  */
 export const CLAUDE_KEY_VARIABLES: readonly string[] = Object.freeze(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'])
+
+/**
+ * The variables of a bot turn's environment (`env`) its commands must not see when they run outside the sandbox: the
+ * provider's credentials and routes (`CLAUDE_KEY_VARIABLES`, `ANTHROPIC_CUSTOM_HEADERS`, every `isClaudeSignInVariable`)
+ * and the active cloud's sign-in (`isClaudeCloudSignInVariable`). Only names a shell can unset, sorted.
+ */
+export function claudeCommandHiddenVariables(env: NodeJS.ProcessEnv): string[] {
+  const names = new Set<string>([...CLAUDE_KEY_VARIABLES, 'ANTHROPIC_CUSTOM_HEADERS'])
+  for (const name of Object.keys(env)) if (isClaudeSignInVariable(name) || isClaudeCloudSignInVariable(name)) names.add(name)
+  return [...names].filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)).sort()
+}
+
+/**
+ * The commands' environment of a bot turn whose commands run outside Claude Code's sandbox (the owner turned it off, or
+ * none runs): the turn runs without Claude Code's subprocess scrub, which on Linux needs bubblewrap and socat and
+ * puts every command in a sandbox of its own (2.1.291: with no bubblewrap Claude Code won't start, with no socat every
+ * command fails, and on WSL with a Windows drive mounted every command fails). Instead Claude Code runs `CLAUDE_ENV_FILE`
+ * at the start of each command's shell, before the command (read in the pinned binary: its Bash tool puts the file's
+ * text ahead of the command, for background commands too), and Mousse's file unsets `claudeCommandHiddenVariables`
+ * there. Written again on every turn, so a command can't keep a change to it; named by its text, so a warm process's
+ * launch stays the same while the names do. Returns the variables to set on the turn.
+ *
+ * Without a sandbox a command runs as the owner's account: it can still read their credential files, and the
+ * environment of the processes they run. This keeps the provider's credentials out of what a command is handed, as
+ * Claude Code's scrub does, not out of its reach.
+ */
+export function claudeCommandEnvFile(env: NodeJS.ProcessEnv, folder: string): Record<string, string> {
+  const text = `unset -v ${claudeCommandHiddenVariables(env).join(' ')}\n`
+  mkdirSync(folder, { recursive: true, mode: 0o700 })
+  const path = join(folder, `command-env-${createHash('sha256').update(text).digest('hex').slice(0, 16)}.sh`)
+  writeFileSync(path, text, { mode: 0o600 })
+  return { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '0', CLAUDE_ENV_FILE: path }
+}
 
 /**
  * How a bot turn's Bash runs on Claude Code, from the turn's command sandbox (`BotAuthority.sandbox.policy`,
  * `claudeCommands`):
  * - `open`: the owner turned the sandbox off. Bash runs as in the owner's own threads, without a sandbox; every call
- *   still goes through the grant gate, and Claude Code's subprocess scrub keeps the provider's credentials out of its
+ *   still goes through the grant gate, and `claudeCommandEnvFile` keeps the provider's credentials out of its
  *   environment;
  * - `held`: in Claude Code's sandbox (`claudeLockedSandbox`), with the network blocked, or open through Mousse's proxy
  *   on `proxyPort` (`sharedBotConnectProxy`);

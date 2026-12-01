@@ -85,6 +85,11 @@ const CLOUD_SIGN_IN_VARIABLES: ReadonlyArray<{ routes: readonly string[]; names:
   ]) }
 ]
 
+/** Whether `name` is one of a cloud's sign-in variables (AWS, Google, Azure) a Claude route may run on. */
+export function isClaudeCloudSignInVariable(name: string): boolean {
+  return CLOUD_SIGN_IN_VARIABLES.some(({ names }) => names instanceof RegExp ? names.test(name) : names.has(name))
+}
+
 /** Claude's own configuration families, kept as families so a new model or setting needs no Mousse update. */
 const CLAUDE_CONFIGURATION_VARIABLE = /^(ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_.*CONFIG_DIR$|VERTEX_REGION_CLAUDE_|ENABLE_PROMPT_CACHING_)/
 const SIGN_IN_SUPPORT_VARIABLE = /^(NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|(HTTPS?|ALL|NO)_PROXY|(https?|all|no)_proxy)$/
