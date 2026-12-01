@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
 import { BLOB_TEXT_THRESHOLD } from '../src/mms/data/threadDb/threadBlobs'
-import { INDEX_FILE } from '../src/mms/data/threadDb/threadIndex'
+import { INDEX_FILE, SEARCH_SCOPE_TABLE, searchSql } from '../src/mms/data/threadDb/threadIndex'
 import { closeSharedThreadDbClient, ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import type { ChatMessage } from '../src/shared/types'
 
@@ -173,6 +173,59 @@ describe('thread search index', () => {
     for (const query of ['needle', 'ne']) {
       const hits = (await store.searchThreadsAsync(query, 2, { perThread: true })).filter((hit) => hit.matchType === 'message')
       expect(hits.map((hit) => [hit.threadId, hit.messageId])).toEqual([[busy, 'b0'], [quiet, 'q2']])
+    }
+  })
+
+  it('answers each search from its own threads only, in their order, for long and short queries', async () => {
+    // The index's own answers: the store drops a hit of a thread it did not ask for, which would hide a leak.
+    const answers: Array<{ asked: string[]; got: string[] }> = []
+    const callIndex = ThreadDbClient.prototype.callIndex
+    vi.spyOn(ThreadDbClient.prototype, 'callIndex').mockImplementation(async function (this: ThreadDbClient, ...args: Parameters<ThreadDbClient['callIndex']>) {
+      const result = await (callIndex as (...a: unknown[]) => Promise<unknown>).apply(this, args)
+      if (args[0] === 'indexSearch') {
+        const request = args[2] as { threads: Array<{ id: string }> }
+        answers.push({ asked: request.threads.map((t) => t.id), got: (result as Array<{ threadId: string }>).map((hit) => hit.threadId) })
+      }
+      return result
+    } as never)
+    const store = open(home())
+    const many = thread(store, 'A many', Array.from({ length: 60 }, (_, i) => message(`a${i}`, `needle ${i}`)))
+    const hidden = thread(store, 'B hidden', [message('b1', 'needle hidden')])
+    const last = thread(store, 'C last', [message('c0', 'nothing'), message('c1', 'one needle')])
+    const fromMany = Array.from({ length: 60 }, (_, i) => `a${i}`)
+    for (const query of ['needle', 'ne']) {
+      // Every thread first, so the searches that hide one run right after one that listed it.
+      const all = await store.searchThreadsAsync(query, 100)
+      expect(messageIds(all)).toEqual([...fromMany, 'b1', 'c1'])
+      expect(messageIds(all)).toEqual(messageIds(store.searchThreads(query, 100)))
+      expect(messageIds(await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== hidden }))).toEqual([...fromMany, 'c1'])
+      const perThread = (await store.searchThreadsAsync(query, 100, { allow: (t) => t.id !== many, perThread: true })).filter((hit) => hit.matchType === 'message')
+      expect(perThread.map((hit) => [hit.threadId, hit.messageId])).toEqual([[hidden, 'b1'], [last, 'c1']])
+    }
+    expect(answers.length).toBe(6)
+    for (const { asked, got } of answers) expect(got.filter((id) => !asked.includes(id))).toEqual([])
+  })
+
+  // A long query's match finds its thread in the search's scope by key; scanning the scope per match took seconds on
+  // 48,000 real messages and 200 threads. A short query reads the scoped threads' rows by thread, not every row.
+  it('finds scoped matches by key, for every kind of search', async () => {
+    const path = home()
+    const store = open(path)
+    thread(store, 'Plan', [message('m1', 'plan needle')])
+    expect(messageIds(await store.searchThreadsAsync('needle'))).toEqual(['m1'])
+    const db = new DatabaseSync(join(path, INDEX_FILE))
+    try {
+      db.exec(SEARCH_SCOPE_TABLE)
+      for (const trigram of [true, false]) for (const perThread of [false, true]) {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN ${searchSql({ trigram, perThread })}`).all(trigram ? '"needle"' : 'ne', 50, 0) as Array<{ detail: string }>)
+          .map((row) => row.detail).join('\n')
+        const kind = `trigram ${trigram}, perThread ${perThread}`
+        if (trigram) expect(plan, kind).toContain('SEARCH s USING PRIMARY KEY (id=?)')
+        else expect(plan, kind).toMatch(/SEARCH m USING INDEX \w+ \(thread_id=\?\)/)
+        expect(plan, kind).not.toMatch(trigram ? /SCAN s\b/ : /SCAN m\b/)
+      }
+    } finally {
+      db.close()
     }
   })
 
