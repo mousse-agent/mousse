@@ -264,7 +264,7 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, heuristicTitle, normalizeTitle, titleContextOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import {
   buildPermissionModeChangeNotice,
   getLastUserPermissionMode,
@@ -1129,6 +1129,8 @@ interface ContinuationTurnPayload {
 const CONTINUATION_CALL_WAIT_MS = 10_000
 /** How long Automatic naming may take to title a thread, all its attempts together, before the title from the message stays. */
 const AUTOMATIC_TITLE_DEADLINE_MS = 25_000
+/** How long an explicit Regenerate title waits for Automatic's first provider checks on a cold daemon before falling back. */
+const REGENERATE_TITLE_PROBE_WAIT_MS = 5_000
 /** The most models Automatic naming asks for one title or branch name before it gives up. */
 const AUTOMATIC_NAMING_ATTEMPTS = 3
 /** The most threads that wait for Automatic's first provider checks to be named once more (`pendingColdStartRefinements`). */
@@ -13395,19 +13397,26 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * A title for Regenerate: the first request, up to two later ones and the opening of the first reply, on the chosen
-   * title model or Automatic's; with neither (First line only, no connected model, providers not checked yet), or when
-   * the model fails or names nothing, the title from the first message. Empty only when the thread has no message that
-   * names anything.
+   * A title for Regenerate: the first substantive request, up to two later ones and the opening of its reply, on the
+   * chosen title model or Automatic's; on a cold daemon where providers have not finished their first check yet, waits
+   * briefly for those checks before falling back. With no model available or when the model fails or names nothing,
+   * uses the best heuristic title from the conversation. Empty only when the thread has no message that names anything.
    */
   async generateThreadTitle(messages: ChatMessage[], threadId?: string): Promise<string> {
     const context = titleContextOf(messages)
     if (!context) {
       throw new Error('A user message is required to generate a title.')
     }
-    // Regenerate always names the thread: a message that names nothing ("hello there") is used as written.
-    const heuristic = heuristicTitle(context.request) || fitTitle(cleanTitleText(context.request).text)
-    const availability = this.titleNamingAvailability(threadId ? this.threadScope(threadId) : undefined, threadId)
+    // Regenerate always names the thread: a message that names nothing ("hello there") is used as written only when no
+    // message in the conversation names a topic.
+    const heuristic = heuristicTitleFromContext(context)
+    const scope = threadId ? this.threadScope(threadId) : undefined
+    let availability = this.titleNamingAvailability(scope, threadId)
+    if (availability === 'automatic_pending' && this.titleProbes) {
+      await this.waitForTitleProbes()
+      this.titleModels().rebuild()
+      availability = this.titleNamingAvailability(scope, threadId)
+    }
     if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristic
     try {
       return (await this.generateTitleText(context, threadId, undefined, 'regenerate')) ?? heuristic
@@ -13454,6 +13463,24 @@ export class OrchestratorService extends EventEmitter {
       this.titleProbes = instances.snapshots(scope).then(() => undefined, () => undefined).finally(() => { this.titleProbes = undefined })
     } catch {
       this.titleProbes = undefined
+    }
+  }
+
+  /** Waits briefly for in-flight provider checks started by Automatic naming (bounded so Regenerate never hangs). */
+  private async waitForTitleProbes(timeoutMs = REGENERATE_TITLE_PROBE_WAIT_MS): Promise<void> {
+    const pending = this.titleProbes
+    if (!pending) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
     }
   }
 
@@ -14092,9 +14119,9 @@ export class OrchestratorService extends EventEmitter {
       // more after its next finished reply.
       if (this.namingRevision(threadId) !== revision) return
     }
-    // No model named it and the first message's title rules named nothing ("hello there"): the message as written, as
-    // with no model at all, rather than "New Chat" for good. Without words (attachments only) the name stays.
-    const fallback = isDefaultThreadName(thread.name) && context ? fitTitle(cleanTitleText(context.request).text) || thread.name : thread.name
+    // No model named it and the first message's title rules named nothing ("hello there"): use the best fallback from
+    // the conversation, rather than "New Chat" for good. Without words (attachments only) the name stays.
+    const fallback = isDefaultThreadName(thread.name) && context ? heuristicTitleFromContext(context) || thread.name : thread.name
     this.writeThreadTitle(threadId, thread, title ?? fallback, 'final')
   }
 

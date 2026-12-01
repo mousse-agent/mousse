@@ -594,6 +594,55 @@ describe('Automatic naming', () => {
     expect(none.oneShot).not.toHaveBeenCalled()
   })
 
+  it('Regenerate never yields a bare greeting when later turns name the topic, whether a model answers, echoes "hi", fails or is off', async () => {
+    const messages = [
+      user('hi'),
+      user('yo'),
+      assistant('Hey! What would you like to work on?'),
+      user('btw, Codex provider on Mac Mini stopped responding. Can you figure out why?'),
+      assistant('The local proxy is returning 503 after OpenAI 429s on gpt-6.2-sol.'),
+      user('thanks')
+    ]
+    // Model answers: sees the substantive request and reply, never the leading greetings.
+    const answering = setup({ providers: connected(), answers: ['Codex provider stopped on Mac mini'] })
+    expect(await answering.orch.generateThreadTitle(messages, 't1')).toBe('Codex provider stopped on Mac mini')
+    expect(answering.requests()[0]!.prompt).toContain('Request: btw, Codex provider on Mac Mini stopped responding.')
+    expect(answering.requests()[0]!.prompt).toContain('Reply began: The local proxy is returning 503')
+    expect(answering.requests()[0]!.prompt).not.toContain('Request: hi')
+    expect(answering.requests()[0]!.prompt).not.toContain('What would you like to work on?')
+
+    // Model echoes a bare greeting: rejected by normalizeTitle, falls back to the substantive heuristic.
+    const echoing = setup({ providers: connected(), answers: ['hi'] })
+    expect(await echoing.orch.generateThreadTitle(messages, 't1')).toBe('Codex provider on Mac Mini stopped')
+
+    // All models fail: falls back to the substantive heuristic, never "hi".
+    const failing = setup({ providers: connected(), answer: () => new Error('offline') })
+    expect(await failing.orch.generateThreadTitle(messages, 't1')).toBe('Codex provider on Mac Mini stopped')
+
+    // First line only: uses the substantive heuristic, never "hi".
+    const off = setup({ providers: connected(), mode: 'off' })
+    expect(await off.orch.generateThreadTitle(messages, 't1')).toBe('Codex provider on Mac Mini stopped')
+  })
+
+  it('Regenerate on a cold daemon waits for provider probes to settle before asking Automatic', async () => {
+    let releaseProbe!: () => void
+    const h = setup({ providers: { snapshots: [unchecked(ready.claude())] }, answers: ['Codex 429 on Mac mini'] })
+    h.probes.mockImplementationOnce(async () => {
+      await new Promise<void>((resolve) => { releaseProbe = resolve })
+      h.checked([ready.claude()])
+      return [ready.claude()]
+    })
+    const pending = h.orch.generateThreadTitle([
+      user('hi'),
+      user('Codex provider stopped responding on Mac mini'),
+      assistant('OpenAI returned 429 for gpt-6.2-sol.')
+    ], 't1')
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined())
+    releaseProbe()
+    expect(await pending).toBe('Codex 429 on Mac mini')
+    expect(picked(h)).toEqual(['claude/haiku'])
+  })
+
   it('First line only names threads from their first line with a model connected, and asks no model', async () => {
     const h = setup({ providers: connected(), mode: 'off', answers: ['OAuth callback loop'] })
     h.orch.nameThreadOnFirstSend('t1', 'Please fix the OAuth loop', 0)

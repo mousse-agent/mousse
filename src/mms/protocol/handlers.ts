@@ -3312,8 +3312,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
-      const messages = ctx.mms.orchestrator.getMessages(threadId)
       const before = ctx.mms.threads.getThread(threadId)
+      if (!before) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      await ctx.mms.threads.warmThread?.(threadId)
+      const messages = ctx.mms.orchestrator.getMessages(threadId)
       const title = await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
       if (!title) throw new DomainRpcError('title_unavailable', 'The title model returned an empty title.')
       // A rename made while the title was being written wins over it.
