@@ -3028,7 +3028,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const told = job ?? (notify && firstSent ? await botNotify(created.threadId, created.title, args.firstMessage as string, ctx) : {})
           // A job the ledger keeps is the answer: the bot hears of a worktree that could not be set up in its job's notice.
           const followed = firstSent && job && created.firstMessage?.sent === true && followJobSetup(created.threadId, created.firstMessage, job.job.jobId, ctx)
-          const setup = firstSent && !followed ? await setupOf(host, created.threadId, created.firstMessage) : {}
+          const setup = firstSent && created.firstMessage?.sent === true && !followed ? await setupOf(host, created.threadId, created.firstMessage) : {}
           return json({
             ...told,
             ...setup,
