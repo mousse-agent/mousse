@@ -389,7 +389,8 @@ const isTable = (value: unknown): value is Record<string, unknown> => Boolean(va
  * by default every variable of its own process, which the owner's tokens reach (`GH_TOKEN` and the like). Here it
  * inherits only Codex's core variables (`PATH`, `HOME`, the user, locale and temporary folders: none a credential),
  * sets `locked` over them but for `PATH`, and keeps only `locked`'s names. `PATH` comes from Codex's own process, which
- * is the app-server's with Codex's own helper folders in front (checked on the real 0.162.1). Keeping only those names
+ * is the app-server's with Codex's own helper folders in front (checked on the real 0.162.1), unless the owner's own
+ * `set` has one: that would win, so the bot's own `PATH` is set over it. Keeping only those names
  * also drops what the owner's own `set` adds: thread config merges over the owner's tables key by key, so the owner's
  * keys can't be removed, only filtered out (with `filters` when the owner's config uses them: Codex then reads only
  * `filters` and ignores a `include_only` list). Codex's shell snapshot is
@@ -408,9 +409,13 @@ export function codexBotShellEnvironment(locked: NodeJS.ProcessEnv, owner?: Reco
   }
   const ours = (key: string): string | undefined => names.find((name) => name.toLowerCase() === key.toLowerCase())
   // An owner's key that is one of ours in another spelling takes our value, so neither spelling carries the owner's.
+  // The owner's own `PATH` would win over Codex's process's (Codex merges `set` last), so the bot's `PATH` is set then,
+  // in the owner's spelling and in ours.
   for (const key of isTable(owner?.set) ? Object.keys(owner.set) : []) {
     const name = ours(key)
-    if (name !== undefined && name !== key && name.toUpperCase() !== 'PATH') set[key] = locked[name]!
+    if (name === undefined) continue
+    if (name.toUpperCase() === 'PATH') set[key] = set[name] = locked[name]!
+    else if (name !== key) set[key] = locked[name]!
   }
   const keep = names.length ? names : [CODEX_NO_VARIABLE]
   const config: Record<string, CodexConfigValue> = {

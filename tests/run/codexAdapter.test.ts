@@ -16,6 +16,7 @@ import { CodexTurnFailure, createCodexProviderService, type CodexChatInput, type
 import { STOP_GRACE_MS } from '../../src/mms/harness/stopProcesses'
 import { decideUsageLimit } from '../../src/mms/run/pausePolicy'
 import { codexRulesUnavailable } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
 import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -2589,9 +2590,9 @@ describe('a bot turn on Codex', () => {
     expect(saved.threads['thread-1']).toMatchObject({ codexThreadId: 'thr-2', instructionsHash: expect.any(String) })
   })
 
-  /** A real bot authority over its files folder, a folder it may change and one it may read. */
-  function realBot(tools: NeutralTool[], policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }, startFailed?: (unavailable: BotSandboxUnavailable) => void) {
-    const files = join(home, 'files')
+  /** A real bot authority over its files folder (`filesName` in the test home), a folder it may change and one it may read. */
+  function realBot(tools: NeutralTool[], policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }, startFailed?: (unavailable: BotSandboxUnavailable) => void, filesName = 'files') {
+    const files = join(home, filesName)
     const docs = join(home, 'docs')
     const ref = join(home, 'ref')
     const scratch = join(home, 'scratch')
@@ -2770,6 +2771,44 @@ describe('a bot turn on Codex', () => {
     if (!held) expect(line).toContain("Codex can't keep commands in the sandbox while you have Codex command rules")
   })
 
+  // About and the probe read the rules a thread of that bot would load: on one Codex entry, a project the owner trusts
+  // that one bot works in marks only that bot's sandbox unavailable, whichever bot's thread started last.
+  it("About reads each bot's own Codex rules: one bot's project rules don't reach another bot on the same entry", async () => {
+    const a = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, () => {}, 'files-a')
+    const b = realBot(['read'], { kind: 'held', revision: 1, network: { kind: 'open' } }, undefined, 'files-b')
+    const dotCodex = join(home, 'project', '.codex')
+    mkdirSync(join(dotCodex, 'rules'), { recursive: true })
+    const file = join(dotCodex, 'rules', 'default.rules')
+    writeFileSync(file, RULE)
+    const line = botSandboxSystemLine({ kind: 'unavailable', revision: 1, ...codexRulesUnavailable([file]) }, 'this computer').replace(/^- /, '')
+    const replay = transport([
+      ...handshake(),
+      // Bot A's thread: its folder's layers include the trusted project with a rule.
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [{ name: { type: 'project', dotCodexFolder: dotCodex }, disabledReason: null, config: {} }] } }),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`),
+      ...message('msg-1', ['Done']),
+      completed('completed'),
+      // Bot B's thread, last: its folder has no project.
+      ...setupRead(7),
+      ...threadStart(8, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(9, 'go', 'turn-2'),
+      ...message('msg-2', ['Done'], 'turn-2'),
+      completed('completed', 'turn-2')
+    ])
+    const codex = service(replay)
+    const adapter = new CodexAdapter(() => codex)
+    await adapter.startTurn(input({ prompt: 'go', cwd: a.scratch }), recordingSink(), control(), { ...host(), bot: a.bot })
+    await adapter.startTurn(input({ prompt: 'go', threadId: 'thread-2', runId: 'run-2', attemptId: 'attempt-2', cwd: b.scratch }), recordingSink(), control(), { ...host(), bot: b.bot })
+    replay.assertDone()
+    const support = codexBotSandboxSupport({ platform: 'linux', program: codex.botSandboxProgram() })
+    expect(support.unsupported!({ kind: 'open' }, { folder: a.files })).toMatchObject({ reason: 'command_rules', detail: expect.stringContaining(file) })
+    expect(support.unsupported!({ kind: 'open' }, { folder: b.files })).toBeUndefined()
+    // A bot no thread has read yet: the system and user configs' rules only.
+    expect(support.unsupported!({ kind: 'open' }, { folder: join(home, 'files-c') })).toBeUndefined()
+  })
+
   // Codex gives a command every variable of its own process unless the thread's `shell_environment_policy` says
   // otherwise, and the owner's own `set` and `filters` merge under the thread's key by key. A bot's commands, sandbox on
   // or off, get only the bot's command environment: the owner's tokens and the owner's own `set` never reach them.
@@ -2780,8 +2819,15 @@ describe('a bot turn on Codex', () => {
       form: 'filters (the keyed form: with it Codex ignores an include_only list)',
       owner: { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', path: 'include' } },
       keep: { 'shell_environment_policy.filters': { GH_TOKEN: 'exclude', path: 'include', HOME: 'include', TMPDIR: 'include' } }
+    },
+    // Codex merges `set` last, so the owner's own PATH would win over Codex's: the bot's PATH is set over it.
+    {
+      form: 'its own PATH',
+      owner: { set: { PATH: '/home/me/owner-bin' } },
+      keep: { 'shell_environment_policy.include_only': ['PATH', 'HOME', 'TMPDIR'] },
+      path: { PATH: '/usr/bin' }
     }
-  ])("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep }) => {
+  ] as Array<{ form: string; owner: Record<string, unknown>; keep: Record<string, unknown>; path?: Record<string, string> }>)("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep, path }) => {
     const failed: BotSandboxUnavailable[] = []
     const { bot, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 }, (unavailable) => failed.push(unavailable))
     // The owner's own Codex rules: with the sandbox off they apply as in the owner's own threads, and commands still run.
@@ -2797,7 +2843,7 @@ describe('a bot turn on Codex', () => {
           ...BOT_FEATURES,
           'shell_environment_policy.inherit': 'core',
           'shell_environment_policy.experimental_use_profile': false,
-          'shell_environment_policy.set': { HOME: '/home/me', TMPDIR: posix.join(scratch, 'tmp') },
+          'shell_environment_policy.set': { HOME: '/home/me', TMPDIR: posix.join(scratch, 'tmp'), ...path },
           ...keep,
           allow_login_shell: false,
           model_provider: 'openai'

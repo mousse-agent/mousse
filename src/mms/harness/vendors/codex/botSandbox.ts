@@ -31,10 +31,11 @@ export interface CodexSandboxProgram {
   /** The folder of the Codex package (`codexPackageOf`), which its sandbox runs Codex's own executable from again. */
   codexPackage?: string
   /**
-   * The owner's Codex command rules files a bot's thread would load now (`codexRulesFiles`), read at each resolve: while
-   * there is one, a held command could run outside the sandbox (`codexRulesUnavailable`).
+   * The owner's Codex command rules files a thread of the bot working in `folder` (`BotSandboxBot.folder`) would load now
+   * (`codexRulesFiles`), read at each resolve: while there is one, a held command could run outside the sandbox
+   * (`codexRulesUnavailable`).
    */
-  rules?: () => readonly string[]
+  rules?: (folder?: string) => readonly string[]
 }
 
 /** How long a Codex sandbox probe may take: Codex loads its config first, and Windows sets up its sandbox's folders. */
@@ -59,10 +60,10 @@ export function codexBotSandboxSupport(input: {
     runtime: 'codex',
     key: program ? [platform, program.launch.command, ...program.launch.args, program.env.PATH ?? program.env.Path ?? '', program.env.CODEX_HOME ?? '', ...codexConfigOverrideArgs(program.args)].join('\u0000') : `${platform}\u0000none`,
     ...(windows ? { readsAll: true } : {}),
-    unsupported: () => {
+    unsupported: (_network, bot) => {
       if (platform !== 'linux' && platform !== 'darwin' && !windows) return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
       if (!program) return { reason: 'start_failed', provider: PROVIDER, detail: "Mousse couldn't find Codex for this provider entry.", repair: 'none' }
-      const rules = program.rules?.() ?? []
+      const rules = program.rules?.(bot?.folder) ?? []
       return rules.length ? codexRulesUnavailable(rules) : undefined
     },
     probe: async (network) => {
@@ -112,26 +113,31 @@ function inlineToml(value: unknown): string {
 }
 
 /**
- * The config overrides among an app-server's arguments (`CodexSandboxProgram.args`), in order, as `-c key=value` pairs:
- * `-c` and `--config` in each of their forms, and `--enable` / `--disable` as the `features.<name>` they stand for.
- * Everything else (`--listen`, a flag of a later Codex) is left out: `codex sandbox` takes only these.
+ * The config overrides among an app-server's arguments (`CodexSandboxProgram.args`) as `-c key=value` pairs, in the
+ * order Codex applies them (a later one wins): every `-c` and `--config` in each of their forms, in order, then each
+ * `--enable`, then each `--disable`, as the `features.<name>` they stand for. Codex 0.162.1 folds its feature toggles
+ * in after all `-c` overrides, wherever they stand (`cli/src/main.rs`, `FeatureToggles::to_overrides`), so
+ * `--enable x -c features.x=false` leaves `x` on. Everything else (`--listen`, a flag of a later Codex) is left out:
+ * `codex sandbox` takes only these.
  */
 export function codexConfigOverrideArgs(args: readonly string[]): string[] {
-  const out: string[] = []
+  const overrides: string[] = []
+  const enabled: string[] = []
+  const disabled: string[] = []
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!
     const next = (): string | undefined => args[++index]
     const value = arg === '-c' || arg === '--config' ? next() : arg.startsWith('--config=') ? arg.slice('--config='.length) : /^-c[^-]/.test(arg) ? arg.slice(2) : undefined
     if (value !== undefined) {
-      if (value.includes('=')) out.push('-c', value)
+      if (value.includes('=')) overrides.push('-c', value)
       continue
     }
     const toggle = /^--(enable|disable)(?:=(.*))?$/.exec(arg)
     if (!toggle) continue
     const feature = toggle[2] ?? next()
-    if (feature) out.push('-c', `features.${feature}=${toggle[1] === 'enable'}`)
+    if (feature) (toggle[1] === 'enable' ? enabled : disabled).push('-c', `features.${feature}=${toggle[1] === 'enable'}`)
   }
-  return out
+  return [...overrides, ...enabled, ...disabled]
 }
 
 /**

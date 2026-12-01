@@ -197,6 +197,15 @@ describe("a bot's command sandbox setting", () => {
     expect(f.store.activation(turn.id)!.status).not.toBe('blocked')
   })
 
+  it("About reads each bot's own folder: one bot's command rules on a shared entry leave another bot's sandbox alone", async () => {
+    // As Codex's rules of a project only one bot works in (hand-authored support).
+    const other = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
+    const ruled = f.bots.filesFolder(botId)
+    support = { ...STARTING_SANDBOX, unsupported: (_network, bot) => (bot?.folder === ruled ? { reason: 'command_rules', provider: 'Codex', repair: 'none' } : undefined) }
+    expect((await f.bots.service.sandboxGet(botId)).policy).toMatchObject({ kind: 'unavailable', reason: 'command_rules' })
+    expect((await f.bots.service.sandboxGet(other)).policy).toMatchObject({ kind: 'held' })
+  })
+
   it('only a person at a Mousse window changes it or asks for the install: never the CLI, an agent, MCP or a call through another device; reading it is open to the bot\'s Full devices', async () => {
     const domains = new DomainHandlerRegistry()
     registerPersonalBotMethods(domains, () => f.bots.service)

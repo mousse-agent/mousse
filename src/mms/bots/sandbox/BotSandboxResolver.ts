@@ -12,8 +12,11 @@ export interface BotSandboxSupport {
    * when it started, else why not. Must not throw.
    */
   probe(network: BotSandboxNetwork): Promise<BotSandboxUnavailable | undefined>
-  /** Why it can't hold commands here at all, without starting anything (the OS, the runtime): undefined when it might. */
-  unsupported?(network: BotSandboxNetwork): BotSandboxUnavailable | undefined
+  /**
+   * Why it can't hold commands here at all, without starting anything (the OS, the runtime, the owner's settings for the
+   * bot's own work: Codex's command rules): undefined when it might.
+   */
+  unsupported?(network: BotSandboxNetwork, bot?: BotSandboxBot): BotSandboxUnavailable | undefined
   /** How far a held command reaches here (for the subagent hold rule). */
   reach(network: BotSandboxNetwork): BotCommandHold
   /** Held commands can still read other files (Codex on Windows). */
@@ -25,6 +28,12 @@ export interface BotSandboxSupport {
   hostedSearch?: 'off_without_web' | 'always'
   /** A key of what the probe depends on beyond the network (the program and PATH): a change probes again. */
   key: string
+}
+
+/** The bot a launch is resolved for, as a runtime's settings for its work depend on it. */
+export interface BotSandboxBot {
+  /** The folder its work runs in (its files folder): a runtime's project settings follow it (Codex's command rules). */
+  folder?: string
 }
 
 /** What a launch is resolved for: a provider entry, or Mousse's own runner. */
@@ -48,6 +57,8 @@ export class BotSandboxResolver {
   constructor(private readonly deps: {
     setting(botId: string): BotSandboxSetting
     support(target: BotSandboxTarget): BotSandboxSupport | undefined
+    /** The folder the bot's work runs in (`BotSandboxBot.folder`). */
+    folder?(botId: string): string | undefined
   }) {}
 
   private keyOf(support: BotSandboxSupport, network: BotSandboxNetwork): string {
@@ -58,7 +69,7 @@ export class BotSandboxResolver {
   async resolve(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch): Promise<BotSandboxPolicy> {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
-    const early = this.decided(setting, support, launch)
+    const early = this.decided(botId, setting, support, launch)
     if (early) return early
     const key = this.keyOf(support!, setting.network)
     if (!this.started.has(key)) {
@@ -87,7 +98,7 @@ export class BotSandboxResolver {
   resolveNow(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch): BotSandboxPolicy {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
-    const early = this.decided(setting, support, launch)
+    const early = this.decided(botId, setting, support, launch)
     if (early) return early
     const failure = this.failed.get(this.keyOf(support!, setting.network))
     if (failure) return { kind: 'unavailable', revision: setting.revision, ...failure }
@@ -95,10 +106,11 @@ export class BotSandboxResolver {
   }
 
   /** Off, or a launcher with no sandbox here: decided without a probe. */
-  private decided(setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch): BotSandboxPolicy | undefined {
+  private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch): BotSandboxPolicy | undefined {
     if (setting.sandbox === 'off') return { kind: 'open', revision: setting.revision }
     if (!support) return { kind: 'unavailable', revision: setting.revision, reason: 'start_failed', provider: 'This provider', repair: 'none' }
-    const unsupported = support.unsupported?.(setting.network)
+    const folder = this.deps.folder?.(botId)
+    const unsupported = support.unsupported?.(setting.network, folder !== undefined ? { folder } : {})
     return unsupported ? { kind: 'unavailable', revision: setting.revision, ...unsupported } : undefined
   }
 

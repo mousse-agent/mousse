@@ -21,6 +21,8 @@ export interface CodexUserSetup {
    * `load_exec_policy`): the system and user configs' folders and each trusted project's `.codex` folder.
    */
   ruleFolders?: string[]
+  /** Those of `ruleFolders` that are the system and user configs' folders: the same whatever folder is read. */
+  sharedRuleFolders?: string[]
   /** The effective `shell_environment_policy` table, when the config has one. */
   shellEnvironmentPolicy?: Record<string, unknown>
 }
@@ -55,12 +57,14 @@ export async function readCodexUserSetup(conn: CodexConnection, cwd: string | nu
     }
     collectReserved(response.config.mcp_servers)
     const ruleFolders: string[] = []
+    const sharedRuleFolders: string[] = []
     for (const layer of response.layers ?? []) {
       if (layer.disabledReason) continue
       // Codex 0.162.1 `ConfigLayerEntry::config_folder`: a system or user layer's file's folder, a project's `.codex`.
       const kind = layer.name?.type
       const ruleFolder = kind === 'project' ? layer.name?.dotCodexFolder : (kind === 'system' || kind === 'user') && layer.name?.file ? dirname(layer.name.file) : undefined
       if (ruleFolder) ruleFolders.push(ruleFolder)
+      if (ruleFolder && kind !== 'project') sharedRuleFolders.push(ruleFolder)
       for (const name of enabledServers(layer.config?.mcp_servers)) names.add(name)
       // Codex 0.162.1 ConfigLayerSource: project sources carry dotCodexFolder, user sources a file.
       const folder = layer.name?.type === 'project' ? layer.name.dotCodexFolder : undefined
@@ -75,6 +79,7 @@ export async function readCodexUserSetup(conn: CodexConnection, cwd: string | nu
       mcpServers: [...names], reservedMcpServers: [...reserved], reservedMcpFiles: reservedFiles,
       features: features && typeof features === 'object' ? features as Record<string, unknown> : {},
       ruleFolders,
+      sharedRuleFolders,
       ...(shell && typeof shell === 'object' && !Array.isArray(shell) ? { shellEnvironmentPolicy: shell as Record<string, unknown> } : {})
     }
   } catch {
