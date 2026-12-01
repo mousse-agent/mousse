@@ -90,18 +90,6 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
-      "task": "fix-nightly-207-file-access-inode",
-      "session": "Animatrix-a4b91d",
-      "machine": "Animatrix",
-      "branch": "fix-nightly-207-file-access-inode",
-      "paths": [
-        "tests/bots/botFileAccess.test.ts",
-        "tests/net/bridge/routed/routerStreams.test.ts"
-      ],
-      "claimedAt": "2026-12-01T06:59:12.652Z",
-      "expiresAt": "2026-12-01T09:04:23.931Z"
-    },
-    {
       "task": "fix/thread-bot-mentions",
       "session": "Animatrix-14ef8e",
       "machine": "Animatrix",
@@ -113,23 +101,6 @@
       ],
       "claimedAt": "2026-12-01T03:43:40.576Z",
       "expiresAt": "2026-12-01T09:11:18.178Z"
-    },
-    {
-      "task": "net-helper-lost-key-recovery",
-      "session": "Avarnics-Mac-mini.local-619ce2",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "net-helper-lost-key-recovery",
-      "paths": [
-        "src/mms/netEngine/helper/supervisor.ts",
-        "src/mms/netEngine/helper/process.ts",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/netEngine/store.ts",
-        "src/mms/netEngine/pairing.ts",
-        "src/mms/netEngine/ssh",
-        "src/renderer/components/netEngine"
-      ],
-      "claimedAt": "2026-11-30T05:15:00.865Z",
-      "expiresAt": "2026-11-30T07:15:00.865Z"
     },
     {
       "task": "pair-ip-computer-names",
