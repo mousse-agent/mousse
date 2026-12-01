@@ -151,25 +151,6 @@
       "expiresAt": "2026-12-01T09:45:17.957Z"
     },
     {
-      "task": "side-panel-bot-threads-subagents",
-      "session": "Animatrix-f562fc",
-      "machine": "Animatrix",
-      "branch": "side-panel-bot-threads-subagents",
-      "paths": [
-        "src/renderer/components/bots/BotSidePanel.tsx",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/components/sideChats/",
-        "src/renderer/components/MainViewPanel.tsx",
-        "src/renderer/components/MainViewTabs.tsx",
-        "src/renderer/components/settings/ChatSettings.tsx",
-        "src/shared/settings.ts",
-        "src/renderer/lib/botThread.ts",
-        "src/renderer/lib/openThread.ts"
-      ],
-      "claimedAt": "2026-12-01T06:11:29.851Z",
-      "expiresAt": "2026-12-01T10:02:55.927Z"
-    },
-    {
       "task": "worktree-cleanup-on-merge-archive-idle",
       "session": "Animatrix-9e6b0e",
       "machine": "Animatrix",
