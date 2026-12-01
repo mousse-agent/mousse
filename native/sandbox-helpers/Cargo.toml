@@ -1,0 +1,18 @@
+[package]
+name = "mousse-sandbox-relay"
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Linux only: inside a bot's command sandbox, relays a loopback port to Mousse's public-web proxy over a Unix socket, then runs the command."
+
+[[bin]]
+name = "mousse-sandbox-relay"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -157,6 +157,18 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## bubblewrap, socat and libcap (bots' command sandbox on Linux and WSL 2)
+
+The Linux app and CLI carry `resources/sandbox-helpers`, built by `scripts/build-sandbox-helpers.mjs` for each architecture. Each is a separate program Mousse starts; none is linked into Mousse.
+
+| Program | Version | Licence | Copyright | Source |
+| --- | --- | --- | --- | --- |
+| `bwrap/bwrap` (bubblewrap) | 0.13.1, unmodified | LGPL-2.0-or-later | Alexander Larsson and the bubblewrap contributors | https://github.com/containers/bubblewrap/releases/tag/v0.13.1 |
+| `socat/socat` | 1.8.1.3, unmodified, built without OpenSSL or readline | GPL-2.0 | Gerhard Rieger and the socat contributors | https://www.dest-unreach.org/socat/ |
+| libcap, linked into `bwrap` | 2.44 (Ubuntu 22.04's `libcap-dev`, the packaging computer's) | BSD-3-Clause or GPL-2.0; Mousse uses it under BSD-3-Clause | Andrew G. Morgan and the libcap contributors | https://git.kernel.org/pub/scm/libs/libcap/libcap.git |
+
+The exact source archives `bwrap` and `socat` were built from ship beside them, in `resources/sandbox-helpers/sources/`; each holds its full licence text (`COPYING`). `relay/mousse-sandbox-relay`, built from `native/sandbox-helpers`, is Mousse's own code in Rust and links only the Rust standard library (MIT or Apache-2.0, used under MIT; The Rust Project Developers).
+
 ## kokoro-js (read aloud's Kokoro text front end)
 
 Adapted from `kokoro-js` 1.2.1 (Apache-2.0; hexgrad and Xenova), `dist/kokoro.js`:

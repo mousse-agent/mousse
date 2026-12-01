@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { botSandboxOsName, type BotSandboxGivenNetwork, type BotSandboxPackage, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxSupport } from './BotSandboxResolver'
 import { sharedBotConnectProxy } from './connectProxy'
+import { bubblewrapCandidates, linuxSandboxHelpers, probeBubblewrapCandidates, type LinuxSandboxHelpers } from './linuxHelpers'
 import { SANDBOX_EXEC } from './mousseRunner'
 import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
 
@@ -36,7 +37,8 @@ export function windowsDriveMounted(read: () => string = () => readFileSync('/pr
  * The resolver's adapter for Claude Code's own command sandbox (`HarnessDriver.botSandbox`, docs/plans/
  * bot-sandbox-setting.md): Seatbelt on macOS, bubblewrap and socat on Linux and WSL 2, none on Windows. The probe
  * starts what Claude Code starts, with the entry's own PATH (Claude Code looks `bwrap` and `socat` up there, never in
- * the extra folders Mousse searches for programs): a harmless command in bubblewrap, or under `sandbox-exec`. With the
+ * the extra folders Mousse searches for programs, so a launch puts the ones Mousse ships first there: `claudeHelperFolders`):
+ * a harmless command in bubblewrap, or under `sandbox-exec`. With the
  * public web it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's `network.httpProxyPort`
  * names. `lockedEvidence`: a locked entry holds commands in the sandbox only with evidence for the Claude Code version
  * it runs here.
@@ -54,6 +56,10 @@ export function claudeSandboxSupport(input: {
   proxy?: () => Promise<unknown>
   /** Whether a Windows drive is mounted here (`windowsDriveMounted`). */
   windowsDrive?: () => boolean
+  /** The helpers Mousse ships here (`linuxSandboxHelpers`). */
+  helpers?: LinuxSandboxHelpers
+  /** Whether AppArmor restricts user namespaces here (`appArmorRestrictsUserns`). */
+  restricted?: () => boolean
 }): BotSandboxSupport {
   const { platform, env } = input
   const run = input.run ?? runProbe
@@ -78,12 +84,15 @@ export function claudeSandboxSupport(input: {
       if (input.lockedEvidence && !(await input.lockedEvidence())) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_NO_SANDBOX_EVIDENCE }
       if (platform === 'linux') {
         if ((input.wsl1 ?? isWsl1)()) return { reason: 'wsl1', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none' }
-        const bwrap = onChildPath('bwrap', env, input.isFile)
-        const missing: BotSandboxPackage[] = [...(onChildPath('socat', env, input.isFile) ? [] : ['socat' as const]), ...(bwrap ? [] : ['bubblewrap' as const])]
+        // The shipped bubblewrap and socat first, then the system's (`linuxHelpers.ts`): the turn puts the shipped ones'
+        // folders first on Claude Code's PATH (`claudeHelperFolders`).
+        const helpers = input.helpers ?? linuxSandboxHelpers(env, platform)
+        const candidates = bubblewrapCandidates(env, helpers, input.restricted, input.isFile)
+        const missing: BotSandboxPackage[] = [...(helpers.socat || onChildPath('socat', env, input.isFile) ? [] : ['socat' as const]), ...(candidates.length ? [] : ['bubblewrap' as const])]
         if (missing.length) return missingPackages(missing, CLAUDE_SANDBOX_PROVIDER)
         if ((input.windowsDrive ?? windowsDriveMounted)()) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_WSL_WINDOWS_DRIVE }
-
-        return (await probeBubblewrap(bwrap!, env, network, CLAUDE_SANDBOX_PROVIDER, run)) ?? proxyStarts(network)
+        // Claude Code's sandbox always has a network namespace of its own: the public web goes through its proxy.
+        return (await probeBubblewrapCandidates(candidates, (program) => probeBubblewrap(program, env, true, CLAUDE_SANDBOX_PROVIDER, run))) ?? proxyStarts(network)
       }
       if (platform === 'darwin') {
         const result = await run(SANDBOX_EXEC, ['-p', '(version 1)\n(allow default)', '/usr/bin/true'], env)

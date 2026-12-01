@@ -74,12 +74,13 @@ jobs:
       # The network helper keeps its keys in the OS keyring over D-Bus, so its build links libdbus
       # (found with pkg-config); xvfb runs the packaged CLI's version check. The voice engine links
       # GCC 14's C++ runtime in (scripts/build-voice-engine.mjs): ONNX Runtime's prebuilt library needs
-      # it, and Ubuntu 22.04 has GCC 14 only from the toolchain PPA.
+      # it, and Ubuntu 22.04 has GCC 14 only from the toolchain PPA. bots' command sandbox builds bubblewrap with meson
+      # and ninja and links libcap's archive in (scripts/build-sandbox-helpers.mjs).
       - name: Install the helpers' build libraries, GCC 14 and xvfb
         run: |
           sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14
+          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       # Nightlies get their own icon so they are easy to tell apart from stable.
@@ -113,6 +114,14 @@ jobs:
       # The network helper's own check below does the same for it.
       - name: Check the input helper and the voice engine load on the oldest supported glibc
         run: node scripts/glibc-floor.mjs "$UNPACKED/resources/input-helper/mousse-input" "$UNPACKED/resources/voice-engine/mousse-voice"
+      # bubblewrap, socat and the relay of bots' command sandbox, in the app and the CLI (which runs bots on servers and WSL).
+      - name: Check the packages carry the sandbox helpers, which load on the oldest supported glibc
+        run: |
+          for app in "$UNPACKED" "$CLI_UNPACKED"; do
+            for helper in bwrap/bwrap socat/socat relay/mousse-sandbox-relay; do test -x "$app/resources/sandbox-helpers/$helper"; done
+            ls "$app/resources/sandbox-helpers/sources/"bubblewrap-*.tar.xz "$app/resources/sandbox-helpers/sources/"socat-*.tar.gz
+          done
+          node scripts/glibc-floor.mjs "$UNPACKED/resources/sandbox-helpers/bwrap/bwrap" "$UNPACKED/resources/sandbox-helpers/socat/socat" "$UNPACKED/resources/sandbox-helpers/relay/mousse-sandbox-relay"
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
       - name: Check the package carries the network helper of the pinned engine commit
         run: node scripts/check-packaged-net-helper.mjs "$UNPACKED"

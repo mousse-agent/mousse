@@ -1,11 +1,14 @@
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { connect, isIP, type Socket } from 'node:net'
-import { networkInterfaces } from 'node:os'
+import { connect, createServer as createNetServer, isIP, type Server as NetServer, type Socket } from 'node:net'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 
 /**
- * Mousse's own small HTTP proxy for a bot's sandboxed commands on Claude Code with the network allowed
+ * Mousse's own small HTTP proxy for a bot's sandboxed commands with the public web: on Claude Code, and on Mousse's
+ * runner on Linux, whose commands reach it through Mousse's relay and its Unix socket (`BotConnectProxy.socket`)
  * (docs/plans/bot-sandbox-setting.md). Claude Code's sandbox sends every command's traffic through a proxy; its own
  * proxy takes only listed hosts, and the pinned CLI refuses a bare `*`, so Mousse runs this one and names its port in
  * the sandbox settings (`network.httpProxyPort`). It listens on the loopback address only, tunnels `CONNECT` without
@@ -31,6 +34,12 @@ import type { Duplex } from 'node:stream'
 export interface BotConnectProxy {
   /** The port it listens on, on 127.0.0.1. */
   port: number
+  /**
+   * The Unix socket it also listens on (Linux and macOS), in a folder only this user can open: Mousse's runner binds it
+   * into a sandbox whose network namespace can't reach this computer's loopback, where Mousse's relay
+   * (`native/sandbox-helpers`) takes the commands' connections to it. The same proxy answers there, with the same rules.
+   */
+  socket?: string
   close(): Promise<void>
 }
 
@@ -262,9 +271,10 @@ function refuse(socket: Duplex, status: string): void {
 
 /**
  * Starts the proxy on 127.0.0.1, on a port the system picks. `refuses`: the addresses it never reaches
- * (`refusedAddress`; a test of the proxy itself passes its own); `lookup`: how a name is looked up.
+ * (`refusedAddress`; a test of the proxy itself passes its own); `lookup`: how a name is looked up; `socket`: whether it
+ * also listens on a Unix socket (`BotConnectProxy.socket`; by default everywhere but Windows).
  */
-export async function startBotConnectProxy(options: { allows?: (host: string, port: number) => boolean; refuses?: (address: string) => boolean; lookup?: ProxyLookup } = {}): Promise<BotConnectProxy> {
+export async function startBotConnectProxy(options: { allows?: (host: string, port: number) => boolean; refuses?: (address: string) => boolean; lookup?: ProxyLookup; socket?: boolean } = {}): Promise<BotConnectProxy> {
   const allows = options.allows ?? (() => true)
   const refuses = options.refuses ?? ((address: string) => refusedAddress(address))
   const lookup = options.lookup ?? lookupAll
@@ -354,32 +364,81 @@ export async function startBotConnectProxy(options: { allows?: (host: string, po
   server.unref()
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('The bot network proxy has no port.')
+  // The same proxy on a Unix socket, in a folder of this user's alone: every connection there is handed to the server.
+  let folder: string | undefined
+  let unix: NetServer | undefined
+  if (options.socket ?? process.platform !== 'win32') {
+    try {
+      folder = mkdtempSync(join(tmpdir(), 'mousse-proxy-'))
+      chmodSync(folder, 0o700)
+      const path = join(folder, 'proxy.sock')
+      unix = createNetServer((socket) => server.emit('connection', socket))
+      await new Promise<void>((resolve, reject) => {
+        unix!.once('error', reject)
+        unix!.listen(path, () => {
+          unix!.off('error', reject)
+          resolve()
+        })
+      })
+      unix.unref()
+    } catch (error) {
+      unix?.close()
+      if (folder) rmSync(folder, { recursive: true, force: true })
+      server.close()
+      throw error
+    }
+  }
   return {
     port: address.port,
+    ...(folder ? { socket: join(folder, 'proxy.sock') } : {}),
     close: () => new Promise<void>((resolve) => {
       for (const socket of sockets) socket.destroy()
-      server.close(() => resolve())
+      let open = unix ? 2 : 1
+      const closed = () => {
+        if (--open > 0) return
+        if (folder) rmSync(folder, { recursive: true, force: true })
+        resolve()
+      }
+      unix?.close(closed)
+      server.close(closed)
     })
   }
 }
 
 let shared: Promise<BotConnectProxy> | undefined
+/** The shared proxy once it has started, for a launch that can't wait for it. */
+let sharedNow: BotConnectProxy | undefined
 
 /**
  * The profile's one proxy, started on first use. A start that fails is not kept, so the next launch tries again; the
  * launch that asked reports the sandbox as unable to start.
  */
 export function sharedBotConnectProxy(): Promise<BotConnectProxy> {
-  shared ??= startBotConnectProxy().catch((error: unknown) => {
-    shared = undefined
-    throw error
-  })
+  if (!shared) {
+    const starting: Promise<BotConnectProxy> = startBotConnectProxy().then((proxy) => {
+      if (shared === starting) sharedNow = proxy
+      return proxy
+    }, (error: unknown) => {
+      if (shared === starting) shared = undefined
+      throw error
+    })
+    shared = starting
+  }
   return shared
+}
+
+/**
+ * The shared proxy if it is running now, without starting it: a sandboxed command's start reads its socket here, after
+ * the sandbox's probe started it (`BotSandboxResolver.resolve`).
+ */
+export function runningBotConnectProxy(): BotConnectProxy | undefined {
+  return sharedNow
 }
 
 /** Stops the shared proxy (the service's stop, a test's end). */
 export async function stopSharedBotConnectProxy(): Promise<void> {
   const proxy = shared
   shared = undefined
+  sharedNow = undefined
   if (proxy) await proxy.then((started) => started.close(), () => undefined)
 }
