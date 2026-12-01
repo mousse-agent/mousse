@@ -1626,6 +1626,8 @@ describe('a thread a bot here started there', () => {
     ], { status: { bots: { state: 'processing' } } }))
     const named = Object.fromEntries(h.lists.threads().map((row) => [row.id, row.startedByBot?.botId]))
     expect(named).toEqual({ [h.q('bots')]: 'b1', [h.q('agents')]: undefined, [h.q('subagent')]: undefined, [h.q('elsewhere')]: undefined })
+    // The row names this computer as the bot's: a row of another computer that names none names that computer's bot.
+    expect(h.lists.threads().find((row) => row.id === h.q('bots'))!.startedByBot!.node).toBe(self)
     expect(changed.flat()).toContain('bot-chat')
     // The bot's list shows it, working there, beside its threads here; only its own row, never the plain agent's.
     expect(launchedHereAndThere([], h.lists, new Set(['bot-chat']))).toMatchObject([{ threadId: h.q('bots'), status: 'running', project: 'on Laptop' }])

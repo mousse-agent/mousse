@@ -1,6 +1,7 @@
 import type { Thread } from '../../shared/types'
 import { botThreadShownNow } from './botThread'
-import { botIdHere, threadIdOfHere, useComputersStore } from './computers'
+import { threadIdOfHere, useComputersStore } from './computers'
+import { startedBotIdHere } from './threadFilter'
 import { useBotsStore } from '../stores/botsStore'
 import { openThread } from './openThread'
 import { confirmNavigation } from '../services/navigationGuards'
@@ -25,9 +26,9 @@ export function isBotStartedThread(botId: string, threadId: string, thread?: Thr
   const local = threadIdOfHere(threadId)
   const row = thread ?? useAppStore.getState().threads.find((entry) => entry.id === local)
   const started = row?.startedByBot
-  if (started) {
+  if (row && started) {
     const self = useComputersStore.getState().devices.find((device) => device.self)?.node
-    return botIdHere(started.node ?? row?.node, started.botId, self) === botId
+    return startedBotIdHere(row, self) === botId
   }
   const bot = useBotsStore.getState().bots.find((entry) => entry.id === botId)
   if (row?.createdByThreadId && row.createdByThreadId === bot?.homeThreadId) return true

@@ -9,6 +9,7 @@ import { showBotSideThread } from '../../lib/sideThreadActions'
 import { useBotsStore } from '../../stores/botsStore'
 import { useAppStore } from '../../stores/appStore'
 import { botThreadCount, showBotThreads } from '../../lib/showBotThreads'
+import { useSelfNode } from '../../lib/computers'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
 import { runningFor } from './BotStartedCards'
 import { useThreadRefMenu } from '../ThreadRefMenu'
@@ -176,8 +177,11 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const watchers = bot.watchers ?? []
   const [now, setNow] = useState(() => Date.now())
   const { going, ended } = launchedGroups(bot.threads ?? [], now)
-  // Its threads not archived, listed in the sidebar by "See all".
-  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id))
+  // Its threads not archived, listed in the sidebar by "See all". A bot of another computer (`lives`), and a bot here
+  // with threads on another computer, are matched to those rows by this computer's node.
+  const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
+  const self = useSelfNode(Boolean(bot.lives) || otherComputers)
+  const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
   const listed = work.length + watchers.length + going.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.

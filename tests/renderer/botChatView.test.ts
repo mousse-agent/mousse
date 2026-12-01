@@ -2468,6 +2468,59 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
       }
     })
 
+    // A thread row's bot is named by its id on the computer it lives on; the Bots list names a bot of another computer
+    // `<node>:<botId>`. Both bots here have only older threads (nothing working, nothing recent), so See all alone
+    // opens the line.
+    it('See all of a bot of another computer counts the threads it started there; a bot here counts the rows of another computer it started', async () => {
+      const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+      const SELF = 'nod_00000000000000000000000009'
+      const DESK = 'nod_00000000000000000000000001'
+      const desk = summary(`${DESK}:keeper`, { name: 'Keeper', lives: { node: DESK, name: 'Desk' } })
+      const row = (id: string, over: Record<string, unknown>) => ({ id, name: id, createdAt: ago(600), updatedAt: ago(600), hidden: true as const, ...over })
+      useComputersStore.setState({
+        loaded: true,
+        routed: true,
+        devices: [
+          { node: SELF, name: 'Here', kind: 'computer', self: true, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' } as never,
+          { node: DESK, name: 'Desk', kind: 'computer', self: false, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' } as never
+        ],
+        byNode: { [DESK]: { node: DESK, name: 'Desk', online: true } as never }
+      })
+      useAppStore.setState({
+        threads: [
+          // Desk's rows its bot started: named by its id there.
+          row(`${DESK}:k1`, { node: DESK, startedByBot: { botId: 'keeper', name: 'Keeper' } }),
+          row(`${DESK}:k2`, { node: DESK, startedByBot: { botId: 'keeper', name: 'Keeper' } }),
+          // Desk's row a bot here started (`MergedLists.withBot`): it names this computer.
+          row(`${DESK}:i1`, { node: DESK, startedByBot: { botId: inbox.id, name: inbox.name, node: SELF } }),
+          // Inbox's thread here, and a thread here of a bot of Desk that has Inbox's id there: not Inbox's.
+          row('i2', { startedByBot: { botId: inbox.id, name: inbox.name } }),
+          row('d1', { startedByBot: { botId: inbox.id, name: 'Desk inbox', node: DESK } })
+        ] as never,
+        threadsSidebarView: 'projects',
+        sidebarMode: 'threads'
+      })
+      try {
+        fake.bots = [inbox, { ...desk, threads: [] }]
+        await act(async () => useChatsStore.getState().activate('p1'))
+        await act(async () => root.render(createElement(ChatWorkspace)))
+        await act(async () => useChatsStore.getState().openBot(desk.id))
+        await click(presence())
+        const all = () => host.querySelector<HTMLButtonElement>('.bot-thread-all')
+        expect(all()?.textContent).toBe('See all 2 threads')
+        await click(all())
+        expect(useThreadFilterStore.getState().botId).toBe(desk.id)
+
+        await act(async () => useChatsStore.getState().openBot(inbox.id))
+        await click(presence())
+        expect(all()?.textContent).toBe('See all 2 threads')
+      } finally {
+        useComputersStore.setState(NO_COMPUTERS)
+        useAppStore.setState({ threads: appInitial.threads, threadsSidebarView: appInitial.threadsSidebarView, sidebarMode: appInitial.sidebarMode })
+        useThreadFilterStore.setState(useThreadFilterStore.getInitialState(), true)
+      }
+    })
+
     it('a thread it starts while the bot list is being read shows in the open chat without leaving it', async () => {
       const ended = threads.filter((item) => item.status === 'done')
       await open({ ...inbox, threads: ended })
