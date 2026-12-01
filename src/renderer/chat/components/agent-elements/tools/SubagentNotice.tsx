@@ -3,7 +3,7 @@ import type { BackgroundTaskNoticeItem, SubagentNoticeItem } from "../../../../.
 import type { SettleNoticeItem } from "../../../../../shared/settleNotice";
 import { settleNoticeName, settleNoticeOutcome } from "../../../adapters/settleNotice";
 import { backgroundNoticeName } from "../../../adapters/nativeSubagents";
-import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine } from "../../../adapters/subagentNotice";
+import { monitorNoticeLine, noteNoticeName, noticeItemName, noticeOutcome, wakeNoticeLine, type ShownNoticeItem } from "../../../adapters/subagentNotice";
 import { openThread } from "../../../../lib/openThread";
 import { ThreadChip } from "../../../../components/ThreadChip";
 import "./subagent-card.css";
@@ -55,7 +55,7 @@ export function SubagentNoticeView({ items, onOpen }: SubagentNoticeViewProps) {
  * on the words (the note, the monitor's lines and a command's last output). Nothing on it moves; it opens only when
  * clicked. The notice text the agent reads is not shown.
  */
-export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: SubagentNoticeItem; initiallyOpen?: boolean }) {
+export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: ShownNoticeItem; initiallyOpen?: boolean }) {
   const [open, setOpen] = useState(initiallyOpen);
   const line = item.event === "monitor"
     ? monitorNoticeLine(item)
@@ -84,6 +84,9 @@ export function OpenableNoticeRow({ item, initiallyOpen = false }: { item: Subag
         <span className="subagent-notice-dot" data-tone={line.tone} aria-hidden="true" />
         <span className="subagent-notice-name">{line.name}</span>
         <span className="subagent-notice-detail">{line.detail}</span>
+        {item.repeats != null && item.repeats > 1 && (
+          <span className="subagent-notice-detail" aria-label={`${item.repeats} times`}>{`×${item.repeats}`}</span>
+        )}
       </button>
       {open && words && (item.event === "note" || item.event === "wake"
         ? <div className="subagent-notice-words" data-kind="note">{words}</div>

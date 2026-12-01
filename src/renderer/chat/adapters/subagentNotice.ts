@@ -94,6 +94,51 @@ export function monitorNoticeLine(item: Pick<SubagentNoticeItem, 'title' | 'moni
   return { name, detail: lines ? `${lines} · ${words}` : words, tone }
 }
 
+/**
+ * A notice that only reports this thread's monitors and background commands (lines they printed, how they ended).
+ * It is the work's own bookkeeping, like a tool call: a finished turn folds it behind "Worked for" instead of keeping it
+ * in view, and the composer shows what still runs.
+ */
+export function isMonitorOnlyNotice(items: readonly SubagentNoticeItem[]): boolean {
+  return items.length > 0 && items.every((item) => item.event === 'monitor')
+}
+
+/** A notice item as a row draws it: `repeats` counts identical rows it stands for (`collapseMonitorRepeats`). */
+export type ShownNoticeItem = SubagentNoticeItem & { repeats?: number }
+
+/**
+ * Collapse identical monitor rows across a turn's monitor-only notices ("Command “Watch nightly” finished" ten times)
+ * into one: the last of them, carrying the count. Returns, per notice, the items it still draws (empty: nothing).
+ * Notices that also report anything else are left as they are.
+ */
+export function collapseMonitorRepeats(notices: ReadonlyArray<readonly SubagentNoticeItem[] | null>): Array<ShownNoticeItem[] | null> {
+  const key = (item: SubagentNoticeItem) => {
+    const line = monitorNoticeLine(item)
+    return JSON.stringify([line.name, line.detail, line.tone])
+  }
+  const counts = new Map<string, number>()
+  const last = new Map<string, string>()
+  notices.forEach((items, index) => {
+    if (!items || !isMonitorOnlyNotice(items)) return
+    items.forEach((item, at) => {
+      const k = key(item)
+      counts.set(k, (counts.get(k) ?? 0) + 1)
+      last.set(k, `${index}:${at}`)
+    })
+  })
+  return notices.map((items, index) => {
+    if (!items || !isMonitorOnlyNotice(items)) return items ? [...items] : null
+    const kept: ShownNoticeItem[] = []
+    items.forEach((item, at) => {
+      const k = key(item)
+      if (last.get(k) !== `${index}:${at}`) return
+      const repeats = counts.get(k) ?? 1
+      kept.push(repeats > 1 ? { ...item, repeats } : item)
+    })
+    return kept
+  })
+}
+
 // `relay`: Mousse's own quiet note, such as what became of a held message.
 const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', bot: 'Bot', relay: 'Mousse' } as const
 
