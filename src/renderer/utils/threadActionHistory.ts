@@ -1,5 +1,6 @@
 import type { ChangeReceipt, ThreadAction } from '../../shared/threadActions'
 import type { UndoRetentionPolicy } from '../../shared/undoRetention'
+import { isPromptHistory, PROMPT_HISTORY_VIEW, promptHistoryOf, type PromptHistory } from '../../shared/promptHistory'
 import { useAppStore } from '../stores/appStore'
 
 export interface ThreadActionHistory {
@@ -38,4 +39,15 @@ export function readThreadActionHistory(threadId: string, refresh = false): Prom
   // Do not retain every historical task in a long-lived renderer.
   if (reads.size > 50) for (const [id, value] of reads) if (id !== key && value.at !== Infinity) { reads.delete(id); break }
   return entry.promise
+}
+
+/**
+ * What the thread's prompts show (Undo, Redo, Edit, versions), read from the service now. A service or computer from
+ * before the prompts' view answers the whole history, which is summarized here.
+ */
+export async function readPromptHistory(threadId: string): Promise<PromptHistory> {
+  const profileId = useAppStore.getState().profileId, epoch = profileEpoch
+  const result = await window.mousse.actions.list(threadId, { view: PROMPT_HISTORY_VIEW })
+  if (epoch !== profileEpoch || profileId !== useAppStore.getState().profileId) throw new Error('Task history belongs to a previous profile binding.')
+  return isPromptHistory(result) ? result : promptHistoryOf(result as ThreadActionHistory)
 }

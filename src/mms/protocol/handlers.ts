@@ -8,6 +8,7 @@ import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
 import { MAX_GOAL_TEXT } from '../../shared/threadGoal'
+import { PROMPT_HISTORY_VIEW, promptHistoryOf } from '../../shared/promptHistory'
 import { assertWorktreeFolderConnected, chosenFolderHolding, WorktreeFolderRefused } from '../worktree/worktreeLayout'
 import { listKeptWorktrees } from '../lifecycle/keptWorktrees'
 import { chooseWorktreeFolder, recordedWorktreePaths, worktreeFolderStatus } from '../worktree/worktreeFolderSetting'
@@ -5305,8 +5306,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A folder Mousse cannot snapshot (too large) says so where Undo would have been offered.
       const filesOff = snapshotsOffReason(operation.threadDirectory)
       const promptVersions = promptVersionsOf(new ConversationBranchService(operation.threadDirectory).list(), actions, activeBranchId)
-      return { actions, retentionPolicy: retention.policy(), receipts, activeBranchId, journalGeneration: operation.currentGeneration, undoTarget, redoTarget, promptVersions,
+      const history = { actions, retentionPolicy: retention.policy(), receipts, activeBranchId, journalGeneration: operation.currentGeneration, undoTarget, redoTarget, promptVersions,
         undoUnavailableReason: undoTarget ? undefined : busy ? 'Wait for active or queued work to finish.' : filesOff && latest?.scope === 'conversation' ? filesOff : latest?.retention?.state === 'expired' || latest?.retention?.state === 'blocked' ? latest.retention.reason : 'This prompt has no eligible recorded Undo boundary. Tool effects or older unrecorded turns cannot be undone safely.' }
+      // A window's prompts need only their targets and which prompts can be edited, not every action and receipt.
+      return p.view === PROMPT_HISTORY_VIEW ? promptHistoryOf(history) : history
     }
     case 'actions.sweepRetention':
     case 'actions.configureRetention':
@@ -5322,6 +5325,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const physical = logical.suspended ? undefined
           : workspace.snapshotOnly ? await releaseSnapshotRefs(operation.threadDirectory)
             : await new ReceiptRefReleaseService(ctx.mms.threads.lifecycleStore, operation.threadId).release(workspace.worktreePath)
+        // What Undo may still restore changed: windows read the prompts' history again (`actions.updated`).
+        if (logical.expired.length) ctx.emitEvent?.('actions.updated', { threadId: operation.threadId }, operation.threadId)
         return { ...logical, physical }
       }
       // CLI/model callers cannot self-assert a human identity in request parameters.
@@ -5333,6 +5338,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const migrationGraceMs = asOptionalBoundedInt(policy.migrationGraceMs, 'migrationGraceMs', { min: 1, max: 3650 * 86400000 })
         await retention.configure(workspace.worktreePath, { ...(windowMs !== undefined ? { windowMs } : {}), ...(migrationGraceMs !== undefined ? { migrationGraceMs } : {}) }, human, asOptionalBoolean(p.acknowledgeClock, 'acknowledgeClock') ?? false)
       }
+      ctx.emitEvent?.('actions.updated', { threadId: operation.threadId }, operation.threadId)
       return { ok: true }
     }
     case 'actions.getAffectedFiles': {

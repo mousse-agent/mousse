@@ -14,6 +14,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { dispatchMethod, promptVersionsOf } from '../src/mms/protocol/handlers'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import type { ConversationBranch, ThreadAction } from '../src/shared/threadActions'
+import { promptHistoryOf, type PromptHistory, type PromptHistorySource } from '../src/shared/promptHistory'
 import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
 
 describe('the versions of an edited prompt', () => {
@@ -101,6 +102,28 @@ describe('editing a prompt through the daemon', { timeout: 60_000 }, () => {
     await call('actions.activateBranch', { conversationBranchId: 'main' })
     for (const file of ['first.txt', 'second.txt', 'edited.txt']) expect(existsSync(join(cwd, file))).toBe(true)
     expect((await call('actions.list') as { promptVersions: unknown }).promptVersions).toEqual([{ turnId: 't2', versions: ['main', branch.id], current: 0 }])
+  })
+
+  it('answers the prompts\' view with what the whole history says about the prompts, and none of its actions or receipts', async () => {
+    const { second, record, call } = await twoTurns()
+    const { branch } = await call('actions.fork', { actionId: second.id, at: 'start', activate: true }) as { branch: ConversationBranch }
+    await record('t2-edit', 2, 'edited.txt', branch.id)
+    const whole = await call('actions.list') as PromptHistorySource & { receipts: unknown[] }
+    const view = await call('actions.list', { view: 'prompts' }) as PromptHistory
+    expect(view).toEqual(promptHistoryOf(whole))
+    expect(view.editableTurnIds).toContain('t2-edit')
+    expect(view.promptVersions).toEqual([{ turnId: 't2-edit', versions: ['main', branch.id], current: 1 }])
+    expect(view).not.toHaveProperty('actions')
+    expect(view).not.toHaveProperty('receipts')
+  })
+
+  it('tells windows the history changed when its Undo retention changes', async () => {
+    const { thread } = await twoTurns()
+    const emitEvent = vi.fn()
+    // A policy change is a person's, from a window.
+    const window = { mms, globalSequence: () => 0, emitEvent, connection: { clientType: 'gui' } } as unknown as Parameters<typeof dispatchMethod>[0]
+    await dispatchMethod(window, 'actions.configureRetention', { threadId: thread.id, policy: { windowMs: 86_400_000 } })
+    expect(emitEvent).toHaveBeenCalledWith('actions.updated', { threadId: thread.id }, thread.id)
   })
 
   it('edits the first prompt, which has no turn before it, and leaves its files', async () => {

@@ -6,11 +6,13 @@ import { isSessionClosing, readableError } from '../lib/errorText'
 import { pendingChangesDetails, type PendingChangesDetails } from '../../shared/workspace'
 import { PendingChangesNotice } from './PendingChangesNotice'
 import { useComposerNotice, type ComposerNoticeProps } from './ComposerNotice'
-import { invalidateThreadActionHistory, readThreadActionHistory, type ThreadActionHistory } from '../utils/threadActionHistory'
+import { invalidateThreadActionHistory, readPromptHistory, type ThreadActionHistory } from '../utils/threadActionHistory'
+import { editablePromptAction, type PromptHistory } from '../../shared/promptHistory'
 
 export interface PromptUndoState {
   threadId?: string | null
-  history: ThreadActionHistory | null
+  /** What the prompts show (Undo, Redo, Edit, versions); null while a turn runs or the history can't be read. */
+  history: PromptHistory | null
   busy: boolean
   working: boolean
   /** A failed Undo or Redo the person asked for. Background history reads never set it. */
@@ -22,6 +24,8 @@ export interface PromptUndoState {
   redo: () => Promise<void>
   clearError: () => void
   clearNotice: () => void
+  /** Reads the prompts' history again, after a change this window made that no event reports to it. */
+  refresh: () => void
 }
 const PromptUndoContext = createContext<PromptUndoState | null>(null)
 
@@ -47,18 +51,22 @@ function noticeOf(result: unknown): string | null {
 }
 
 /** True when two history reads say the same thing (each read arrives as a new object). */
-export function sameHistory(a: ThreadActionHistory | null, b: ThreadActionHistory | null): boolean {
+export function sameHistory(a: PromptHistory | null, b: PromptHistory | null): boolean {
   if (a === b) return true
   if (!a || !b) return false
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-/** One authoritative history read for the entire visible transcript. */
+/**
+ * One read of the prompts' history for the entire visible transcript. It is read when the thread opens, when a turn
+ * ends, when the transcript changes and when the service says the history changed (`actions.onUpdated`, which a
+ * thread on another computer forwards too); never on a timer. Undo and Redo read it again before they act.
+ */
 export function PromptUndoProvider({ threadId, busy, revision, children }: {
   threadId?: string | null; busy: boolean; revision: unknown; children: ReactNode
 }) {
   const profileId = useAppStore(state => state.profileId)
-  const [history, setHistory] = useState<ThreadActionHistory | null>(null)
+  const [history, setHistory] = useState<PromptHistory | null>(null)
   const [working, setWorking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   /** Discard for an Undo refused over a conflict, and the prompt to undo again afterwards. */
@@ -69,34 +77,44 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
   binding.current = { threadId, profileId, busy }
   const isCurrent = useCallback(() => binding.current.threadId === threadId
     && binding.current.profileId === profileId && useAppStore.getState().profileId === profileId, [threadId, profileId])
+  /** The latest read: an older one that answers after it is dropped. */
+  const latestRead = useRef(0)
+
+  /** Reads the prompts' history now and shows it; an unchanged history keeps its object, so the prompts do not re-render. */
+  const refresh = useCallback(() => {
+    if (!threadId || binding.current.busy || !isCurrent()) return
+    const read = ++latestRead.current
+    void readPromptHistory(threadId).then(value => {
+      if (read === latestRead.current && isCurrent()) setHistory(previous => sameHistory(previous, value) ? previous : value)
+    }).catch(() => {
+      // A background read says nothing: Undo hides until the next change or reconnect brings a read that succeeds.
+      // An away computer is shown by the bar above the thread; a closing window needs nothing at all.
+      if (read === latestRead.current && isCurrent()) setHistory(null)
+    })
+  }, [threadId, isCurrent])
 
   useEffect(() => {
     setHistory(null); setError(null); setChanges(null); setNotice(null)
-    if (!threadId || busy) return
-    let current = true
-    // Read again every few seconds; an unchanged history keeps its object, so the prompts do not re-render.
-    const refresh = () => void readThreadActionHistory(threadId, true).then(value => {
-      if (current && isCurrent()) setHistory(previous => sameHistory(previous, value) ? previous : value)
-    }).catch(() => {
-      // A background read says nothing: Undo hides until the next read, every few seconds, succeeds.
-      // An away computer is shown by the bar above the thread; a closing window needs nothing at all.
-      if (current && isCurrent()) setHistory(null)
-    })
+    if (!threadId || busy) { latestRead.current++; return }
     refresh()
-    const timer = window.setInterval(refresh, 3000)
-    return () => { current = false; window.clearInterval(timer) }
-  }, [threadId, profileId, busy, revision, isCurrent])
+  }, [threadId, profileId, busy, revision, refresh])
+
+  // A save, Undo, Redo, Git action or retention change, in this window or any other, here or on the thread's computer.
+  useEffect(() => {
+    if (!threadId) return
+    return window.mousse.actions.onUpdated?.(event => { if (event?.threadId === threadId) refresh() })
+  }, [threadId, refresh])
 
   const undo = async (messageId: string) => {
     const target = history?.undoTarget
     if (!threadId || !target || target.messageId !== messageId || busy || pending.current) return
     pending.current = true; setWorking(true); setError(null); setChanges(null); setNotice(null)
     try {
-      const fresh = await readThreadActionHistory(threadId, true)
+      const fresh = await readPromptHistory(threadId)
       if (!isCurrent() || binding.current.busy) throw new Error('The active conversation changed. Review it before undoing.')
       if (fresh.undoTarget?.actionId !== target.actionId || fresh.undoTarget.turnId !== target.turnId
         || fresh.undoTarget.messageId !== messageId || fresh.undoTarget.journalGeneration !== target.journalGeneration) {
-        setHistory(fresh)
+        latestRead.current++; setHistory(fresh)
         throw new Error('Conversation history changed. Review the latest prompt and try again.')
       }
       const result = await window.mousse.actions.undoLatest(threadId, target.journalGeneration, target.turnId)
@@ -105,8 +123,9 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
       if (isCurrent()) setNotice(noticeOf(result))
       // The daemon publishes the restored transcript; never remove messages locally.
       invalidateThreadActionHistory(threadId)
-      const next = await readThreadActionHistory(threadId, true)
-      if (isCurrent()) setHistory(next)
+      const read = ++latestRead.current
+      const next = await readPromptHistory(threadId)
+      if (read === latestRead.current && isCurrent()) setHistory(next)
     } catch (cause) {
       if (isCurrent() && !isSessionClosing(cause)) {
         setError(readableError(cause, 'Undo did not finish. Try again.'))
@@ -124,19 +143,20 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
     if (!threadId || !target || busy || pending.current) return
     pending.current = true; setWorking(true); setError(null); setChanges(null); setNotice(null)
     try {
-      const fresh = await readThreadActionHistory(threadId, true)
+      const fresh = await readPromptHistory(threadId)
       if (!isCurrent() || binding.current.busy) throw new Error('The active conversation changed. Review it before redoing.')
       if (fresh.redoTarget?.actionId !== target.actionId || fresh.redoTarget.turnId !== target.turnId
         || fresh.redoTarget.journalGeneration !== target.journalGeneration) {
-        setHistory(fresh)
+        latestRead.current++; setHistory(fresh)
         throw new Error('Conversation history changed. This turn can no longer be redone.')
       }
       const result = await window.mousse.actions.redo(threadId, target.journalGeneration)
       throwPendingChanges(result)
       if (isCurrent()) setNotice(noticeOf(result))
       invalidateThreadActionHistory(threadId)
-      const next = await readThreadActionHistory(threadId, true)
-      if (isCurrent()) setHistory(next)
+      const read = ++latestRead.current
+      const next = await readPromptHistory(threadId)
+      if (read === latestRead.current && isCurrent()) setHistory(next)
     } catch (cause) {
       if (isCurrent() && !isSessionClosing(cause)) {
         setError(readableError(cause, 'Redo did not finish. Try again.'))
@@ -159,8 +179,8 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
   const clearError = useCallback(() => { setError(null); setChanges(null) }, [])
   const clearNotice = useCallback(() => setNotice(null), [])
   const value = useMemo(
-    () => ({ threadId, history, busy, working, error, changes, notice, undo: stableUndo, redo: stableRedo, clearError, clearNotice }),
-    [threadId, history, busy, working, error, changes, notice, stableUndo, stableRedo, clearError, clearNotice]
+    () => ({ threadId, history, busy, working, error, changes, notice, undo: stableUndo, redo: stableRedo, clearError, clearNotice, refresh }),
+    [threadId, history, busy, working, error, changes, notice, stableUndo, stableRedo, clearError, clearNotice, refresh]
   )
   return <PromptUndoContext.Provider value={value}>
     {children}
@@ -222,17 +242,21 @@ export function PromptUndoButton({ messageId }: { messageId: string }) {
  * files and conversation before it began, and no turn runs now. A fork's copies of its source name no turn.
  */
 export function editablePrompt(history: ThreadActionHistory | null, turnId: string | undefined): ThreadActionHistory['actions'][number] | undefined {
-  if (!history || !turnId) return undefined
-  const action = history.actions.find((item) => item.turnId === turnId && item.conversationBranchId === (history.activeBranchId ?? 'main'))
-  const start = action?.nativeContextStartBoundary
-  if (!action || action.scope === 'conversation' || action.state === 'running' || !start?.safeBoundaryProof || start.fidelity === 'legacy') return undefined
-  return action
+  return history ? editablePromptAction(history.actions, history.activeBranchId, turnId) : undefined
 }
 
-/** Edit on a prompt: opens it for editing. Hidden when the prompt can't be edited. */
+/** The editable turns of one history read, made once for all the prompts that ask. */
+const editableTurnSets = new WeakMap<PromptHistory, ReadonlySet<string>>()
+function editableTurns(history: PromptHistory): ReadonlySet<string> {
+  let turns = editableTurnSets.get(history)
+  if (!turns) editableTurnSets.set(history, turns = new Set(history.editableTurnIds))
+  return turns
+}
+
+/** Edit on a prompt: opens it for editing (which reads the whole history again first). Hidden when the prompt can't be edited. */
 export function PromptEditButton({ turnId, onEdit }: { turnId?: string; onEdit: () => void }) {
   const state = useContext(PromptUndoContext)
-  if (!state || state.busy || state.working || !editablePrompt(state.history, turnId)) return null
+  if (!state || state.busy || state.working || !turnId || !state.history || !editableTurns(state.history).has(turnId)) return null
   return <button type="button" aria-label="Edit" title="Edit message. The conversation continues from here; files stay as they are."
     onClick={onEdit} onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()}
     className="size-6 flex items-center justify-center rounded-md opacity-50 bg-transparent hover:opacity-100 hover:bg-an-foreground/10">
@@ -256,7 +280,7 @@ export function PromptVersionSwitcher({ turnId }: { turnId?: string }) {
     if (disabled || !branchId) return
     setSwitching(true)
     void window.mousse.actions.activateBranch({ threadId, conversationBranchId: branchId })
-      .then(() => { invalidateThreadActionHistory(threadId) })
+      .then(() => { invalidateThreadActionHistory(threadId); state.refresh() })
       .catch((error: unknown) => { showToast({ tone: 'error', message: readableError(error, "Couldn't switch to that version. Try again.") }) })
       .finally(() => setSwitching(false))
   }
