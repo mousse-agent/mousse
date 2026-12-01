@@ -843,6 +843,24 @@ describe('the command sandbox in About', () => {
     expect(picked('bot-sandbox-approvals')).toBe('Auto')
     await click(choice('Full'))
     expect(fake.calls).toContainEqual(['setPermission', 'b1', 'full', true])
+    // Its row in About could take it away; the dialog still can.
+    await click(inDialog('Remove Full commands'))
+    expect(fake.calls).toContainEqual(['revokePermission', 'b1', 'full'])
+  })
+
+  it("lists the secrets the bot may use with each one's rule: one given in its chat, and a saved one given to it there", async () => {
+    const home = { ...bot, homeThreadId: 'home-b1' }
+    fake.details.b1 = { ...fake.details.b1!, summary: home }
+    ;(window.mousse as unknown as { platformRequest: unknown }).platformRequest = { request: async () => ({ secrets: [
+      { name: 'GITHUB_TOKEN', keep: 'saved', threadId: 'home-b1', binding: { service: 'GitHub', host: 'api.github.com', readOnly: true } },
+      { name: 'NPM_TOKEN', keep: 'saved', threadId: 'other', threads: ['other', 'home-b1'] },
+      { name: 'SOMEONE_ELSES', keep: 'saved', threadId: 'other' }
+    ] }) }
+    fake.sandboxes.b1 = off()
+    await show(home)
+    await open()
+    const secrets = [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-secret"]')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
+    expect(secrets).toEqual(['GITHUB_TOKEN: Only GitHub, read only', 'NPM_TOKEN: One command at a time'])
   })
 
   it('a change another window made meanwhile is shown as it is now, not as an error', async () => {

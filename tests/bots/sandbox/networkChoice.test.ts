@@ -71,18 +71,21 @@ describe('what each launcher gives for the network chosen', () => {
 
 describe('which changes of the network stop what runs under the old one', () => {
   it.each<[BotSandboxNetwork['kind'], BotSandboxNetwork['kind'], boolean]>([
+    // From Blocked, nothing that runs loses anything.
     ['blocked', 'public', true],
     ['blocked', 'direct', true],
-    ['public', 'direct', true],
+    ['blocked', 'open', true],
+    ['public', 'public', true],
+    // Any other change can narrow a launcher, or leave it unable to give the new choice (Public web to Direct on
+    // Claude Code), so what runs under the old one stops.
+    ['public', 'direct', false],
     ['public', 'blocked', false],
     ['direct', 'public', false],
     ['direct', 'blocked', false],
-    // A saved `open` is the public web on one launcher and Direct on another: only Direct widens it everywhere.
-    ['open', 'direct', true],
+    ['open', 'direct', false],
     ['open', 'public', false],
-    ['open', 'blocked', false],
-    ['blocked', 'open', true]
-  ])('%s to %s widens: %s', (before, after, widens) => {
+    ['open', 'blocked', false]
+  ])('%s to %s leaves what runs: %s', (before, after, widens) => {
     expect(botSandboxNetworkWidens(before, after)).toBe(widens)
   })
 })

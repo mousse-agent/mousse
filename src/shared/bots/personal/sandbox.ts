@@ -36,14 +36,12 @@ export const BOT_SANDBOX_NETWORK_TIPS: Readonly<Record<BotSandboxNetworkKind, st
 })
 
 /**
- * Whether going from `before` to `after` only widens the network on every launcher, so nothing running under `before`
- * loses anything. A saved `open` is `public` on one launcher and `direct` on another: only `direct` widens it.
+ * Whether going from `before` to `after` leaves what runs under `before` as it may run now. Only a change from Blocked
+ * does: any other change can make a launcher's network narrower, or unavailable where it can't give the new choice
+ * (Public web to Direct on Claude Code), so what runs under the old one stops.
  */
 export function botSandboxNetworkWidens(before: BotSandboxNetwork['kind'], after: BotSandboxNetwork['kind']): boolean {
-  if (before === after) return true
-  if (before === 'open') return after === 'direct'
-  const rank = { blocked: 0, public: 1, open: 1, direct: 2 } as const
-  return rank[after] > rank[before]
+  return before === after || before === 'blocked'
 }
 
 /**

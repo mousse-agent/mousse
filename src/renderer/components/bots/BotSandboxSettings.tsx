@@ -14,6 +14,7 @@ import { createSecretsClient } from '../../services/secretsClient'
 import { scaleMotionMs } from '../../lib/motion'
 import { Modal } from '../ui/Modal'
 import { Segmented, Switch } from '../settings/SettingsRow'
+import { RemoveButton } from '../settings/IconButtons'
 import { BotSandboxFiles } from './BotSandboxFiles'
 import { BotSandboxItem } from './BotSandboxItem'
 import { botSetupBlock } from './botSetup'
@@ -61,7 +62,10 @@ export function BotSandboxControls({ value, onChange, busy = false, blocked, rea
   const locked = busy || Boolean(blocked)
   const kind = value.network.kind
   const servers = reach?.find((line) => line.id === 'servers')
-  const shownServers = servers ? { text: servers.text, tip: servers.tip ?? '' } : serversText(on, kind)
+  // A made bot whose launchers can't start runs no server at all; New bot (no summary) says what the choice gives.
+  const shownServers = servers ? { text: servers.text, tip: servers.tip ?? '' }
+    : reach && on ? { text: "Commands can't start", tip: 'See what commands reach below.', warn: true }
+      : serversText(on, kind)
   // A network saved before the choice was split shows no choice picked: its tooltip says what it gives.
   const saved = kind === 'open' ? 'Saved before Public web and Direct were separate choices. Pick one to change it.' : undefined
   return <>
@@ -72,7 +76,7 @@ export function BotSandboxControls({ value, onChange, busy = false, blocked, rea
       control={<span title={blocked ?? (!on ? 'Applies when the sandbox is on.' : saved)}><Segmented<BotSandboxNetworkKind | 'open'> value={kind} ariaLabelledBy={networkId} disabled={locked || !on}
         options={BOT_SANDBOX_NETWORK_KINDS.map((option) => ({ value: option, label: BOT_SANDBOX_NETWORK_NAMES[option], title: BOT_SANDBOX_NETWORK_TIPS[option] }))}
         onChange={(next) => { if (next !== 'open') onChange({ network: { kind: next } }) }} /></span>} />
-    <BotSandboxItem title="Local servers" dimmed={!on} value={shownServers.text} tip={shownServers.tip} testId="bot-sandbox-servers" />
+    <BotSandboxItem title="Local servers" dimmed={!on} value={shownServers.text} tip={shownServers.tip} warn={'warn' in shownServers} testId="bot-sandbox-servers" />
   </>
 }
 
@@ -100,13 +104,13 @@ export function BotSandboxRow({ bot, open, refresh, detail }: { bot: Pick<BotSum
   </>
 }
 
-/** The bot's own secrets (given in its chat), for the dialog: none from another computer, where they are kept. */
+/** The secrets the bot may use (given in its chat, or a saved one given to it there); none from another computer, where they are kept. */
 function useBotSecrets(homeThreadId: string | undefined, local: boolean): SecretEntryView[] | undefined {
   const [entries, setEntries] = useState<SecretEntryView[] | undefined>(undefined)
   useEffect(() => {
     if (!local || !homeThreadId) return
     let live = true
-    createSecretsClient(window.mousse?.platformRequest).list().then((all) => { if (live) setEntries(all.filter((entry) => entry.threadId === homeThreadId)) }, () => {})
+    createSecretsClient(window.mousse?.platformRequest).list().then((all) => { if (live) setEntries(all.filter((entry) => entry.threadId === homeThreadId || entry.threads?.includes(homeThreadId))) }, () => {})
     return () => { live = false }
   }, [homeThreadId, local])
   return entries
@@ -158,11 +162,14 @@ export function BotSandboxDialog({ bot, detail, onClose }: { bot: Pick<BotSummar
           })
           : <BotSandboxItem title="Secrets" value="None yet" tip="Secrets you give it in its chat show here, with what each may be used for." testId="bot-sandbox-secret" />}
       </>}
+      {bot.lives ? <BotSandboxItem title="Secrets" value={`On ${bot.lives.name}`} tip="A bot's secrets stay on its computer. Open Mousse there to see them." testId="bot-sandbox-secret" /> : null}
       <BotSandboxItem title="Approvals" titleId={approvalsId} testId="bot-sandbox-approvals"
         control={full && full.enabled !== undefined
-          ? <Segmented<'auto' | 'full'> value={full.enabled ? 'full' : 'auto'} ariaLabelledBy={approvalsId} disabled={Boolean(blocked)}
+          ? <span className="bot-sandbox-approvals"><Segmented<'auto' | 'full'> value={full.enabled ? 'full' : 'auto'} ariaLabelledBy={approvalsId} disabled={Boolean(blocked)}
             options={[{ value: 'auto', label: 'Auto', title: 'Destructive commands ask you first.' }, { value: 'full', label: 'Full', title: 'Any command runs without asking, destructive ones too.' }]}
             onChange={(next) => void useBotsStore.getState().setPermission(bot.id, full.id, next === 'full')} />
+            {/* Full commands can be taken away here, as its row in About offered (one Allow everything gives can't). */}
+            {full.builtIn || full.fromFullTrust ? null : <RemoveButton label="Remove Full commands" onRemove={() => void useBotsStore.getState().revokePermission(bot.id, full.id)} />}</span>
           : <span className="bot-sandbox-value" title="Destructive commands ask you first. Allow Full commands on one of its cards to stop asking.">Auto</span>} />
     </div>
     <h4 className="bot-sandbox-heading">What commands reach</h4>

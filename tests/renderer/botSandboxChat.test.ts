@@ -172,7 +172,7 @@ describe("the chat's sandbox card", () => {
     expect(created).toEqual([{ botId: 'inbox' }])
   })
 
-  it("Install is decided per card: a stale card whose launcher has nothing to install hides its own Install, never another card's", async () => {
+  it("Install is decided per card: a stale card whose launcher has nothing to install checks again instead, and another card still installs", async () => {
     const old: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
     const second: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { ...unavailable, provider: 'Claude Code' }
     // The old card's launcher has no state in the view (stands as posted); the second entry still misses socat.
@@ -189,11 +189,15 @@ describe("the chat's sandbox card", () => {
     const cards = () => [...host.querySelectorAll<HTMLElement>('[data-testid="bot-sandbox-card"]')]
     // The old card's launcher was repaired already: its computer has nothing to install.
     fake.installCommand = undefined
-    await click(button("Install what's missing", cards()[0]!))
+    await click(button('Repair', cards()[0]!))
     expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:old'])
-    expect(button("Install what's missing", cards()[0]!)).toBeUndefined()
-    // The second card still offers it.
-    expect(button("Install what's missing", cards()[1]!)).toBeDefined()
+    // Its Repair now starts the sandbox again instead of installing.
+    await click(button('Repair', cards()[0]!))
+    expect(fake.calls.filter(([name, , entry]) => name === 'sandboxInstall' && entry === 'claude:old')).toHaveLength(1)
+    expect(fake.calls).toContainEqual(['sandbox', 'inbox', true])
+    // The second card still installs.
+    await click(button('Repair', cards()[1]!))
+    expect(fake.calls).toContainEqual(['sandboxInstall', 'inbox', 'claude:second'])
   })
 
   it("a new card for a launcher whose package went missing again offers Install, though an older card of it had nothing to install", async () => {

@@ -58,6 +58,8 @@ const without = <T,>(record: Readonly<Record<string, T>>, key: string): Record<s
 /** Reads in flight by bot: one at a time, and none answers over a change on its way. */
 const reading = new Map<string, Promise<void>>()
 const saving = new Map<string, number>()
+/** Changes by bot, counted: a read started before a change never answers over what the change showed. */
+const changes = new Map<string, number>()
 
 export const useBotSandbox = create<BotSandboxState>((set, get) => ({
   views: {},
@@ -68,8 +70,9 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
   load(botId, recheck = false) {
     const running = reading.get(botId)
     if (running && !recheck) return running
+    const before = changes.get(botId) ?? 0
     const read = botsClient().sandbox(botId, recheck).then(
-      (view) => { if (!saving.get(botId)) set((state) => ({ views: { ...state.views, [botId]: view } })) },
+      (view) => { if (!saving.get(botId) && (changes.get(botId) ?? 0) === before) set((state) => ({ views: { ...state.views, [botId]: view } })) },
       () => {}
     ).finally(() => { if (reading.get(botId) === read) reading.delete(botId) })
     reading.set(botId, read)
@@ -79,6 +82,7 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
     const before = get().views[botId]
     const expected = revision && before ? { expectedRevision: before.setting.revision } : {}
     saving.set(botId, (saving.get(botId) ?? 0) + 1)
+    changes.set(botId, (changes.get(botId) ?? 0) + 1)
     set((state) => ({
       busy: { ...state.busy, [botId]: true },
       errors: without(state.errors, botId),

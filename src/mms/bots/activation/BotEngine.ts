@@ -4557,7 +4557,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.wakeSandboxWaiters(botId, true)
     // Every other launcher a card was posted for, read as it stands: its card shows its own state (`BotSandboxView.entries`).
     const entries: Record<string, BotSandboxPolicy> = {}
-    for (const entry of this.sandboxCards.get(botId)?.keys() ?? []) entries[entry] = this.sandboxes.resolveNow(botId, sandboxTargetOf(entry), entry === RUNNER_ENTRY ? 'watcher' : 'work')
+    // A recheck (Repair) starts each card's launcher again too, so one fixed since shows started.
+    for (const entry of [...(this.sandboxCards.get(botId)?.keys() ?? [])]) {
+      const launch = entry === RUNNER_ENTRY ? 'watcher' : 'work'
+      entries[entry] = options.recheck ? await this.sandboxes.resolve(botId, sandboxTargetOf(entry), launch) : this.sandboxes.resolveNow(botId, sandboxTargetOf(entry), launch)
+      if (options.recheck && entries[entry].kind !== 'unavailable') this.sandboxStarts(botId, entry)
+    }
     entries[sandboxEntry(target)] = policy
     if (runner) entries[RUNNER_ENTRY] = runner
     const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
