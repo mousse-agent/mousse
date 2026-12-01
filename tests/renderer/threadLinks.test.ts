@@ -86,6 +86,23 @@ describe('a thread link in a bot\'s message', () => {
     act(() => root.render(createElement('div', null, createElement(BotChatView, { bot }), createElement(ToastHost))))
   }
 
+  it('opens the agent thread named above a report or relayed question', async () => {
+    const source = { ...thread('t-fix', 'Fix the login page'), modelOverride: { llmProvider: 'codex', instanceId: 'codex', model: 'gpt-5', name: 'GPT-5' } } as Thread
+    useAppStore.setState({ threads: [source] })
+    fake.bots = [bot]
+    fake.chats.b1 = [
+      message(1, { id: 'report', text: 'The tests passed.', fromThread: { threadId: source.id, title: 'Old title' } }),
+      message(2, { id: 'question', text: 'Which branch?', question: { questionId: 'q1', choices: [], other: true, status: 'open', thread: { threadId: source.id, title: source.name } } }),
+      message(3, { id: 'reply', text: 'Thanks.' })
+    ]
+    await act(async () => { await useBotsStore.getState().loadChat('b1') })
+    act(() => root.render(createElement(BotChatView, { bot })))
+    expect(links().map((link) => link.textContent)).toEqual([source.name, source.name])
+    expect(links()[0]?.querySelector('[data-provider-icon="openai"]')).toBeTruthy()
+    await click(links()[0]!)
+    expect(select).toHaveBeenCalledWith(source.id)
+  })
+
   it('reads as the thread\'s title, and a click opens the thread out of the bot\'s chat', async () => {
     await show('I started mousse://thread/t-fix and [the docs one](mousse://thread/t-docs). Not `mousse://thread/t-fix` in code.')
     expect(links().map((link) => [link.querySelector('.thread-chip-title')!.textContent, link.getAttribute('href')])).toEqual([

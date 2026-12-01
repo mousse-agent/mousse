@@ -478,13 +478,14 @@ describe('the ledger in the bot engine', () => {
     expect(input.startsWith('<mousse_notice kind="thread_message" reply="if-needed" ref="t6">\n')).toBe(true)
     expect(input).toContain('mousse://thread/t6')
     expect(input).toContain('<quoted from="its message">\nWhich branch should I base the fix on?\n</quoted>')
-    // The owner sees no line for it; the one kept for the flood guard below stays out of the chat.
-    expect(chatOf(f, botId).some((message) => message.text === '"Fix the login page" sent you a message')).toBe(false)
+    const visible = () => chatOf(f, botId).filter((message) => message.fromThread?.threadId === 't6')
+    expect(visible()).toMatchObject([{ text: 'Which branch should I base the fix on?', fromThread: { threadId: 't6', title: 'Fix the login page' } }])
     expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
     // A retry of the same request: the same turn, nothing posted again.
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: true })
     expect(messageTurns()).toHaveLength(1)
+    expect(visible()).toHaveLength(1)
 
     // While the bot answers, more wait.
     await send('Also: the tests need a database.', 'k2')
@@ -513,7 +514,7 @@ describe('wake-ups and thread notices stay out of the chat', () => {
   }
   afterEach(() => f.close())
 
-  it('while the bot works on a thread\'s message the chat shows no typing, working line or live status, and no event is sent for it', async () => {
+  it('shows the agent message without telling the owner or showing the bot typing', async () => {
     await setUp()
     const events: unknown[] = []
     f.bots.events.on('activity', (event) => events.push(event))
@@ -532,10 +533,11 @@ describe('wake-ups and thread notices stay out of the chat', () => {
     expect(summary.stateText).not.toBe('Working…')
     expect(f.bots.service.chatList(botId).live).toBeUndefined()
     expect(events).toEqual([])
-    expect(emitted).toEqual([])
+    expect(emitted).toMatchObject([{ message: { text: 'Which branch?', fromThread: { threadId: 't1', title: 'Fix the login page' } } }])
     // What the bot then says posts as any reply.
     await finish(f, payload, 'completed', { text: 'Base it on master.' })
     expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Base it on master.' })
+    expect(chatOf(f, botId).at(-1)?.fromThread).toBeUndefined()
   })
 
   it('lines older versions posted for wake-ups and thread notices no longer show, nor count as unread', async () => {
@@ -545,6 +547,7 @@ describe('wake-ups and thread notices stay out of the chat', () => {
     f.store.db.transaction(() => {
       f.bots.chat.post({ id: 'bm_wake_w1', botId, author: 'bot', kind: 'notice', text: 'Following up', lane: 'chat' })
       f.bots.chat.post({ id: 'bm_wake_job_j1_a1', botId, author: 'bot', kind: 'notice', text: '"Part 1" finished', lane: 'chat' })
+      f.bots.chat.post({ id: 'bm_wake_threadmsg_t1_a1', botId, author: 'bot', kind: 'notice', text: '"Part 1" sent you a message', lane: 'chat' })
     })
     expect(chatOf(f, botId)).toHaveLength(shown)
     expect(f.store.unread(botId, 0)).toBe(unread)

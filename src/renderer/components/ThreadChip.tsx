@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
-import { MessageSquare } from '../lib/icons'
+import { Bot, MessageSquare } from '../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, threadComputerState, useComputers, useSelfNode, type Computer } from '../lib/computers'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { groupProjects } from '../lib/projectGroups'
@@ -13,6 +13,7 @@ import { isBotStartedThread, isSubagentOfActiveThread, openSubagentThread, showB
 import { useUnlistedThread, type UnlistedThread } from '../lib/unlistedThreads'
 import { showToast } from './ui/Toast'
 import { ThreadCardBody } from './ThreadsSidebar'
+import { ThreadModelIcon } from './ThreadRowDetails'
 import { threadLinkStatus, type ThreadLinkStatus } from '../../shared/threadAttention'
 import { useThreadRefMenu } from './ThreadRefMenu'
 import { threadLink } from '../../shared/threadLink'
@@ -184,7 +185,12 @@ function unreachableText(state: ThreadChipState): string {
  * a listed one, and one that cannot be opened says why instead: deleted, or on a computer that is not connected or not
  * sharing.
  */
-export function ThreadChip({ threadId: linked, label, botId }: { threadId: string; label?: ReactNode; botId?: string }) {
+export function ThreadChip({ threadId: linked, label, botId, sender }: {
+  threadId: string
+  label?: ReactNode
+  botId?: string
+  sender?: { title?: string }
+}) {
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
   const qualified = parseQualifiedId(linked)
   const self = useSelfNode(qualified !== undefined)
@@ -205,8 +211,9 @@ export function ThreadChip({ threadId: linked, label, botId }: { threadId: strin
   const title = 'title' in state && state.title !== undefined ? state.title : null
   const words = stateWords(state)
   const remote = state.kind === 'offline' || state.kind === 'not-shared'
-  const shown = label ?? title ?? (remote ? 'A thread on another computer' : 'A thread')
-  const name = [typeof label === 'string' ? label : title ?? (remote ? 'Thread on another computer' : 'Thread'), words].filter(Boolean).join(', ')
+  const senderTitle = sender ? sender.title || 'Agent thread' : undefined
+  const shown = label ?? title ?? senderTitle ?? (remote ? 'A thread on another computer' : 'A thread')
+  const name = [typeof label === 'string' ? label : title ?? senderTitle ?? (remote ? 'Thread on another computer' : 'Thread'), words].filter(Boolean).join(', ')
   // A thread its service has not answered for opens too: the click asks again.
   const openable = state.kind === 'listed' || state.kind === 'unknown' || ((state.kind === 'offline' || state.kind === 'not-shared') && title !== null)
   // A thread this window lists has a card; one it does not says why in a plain tooltip.
@@ -269,7 +276,9 @@ export function ThreadChip({ threadId: linked, label, botId }: { threadId: strin
       onClick={onClick}
       {...refMenu.bind}
     >
-      <MessageSquare size={12} strokeWidth={2} aria-hidden="true" className="thread-chip-icon" />
+      {sender ? <span className="thread-chip-icon">
+        {thread ? <ThreadModelIcon thread={thread} fallback={<Bot size={12} aria-hidden />} /> : <Bot size={12} aria-hidden />}
+      </span> : <MessageSquare size={12} strokeWidth={2} aria-hidden="true" className="thread-chip-icon" />}
       <span className="thread-chip-title">{shown}</span>
     </a>
     {cardOpen && card && <ThreadLinkCard id={cardId} thread={thread} note={cardNote(state)} anchorRef={anchor} />}

@@ -55,9 +55,29 @@ describe('what each launcher gives for the network chosen', () => {
     expect(await resolve(launcher, { kind })).toMatchObject({ revision: 4, ...expected })
   })
 
+  it.each<[BotSandboxNetwork['kind'], object]>([
+    ['blocked', held('blocked')],
+    // Through Mousse's relay to Mousse's proxy, which takes public addresses only.
+    ['public', held('public')],
+    ['direct', held('direct')],
+    ['open', held('direct')]
+  ])("the runner on Linux with Mousse's relay, %s", async (kind, expected) => {
+    const runner = mousseRunnerSupport({ platform: 'linux', env: { PATH: '/usr/bin' }, run: ok, helpers: { bwrap: '/m/bwrap/bwrap', relay: '/m/relay/mousse-sandbox-relay' } })
+    const resolver = new BotSandboxResolver({ setting: () => ({ sandbox: 'on', network: { kind }, revision: 4 }), support: () => runner })
+    expect(resolver.resolveNow('bot-1', { runner: 'mousse' }, 'work')).toMatchObject(expected)
+    expect(runner.reach(kind === 'open' ? { kind: 'direct' } : { kind })).toMatchObject({ network: kind !== 'blocked', ...(kind === 'public' ? { publicOnly: true } : {}) })
+  })
+
+  it("Pi's commands, and the runner without the relay, can't give the public web", () => {
+    expect(mousseRunnerSupport({ platform: 'linux', env: {}, runtime: 'pi', helpers: { relay: '/m/relay/mousse-sandbox-relay' } }).networks.gives).not.toContain('public')
+    expect(mousseRunnerSupport({ platform: 'linux', env: {}, helpers: {} }).networks.gives).not.toContain('public')
+  })
+
   it("the runner's own launch never opens this computer's network for anything but Direct", () => {
     const folders = { cwd: '/home/me/bot', writable: ['/home/me/bot'], readOnly: [] }
-    expect(bubblewrapArgs('true', { ...folders, network: { kind: 'public' } }, { exists: () => false, link: () => undefined })).toContain('--unshare-net')
+    const publicWeb = { relay: '/m/relay/mousse-sandbox-relay', socket: '/tmp/mousse-proxy-x/proxy.sock' }
+    expect(bubblewrapArgs('true', { ...folders, network: { kind: 'public' }, publicWeb }, { exists: () => false, link: () => undefined })).toContain('--unshare-net')
+    expect(() => bubblewrapArgs('true', { ...folders, network: { kind: 'public' } }, { exists: () => false, link: () => undefined })).toThrow()
     expect(bubblewrapArgs('true', { ...folders, network: { kind: 'direct' } }, { exists: () => false, link: () => undefined })).not.toContain('--unshare-net')
   })
 

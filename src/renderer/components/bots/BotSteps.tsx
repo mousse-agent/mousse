@@ -6,8 +6,8 @@ import { useAppStore } from '../../stores/appStore'
 import { stepText } from './botChatShape'
 
 /** Shows a thread the bot started, messaged or stopped, with its project's threads in the sidebar. */
-export function openThread(threadId: string, botId?: string, event?: ClickModifiers, started = false): void {
-  if (botId && (started || isBotStartedThread(botId, threadId)) && showBotSideThread(botId, threadId, event)) return
+function openThread(threadId: string, botId: string, event: ClickModifiers, started: boolean): void {
+  if ((started || isBotStartedThread(botId, threadId)) && showBotSideThread(botId, threadId, event)) return
   useAppStore.getState().setThreadsSidebarView('projects')
   void selectThread(threadId).catch(() => undefined)
 }
