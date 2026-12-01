@@ -18,8 +18,8 @@ import {
   isImeComposing,
   isMentionResultCurrent,
   joinMentionPath,
+  fileMentionSuggestions,
   mentionItemReference,
-  mergeMentionSuggestions,
   moveSelection,
   pickerKeyAction,
   removeInlineSkillToken
@@ -259,51 +259,17 @@ describe('composer mentions', () => {
     })
   })
 
-  describe('ranking and filtering', () => {
-    it('lists skills first, then files in the order the daemon ranked them', () => {
-      const items = mergeMentionSuggestions(skills, [file('src/a.ts'), file('docs', 'directory'), file('b.md')], { query: '' })
-      expect(items.map((item) => (item.kind === 'skill' ? `skill:${item.skill.id}` : item.path))).toEqual([
-        'skill:plan',
-        'skill:review',
-        'skill:reviewer',
-        'src/a.ts',
-        'docs',
-        'b.md'
-      ])
-    })
-
-    it('filters skills by the query and puts an exact name first of all', () => {
-      const items = mergeMentionSuggestions(skills, [file('review.md')], { query: 'review' })
-      expect(items.map((item) => (item.kind === 'skill' ? `skill:${item.skill.id}` : item.path))).toEqual([
-        'skill:review',
-        'skill:reviewer',
-        'skill:plan',
-        'review.md'
-      ])
-      // Matches on a name come before matches on a description only.
-      expect(items[2]).toMatchObject({ kind: 'skill', skill: { id: 'plan' } })
-      expect(mergeMentionSuggestions(skills, [], { query: 'zzz' })).toEqual([])
-    })
-
-    it('caps skills at five and the whole list at the limit, and keeps file order', () => {
-      const many = Array.from({ length: 9 }, (_, i) => ({ id: `s${i}`, name: `s${i}`, description: '' }))
+  describe('file and folder rows', () => {
+    it('lists files and folders in the order the daemon ranked them, up to the limit', () => {
+      const items = fileMentionSuggestions([file('src/a.ts'), file('docs', 'directory'), file('b.md')])
+      expect(items.map((item) => `${item.kind}:${item.path}`)).toEqual(['file:src/a.ts', 'directory:docs', 'file:b.md'])
       const files = Array.from({ length: 30 }, (_, i) => file(`f${i}.ts`))
-      const capped = mergeMentionSuggestions(many, files, { query: '' })
-      expect(capped.filter((item) => item.kind === 'skill')).toHaveLength(5)
-      expect(capped).toHaveLength(20)
-      expect(capped.slice(5).map((item) => (item.kind === 'skill' ? '' : item.path))).toEqual(files.slice(0, 15).map((f) => f.path))
-      expect(mergeMentionSuggestions(many, files, { query: '', maxSkills: 2, limit: 4 })).toHaveLength(4)
-    })
-
-    it('lists a skill and a file with the same name side by side, skill first', () => {
-      const items = mergeMentionSuggestions([review], [file('review.md')], { query: 'review' })
-      expect(items).toHaveLength(2)
-      expect(items[0]).toMatchObject({ kind: 'skill' })
-      expect(items[1]).toMatchObject({ kind: 'file', path: 'review.md' })
+      expect(fileMentionSuggestions(files).map((item) => item.path)).toEqual(files.slice(0, 20).map((f) => f.path))
+      expect(fileMentionSuggestions(files, { limit: 4 })).toHaveLength(4)
     })
 
     it('carries match positions through for highlighting', () => {
-      const [item] = mergeMentionSuggestions([], [file('src/main.ts', 'file', [4, 5])])
+      const [item] = fileMentionSuggestions([file('src/main.ts', 'file', [4, 5])])
       expect(item).toEqual({ kind: 'file', path: 'src/main.ts', positions: [4, 5] })
     })
   })

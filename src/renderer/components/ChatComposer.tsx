@@ -15,8 +15,8 @@ import {
   findSlashQueryAtCaret,
   isImeComposing,
   isMentionResultCurrent,
+  fileMentionSuggestions,
   mentionItemReference,
-  mergeMentionSuggestions,
   moveSelection,
   parseSkillsPickerQuery,
   pickerKeyAction,
@@ -24,7 +24,7 @@ import {
   slashSuggestions,
   type ComposerCommandDef,
   type ComposerSkill,
-  type MentionItem
+  type FileMentionItem
 } from '../../shared/composerCommands'
 import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
@@ -268,8 +268,8 @@ export interface ChatComposerProps {
 }
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
-/** A row of the `@` list: a skill, a file or folder, or a bot to tag. */
-type ComposerMention = MentionItem<ComposerSkill> | { kind: 'bot'; bot: TaggableBot }
+/** A row of the `@` list: a file or folder, or a bot to tag. Skills are offered by `/`, not here. */
+type ComposerMention = FileMentionItem | { kind: 'bot'; bot: TaggableBot }
 
 interface ChipHit {
   kind: 'thread' | 'attachment'
@@ -566,7 +566,7 @@ export function ChatComposer({
     skillsPickerQuery !== null ? filterSkillSuggestions(enabledSkills, skillsPickerQuery) : []
   const showSkillsPicker = !disabled && !suggestionsDismissed && skillsPickerQuery !== null
 
-  // `@query` at the caret: skills, files and folders in one list. File rows show only while the
+  // `@query` at the caret: files and folders (and bots, where offered). File rows show only while the
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && skillsPickerQuery === null ? findMentionQueryAtCaret(input, caret) : null
@@ -577,12 +577,8 @@ export function ChatComposer({
     isMentionResultCurrent(mentionSearch, { scopeKey: mentionScopeKey, query: mentionQuery.query })
       ? mentionSearch
       : null
-  const fileMentions: MentionItem<ComposerSkill>[] = mentionQuery
-    ? mergeMentionSuggestions(
-        skillsPickerDisabled ? [] : enabledSkills,
-        mentionResult && !mentionResult.failed ? mentionResult.results : [],
-        { query: mentionQuery.query, limit: MENTION_ROW_LIMIT }
-      )
+  const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
+    ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat).
   const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
@@ -1204,10 +1200,6 @@ export function ChatComposer({
   const pickMention = (item: ComposerMention | undefined) => {
     if (!item || !mentionQuery || composingRef.current) return
     const range = { index: mentionQuery.index, end: Math.min(Math.max(caret, 0), input.length) }
-    if (item.kind === 'skill') {
-      applySkill(item.skill.id, range)
-      return
-    }
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
     if (item.kind === 'bot') {
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
@@ -1761,14 +1753,11 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File, folder and skill suggestions'}
+          ariaLabel={botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
             (item): SuggestionRow => item.kind === 'bot'
               ? { key: `bot:${item.bot.id}`, content: <BotMentionRow bot={item.bot} query={mentionQuery?.query} /> }
-              : {
-                  key: item.kind === 'skill' ? `skill:${item.skill.id}` : `${item.kind}:${item.path}`,
-                  content: <MentionRowContent item={item} query={mentionQuery?.query} />
-                }
+              : { key: `${item.kind}:${item.path}`, content: <MentionRowContent item={item} /> }
           )}
           selected={selectedSuggestion}
           onHover={setSelectedSuggestion}

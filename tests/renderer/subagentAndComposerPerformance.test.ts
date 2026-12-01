@@ -45,6 +45,13 @@ function stubBridge(): void {
       getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: [], agentTypes: [] })
     }),
     skills: section({ list: () => Promise.resolve({ skills: [{ id: 's1', name: 'helper', description: 'Helper skill' }] }) }),
+    // @hel finds one file, so the @ list has a row to open with; the matching skill stays out of it.
+    fs: section({
+      search: () => Promise.resolve({
+        root: '/p/mousse', source: 'git', results: [{ path: 'help.md', kind: 'file', score: 1, positions: [0, 1, 2] }],
+        indexed: 1, indexedAt: null, truncated: false, indexing: false, complete: true
+      })
+    }),
     subagents: section({ list: () => Promise.resolve([]) })
   }
   ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
@@ -225,7 +232,13 @@ describe('UI responsiveness while background subagents run', () => {
       input.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }))
     })
     expect(enterMention.ChatComposer ?? 0).toBeGreaterThan(0)
-    expect(host.querySelector('[aria-label="File, folder and skill suggestions"]')).not.toBeNull()
+    // The file search waits out a short debounce before it asks.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)) })
+    await settle(2)
+    const mentionList = host.querySelector('[aria-label="File and folder suggestions"]')
+    expect(mentionList?.textContent).toContain('help.md')
+    // Skills are offered by /, never by @.
+    expect(mentionList?.textContent).not.toContain('helper')
 
     // Move caret back out into ordinary text (index 2) — mention picker closes.
     const leaveMention = await measure(() => {
@@ -233,7 +246,7 @@ describe('UI responsiveness while background subagents run', () => {
       input.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }))
     })
     expect(leaveMention.ChatComposer ?? 0).toBeGreaterThan(0)
-    expect(host.querySelector('[aria-label="File, folder and skill suggestions"]')).toBeNull()
+    expect(host.querySelector('[aria-label="File and folder suggestions"]')).toBeNull()
   })
 
   it('rapid typing does not re-render AgentChat or MessageList and throttles localStorage draft writes', async () => {
