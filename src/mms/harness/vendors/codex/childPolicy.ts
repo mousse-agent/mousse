@@ -382,8 +382,8 @@ const isTable = (value: unknown): value is Record<string, unknown> => Boolean(va
  * sets `locked` over them but for `PATH`, and keeps only `locked`'s names. `PATH` comes from Codex's own process, which
  * is the app-server's with Codex's own helper folders in front (checked on the real 0.162.1). Keeping only those names
  * also drops what the owner's own `set` adds: thread config merges over the owner's tables key by key, so the owner's
- * keys can't be removed, only filtered out (with `filters` when the owner's config uses them, since Codex refuses the two
- * forms mixed). Codex's shell snapshot is
+ * keys can't be removed, only filtered out (with `filters` when the owner's config uses them: Codex then reads only
+ * `filters` and ignores a `include_only` list). Codex's shell snapshot is
  * filtered by the same policy. A login shell (which runs the owner's profile scripts, where tokens are often exported)
  * and `experimental_use_profile` are off. Codex's own model sign-in is its process's, never a command's.
  * `owner`: the owner's effective `shell_environment_policy` (`CodexUserSetup.shellEnvironmentPolicy`).

@@ -2771,7 +2771,7 @@ describe('a bot turn on Codex', () => {
   it.each([
     { form: 'its own set', owner: { set: { OWNER_SECRET: 'owner-value' } }, keep: { 'shell_environment_policy.include_only': ['PATH', 'HOME', 'TMPDIR'] } },
     {
-      form: 'filters (the keyed form, which Codex never mixes with include_only)',
+      form: 'filters (the keyed form: with it Codex ignores an include_only list)',
       owner: { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', path: 'include' } },
       keep: { 'shell_environment_policy.filters': { GH_TOKEN: 'exclude', path: 'include', HOME: 'include', TMPDIR: 'include' } }
     }
