@@ -482,6 +482,8 @@ export interface CommandExecutionApprovalParams {
   reason?: string | null
   command?: string | null
   cwd?: string | null
+  /** Sandbox permissions the command asks for beyond its thread's (experimental). */
+  additionalPermissions?: unknown
 }
 export type FileChangeApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface FileChangeApprovalParams {

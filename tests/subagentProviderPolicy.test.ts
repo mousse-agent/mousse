@@ -108,9 +108,18 @@ describe('policy table: permission decisions', () => {
 
   it("a held bot on Linux and macOS reads the system's programs, its read-only folders and Codex's package, and writes only its own folders", () => {
     expect(codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform: 'linux', codexPackage: '/opt/codex' }))[`permissions.${CODEX_BOT_PROFILE}`]).toEqual({
-      filesystem: { ':minimal': 'read', '/home/me/ref': 'read', '/opt/codex': 'read', ...Object.fromEntries(writableRoots.map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', '/home/me/ref': 'read', '/opt/codex': 'read', ...Object.fromEntries(writableRoots.map((root) => [root, 'write'])) },
       network: { enabled: false }
     })
+  })
+
+  it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start; never elsewhere", () => {
+    const filesystem = (platform: NodeJS.Platform, present: readonly string[]) =>
+      (codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform, codexPackage: '/opt/codex', exists: (path) => present.includes(path) }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem
+    expect(filesystem('darwin', ['/opt/homebrew'])).toMatchObject({ '/opt/homebrew': 'read', ':root': 'deny' })
+    expect(filesystem('darwin', ['/opt/homebrew'])).not.toHaveProperty(['/usr/local'])
+    expect(filesystem('darwin', ['/opt/homebrew', '/usr/local'])).toMatchObject({ '/opt/homebrew': 'read', '/usr/local': 'read' })
+    expect(filesystem('linux', ['/opt/homebrew', '/usr/local'])).not.toHaveProperty(['/opt/homebrew'])
   })
 
   it("a loaded thread's key changes with what the commands run with, the network and the owner's setting revision", () => {

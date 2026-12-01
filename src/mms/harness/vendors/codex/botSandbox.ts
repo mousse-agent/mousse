@@ -6,7 +6,7 @@ import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxUnavailable } 
 import type { BotSandboxSupport } from '../../../bots/sandbox/BotSandboxResolver'
 import { linuxStartFailure, runProbe } from '../../../bots/sandbox/probe'
 import type { CliLaunch } from '../../cliConfig'
-import { CODEX_BOT_PROFILE, codexBotProfile, codexRulesUnavailable } from './childPolicy'
+import { CODEX_BOT_DENIED, CODEX_BOT_PROFILE, codexBotProfile, codexRulesUnavailable } from './childPolicy'
 
 /**
  * How Codex holds a bot's commands on this computer, for the bot sandbox resolver (docs/plans/bot-sandbox-setting.md,
@@ -63,6 +63,9 @@ export function codexBotSandboxSupport(input: {
     unsupported: (_network, bot) => {
       if (platform !== 'linux' && platform !== 'darwin' && !windows) return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
       if (!program) return { reason: 'start_failed', provider: PROVIDER, detail: "Mousse couldn't find Codex for this provider entry.", repair: 'none' }
+      // Windows: Mousse runs Codex's `workspaceWrite` sandbox there, which denies nothing, so Codex would run a command
+      // that failed in it again outside it, without asking (`CODEX_BOT_DENIED`): it can't hold a bot's commands.
+      if (windows) return { reason: 'unsandboxed_retry', provider: PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
       const rules = program.rules?.(bot?.folder) ?? []
       return rules.length ? codexRulesUnavailable(rules) : undefined
     },
@@ -96,7 +99,7 @@ export function codexBotSandboxSupport(input: {
 export function codexSandboxProbeArgs(input: { platform: NodeJS.Platform; dir: string; network: BotSandboxNetwork; codexPackage?: string; overrides?: readonly string[] }): string[] {
   const windows = input.platform === 'win32'
   const profile = codexBotProfile(
-    { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: [] },
+    { base: windows ? ':root' : ':minimal', readable: !windows && input.codexPackage ? [input.codexPackage] : [], closed: windows ? [] : [...CODEX_BOT_DENIED] },
     [input.dir],
     input.network.kind === 'open'
   )

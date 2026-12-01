@@ -50,6 +50,7 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     const profile = open!.args[open!.args.indexOf('-c') + 1]!
     expect(profile).toContain('":minimal" = "read"')
     expect(profile).toContain('"/opt/codex" = "read"')
+    expect(profile).toContain('":root" = "deny"')
     expect(profile).toContain(`${JSON.stringify(dir)} = "write"`)
     expect(profile).toContain('"enabled" = true')
     expect(blocked!.args[blocked!.args.indexOf('-c') + 1]).toContain('"enabled" = false')
@@ -119,8 +120,11 @@ describe("Codex's sandbox for a bot's commands, as the resolver reads it", () =>
     expect(read).toEqual([expect.stringMatching(/codex-home[\\/]config\.toml$/)])
   })
 
-  it('without starting anything: no sandbox on another system, nothing to start without Codex; how far a held command reaches', () => {
+  it('without starting anything: no sandbox on another system, nothing to start without Codex, none on Windows (where a failed command would run again outside it); how far a held command reaches', () => {
     expect(codexBotSandboxSupport({ platform: 'aix', program }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'unsupported_os', provider: 'Codex' })
+    const onWindows = codexBotSandboxSupport({ platform: 'win32', program }).unsupported!({ kind: 'open' })
+    expect(onWindows).toMatchObject({ reason: 'unsandboxed_retry', provider: 'Codex', repair: 'none' })
+    expect(botSandboxReasonText(onWindows!)).toBe("Codex can't keep a failed command from running again outside the sandbox on Windows.")
     expect(codexBotSandboxSupport({ platform: 'linux', program: undefined }).unsupported!({ kind: 'blocked' })).toMatchObject({ reason: 'start_failed', provider: 'Codex' })
     expect(codexBotSandboxSupport({ platform: 'darwin', program }).unsupported!({ kind: 'open' })).toBeUndefined()
     expect(codexBotSandboxSupport({ platform: 'linux', program }).reach({ kind: 'open' })).toEqual({ reads: 0, writes: 0, network: true })

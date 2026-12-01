@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix, sep } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -21,7 +21,7 @@ import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
-import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 import type { NeutralTool } from '../../src/shared/harness/tools'
@@ -2613,6 +2613,9 @@ describe('a bot turn on Codex', () => {
   const command = (id: string, text: string, cwd: string, reason: string | null = null) =>
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
+  /** The Homebrew folders a held bot reads on macOS, where they are on the machine running the test. */
+  const homebrew = (platform: NodeJS.Platform) => Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => existsSync(folder)) : []).map((folder) => [folder, 'read']))
+
   /**
    * The thread and turn a held bot starts with, over its own folders and with `network`: Linux and macOS, Mousse's
    * permission profile, reading Codex's `:minimal`, the folder granted for reading and the Codex package (the replay's
@@ -2622,7 +2625,7 @@ describe('a bot turn on Codex', () => {
   function heldStart(network: 'blocked' | 'open', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
     const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
+    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
     if (process.platform !== 'win32')
       return [
         out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch), model_provider: 'openai' } } }),
@@ -2647,7 +2650,7 @@ describe('a bot turn on Codex', () => {
     ]
   }
 
-  it.each(['blocked', 'open'] as const)('with "run commands" and the network %s: every command allowed by the grant with no question, never a retry outside the sandbox; its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders, with that network', async (network) => {
+  it.each(['blocked', 'open'] as const)('with "run commands" and the network %s: every command allowed by the grant with no question, never one outside the sandbox (a retry, an escalation with its justification, one asking for more permissions); its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders, with that network', async (network) => {
     const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: network } })
     const replay = transport([
       ...handshake(),
@@ -2659,6 +2662,11 @@ describe('a bot turn on Codex', () => {
       out({ id: 'srv-2', result: { decision: 'accept' } }),
       command('srv-3', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
       out({ id: 'srv-3', result: { decision: 'decline' } }),
+      // The model's `require_escalated`, whose approval carries its justification.
+      command('srv-4', 'touch ~/outside-test || exit 1', files, 'Needs to write to the home folder.'),
+      out({ id: 'srv-4', result: { decision: 'decline' } }),
+      inn({ id: 'srv-5', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-srv-5', startedAtMs: 0, environmentId: null, command: 'touch ~/outside-test', cwd: files, reason: null, additionalPermissions: { fileSystem: { write: ['/'] } } } }),
+      out({ id: 'srv-5', result: { decision: 'decline' } }),
       ...message('msg-1', ['Done']),
       completed('completed')
     ])
@@ -2688,7 +2696,7 @@ describe('a bot turn on Codex', () => {
     symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
     const realRelease = realpathSync.native(release)
     const profile = {
-      filesystem: { ':minimal': 'read', [join(home, 'ref')]: 'read', [realRelease]: 'read', ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
       network: { enabled: false }
     }
     const replay = transport([
@@ -2724,6 +2732,8 @@ describe('a bot turn on Codex', () => {
       out({ id: 'srv-1', result: { decision: 'accept' } }),
       command('srv-2', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
       out({ id: 'srv-2', result: { decision: 'accept' } }),
+      command('srv-3', 'touch ~/outside-test || exit 1', files, 'Needs to write to the home folder.'),
+      out({ id: 'srv-3', result: { decision: 'accept' } }),
       ...message('msg-1', ['Done']),
       completed('completed')
     ])

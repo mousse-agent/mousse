@@ -289,7 +289,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     expect(codexBotSandboxConfig(codex)).toMatchObject({
       [`permissions.${CODEX_BOT_PROFILE}`]: { filesystem: { ':minimal': 'read', '/opt/codex': 'read', ...Object.fromEntries(mine.map((root) => [root, 'write'])) }, network: { enabled: true } }
     })
-    // On Windows Codex keeps its workspace-write sandbox, which reads every file (docs/bots.md: commands aren't held there).
+    // On Windows there is no profile (the resolver makes the sandbox unavailable there: `unsandboxed_retry`).
     expect(codexBotSandbox(prepared.authority, { codexPackage: '/opt/codex', platform: 'win32' }).profile).toBeUndefined()
     // Claude Code on Linux: every top folder but the system's own is unreadable (`/run`, with removable drives and the
     // user's runtime folder, included), and the home folder; the bot's folders are not. Claude Code's shared temporary

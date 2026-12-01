@@ -1,4 +1,4 @@
-import { realpathSync, statSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import { botSandboxSystemLine, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
@@ -96,16 +96,38 @@ export interface CodexBotMachine {
   /** The folder of the Codex package that runs the turn (`codexPackageOf`). */
   codexPackage?: string
   platform?: NodeJS.Platform
+  /** Whether a folder exists (default `existsSync`): the program folders are read only where they are. */
+  exists?: (path: string) => boolean
 }
+
+/**
+ * What a bot's Codex profile denies (`codexBotSandbox`): the whole disk, below everything it grants (Codex reads the most
+ * specific entry, so the bot's own folders, the ones it reads and the system's programs stay as granted). The deny is
+ * what keeps every command in the sandbox. Codex 0.162.1 runs a command outside its sandbox in two ways, and a profile
+ * that denies something stops both: a command that failed in the sandbox is retried outside it without asking again once
+ * the first attempt was approved, unless the profile denies a path (`unsandboxed_execution_allowed`,
+ * core/src/tools/orchestrator.rs); and a command the model sends with `require_escalated` runs, once approved, under the
+ * profile widened to write everywhere except what it denies, which with the disk denied is the profile itself
+ * (`for_approved_command`, protocol/src/permissions/target.rs). Codex doesn't mask the denied root itself in bubblewrap or
+ * Seatbelt (`get_unreadable_roots_with_cwd`), so nothing the profile grants is hidden.
+ */
+export const CODEX_BOT_DENIED: readonly string[] = [':root']
+
+/**
+ * macOS program folders a bot's commands read beside Codex's `:minimal` (which reads `/opt/homebrew/lib` and
+ * `/usr/local/lib` only): Homebrew's on Apple silicon and Intel, so its programs (`gh`, `git`, `jq`) start. Read only.
+ */
+export const CODEX_MACOS_PROGRAM_FOLDERS: readonly string[] = ['/opt/homebrew', '/usr/local']
 
 /**
  * A bot's Codex commands from its authority: none without `shell`, or while its sandbox is unavailable (or not given);
  * with the sandbox off, open; held, writable are its files folder and its scratch folder (`BotAuthority.workspace`)
  * and the folders it may change, and nothing else. On Linux and macOS, under `CODEX_BOT_PROFILE`, reading is held to
- * those and the system's own programs; on Windows, the `workspaceWrite` sandbox, which reads every file.
+ * those and the system's own programs (on macOS also Homebrew's, `CODEX_MACOS_PROGRAM_FOLDERS`), and the rest of the
+ * disk is denied (`CODEX_BOT_DENIED`). On Windows the resolver makes the sandbox unavailable (`unsandboxed_retry`).
  */
 export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'workspace'>> & { sandbox?: { policy: BotSandboxPolicy } }, machine: CodexBotMachine = {}): CodexBotSandbox {
-  const { codexPackage, platform = process.platform } = machine
+  const { codexPackage, platform = process.platform, exists = existsSync } = machine
   const policy = bot.sandbox?.policy
   const workspace = bot.workspace
   if (bot.tools?.has('shell') !== true || !policy || policy.kind === 'unavailable') return { commands: 'off', ...(policy ? { revision: policy.revision } : {}) }
@@ -116,8 +138,9 @@ export function codexBotSandbox(bot: Partial<Pick<BotAuthority, 'tools' | 'works
   const writeRoots = workspace.writeRoots ?? (workspace.access === 'write' ? workspace.roots : [])
   const writableRoots = [...new Set([...writeRoots, ...mine])]
   if (!PROFILE_PLATFORMS.has(platform)) return { commands: 'held', revision: policy.revision, network, writableRoots }
-  const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : [])])]
-  return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [] } }
+  const programs = platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => exists(folder)) : []
+  const readable = [...new Set([...workspace.roots.filter((root) => !writeRoots.includes(root)), ...(codexPackage ? [codexPackage] : []), ...programs])]
+  return { commands: 'held', revision: policy.revision, network, writableRoots, profile: { base: ':minimal', readable, closed: [...CODEX_BOT_DENIED] } }
 }
 
 /**

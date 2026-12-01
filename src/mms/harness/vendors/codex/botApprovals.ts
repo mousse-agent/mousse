@@ -48,13 +48,18 @@ export const CODEX_BOT_UNSANDBOXED_REFUSAL = "This bot's commands run only in it
 /**
  * A command Codex asks to run (`item/commandExecution/requestApproval`): a `shell` call in its folder, checked against
  * the bot's grant whatever the sandbox. While the sandbox can't start, no command runs, and the bot is told what to say
- * to its owner (`botSandboxRefusal`). Codex asks again to run a command that failed in its sandbox without it ("retry
- * without sandbox"): that is declined, whatever the bot holds, unless the owner turned the sandbox off.
+ * to its owner (`botSandboxRefusal`). With the sandbox on, an approval that carries a reason is declined, whatever the
+ * bot holds, and so is one that asks for more than the sandbox gives (`additionalPermissions`): Codex gives a reason
+ * only to run a command outside its sandbox (a retry, "command failed; retry without
+ * sandbox?", or the model's `require_escalated` with its justification) or for a network prompt, as a plain command
+ * under `untrusted` carries none and the owner's Codex rules, which would add one, make the sandbox unavailable
+ * (Codex 0.162.1 core/src/tools/approvals.rs, `retry_reason`, then the rule's reason, then the justification). With
+ * the sandbox off nothing changes. What Codex runs outside the sandbox without asking is stopped by the profile (`CODEX_BOT_DENIED`).
  */
-export function codexBotCommand(bot: Pick<BotAuthority, 'check'> & { sandbox?: Pick<BotCommandSandbox, 'policy' | 'computer'> }, request: { command: string | undefined; cwd: string; reason?: string | null }): CodexBotDecision {
+export function codexBotCommand(bot: Pick<BotAuthority, 'check'> & { sandbox?: Pick<BotCommandSandbox, 'policy' | 'computer'> }, request: { command: string | undefined; cwd: string; reason?: string | null; additionalPermissions?: unknown }): CodexBotDecision {
   const policy = bot.sandbox?.policy
   if (policy?.kind === 'unavailable') return { decision: 'decline', reason: botSandboxRefusal(policy, bot.sandbox!.computer) }
-  if (policy?.kind !== 'open' && request.reason && /without (the )?sandbox/i.test(request.reason)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
+  if (policy?.kind !== 'open' && (request.reason?.trim() || request.additionalPermissions != null)) return { decision: 'decline', reason: CODEX_BOT_UNSANDBOXED_REFUSAL }
   const call: NormalisedCall = { kind: 'builtin', tool: 'shell', nativeName: 'shell', args: { ...(request.command !== undefined ? { command: request.command } : {}), cwd: request.cwd } }
   return decided(bot.check(call))
 }
