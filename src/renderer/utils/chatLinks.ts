@@ -5,6 +5,8 @@ import { openViewedPullRequest } from '../stores/pullRequestStore'
 import { visibleThreads } from '../../shared/threadLineage'
 import { parseThreadLink } from '../../shared/threadLink'
 import { parseBotLink } from '../../shared/botLink'
+import { parseBotMessageLink } from '../../shared/ownerRelay'
+import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
@@ -19,7 +21,7 @@ export type RoutedLink =
   | { kind: 'web'; url: string }
   | { kind: 'thread'; threadId: string }
   /** One of the owner's bots, tagged in a message (`shared/botLink.ts`): it opens that bot's chat. */
-  | { kind: 'bot'; botId: string }
+  | { kind: 'bot'; botId: string; messageId?: string }
   | { kind: 'relative-file'; path: string; line?: number; column?: number }
   | { kind: 'reject' }
 
@@ -33,6 +35,9 @@ export function classifyLink(href: string): RoutedLink {
   if (threadId) return { kind: 'thread', threadId }
   const botId = parseBotLink(value)
   if (botId) return { kind: 'bot', botId }
+  // One message of a bot's chat: where an owner's relayed answer came from (docs/plans/owner-answer-relay.md).
+  const botMessage = parseBotMessageLink(value)
+  if (botMessage) return { kind: 'bot', ...botMessage }
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value)
@@ -129,7 +134,8 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     return true
   }
   if (route.kind === 'bot') {
-    void useChatsStore.getState().openBot(route.botId)
+    if (route.messageId) openBotMessage(route.botId, route.messageId)
+    else void useChatsStore.getState().openBot(route.botId)
     return true
   }
   if (route.kind === 'web') {

@@ -41,6 +41,7 @@ import {
   type ToolScope
 } from './types'
 import { refused, remoteRefusal as remoteRefused } from './refusal'
+import { OWNER_REPLY_SCHEMA } from './requestAnswer'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
 const THREAD_READ_MAX_LIMIT = 500
@@ -189,6 +190,9 @@ const BOT_THREAD_TOOL_TEXT = {
   thread_fork: 'Fork one of your owner\'s threads (sourceThreadId, from thread_list) into a new thread that starts after one of its finished runs (default: the latest). The fork gets the conversation up to that run and its own worktree from that run\'s code checkpoint when its first message arrives: send it one with thread_send. Your chat lists it, started by you; it shows in your owner\'s sidebar too unless you pass hidden: true.',
   thread_return: 'Hand what a fork of your owner\'s (forkThreadId) did since its fork point back to the thread it was forked from, as Merge back in the app does: that thread receives a summary on its next turn; code is not merged. Only when the fork\'s latest run completed. Your owner allowed "use your threads", so nothing asks first.'
 } as const
+
+/** What a bot is told of `ownerReply` (docs/plans/owner-answer-relay.md). */
+const OWNER_REPLY_TEXT = 'When your owner answers in your chat a thread\'s question you showed them (question_ask with threadRequest), pass their answer on with ownerReply: the id of that question_ask, and no answers. Mousse sends their saved words, or the option they tapped, exactly, marked as theirs. Never retype their words in answers.'
 
 /** One line of `text`, cut to `max` characters. */
 function oneLine(text: string, max = BOT_LINE_CHARS): string {
@@ -1000,6 +1004,40 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       title: followUp.title,
       subagent: true,
       note: followUp.note
+    })
+  }
+  /**
+   * `approval_respond` (`request_answer`) with `ownerReply`: a bot passes on its owner's saved answer to a question of a
+   * thread it started (docs/plans/owner-answer-relay.md). The thread comes from the binding when the call names none, and
+   * is held to the same reach as any answer of the bot's; the host checks the binding and settles the question.
+   */
+  const relayOwnerReply = (args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome => {
+    const ownerReply = typeof args.ownerReply === 'string' ? args.ownerReply.trim() : ''
+    if (!ownerReply) throw new Error('ownerReply is the id question_ask gave the question your owner answered.')
+    if (args.answers !== undefined) throw new Error('Give ownerReply or answers, not both: ownerReply passes on your owner\'s own answer, exactly as they gave it.')
+    const bot = botThreadCall(bots, ctx)
+    if (!bot || !host.answerOwnerReply) throw new McpToolError('mousse_scope_denied', 'Only a personal bot passes on its owner\'s answer with ownerReply.')
+    const target = host.ownerReplyTarget?.(ctx.caller.threadId, ownerReply)
+    if (!target) return refused('scope_denied', `${ownerReply} is no question of yours that showed your owner a thread's question. Nothing was sent.`)
+    const threadId = typeof args.threadId === 'string' && args.threadId.trim() ? args.threadId.trim() : target.threadId
+    const requestId = typeof args.requestId === 'string' && args.requestId.trim() ? args.requestId.trim() : target.requestId
+    if (isQualifiedId(threadId)) throw new McpToolError('mousse_scope_denied', 'An owner\'s answer is passed on only to a thread on this computer.')
+    if (threadId === ctx.caller.threadId) throw new Error("approval_respond answers the requests of other threads.")
+    requireBotReach(host, engine, ctx.caller.threadId, threadId)
+    assertNotBotThread(host, threadId, 'approval_respond')
+    const result = host.answerOwnerReply(threadId, requestId, ownerReply, {
+      clientRequestId: `approval_respond:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`,
+      actor: actorOf(ctx)
+    })
+    if (!result.ok) return json({ ok: false, reason: result.reason, threadId, requestId, message: result.message })
+    if (!result.replayed) botChip(bot, 'approval_respond', result.threadId, titleOf(result.threadId))
+    return json({
+      ok: true,
+      answered: 'question',
+      threadId: result.threadId,
+      requestId,
+      note: 'Your owner\'s answer reached the thread as theirs, exactly as they gave it.',
+      ...(result.replayed ? { replayed: true } : {})
     })
   }
   /**
@@ -2769,7 +2807,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'approval_respond',
-      botDescription: BOT_THREAD_TOOL_TEXT.approval_respond,
+      botDescription: `${BOT_THREAD_TOOL_TEXT.approval_respond} ${OWNER_REPLY_TEXT}`,
       description: `Answer a pending approval (a command, a file change or a tool its agent asked to run) or a question of another thread, as the user would. You can approve only what your own permission mode would allow without asking, never your own thread's request (your direct subagents' are answer_subagent's), and never "always for this thread": approve once or reject. Read the request first with thread_list (it lists each thread's pending requests with their option ids), then answer with the question id and the option id, or text for a question. The thread's transcript shows that an agent answered and the user sees who. A request the provider asks for itself (its own safety check, a path outside the allowed folders, one of the user's own ask rules) is the user's alone; it is refused. If a person or another agent answered first you get already_answered with who decided what, and nothing changes. An approval of a thread on another computer waits for a person there and is refused.`,
       inputSchema: {
         type: 'object',
@@ -2781,6 +2819,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             description: 'The question id of the request mapped to the chosen option id (an approval has one question). On an approval, text that is no option rejects the request; a short note of it (up to 200 characters) is passed on to its agent, labelled as coming from an agent, not from the user. On a plain question, text is the answer, labelled as yours (an agent\'s or a bot\'s), not the user\'s.',
             additionalProperties: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }
           },
+          ownerReply: OWNER_REPLY_SCHEMA,
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
         },
         required: ['threadId', 'requestId', 'answers']
@@ -2790,6 +2829,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       offered: () => false,
       target: localTarget,
       handler: (args, ctx) => {
+        if (args.ownerReply !== undefined) return relayOwnerReply(args, ctx)
         const threadId = requiredId(args, 'threadId')
         // A question or approval waits on the computer that runs its thread, for a person there.
         if (isQualifiedId(threadId))

@@ -1006,6 +1006,12 @@ export interface ChatMessage {
    */
   launchedThread?: { threadId: string; summary?: string }
   /**
+   * Set on the row Mousse writes when a bot relayed its owner's answer to a question of this thread
+   * (docs/plans/owner-answer-relay.md): the owner's words live here, never in `content`, so Forget blanks them and
+   * handoffs and search never carry them.
+   */
+  ownerRelay?: import('./ownerRelay').OwnerRelayRow
+  /**
    * A user message added to a turn that was already running (a steer), so it does not start a turn.
    * Older transcripts do not carry it.
    */

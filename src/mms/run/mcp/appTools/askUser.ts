@@ -14,6 +14,7 @@ import {
 } from './types'
 import type { UserQuestionAttachments } from '../../../../shared/types'
 import { ownList } from '../../../orchestrator/questionAttachments'
+import { keptToolOutput, relayedNote, relayedResultText, type OwnerRelaySource } from '../../../../shared/ownerRelay'
 
 type Question = { id: string; prompt: string; options: Array<{ id: string; label: string }>; allowMultiple?: boolean }
 
@@ -100,11 +101,18 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
         for (const question of questions)
           for (const image of ownList(attachments, question.id) ?? []) images.push({ data: image.data, mimeType: image.mimeType })
       }
+      // An answer the user gave in their chat with their bot, relayed by it: the answers stay as they are (their exact
+      // words, or the option they tapped), and beside them each one says so (docs/plans/owner-answer-relay.md).
+      let relayed: Record<string, OwnerRelaySource> | undefined
+      const onOwnerRelay = (sources: Record<string, OwnerRelaySource>): void => { relayed = sources }
       const answers = await host.askUser(threadId, questions, ctx.transport === 'mcp'
-        ? { signal: ctx.signal, timeoutMs: ASK_USER_TIMEOUT_MS, onAttachments }
+        ? { signal: ctx.signal, timeoutMs: ASK_USER_TIMEOUT_MS, onAttachments, onOwnerRelay }
         // The pi loop's questions keep the service's default wait; its stop dismisses them below.
-        : { onAttachments })
-      return { text: JSON.stringify(answers, null, 2), isError: false, ...(images.length ? { images } : {}) }
+        : { onAttachments, onOwnerRelay })
+      const text = relayed
+        ? relayedResultText(answers, Object.fromEntries(Object.entries(relayed).map(([id, source]) => [id, relayedNote(source)])))
+        : JSON.stringify(answers, null, 2)
+      return { text, isError: false, ...(images.length ? { images } : {}) }
     } catch (err) {
       return { text: err instanceof Error ? err.message : String(err), isError: true }
     }
@@ -127,7 +135,8 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
       title: 'Question tool question_ask',
       summary: result.isError ? 'The question tool returned an error.' : 'The question tool returned successfully.',
       details: ['Tool: question_ask'],
-      response: truncateForDisplay(result.text)
+      // A relayed answer's words stay in its answered row only (docs/plans/owner-answer-relay.md).
+      response: truncateForDisplay(keptToolOutput('question_ask', result.text))
     }, 'complete')
     return result
   }

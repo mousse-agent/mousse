@@ -52,6 +52,46 @@ export interface BotThreads {
    * is no bot's. Never throws.
    */
   homeOf?(threadId: string): string | undefined
+  /**
+   * Owner answers a bot relays (docs/plans/owner-answer-relay.md): the bot's chat keeps each binding, the owner's saved
+   * answer to a question of one of their threads that the bot showed them. Absent: no bot relays.
+   */
+  ownerReplies?: OwnerReplyBindings
+}
+
+/** An owner's answer, bound in their bot's chat to one question of one of their threads, checked for a turn. */
+export interface OwnerReplyBinding {
+  target: { threadId: string; requestId: string; questionId: string }
+  /** Typed: the owner's saved message, exactly. Option: the id of the thread's option they tapped. */
+  answer: { kind: 'typed'; text: string } | { kind: 'option'; optionId: string; label: string }
+  /** The owner's saved message in the bot's chat. */
+  messageId: string
+  botName: string
+}
+
+/** Where a binding stands: reserved by a call that has not recorded its outcome yet, delivered, or closed undelivered. */
+export type OwnerReplyState =
+  | { state: 'reserved'; key: string }
+  | { state: 'delivered'; key: string; threadId: string; rowId?: string }
+  | { state: 'closed'; key: string; reason: string }
+
+export interface OwnerReplyBindings {
+  /** The thread binding `ownerReply` of bot `botId` names, unchecked: where a call's reach is checked before it acts. */
+  targetOf(botId: string, ownerReply: string): { threadId: string; requestId: string } | undefined
+  /**
+   * Binding `ownerReply` for the turn of `activationId`, or why it can't be relayed: the bot's own question that showed a
+   * thread's question, answered by the owner in a message this very turn received, not forgotten, words only.
+   */
+  resolve(botId: string, activationId: string, ownerReply: string): OwnerReplyBinding | { refused: string }
+  /** Where the binding stands, or undefined while it was never reserved. */
+  stateOf(botId: string, ownerReply: string): OwnerReplyState | undefined
+  /**
+   * Reserves the binding for call `key`; once reserved it is never reserved again, under any key: its state says what
+   * became of it. `rowId` names the thread's row before it is written, so Forget finds it after a crash before `record`.
+   */
+  reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string; rowId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState }
+  /** What became of a reserved binding: delivered to the thread (its transcript row), or closed with nothing delivered. */
+  record(botId: string, ownerReply: string, outcome: { delivered: { threadId: string; rowId?: string } } | { closed: string }): void
 }
 
 /**
