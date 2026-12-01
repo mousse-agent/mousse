@@ -156,6 +156,8 @@ export interface PersonalBotsClient {
   setFileAccess(botId: string, change: BotsPersonalV2Params<'bots.fileAccess.set'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.fileAccess.set'>>
   /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`). */
   sandboxLaunch(botId: string, launchId: string, answer: BotsPersonalV2Params<'bots.sandbox.launch'>['answer'], expectedRevision: number): Promise<BotsPersonalV2Result<'bots.sandbox.launch'>>
+  /** Opens a server of the bot's sandbox to the owner, or closes one; `askId`: the server ask it answers. */
+  sandboxForward(botId: string, change: BotsPersonalV2Params<'bots.sandbox.forward'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.sandbox.forward'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -184,6 +186,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     fileAccess: (botId) => call('bots.fileAccess.get', { botId }),
     setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
     sandboxLaunch: (botId, launchId, answer, expectedRevision) => call('bots.sandbox.launch', { botId, launchId, answer, expectedRevision }),
+    sandboxForward: (botId, change, expectedRevision, askId) => call('bots.sandbox.forward', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

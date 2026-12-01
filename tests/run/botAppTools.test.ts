@@ -614,6 +614,20 @@ describe('background commands', () => {
     expect(bots.watched.map((entry) => entry.input.command)).toEqual(['make'])
     expect(await bots.call('watch_stop', { watcherId: 'rem_w1' })).toMatchObject({ isError: true, text: expect.stringContaining('Only your chat') })
   })
+
+  it("held, it joins the bot's own sandbox network; one that can't start leaves it a network of its own", async () => {
+    const bots = fakeBots()
+    const held = { kind: 'held' as const, revision: 2, network: { kind: 'blocked' as const } }
+    const withNetwork = (localNetwork: () => Promise<{ enter: string[] } | undefined>) => {
+      const context = bots.ctx()
+      const bot = context.turn!.bot!
+      return { ...context, turn: { ...context.turn!, bot: { ...bot, sandbox: { ...bot.sandbox, runner: async () => held, localNetwork } } as unknown as BotAuthority } }
+    }
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => ({ enter: ['/usr/bin/nsenter', '--'] })))
+    expect(bots.watched.at(-1)!.input).toMatchObject({ sandbox: held, local: { enter: ['/usr/bin/nsenter', '--'] } })
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => { throw new Error('no relay') }))
+    expect(bots.watched.at(-1)!.input).not.toHaveProperty('local')
+  })
 })
 
 describe('work_wait', () => {

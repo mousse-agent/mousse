@@ -57,6 +57,7 @@ import { SubagentCardGroup } from "./tools/SubagentCard";
 import { isCardRunning } from "./tools/subagent-card-logic";
 import type { SubagentCardModel } from "../../adapters/subagentCards";
 import { SecretRequestInline, isSecretRequestPart, isWaitingSecretRequest } from "../../../components/secrets/secretRequestPart";
+import { SecretShareChip } from "../../../components/secrets/SecretShareChip";
 import { BackgroundNotice, SettleNotice, SubagentNotice } from "./tools/SubagentNotice";
 import { SteerGroup } from "./steer-group";
 import { isRunningSubagent } from "../../../../shared/subagents";
@@ -3620,7 +3621,11 @@ const AssistantParts = memo(function AssistantParts({
     toolRenderers,
   ]);
 
-  if (isThreadNotice(msg)) return <ThreadNotice text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
+  if (isThreadNotice(msg)) {
+    const share = (msg.metadata as { secretShare?: { shareId: string; names: string[] } } | undefined)?.secretShare;
+    if (share) return <SecretShareChip shareId={share.shareId} names={share.names} />;
+    return <ThreadNotice text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
+  }
   const handoff = (msg.metadata as { contextHandoff?: HandoffMarker } | undefined)?.contextHandoff;
   if (handoff) return <ContextHandoffMarker handoff={handoff} text={parts.filter(isTextPart).map((part) => part.text).join('')} />;
   if ((msg.metadata as { contextCleared?: boolean } | undefined)?.contextCleared)

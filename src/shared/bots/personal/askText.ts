@@ -124,6 +124,8 @@ export function askText(request: BotAskRequest, options: { budget?: BotBudget; c
   if (isSpecialAsk(request)) return request.ask === 'export_memory' ? { title: 'save its memory to a folder', note: 'You pick the folder. Nothing else changes.' } : { title: 'allow this request', note: 'This request grants no tools.' }
   if ('path' in request) return OLD_FILES_TEXT
   // A folder ask: "read F: on Desktop" (its card: "Read F: on Desktop?"). The owner may widen it on the card.
+  // A server ask: "open port 3000 on Desktop" (its card: "Open port 3000 on Desktop?").
+  if ('server' in request) return { title: `open port ${request.server.port}${options.computer ? ` on ${options.computer}` : ''}`, note: '' }
   if ('files' in request) return { title: `${request.files.access === 'readWrite' ? 'read and change' : 'read'} ${request.files.folder}${options.computer ? ` on ${options.computer}` : ''}`, note: '' }
   if ('skill' in request) return { title: `use the ${request.skill} skill`, note: '' }
   // The owner's MCP tools are one ask per server: "use your GitHub tools", and "use GitHub's new tools" once it added some.

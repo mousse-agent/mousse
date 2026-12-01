@@ -146,7 +146,7 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
   // An owner from before it answers with every message hit, which still names the threads that match.
-  'threads.search': ['perThread'],
+  'threads.search': ['perThread', 'titlesOnly'],
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
   'threads.delete': ['discard'],
@@ -242,6 +242,15 @@ export const ROUTED_AGENT_BOT_SINCE = 9
  */
 export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'orchestrator.send': [ROUTED_AGENT_BOT_KEY]
+})
+
+/**
+ * The keys of a routed write that hold secret values (`/secform`'s `values`): left out of what the owner's ledger matches
+ * a retry on, so no hash of a value is kept there. The values cross only on the encrypted link, once, to the computer
+ * that keeps them; the ledger keeps the reply, which names the secrets only.
+ */
+export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'secrets.share': ['values']
 })
 
 /**
@@ -444,6 +453,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'applets.export': read('thread', ['threadId', 'appletId', 'revisionId', 'format', 'appearance'], {
     required: ['appletId', 'revisionId', 'format']
   }),
+  // `/secform` on a thread this computer runs, filled in at a window of another of the user's computers: the values go
+  // to this computer's secret store and stay here; the reply and the chips name the secrets only.
+  'secrets.share': write('thread', ['threadId', 'fields', 'values', 'expiry', 'singleUse'], { via: 'domain', required: ['fields', 'values', 'expiry'] }),
+  'secrets.shares.list': read('thread', ['threadId'], { via: 'domain' }),
+  'secrets.shares.revoke': write('thread', ['threadId', 'shareId'], { via: 'domain', required: ['shareId'] }),
   'workflowRuns.list': read('thread', ['threadId', 'definitionId', 'before', 'limit'], {
     via: 'domain'
   }),
@@ -905,8 +919,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'composer.options': read('computer', ['threadId'], { via: 'backend' }),
   'projects.list': read('computer', []),
   'threads.list': read('computer', ['projectId']),
-  // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer).
-  'threads.search': read('computer', ['query', 'limit', 'perThread'], { required: ['query'], version: 2, since: { perThread: 2 } }),
+  // Version 2: `perThread`, one message hit per thread (the sidebar's filter on another computer). Version 3:
+  // `titlesOnly`, thread titles only, archived ones too (the composer's `#` list); an owner from before it answers with
+  // every hit, of which the caller keeps the title matches.
+  'threads.search': read('computer', ['query', 'limit', 'perThread', 'titlesOnly'], { required: ['query'], version: 3, since: { perThread: 2, titlesOnly: 3 } }),
   'threads.inventory': read('computer', ['threadId']),
   'activity.snapshot': read('computer', []),
   'chatReferences.resolve': read('computer', ['reference'], { required: ['reference'] }),
@@ -1451,7 +1467,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],
-    reason: 'A secret is typed and kept on the computer that runs the thread; it never travels to another computer.'
+    reason: 'A secret an agent asks for is typed and kept on the computer that runs the thread; only /secform sends one there (secrets.share).'
   },
   {
     methods: ['bugReports.draft','bugReports.file', 'bugReports.list', 'bugReports.revoke', 'bugReports.pending', 'bugReports.answer'],

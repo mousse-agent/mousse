@@ -33,6 +33,7 @@ import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotFileAskReplies } from './BotFileAskReplies'
+import { BotServerAskReplies } from './BotServerAskReplies'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { RemoteProjectDialog } from '../RemoteProjectDialog'
 import { sourceControlClient } from '../../lib/sourceControl'
@@ -40,6 +41,11 @@ import { BotReminderReplies } from './BotReminderReplies'
 import { BotQuestionReplies } from './BotQuestionReplies'
 import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
 import { BotSecretRequests } from './BotSecretRequests'
+import { SecformCard } from '../secrets/SecformCard'
+import { SecretShareChip, SecretSharesContext, useSecretShares } from '../secrets/SecretShareChip'
+import { createSecretsClient } from '../../services/secretsClient'
+import { SECFORM_OPEN_EVENT } from './runBotCommand'
+import type { SecformField } from '../../../shared/secform'
 import { ComputerUseSetupCard } from '../ComputerUseSetupCard'
 import { BotCards, galleryPaths } from './BotCards'
 import { BotActivitySticker, BotPresenceLine } from './BotPresence'
@@ -57,7 +63,7 @@ import { useBotBrowser } from '../../stores/botBrowserStore'
 import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import type { ChatReference } from '../../../shared/chatReferences'
-import { botThreadReferenceRefusal } from '../../lib/threadReference'
+import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { botGroupTime, placeMessages } from './messageGroups'
@@ -516,6 +522,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
     {openAsk?.files && !away ? <BotFileAskReplies botId={bot.id} ask={{ ...openAsk, files: openAsk.files }} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
+      : openAsk?.server && !away ? <BotServerAskReplies botId={bot.id} ask={{ ...openAsk, server: openAsk.server }} local={!bot.lives} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
       : openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)
@@ -953,6 +960,9 @@ function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
   return null
 }
 
+/** Why a bot chat's `#` row can't be picked: the short line of `botThreadRefusal`. */
+const botTagRefusal = (threadId: string): string | null => botThreadRefusal(threadId)?.row ?? null
+
 export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
   const load = useBotsStore((s) => s.chatLoad[bot.id])
@@ -975,6 +985,19 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // About, Resume and the rest of its setup: always for this computer's bots; for a bot of another computer only with
   // Full bot access there while that computer is reached (`botSetupBlock`).
   const canSetup = !botSetupBlock(bot)
+  // `/secform` in this chat: the open form's fields, and the chips of what was shared with the bot.
+  const [secform, setSecform] = useState<SecformField[] | null>(null)
+  const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
+  const secretShares = useSecretShares(remote ? undefined : bot.homeThreadId, secretsClient)
+  useEffect(() => {
+    setSecform(null)
+    const open = (event: Event): void => {
+      const detail = (event as CustomEvent<{ botId: string; fields: SecformField[] }>).detail
+      if (detail?.botId === bot.id) setSecform(detail.fields)
+    }
+    window.addEventListener(SECFORM_OPEN_EVENT, open)
+    return () => window.removeEventListener(SECFORM_OPEN_EVENT, open)
+  }, [bot.id])
   const transcript = useRef<HTMLDivElement>(null)
   useReclampOpenTools(transcript)
   const messages = chat?.messages ?? EMPTY
@@ -1319,7 +1342,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const [voiceState, setVoiceState] = useState<VoiceSessionState | null>(null)
   const faceState: BotFaceState = voiceFaceState(voiceState) ?? botFaceState(bot, happy)
 
-  return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
+  return <SecretSharesContext.Provider value={secretShares}><BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote} computer={bot.lives?.name}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
@@ -1393,7 +1416,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               <summary><span role="note">{row.text}</span></summary>
               {row.expiredReviews.map(message => <BotMessage key={message.id} bot={bot} message={message} onAction={act} quote={false} starts={true} time={false} onReply={reply} onApplet={openApplet} />)}
             </details>
-            : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} /> : <SystemLine row={row} />}</Fragment>
+            : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} />
+            : row.secretShare ? <SecretShareChip shareId={row.secretShare} names={[]} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
           const key = replyKeys.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
@@ -1431,6 +1455,21 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {unreachable && bot.lives && <p className="bot-away-note" role="status">{bot.lives.name} is offline</p>}
         {/* A secret the bot asked for: typed into its private card, never into the chat. */}
         {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
+        {/* /secform: the values go once to this computer's secret store for the bot, never into the chat. */}
+        {!remote && secform && bot.homeThreadId && (
+          <div className="secform-dock">
+            <SecformCard
+              fields={secform}
+              audiences={[{ value: `bot:${bot.id}`, label: `${bot.name} only` }]}
+              onCancel={() => setSecform(null)}
+              onSave={async (save) => {
+                await secretsClient.share({ threadId: bot.homeThreadId!, fields: save.fields, expiry: save.expiry, singleUse: save.singleUse, audience: { kind: 'bot', botId: bot.id } })
+                secretShares.refresh()
+                setSecform(null)
+              }}
+            />
+          </div>
+        )}
         {/* Computer use one of the bot's turns asked to set up: whatever is chosen applies from its next turn. */}
         {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} />}
         {!remote && pasted.offer}
@@ -1454,15 +1493,17 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
             mentionBots={mentionBots}
             commandSuggestions={commandSuggestions}
-            // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
-            // threads, and a pasted secret goes as typed (keeping one is its own computer's).
+            // A bot of another computer takes words, files and the `/` commands (run there): no dropped references, and a
+            // pasted secret goes as typed (keeping one is its own computer's). Every bot takes thread links and `#` tags,
+            // whose links name each thread's computer, and none is given a private thread.
             {...(!remote && {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
-              onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id }),
-              pastedThreadRefusal: botThreadReferenceRefusal
+              onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })
             })}
+            pastedThreadRefusal={botThreadReferenceRefusal}
+            threadTagRefusal={botTagRefusal}
             messageLimit={MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}
             onVoiceMessagesChange={ignore}
@@ -1489,5 +1530,5 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     {/* A bot of another computer: its Agent settings alone; its browser and files folder stay on its computer. */}
     <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} onFile={setFile} {...(remote ? { views: canSetup ? REMOTE_SIDE_VIEWS : REMOTE_WATCH_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
-  </ImageGalleryProvider></BotFilesProvider>
+  </ImageGalleryProvider></BotFilesProvider></SecretSharesContext.Provider>
 }

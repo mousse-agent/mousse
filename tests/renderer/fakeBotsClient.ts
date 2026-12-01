@@ -317,12 +317,33 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
         throw Object.assign(new Error('This setting changed. Showing it as it is now.'), { code: 'stale' })
       const allowances = change.removeAllowance ? (before.setting.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance) : before.setting.allowances
       const { allowances: _was, ...kept } = before.setting
-      const setting = { ...kept, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), ...(allowances?.length ? { allowances } : {}), revision: before.setting.revision + 1 }
+      const setting = { ...kept, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), ...(change.servers ? { servers: change.servers } : {}), ...(allowances?.length ? { allowances } : {}), revision: before.setting.revision + 1 }
       const policy: BotSandboxView['policy'] = setting.sandbox === 'off' ? { kind: 'open', revision: setting.revision }
         : before.policy.kind === 'unavailable' ? { ...before.policy, revision: setting.revision }
           : { kind: 'held', revision: setting.revision, network: setting.network }
       fake.sandboxes[botId] = { ...before, setting, policy }
       return structuredClone(fake.sandboxes[botId]!)
+    })),
+    // A server opened or closed as the bot's computer keeps it (Local servers): the revision stays; with an ask's id, that
+    // ask's card is answered and its message published again, as the service does.
+    sandboxForward: vi.fn((botId, change, expectedRevision, askId?: string) => record('sandboxForward', askId !== undefined ? [botId, change, expectedRevision, askId] : [botId, change, expectedRevision], () => {
+      const before = sandboxOf(botId)
+      if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('This setting changed on another device. Look again, then change it.'), { code: 'stale' })
+      const servers = before.servers ?? { hold: 'inside' as const, forwards: [] }
+      const opened = 'open' in change
+        ? { id: `fw${servers.forwards.length + 1}`, port: change.open.port, hostPort: change.open.to === 'browser' ? 51234 : change.open.to, browser: change.open.to === 'browser', revision: expectedRevision }
+        : undefined
+      const forwards = 'close' in change ? servers.forwards.filter((forward) => forward.id !== change.close) : [...servers.forwards, opened!]
+      fake.sandboxes[botId] = { ...before, servers: { ...servers, forwards } }
+      if (askId !== undefined) {
+        const row = (fake.chats[botId] ?? []).find((entry) => entry.ask?.askId === askId)
+        if (row?.ask) {
+          const next = { ...row, ask: { ...row.ask, status: 'allowed' as const } }
+          fake.chats[botId] = fake.chats[botId]!.map((entry) => (entry.id === row.id ? next : entry))
+          fake.emit.message(botId, next)
+        }
+      }
+      return { ...structuredClone(fake.sandboxes[botId]!), ...(opened ? { opened } : {}) }
     })),
     sandboxInstall: vi.fn((botId, entry?: string) => record('sandboxInstall', entry !== undefined ? [botId, entry] : [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
     fileAccess: vi.fn((botId) => record('fileAccess', [botId], () => structuredClone(fileAccessOf(botId)))),

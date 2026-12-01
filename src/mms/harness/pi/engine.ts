@@ -117,7 +117,7 @@ function piThinkingLevel(effort: string | undefined): PiThinkingLevel {
  * How a bot's `bash` runs this turn, from its command sandbox (`BotAuthority.sandbox`, read for the turn's entry): open,
  * held with the bot's folders (`botRunnerFolders`) and network, or refused with the words its owner's card has.
  */
-export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'>): PiCommandSandbox {
+export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'>, local?: { enter: readonly string[] }): PiCommandSandbox {
   const { policy, computer } = bot.sandbox
   if (policy.kind === 'open') return { kind: 'open' }
   if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
@@ -125,7 +125,7 @@ export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'
   if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
   const folders = botRunnerFolders(bot.workspace)
   // Pi's commands run on Mousse's runner, which gives no network or this computer's (`open` on the wire).
-  return { kind: 'held', network: policy.network.kind === 'direct' ? 'open' : 'blocked', writable: [...folders.writable], readOnly: [...folders.readOnly], computer }
+  return { kind: 'held', network: policy.network.kind === 'direct' ? 'open' : 'blocked', writable: [...folders.writable], readOnly: [...folders.readOnly], computer, ...(local && policy.network.kind !== 'direct' ? { local: { enter: [...local.enter] } } : {}) }
 }
 
 const START_FAILURE_REASONS: ReadonlySet<BotSandboxReason> = new Set(['missing_packages', 'wsl1', 'userns_blocked', 'start_failed'])
@@ -466,6 +466,8 @@ function toolRowsOf(turn: object): CuaRowGuard {
 /** One turn on a process: the attempt, its tools, the episode and the event state. */
 class PiTurn {
   readonly episode: WriterEpisode
+  /** A bot's turn whose `bash` is held: the bot's own sandbox network its commands join (`BotCommandSandbox.localNetwork`). */
+  localNetwork?: { enter: readonly string[] }
   readonly classes = new Map<string, PiToolClass>()
   readonly active: Set<string>
   /**
@@ -1339,7 +1341,7 @@ export class PiRpcEngine implements ProviderAdapter {
       mcp: turn.host.bridge?.mcp ?? null,
       catalogRevision,
       // A bot's turn: how its `bash` runs. Without its sandbox (never so on a real turn) the extension runs no command.
-      ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot) } : {})
+      ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot, turn.localNetwork) } : {})
     }
   }
 
@@ -1791,6 +1793,14 @@ export class PiRpcEngine implements ProviderAdapter {
       builtins = builtins.filter((name) => granted.has(name))
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
+    // A bot whose `bash` is held: its commands join its own sandbox network, started now (none: each its own).
+    if (host.bot?.sandbox.policy.kind === 'held' && builtins.includes('bash')) {
+      try {
+        turn.localNetwork = await host.bot.sandbox.localNetwork?.(host.bot.sandbox.policy)
+      } catch {
+        // No shared network: each command keeps its own.
+      }
+    }
     thread.turn = turn
     starting.turn = turn
     const onAbort = () => void this.stopTurn(thread, turn)

@@ -1,6 +1,7 @@
 import { COMPOSER_COMMANDS, parseComposerCommand, type ComposerCommandDef } from '../../shared/composerCommands'
 import type { OrchestratorSteerResult } from '../../shared/types'
 import { ipcErrorLine } from './errorText'
+import { parseSecform, type SecformSpec } from '../../shared/secform'
 
 /** What the composer has and can do when a command runs. Every action is passed in, so handlers stay testable. */
 export interface SlashCommandEnv {
@@ -23,6 +24,8 @@ export interface SlashCommandEnv {
   openRename(threadId: string): boolean
   /** The thread's goal (`/goal`): `show` answers with it in words. */
   goal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<{ text?: string }>
+  /** Opens `/secform`'s form over the composer, with the fields read from what was typed. */
+  openSecform(threadId: string, spec: SecformSpec): void
 }
 
 /** What the composer does after a command ran. */
@@ -144,6 +147,16 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
         }
         if (!argument) return { kind: 'info', message: (await env.goal(env.threadId, 'show')).text ?? 'This thread has no goal.' }
         await env.goal(env.threadId, clear ? 'clear' : 'set', clear ? undefined : argument)
+        return DONE
+      }
+    },
+    {
+      def: def('secform'),
+      needsThread: true,
+      // Secrets shared while a turn runs reach it as a note.
+      duringTurn: true,
+      run: (argument, env) => {
+        env.openSecform(env.threadId!, parseSecform(`/secform ${argument}`) ?? { fields: [] })
         return DONE
       }
     },

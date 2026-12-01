@@ -8,6 +8,7 @@ import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
   ROUTED_DISPLAY_ONLY_KEYS,
+  ROUTED_SECRET_KEYS,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   routedKeyForbidden,
@@ -724,7 +725,10 @@ export class OwnerRoutes {
           }
         : {}),
       // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
-      ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
+      // Nor is a secret value (`/secform`): the ledger keeps no hash of one.
+      ...(ROUTED_DISPLAY_ONLY_KEYS[method] || ROUTED_SECRET_KEYS[method]
+        ? { ledgerMatch: (params: unknown) => withoutKeys(params, [...(ROUTED_DISPLAY_ONLY_KEYS[method] ?? []), ...(ROUTED_SECRET_KEYS[method] ?? [])]) }
+        : {}),
       handle: (params, context) =>
         this.options.track(this.run(method, row, params as Record<string, unknown>, context))
     }

@@ -16,9 +16,9 @@ it.each([false,true])('lists a bound secret by service and removes it through th
   try {
     await act(async () => root.render(createElement(SecretsSettings)))
     expect(host.textContent).toContain(unavailable ? 'bound, service unavailable' : 'for OpenAI, read only')
-    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Remove KEY"]')!
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Revoke KEY"]')!
     await act(async () => button.click())
-    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Confirm remove')!.click())
+    await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'Confirm revoke')!.click())
     expect(removed).toEqual(['KEY'])
     expect(host.textContent).not.toContain('for OpenAI, read only')
   } finally { act(() => root.unmount()); host.remove() }

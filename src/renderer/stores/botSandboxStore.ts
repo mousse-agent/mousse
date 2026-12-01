@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { BotSandboxCard, BotSandboxGivenNetwork, BotSandboxLaunchAnswer, BotSandboxView } from '../../shared/bots/personal/sandbox'
+import type { BotForwardChange, BotLocalForward, BotSandboxServers } from '../../shared/bots/personal/localServers'
 import { botsClient, useBotsStore } from './botsStore'
 import { useBotTerminals } from './botTerminalsStore'
 import { errorText } from '../services/personalBotsClient'
@@ -32,7 +33,12 @@ interface BotSandboxState {
    * Changes a switch, or removes something the owner kept allowing (`removeAllowance`) (`revision`: refused as stale
    * when the setting moved since it was read; then it is read again).
    */
-  set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork; removeAllowance?: string }, revision?: boolean): Promise<void>
+  set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork; servers?: BotSandboxServers; removeAllowance?: string }, revision?: boolean): Promise<void>
+  /**
+   * Opens a server of the bot's sandbox to the owner, or closes one (`bots.sandbox.forward`), under the revision shown;
+   * `askId`: the server ask it answers. Resolves to the forward it opened, or why it was refused.
+   */
+  forward(botId: string, change: BotForwardChange, askId?: string): Promise<{ opened?: BotLocalForward; refused?: string }>
   /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`), under the revision its card shows. */
   allow(botId: string, launch: NonNullable<BotSandboxCard['launch']>, answer: BotSandboxLaunchAnswer): Promise<void>
   /**
@@ -144,6 +150,28 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
       set((state) => ({ busy: without(state.busy, botId) }))
     }
     if (reread) await get().load(botId)
+  },
+  async forward(botId, change, askId) {
+    // A card's answer reads the setting as it is there now: another device may have changed it since the chat opened.
+    if (askId !== undefined || !get().views[botId]) await get().load(botId)
+    const before = get().views[botId]
+    if (!before) return { refused: "The bot's computer didn't answer. Try again." }
+    saving.set(botId, (saving.get(botId) ?? 0) + 1)
+    changes.set(botId, (changes.get(botId) ?? 0) + 1)
+    set((state) => ({ busy: { ...state.busy, [botId]: true }, errors: without(state.errors, botId) }))
+    let stale = false
+    try {
+      const { opened, ...view } = await botsClient().sandboxForward(botId, change, before.setting.revision, askId)
+      set((state) => ({ views: { ...state.views, [botId]: view } }))
+      return opened ? { opened } : {}
+    } catch (cause) {
+      stale = (cause as { code?: unknown } | null)?.code === 'stale'
+      return { refused: stale ? 'This changed meanwhile. Look again, then answer.' : errorText(cause) }
+    } finally {
+      saving.set(botId, (saving.get(botId) ?? 1) - 1)
+      set((state) => ({ busy: without(state.busy, botId) }))
+      if (stale) void get().load(botId)
+    }
   },
   async repair(botId, install, entry, card) {
     if (install) return get().install(botId, entry, card)

@@ -21,6 +21,7 @@ import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
+import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
 import { fileAccessScopeOf } from '../files/fileAccessScope'
 
@@ -646,9 +647,18 @@ CREATE TABLE bot_file_access(
 `
   },
   {
+    // Local servers of each bot's sandbox (docs/plans/bot-sandbox-setting.md "Local servers"): `inside` (servers its
+    // commands start stay in its sandbox) or `ask` (it may ask its owner to open one). Part of the owner's sandbox
+    // setting and its revision; inside only for every bot until its owner changes it. Forwards are never stored.
+    version: 21,
+    sql: `
+ALTER TABLE bot_sandbox ADD COLUMN servers TEXT NOT NULL DEFAULT 'inside' CHECK(servers IN ('inside','ask'));
+`
+  },
+  {
     // What the owner keeps allowing past a bot's sandbox from a card (`BotSandboxAllowance`): a list in the sandbox row,
     // part of its revision. NULL: none. Never moved with the bot.
-    version: 21,
+    version: 22,
     sql: `
 ALTER TABLE bot_sandbox ADD COLUMN allowances_json TEXT;
 `
@@ -1699,7 +1709,7 @@ export class BotStore {
 
   /** The bot's command sandbox setting, or undefined before it has its row (`BotEngine.upgradeSandboxSettings`). */
   sandboxSetting(botId: string): BotSandboxSetting | undefined {
-    const row = this.get('SELECT sandbox, network_json, revision, allowances_json FROM bot_sandbox WHERE bot_id = ?', botId)
+    const row = this.get('SELECT sandbox, network_json, servers, revision, allowances_json FROM bot_sandbox WHERE bot_id = ?', botId)
     if (!row) return undefined
     let network: unknown
     try {
@@ -1709,7 +1719,13 @@ export class BotStore {
     }
     // A network value this build does not know (a later build's list of sites) is read as the tightest it knows.
     const allowances = sandboxAllowancesOf(row.allowances_json)
-    return { sandbox: row.sandbox === 'off' ? 'off' : 'on', network: isBotSandboxNetwork(network) ? { kind: network.kind } : { kind: 'blocked' }, revision: Number(row.revision), ...(allowances.length ? { allowances } : {}) }
+    return {
+      sandbox: row.sandbox === 'off' ? 'off' : 'on',
+      network: isBotSandboxNetwork(network) ? { kind: network.kind } : { kind: 'blocked' },
+      servers: row.servers === 'ask' ? 'ask' : 'inside',
+      revision: Number(row.revision),
+      ...(allowances.length ? { allowances } : {})
+    }
   }
 
   /** The bots that have no sandbox row yet. */
@@ -1719,27 +1735,29 @@ export class BotStore {
 
   /** A bot's first setting (its upgrade or its creation): kept only when it has none yet. */
   initSandboxSetting(botId: string, setting: Omit<BotSandboxSetting, 'revision'>): BotSandboxSetting {
-    this.run('INSERT OR IGNORE INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?)', botId, setting.sandbox, JSON.stringify(setting.network), this.now())
+    this.run('INSERT OR IGNORE INTO bot_sandbox(bot_id, sandbox, network_json, servers, revision, updated_at) VALUES(?, ?, ?, ?, 1, ?)', botId, setting.sandbox, JSON.stringify(setting.network), setting.servers === 'ask' ? 'ask' : 'inside', this.now())
     return this.sandboxSetting(botId)!
   }
 
   /**
-   * The owner's change: `sandbox` and/or `network`, applied on the row as it stands. `expectedRevision`, when given, must
-   * be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the revision.
+   * The owner's change: `sandbox`, `network` and/or `servers`, applied on the row as it stands. `expectedRevision`, when
+   * given, must be the row's revision (`stale` otherwise, and nothing changes). A change that changes nothing keeps the
+   * revision.
    */
-  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; addAllowance?: BotSandboxAllowance; removeAllowance?: string; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
+  setSandboxSetting(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; addAllowance?: BotSandboxAllowance; removeAllowance?: string; expectedRevision?: number }, fallback: Omit<BotSandboxSetting, 'revision'>): { setting: BotSandboxSetting; changed: boolean } | { stale: BotSandboxSetting } {
     return this.db.transaction(() => {
       const before = this.sandboxSetting(botId) ?? this.initSandboxSetting(botId, fallback)
       if (change.expectedRevision !== undefined && change.expectedRevision !== before.revision) return { stale: before }
       const sandbox = change.sandbox ?? before.sandbox
       const network = change.network ? { kind: change.network.kind } : before.network
+      const servers = change.servers ?? before.servers ?? 'inside'
       // An allowance replaces the one for the same reason and network; the oldest go past the limit.
       const kept = (before.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance &&
         !(change.addAllowance && allowance.reason === change.addAllowance.reason && allowance.network === change.addAllowance.network))
       const allowances = [...kept, ...(change.addAllowance ? [change.addAllowance] : [])].slice(-MAX_BOT_SANDBOX_ALLOWANCES)
       const same = JSON.stringify(allowances) === JSON.stringify(before.allowances ?? [])
-      if (sandbox === before.sandbox && network.kind === before.network.kind && same) return { setting: before, changed: false }
-      this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, allowances_json = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), allowances.length ? JSON.stringify(allowances) : null, this.now(), botId)
+      if (sandbox === before.sandbox && network.kind === before.network.kind && servers === (before.servers ?? 'inside') && same) return { setting: before, changed: false }
+      this.run('UPDATE bot_sandbox SET sandbox = ?, network_json = ?, servers = ?, allowances_json = ?, revision = revision + 1, updated_at = ? WHERE bot_id = ?', sandbox, JSON.stringify(network), servers, allowances.length ? JSON.stringify(allowances) : null, this.now(), botId)
       return { setting: this.sandboxSetting(botId)!, changed: true }
     })
   }

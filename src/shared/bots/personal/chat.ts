@@ -7,6 +7,7 @@ import type { BotDeviceAccessMode } from './deviceAccess'
 import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
+import type { BotServerAsk } from './localServers'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -90,6 +91,12 @@ export interface BotAskCard {
    * picks) or Don't allow (`not_now`); a plain Allow is refused. Absent from other asks and from older services.
    */
   files?: BotFileAsk & { reason?: string }
+  /**
+   * A server ask (`{server: {port, hostPort}}`): the port its server listens on in its sandbox, the port it asked for
+   * here, and why. Its card answers Open in browser, Open on port N (`bots.sandbox.forward` with the ask's id) or Don't
+   * allow (`not_now`); a plain Allow is refused. Absent from other asks and from older services.
+   */
+  server?: BotServerAsk & { reason?: string }
 }
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
@@ -140,6 +147,8 @@ export interface BotChatMessage {
   systemLine?: true
   /** A service line's details, shown on hover. */
   systemTitle?: string
+  /** A line for secrets the owner shared with `/secform`: the chat shows the form's chip (`secrets.shares.list`). */
+  secretShare?: { shareId: string }
   /** Markdown. */
   text: string
   chips: BotChip[]

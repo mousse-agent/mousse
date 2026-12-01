@@ -1,7 +1,8 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
+import { PARENT_MESSAGE_MAX_CHARS } from '../../../shared/bots/personal/jobs'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
-import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -14,11 +15,12 @@ import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotA
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
+import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
-import type { PermissionMode } from '../../../shared/permissionMode'
+import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { isReaction } from '../../bots/registerMethods'
@@ -159,6 +161,10 @@ const TRANSFER_CHUNK_B64 = Math.ceil(BOT_TRANSFER_CHUNK_BYTES / 3) * 4
 const SHA256_HEX = /^[a-f0-9]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A thread of the calling computer, by its own id there: never qualified. */
+const THREAD_ID = /^[A-Za-z0-9_-]{1,200}$/
+/** The most computers a thread's message names as having written its turn (`bots.threadMessage.send` `from`). */
+const MAX_THREAD_MESSAGE_FROM = 8
 /** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
@@ -281,6 +287,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
       break
     }
+    case 'bots.threadMessage.send': {
+      // The thread there, by its own id there and its title; the message, as long as `message_parent`'s.
+      const thread = p.thread as Record<string, unknown> | null
+      ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
+      ok(text(p.message, PARENT_MESSAGE_MAX_CHARS))
+      ok(UUID.test(p.clientRequestId as string))
+      // The other computers whose person wrote the turn: each a node, at most a few, none twice.
+      if (p.from !== undefined) ok(Array.isArray(p.from) && p.from.length > 0 && p.from.length <= MAX_THREAD_MESSAGE_FROM && p.from.every((node) => isId('node', node)) && new Set(p.from).size === p.from.length)
+      break
+    }
     // A send of a message's files: its id, and each file's size and digest, in order.
     case 'bots.send.open': {
       ok(isSendId(p.send))
@@ -362,6 +378,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
       if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
       if (p.removeAllowance !== undefined) ok(typeof p.removeAllowance === 'string' && p.removeAllowance.length > 0 && p.removeAllowance.length <= 200)
+      if (p.servers !== undefined) ok(isBotSandboxServers(p.servers))
       if (p.expectedRevision !== undefined) ok(whole(p.expectedRevision, 1))
     // falls through: both need the person
     case 'bots.sandbox.install':
@@ -376,6 +393,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(whole(p.expectedRevision, 1))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window lets a bot's kept command run.", { details: { reason: 'person_only' } })
+      break
+    // A server of the bot's sandbox opened to its owner, or closed: the same person alone.
+    case 'bots.sandbox.forward':
+      ok(forwardChangeProblem(p.change) === undefined)
+      ok(whole(p.expectedRevision, 1))
+      if (p.askId !== undefined) ok(text(p.askId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window opens a bot's server.", { details: { reason: 'person_only' } })
       break
     case 'bots.sandbox.get':
       if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
@@ -775,6 +800,8 @@ function refusal(error: unknown): never {
   }
   // A message between bots the bot here does not take now: the sending bot is told why, in these words.
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
+  // A thread's message past the bot's flood guard (`BotEngine.threadMessage`): the thread is told so.
+  if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
@@ -783,6 +810,8 @@ function refusal(error: unknown): never {
   if (code === 'launch_gone') throw new NetError('conflict', message, { details: { reason: 'launch_gone' } })
   // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
   if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
+  // A server that can't be opened (its port here taken, its sandbox network not running): the card says so in these words.
+  if (code === 'port_in_use' || code === 'forward_failed' || code === 'forward_unavailable') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
@@ -848,9 +877,11 @@ export function remoteBotMethods(options: {
   deviceLimit?(node: string): PermissionMode
   /**
    * Which bots the calling device reaches and what it may do with them (`BotReachPort`): its bot level here, and each
-   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full.
+   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full. `turnLimit`: the
+   * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
+   * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1383,6 +1414,39 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
+    method('bots.threadMessage.send', async (p, port, context) => {
+      const thread = p.thread as { id: string; title: string }
+      // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): that computer
+      // must reach the bot here too, as a bot turn held to it must (`turnLimit`: not blocked here, still on the account,
+      // its bot level not Off, the bot's Devices include it), and the turn is held to the narrower limit. It only
+      // narrows: the calling computer was checked as it always is.
+      let limit = limitOf(context)
+      for (const node of (p.from as string[] | undefined) ?? []) {
+        admit(node, 'use')
+        reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
+        let theirs: PermissionMode | null = 'ask'
+        try {
+          theirs = options.reach?.turnLimit ? options.reach.turnLimit(botId(p), node) : options.deviceLimit?.(node) ?? 'ask'
+        } catch {
+          theirs = null
+        }
+        if (theirs === null) return absent()
+        if (isStricter(theirs, limit)) limit = theirs
+      }
+      try {
+        // Named by the calling computer's node, which the link authenticated, never by anything the call says; a retry
+        // with the same `clientRequestId` is the same message.
+        return await port.threadMessageAccept({
+          botId: botId(p),
+          thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          from: { limit, node: context.caller.node }
+        })
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     // What became of an offer of this bot's, from the device it was made for (that device's router, never a window): kept
     // on the offer's card and shown in the chat. Any other device is told the offer is not there.
     method('bots.offers.outcome', async (p, port, context) => {
@@ -1466,12 +1530,21 @@ export function remoteBotMethods(options: {
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.sandbox.set', async (p, port) => {
       try {
-        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
       } catch (error) {
         refusal(error)
       }
     }),
     method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p), typeof p.entry === 'string' ? p.entry : undefined)),
+    // A change from a view that is no longer current, an ask answered elsewhere or a port taken here is refused before
+    // anything opens.
+    method('bots.sandbox.forward', async (p, port) => {
+      try {
+        return await port.sandboxForward(botId(p), p.change as BotForwardChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     method('bots.fileAccess.get', async (p, port) => port.fileAccessGet(botId(p))),
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.fileAccess.set', async (p, port) => {

@@ -5409,6 +5409,8 @@ export class OrchestratorService extends EventEmitter {
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
       threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
+      selfNode: () => this.remoteComputers?.self?.(),
+      runSentFrom: (threadId, runId) => this.runSentFromNodes(threadId, runId),
       threadActivity: (threadId) => this.threadActivity(threadId),
       pendingRequests: (threadId) => this.questions.listPendingForThread(threadId).map(withoutStandingRules),
       onRequestPending: (listener) => {
@@ -6307,6 +6309,24 @@ export class OrchestratorService extends EventEmitter {
     } finally {
       this.answeringChains.delete(chainId)
       this.showChainHold(threadId)
+    }
+  }
+
+  /**
+   * `/secform`: the person shared secrets in this thread. The chat gets the chip's row (`secretShare`); the agent that
+   * may use them (`usableIn`: this thread, or a thread a bot works in) gets `note`, quiet, with its next turn. Both name
+   * the secrets only: their values never pass through here.
+   */
+  recordSecretShare(threadId: string, share: { shareId: string; names: string[] }, note: { threadId: string; text: string } | undefined): void {
+    this.sessionAls.run(this.getOrCreateSession(threadId), () => this.addSystemMessage(`Shared ${share.names.join(', ')} with /secform.`, undefined, undefined, undefined, share))
+    if (!note) return
+    const payload: AgentNotePayload = {
+      kind: 'agent_note', senderThreadId: threadId, senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', text: note.text
+    }
+    try {
+      postNote(this.requireRunEngine(), `secform:${share.shareId}`, payload, note.threadId)
+    } catch (error) {
+      console.warn('the agent could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -11333,6 +11353,8 @@ export class OrchestratorService extends EventEmitter {
         threadId: item.threadId,
         clientRequestId: `queue:${item.id}`,
         source: item.source ?? 'queue',
+        // A message another computer queued is that computer's, recorded with its run.
+        ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
         // A message an agent queued is still its run: it counts toward the chain of agent messages and is held
         // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
         ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}) } } : {}),
@@ -12987,6 +13009,10 @@ export class OrchestratorService extends EventEmitter {
       const limit = opts?.permissionMode ? strictestMode(current?.permissionMode, opts.permissionMode) : undefined
       const anonymousEdit = patch.content !== undefined && !opts?.sentFrom && !opts?.localSender
       const result = editQueuedMessage(items, itemId, { content: patch.content, mode: patch.mode, ...(anonymousEdit ? { clearSender: true } : {}), ...(takesOver ? { origin: null, dropRun: true } : {}), ...(limit ? { permissionMode: limit } : {}), ...(opts?.sentFrom ? { sentFrom: opts.sentFrom } : {}) })
+      // The message keeps the run it was queued with: the computer that edited it is recorded on that run before the
+      // edit is saved (and the queue lock lets no drain claim it in between), or the edit is refused and the message
+      // stays as it was.
+      if (opts?.sentFrom?.node && result.item.runId) this.requireRunSentFrom(threadId, result.item.runId, opts.sentFrom.node)
       edited = result.item
       droppedRun = takesOver ? current?.runId : undefined
       return result.items
@@ -14301,12 +14327,13 @@ export class OrchestratorService extends EventEmitter {
    * `kind` `warning`: a line the thread shows, quiet, as Mousse's own (`ThreadNotice`). Others are not shown, the note
    * of a launched thread (`launchedThread`) among them.
    */
-  private addSystemMessage(content: string, end?: { turnId?: string; turnEnd: TurnEnd }, kind?: 'warning', launchedThread?: ChatMessage['launchedThread']): void {
+  private addSystemMessage(content: string, end?: { turnId?: string; turnEnd: TurnEnd }, kind?: 'warning', launchedThread?: ChatMessage['launchedThread'], secretShare?: ChatMessage['secretShare']): void {
     const msg: ChatMessage = {
       id: uuidv4(),
       role: 'system',
       ...(kind ? { kind } : {}),
       ...(launchedThread ? { launchedThread } : {}),
+      ...(secretShare ? { secretShare: { shareId: secretShare.shareId, names: [...secretShare.names] } } : {}),
       content,
       timestamp: new Date().toISOString(),
       ...(end?.turnId ? { turnId: end.turnId } : {}),
@@ -15476,9 +15503,47 @@ export class OrchestratorService extends EventEmitter {
     this.recordRunSentFrom(threadId, runId, node)
   }
 
-  /** The run's event log says which computer its turn is for, so blocking that computer finds it. */
+  /**
+   * The computers run `runId` of `threadId` records a person's message from (`run.sent_from`, written by the
+   * authenticated routed send, never from the thread's own metadata), in the order recorded, each once; undefined when
+   * the log can't be read.
+   */
+  private runSentFromNodes(threadId: string, runId: string): string[] | undefined {
+    try {
+      const rows = this.requireRunEngine().store.db
+        .statement("SELECT json_extract(payload, '$.node') AS node FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' ORDER BY seq")
+        .all(threadId, runId) as Array<{ node: unknown }>
+      return [...new Set(rows.map((row) => row.node).filter((node): node is string => typeof node === 'string' && node.length > 0))]
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * `run.sent_from` for `node` on run `runId`, written now unless the run records it already. Throws when it can't be
+   * read or written: what that computer's person may reach from the run depends on it.
+   */
+  private requireRunSentFrom(threadId: string, runId: string, node: string): void {
+    const engine = this.runEngine
+    if (!engine) return
+    try {
+      const nodes = this.runSentFromNodes(threadId, runId)
+      if (!nodes) throw new Error('the log of the run could not be read')
+      if (nodes.includes(node)) return
+      engine.store.appendEvent({ threadId, runId, type: 'run.sent_from', payload: { node } })
+    } catch (error) {
+      logDebug('OrchestratorService', 'the computer that edited a queued message could not be recorded on its run', error, { threadId, runId })
+      throw knownAppError({ code: 'queue_edit_not_recorded', message: 'The edit could not be saved. Nothing changed: try again.' }, { category: 'unavailable', retryable: true })
+    }
+  }
+
+  /**
+   * The run's event log says which computer its turn is for, so blocking that computer finds it. A run its admission
+   * already recorded it on (`RunCommand` send `sentFrom`) gets no second row.
+   */
   private recordRunSentFrom(threadId: string, runId: string, node: string): void {
     try {
+      if (this.runSentFromNodes(threadId, runId)?.includes(node)) return
       this.runEngine?.store.appendEvent({ threadId, runId, type: 'run.sent_from', payload: { node } })
     } catch (error) {
       logDebug('OrchestratorService', 'sender of a message could not be recorded on the run', error, { threadId, runId })
@@ -15584,6 +15649,8 @@ export class OrchestratorService extends EventEmitter {
         clientRequestId,
         source: opts?.source ?? 'protocol',
         prompt: text,
+        // The computer an authenticated routed call sent it from, recorded with the run (`run.sent_from`).
+        ...(opts?.sentFrom?.node ? { sentFrom: opts.sentFrom.node } : {}),
         ...(opts?.steer && opts.steerRunId !== undefined ? { explicitSteerRunId: opts.steerRunId } : {}),
         ...(steerRunId && this.threadStore ? {
           steer: {

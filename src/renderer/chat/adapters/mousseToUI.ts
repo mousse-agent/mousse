@@ -555,6 +555,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       continue
     }
 
+    // Secrets the person shared with /secform: a chip of Mousse's own (names only), apart from the agent's answer.
+    if (msg.role === 'system' && msg.secretShare) {
+      base.metadata = { ...base.metadata as object, notice: true, secretShare: msg.secretShare }
+      base.parts = [{ type: 'text', text: msg.content } as unknown as UIMessage['parts'][number]]
+      base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
     if (msg.kind === 'progress' || msg.kind === 'warning' || msg.kind === 'context_compaction' || msg.kind === 'context_cleared') {
       if (msg.kind === 'context_cleared') base.metadata = { ...base.metadata as object, contextCleared: true }
       if (msg.kind === 'context_compaction') base.metadata = { ...base.metadata as object, compaction: true, compacting: msg.streaming === true,

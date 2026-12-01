@@ -17,7 +17,7 @@ import { isAgentMessageHeld } from '../../AgentChains'
 import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
 import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
-import { threadLink } from '../../../../shared/threadLink'
+import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
@@ -42,6 +42,8 @@ import {
 } from './types'
 import { refused, remoteRefusal as remoteRefused } from './refusal'
 import { OWNER_REPLY_SCHEMA } from './requestAnswer'
+import { ownerTaggedBots, taggedBotPlace, type TaggedBot } from './taggedBots'
+import { policyOrigin } from '../../../harness/policy'
 
 const THREAD_READ_DEFAULT_LIMIT = 200
 const THREAD_READ_MAX_LIMIT = 500
@@ -333,6 +335,57 @@ export function botMayNameThread(host: AppToolHost, engine: RunEngine | undefine
   if (!bot.appTools.has('thread_list')) return false
   // Without the engine a delegation's lineage can't be read, so nothing is named.
   return engine !== undefined && botMayList(host, engine, callerThreadId, thread, inventory)
+}
+
+/**
+ * The bots the person tagged in the message that opened `runId` on `threadId` (the turn running there now when no run
+ * is named), as `ownerTaggedBots` reads them: none for a run no person started.
+ */
+export function taggedBotsOf(host: AppToolHost, engine: RunEngine, threadId: string, runId?: string): TaggedBot[] {
+  const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId)
+  if (!run || run.threadId !== threadId) return []
+  const binding = engine.bindingForRun(run.runId)
+  return ownerTaggedBots(run, binding ? policyOrigin(binding.policy) : undefined, host.threadMessages?.(threadId) ?? [])
+}
+
+/**
+ * The other computers whose person wrote run `runId` on `threadId` (the turn running there now when no run is named),
+ * as the run's own log recorded them from the authenticated routed send (`AppToolHost.runSentFrom`), never from the
+ * thread's metadata; this computer is none of them. Undefined, so nothing is sent, when that can't be told: the log
+ * can't be read, or the run came from a remote device (`source` `remote`) and names no computer.
+ */
+function turnWriters(host: AppToolHost, engine: RunEngine, threadId: string, runId: string | undefined, self: string | undefined): string[] | undefined {
+  const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId)
+  if (!run || run.threadId !== threadId || !host.runSentFrom) return undefined
+  const nodes = host.runSentFrom(threadId, run.runId)
+  if (!nodes) return undefined
+  if (run.source === 'remote' && nodes.length === 0) return undefined
+  return nodes.filter((node) => node !== self)
+}
+
+/**
+ * Why a message to a tagged bot of another computer did not go, in words for the thread's agent, with the typed code
+ * the refusal named (`OtherComputerBotRefusal`) in `data.reason`. Nothing goes to another bot in its place.
+ */
+function elsewhereRefusal(error: unknown, bot: TaggedBot): ToolOutcome {
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string' ? (error as { code: string }).code : 'not_delivered'
+  const data = { reason: code, bot: bot.botId }
+  switch (code) {
+    case 'computer_offline':
+      return refused('unavailable', `${bot.name}'s computer is offline. Nothing was sent: try again later, or tell the person.`, { retry: 'later', data })
+    case 'computer_outdated':
+      return refused('unavailable', `${bot.name}'s computer needs a Mousse update before a thread here can message its bots. Nothing was sent: tell the person.`, { data })
+    case 'bots_off_there':
+      return refused('scope_denied', `${bot.name}'s computer doesn't let this one reach its bots. Nothing was sent: tell the person.`, { data })
+    case 'bot_not_shared':
+      return refused('scope_denied', `${bot.name} isn't shared with this computer. Nothing was sent: tell the person.`, { data })
+    case 'bot_paused':
+      return refused('conflict', `${bot.name} is paused. Nothing was sent: tell the person.`, { data: { ...data, conflict: code } })
+    case 'agent_hops_exceeded':
+      return refused('conflict', `This thread has sent ${bot.name} several messages since the person last wrote to it. Nothing was sent: put what is left in your final answer.`, { retry: 'never', data: { ...data, conflict: code } })
+    default:
+      return refused('uncertain', `${bot.name}'s computer did not confirm the message. It may have arrived: don't send it again; tell the person.`, { data: { ...data, reason: 'not_delivered' } })
+  }
 }
 
 /**
@@ -938,7 +991,7 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
 }
 
 /** What the descriptions of the five tools say about a thread on another computer. */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable, remote_thread_not_found (that computer shares no thread by that id: it may be private or deleted there, or on another computer) or remote_thread_gone (a thread it launched there that is no longer shared: deleted there, or made private).'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable, remote_thread_not_found (that computer shares no thread by that id: it may be private or deleted there, or on another computer) or remote_thread_gone (a thread it launched there that is no longer shared: deleted there, or made private).'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -1275,6 +1328,64 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     } catch (error) {
       if (recentParentMessages.get(repeatKey) === claim) recentParentMessages.delete(repeatKey)
       throw error
+    }
+  }
+  /**
+   * `thread_send` to `bot:<id>` from a thread's agent: a message to a bot the person tagged in the message that opened
+   * this turn (`taggedBotsOf`), which arrives in that bot's chat as from this thread, through the same way in as
+   * `message_parent` to the bot that started a thread (`BotToolHost.jobs.message`, `tagged`), with its replay key and its
+   * flood guard. No other bot: not one the person named without a tag, one tagged in an earlier turn, one an agent's
+   * message tagged, nor one matched by its name alone. A bot of another computer gets it there (`jobs.messageElsewhere`).
+   * A turn a person on another computer wrote reaches a bot only as that computer may (`turnWriters`).
+   */
+  const sendTaggedBot = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
+    if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Message another bot with bot_send.')
+    const botId = typeof args.bot === 'string' ? args.bot.trim() : ''
+    // The tag first: a bot this turn may not message is refused as that, whatever else the call says.
+    const tagged = taggedBotsOf(host, engine, ctx.caller.threadId, ctx.turn.runId).find((bot) => bot.botId === botId)
+    if (!tagged) {
+      if (ownBotOf(host.threadMeta?.(ctx.caller.threadId))?.botId === botId)
+        return refused('unavailable', 'This bot started this thread: message it with message_parent.', { data: { reason: 'bot_not_tagged' } })
+      return refused('scope_denied', 'You may message a bot only when the person tagged it ([@Name](mousse://bot/<id>)) in the message that started this turn. Nothing was sent: tell the person instead.', { data: { reason: 'bot_not_tagged' } })
+    }
+    for (const key of ['intent', 'runId', 'interrupt', 'attention', 'subagent', 'delegationId', 'expectedRevision', 'notify', 'queue'] as const)
+      if (args[key] !== undefined) return refused('invalid_arguments', `${key} does not apply to a message to a bot.`)
+    if (typeof args.content !== 'string' || !args.content.trim()) return refused('invalid_arguments', 'thread_send requires content')
+    const content = args.content.trim()
+    if (content.length > PARENT_MESSAGE_MAX_CHARS)
+      return refused('invalid_arguments', `A message to a bot is at most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters; nothing was sent.`)
+    const self = host.selfNode?.()
+    const place = taggedBotPlace(tagged.botId, self)
+    // Who wrote the turn that tagged it: a person on another computer reaches the bot only as that computer may.
+    const writers = turnWriters(host, engine, ctx.caller.threadId, ctx.turn.runId, self)
+    if (!writers)
+      return refused('scope_denied', `This turn's message came from another computer, and which one can't be read, so ${tagged.name} gets nothing. Nothing was sent: tell the person.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
+    const deps = bots?.()
+    const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+    const title = titleOf(ctx.caller.threadId) || 'Untitled thread'
+    if ('elsewhere' in place) {
+      // A bot of another computer: by its exact id there, through that computer's checks (`bots.threadMessage.send`).
+      if (!deps?.host.jobs?.messageElsewhere) return refused('unavailable', `${tagged.name} lives on another computer, which this one can't reach bots on now. Nothing was sent: tell the person.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
+      try {
+        // The bot's own computer checks this one as it always does, and each other writer too; its own person is not one.
+        const from = writers.filter((node) => node !== place.elsewhere.node)
+        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, { message: content, title, requestKey, ...(from.length ? { from } : {}) })
+        return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat on its own computer. Carry on unless you need its answer.` })
+      } catch (error) {
+        return elsewhereRefusal(error, tagged)
+      }
+    }
+    if (!deps?.host.jobs?.message) return notAvailable('thread_send to a bot')
+    try {
+      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, ...(writers.length ? { from: writers } : {}) })
+      return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it may reply in this thread.` })
+    } catch (error) {
+      // As message_parent says it: a paused or deleted bot, or one past its flood guard (`data.conflict` names which).
+      const code = (error as { code?: unknown } | null)?.code
+      // A writer on another computer the bot here does not let in: refused as a bot of theirs would be.
+      if (code === 'bots_off_there' || code === 'bot_not_shared')
+        return refused('scope_denied', error instanceof Error ? error.message : String(error), { data: { reason: code, bot: tagged.botId } })
+      throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
     }
   }
   /**
@@ -2065,7 +2176,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       inputSchema: {
         type: 'object',
         properties: {
-          threadId: { type: 'string', description: 'Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it.' },
+          threadId: { type: 'string', description: `Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it. ${THREAD_TAG_GUIDANCE}` },
           view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status; no threadId.' },
           turns: { type: 'integer', minimum: 1, maximum: RECENT_TURNS_MAX, description: `recent: how many of the last turns (default ${RECENT_TURNS_DEFAULT}).` },
           afterSeq: { type: 'integer', minimum: 0, description: 'events: return events after this sequence number.' },
@@ -2330,7 +2441,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_send',
-      description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Work is a new assignment: anyone in your family may send it. To a thread that mirrors a helper its runtime started, nothing is sent: delivery runtime_owned names the agent id and the runtime's own message tool. Work runs as follows. The thread's model receives it labelled as a message from an agent in your thread, not from the user, and runs it under your permission mode when that is stricter than the thread's own; it never gets more than the thread itself allows. It starts a turn when the thread is idle and queues behind the running turn otherwise (it never steers the running turn). While the thread waits for the user to answer a question or approval, or is paused by a usage limit, the message waits in its queue (it never answers the one or ends the other); an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). The same text while your first copy still waits there (queued, or held) is no refusal: it joins that copy (joined: true), with its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. Set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run it created and delivery: started (a turn began with it) or queued (it waits behind the running turn). Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under this name or continue_subagent, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
+      description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Work is a new assignment: anyone in your family may send it. To a thread that mirrors a helper its runtime started, nothing is sent: delivery runtime_owned names the agent id and the runtime's own message tool. Work runs as follows. The thread's model receives it labelled as a message from an agent in your thread, not from the user, and runs it under your permission mode when that is stricter than the thread's own; it never gets more than the thread itself allows. It starts a turn when the thread is idle and queues behind the running turn otherwise (it never steers the running turn). While the thread waits for the user to answer a question or approval, or is paused by a usage limit, the message waits in its queue (it never answers the one or ends the other); an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). The same text while your first copy still waits there (queued, or held) is no refusal: it joins that copy (joined: true), with its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. Set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run it created and delivery: started (a turn began with it) or queued (it waits behind the running turn). Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under this name or continue_subagent, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. A bot the person tagged in the message that started this turn ([@Name](mousse://bot/<id>)) takes content with thread "bot:<id>": it reaches that bot's chat as from your thread; a tag alone sends nothing, and no other bot takes one. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
       botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait behind that turn instead (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet, or it runs in a looser mode than your turn allows), it starts or waits for a turn instead and notJoined says why. A thread on another computer: the message waits behind its running turn. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. Give the saved ask for a new job here. To continue its active run, send a note with runId. The job reports when it ends or needs someone. intent "note" is information rather than a task: it joins the running turn the same way; a thread you started also takes one while idle (attention needed starts a turn for it, none waits for its next turn).`,
       botInputSchema: {
         type: 'object',
@@ -2371,6 +2482,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // A note or work reaches the caller's family from any of it (a read-only subagent sends work only below itself).
       messageIntent: (args) => (isQualifiedId(args.threadId) ? undefined : args.intent === 'note' ? 'note' : args.intent === undefined || args.intent === 'work' ? 'work' : undefined),
       handler: async (args, ctx) => {
+        // `bot:<id>` resolved to a bot (`addressedArgs`): a thread's agent messages a bot the person tagged.
+        if (args.bot !== undefined && !ctx.turn.bot) return sendTaggedBot(args, ctx)
         const threadId = requiredId(args, 'threadId')
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
         if (args.ask === undefined || args.intent === 'note') checkAssignedThread(ctx, threadId)

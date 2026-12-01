@@ -57,7 +57,7 @@ const REQUEST_DEFINITION: Tool = {
 const RUN_DEFINITION: Tool = {
   name: 'secret_run',
   description: [
-    'Run one shell command in the thread\'s project folder with secrets the user gave this thread (through secret_request).',
+    'Run one shell command in the thread\'s project folder with secrets the user gave this thread (through secret_request, or shared with /secform).',
     'Each secret is the environment variable of its name (as: "env", the default), or a private file whose path is in NAME_FILE',
     '(as: "file"); the file is deleted when the command ends. Refer to the variable in the command (e.g. "$HF_TOKEN"), never the value.',
     'The output comes back with every secret masked, and Authorization headers hidden.',
@@ -166,7 +166,10 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       if (!workspace) return { text: 'A bot with no folders runs no command.', isError: true }
       const policy = await ctx.turn.bot.sandbox.runner('secret')
       if (policy.kind === 'unavailable') return { text: botSandboxRefusal(policy, ctx.turn.bot.sandbox.computer), isError: true }
-      contain = { scratch: workspace.scratch, folders: botRunnerFolders({ ...workspace, files: cwd }), sandbox: policy }
+      // A held command joins the bot's own sandbox network, where its other commands' servers listen.
+      // One that can't start gives it a network of its own, as before.
+      const local = policy.kind === 'held' ? await ctx.turn.bot.sandbox.localNetwork?.(policy).catch(() => undefined) : undefined
+      contain = { scratch: workspace.scratch, folders: botRunnerFolders({ ...workspace, files: cwd }), sandbox: policy, ...(local ? { local } : {}) }
     }
     const seconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) ? args.timeoutSeconds : SECRET_RUN_DEFAULT_TIMEOUT_MS / 1000
     const timeoutMs = Math.min(Math.max(seconds * 1000, 1_000), SECRET_RUN_MAX_TIMEOUT_MS)
@@ -244,7 +247,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       approvalPrompt: 'Allow the agent to run this command with a secret you gave this thread?',
       // A personal bot's owner allowed "use secrets you give it" and "run commands": that is its answer, so nothing asks.
       botGrantAnswers: true,
-      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
+      botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request, or shared with /secform): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
       class: 'mutation',
       listed: () => Boolean(secrets()),
       available: (turn) => (secrets() ? runAvailable(turn) : 'secret_run is not available here.'),

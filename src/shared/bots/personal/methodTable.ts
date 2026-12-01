@@ -209,12 +209,14 @@ export const BOT_METHODS = {
   // for by a person at a Mousse window alone, here or on another device (its router marks a window's call with
   // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
   'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
-  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'removeAllowance', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'removeAllowance', 'expectedRevision']) },
+  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'servers', 'removeAllowance', 'expectedRevision']) },
   'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
   'bots.fileAccess.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
   'bots.fileAccess.set': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], FILE_ACCESS_CALLERS), remote: writes(['botId', BOT_PERSON_KEY, 'change', 'expectedRevision'], ['askId']) },
   // A background command the sandbox kept (its card's Allow once or Keep allowing), answered by the same person alone.
   'bots.sandbox.launch': { level: 'full', local: chat(['botId', 'launchId', 'answer', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', 'launchId', 'answer', 'expectedRevision', BOT_PERSON_KEY]) },
+  // A server of the bot's sandbox opened to its owner (Local servers, or a server ask's card), or closed: the same person alone.
+  'bots.sandbox.forward': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], SANDBOX_CALLERS), remote: writes(['botId', 'change', 'expectedRevision', BOT_PERSON_KEY], ['askId']) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 
@@ -249,6 +251,12 @@ export const BOT_METHODS = {
   // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
   // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
   'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
+  // A message to the bot from a thread's agent on the calling computer, whose person tagged this bot in the message that
+  // opened the turn (`thread_send` to `bot:<id>`): a turn in this bot's chat, framed as from that thread, as
+  // `message_parent` is. Never a bot's or the owner's message. `thread`: `{ id, title }` there; `clientRequestId`: the
+  // message's id, so a retry is the same message; `from`: other computers whose person wrote that turn, each checked
+  // here as the calling computer is.
+  'bots.threadMessage.send': { level: 'use', remote: { ...chats(['botId', 'thread', 'message', 'clientRequestId'], ['from']), fromBot: true } },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`, `BOT_OFFERS_SWITCH_METHOD`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.

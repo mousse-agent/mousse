@@ -820,6 +820,34 @@ describe('the command sandbox in About', () => {
     expect(allowed()).toEqual(["Background commands: This computer's network"])
   })
 
+  it('Local servers: where the sandbox keeps them apart, Inside only or Ask to open saves there; an open one shows and is closed from its row', async () => {
+    fake.sandboxes.b1 = held('blocked', 4, { servers: { hold: 'inside', forwards: [{ id: 'fw1', port: 3000, hostPort: 51234, browser: true, revision: 4 }], apart: 'Claude Code' } })
+    await show()
+    await open()
+    expect(picked('bot-sandbox-servers')).toBe('Inside only')
+    await click(choice('Ask to open'))
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { servers: 'ask', expectedRevision: 4 }])
+    expect(picked('bot-sandbox-servers')).toBe('Ask to open')
+    const forward = dialog()!.querySelector<HTMLElement>('[data-testid="bot-sandbox-forward"]')!
+    expect(forward.textContent).toContain('Port 3000')
+    expect(forward.textContent).toContain('Your browser · 51234')
+    await click(inDialog('Close port 3000'))
+    expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'b1', { close: 'fw1' }, 5]])
+    expect(dialog()!.querySelector('[data-testid="bot-sandbox-forward"]')).toBeNull()
+  })
+
+  it.each([
+    ['host', 'Reachable on this computer'],
+    ['each', 'Inside each command'],
+    ['none', "Can't listen"]
+  ] as const)("Local servers where the choice can't be held here (%s): what holds instead, no choice", async (hold, text) => {
+    fake.sandboxes.b1 = held('blocked', 2, { servers: { hold, forwards: [] } })
+    await show()
+    await open()
+    expect(picked('bot-sandbox-servers')).toBeNull()
+    expect(dialog()!.querySelector('[data-testid="bot-sandbox-servers"] .bot-sandbox-value')!.textContent).toBe(text)
+  })
+
   it("can't start: the summary says so, with Repair and Turn off this limit; without a fix, Turn off this limit alone", async () => {
     fake.sandboxes.b1 = unavailable({})
     await show()

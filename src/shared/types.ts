@@ -508,6 +508,8 @@ export interface ThreadSearchResult {
   messageId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
+  /** The thread is archived. */
+  archived?: true
 }
 
 /** A computer that a search did not cover, and why. */
@@ -1012,6 +1014,11 @@ export interface ChatMessage {
    * (`thread_read`); the chat does not show it, as the agent's reply names the thread.
    */
   launchedThread?: { threadId: string; summary?: string }
+  /**
+   * Set on the row Mousse writes when the person shared secrets with `/secform`: the form, and the names it kept them
+   * under. The chat shows it as a chip with the form's state now (`secrets.shares.list`) and Revoke; never a value.
+   */
+  secretShare?: { shareId: string; names: string[] }
   /**
    * Set on the row Mousse writes when a bot relayed its owner's answer to a question of this thread
    * (docs/plans/owner-answer-relay.md): the owner's words live here, never in `content`, so Forget blanks them and

@@ -107,11 +107,14 @@ it('accepts bindings through the bot tool only, while threads keep their origina
   requests.dispose()
 })
 
-it('never advertises local secret cards as remote methods', async () => {
+it('never advertises local secret cards as remote methods; only /secform routes, and its values stay out of the ledger match', async () => {
   const { METHOD_ACCESS } = await import('../../src/shared/net/accessClasses')
-  const { ROUTED_METHODS } = await import('../../src/shared/bridge/routed')
+  const { ROUTED_METHODS, ROUTED_SECRET_KEYS } = await import('../../src/shared/bridge/routed')
   const { SECRET_METHODS } = await import('../../src/shared/secretRequests')
-  for (const method of SECRET_METHODS) {
+  const secform = ['secrets.share', 'secrets.shares.list', 'secrets.shares.revoke']
+  for (const method of secform) expect(ROUTED_METHODS[method]).toMatchObject({ target: 'thread', via: 'domain' })
+  expect(ROUTED_SECRET_KEYS['secrets.share']).toEqual(['values'])
+  for (const method of SECRET_METHODS.filter((name) => !secform.includes(name))) {
     expect(METHOD_ACCESS[method]).toBeUndefined()
     expect(METHOD_ACCESS[`routed.${method}`]).toBeUndefined()
     expect(ROUTED_METHODS[method]).toBeUndefined()

@@ -346,8 +346,11 @@ export interface BotTransferBundle {
   ownerLaunches?: BotTransferOwnerLaunchRow[]
   turnUsage: BotTransferTurnUsageRow[]
   files: BotTransferFileEntry[]
-  /** The owner's command sandbox setting (format 3). Its revision starts again at 1 on the destination. */
-  sandbox?: Pick<BotSandboxSetting, 'sandbox' | 'network'>
+  /**
+   * The owner's command sandbox setting (format 3). Its revision starts again at 1 on the destination. `servers`: only
+   * when the bot may ask to open one; an older destination, which doesn't read it, keeps servers inside the sandbox.
+   */
+  sandbox?: Pick<BotSandboxSetting, 'sandbox' | 'network' | 'servers'>
 }
 
 /** Result of preparing a bot for export on the source computer. */

@@ -617,7 +617,7 @@ export class BotTransferService {
   /** The owner's command sandbox setting the bundle carries (a bot without its row: the held default). */
   private sandboxOf(botId: string): NonNullable<BotTransferBundle['sandbox']> {
     const setting = this.host.store.sandboxSetting(botId) ?? BOT_SANDBOX_DEFAULT
-    return { sandbox: setting.sandbox, network: { kind: setting.network.kind } }
+    return { sandbox: setting.sandbox, network: { kind: setting.network.kind }, ...(setting.servers === 'ask' ? { servers: 'ask' as const } : {}) }
   }
 
   private buildExportBundle(
@@ -1166,8 +1166,8 @@ export class BotTransferService {
         // The owner's command sandbox setting; one from before it (format 1 or 2) gets the default, off, as every first
         // setting does (`BOT_SANDBOX_DEFAULT`). Support is checked again here when its first turn starts.
         const sandbox = bundle.sandbox ?? BOT_SANDBOX_DEFAULT
-        store.run("INSERT INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(bot_id) DO UPDATE SET sandbox = excluded.sandbox, network_json = excluded.network_json, revision = 1, updated_at = excluded.updated_at",
-          botId, sandbox.sandbox, JSON.stringify({ kind: sandbox.network.kind }), new Date(this.host.now()).toISOString())
+        store.run("INSERT INTO bot_sandbox(bot_id, sandbox, network_json, servers, revision, updated_at) VALUES(?, ?, ?, ?, 1, ?) ON CONFLICT(bot_id) DO UPDATE SET sandbox = excluded.sandbox, network_json = excluded.network_json, servers = excluded.servers, revision = 1, updated_at = excluded.updated_at",
+          botId, sandbox.sandbox, JSON.stringify({ kind: sandbox.network.kind }), sandbox.servers === 'ask' ? 'ask' : 'inside', new Date(this.host.now()).toISOString())
 
         // Grants (active + off:*).
         for (const grant of bundle.grants) {

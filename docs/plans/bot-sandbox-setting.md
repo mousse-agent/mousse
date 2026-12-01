@@ -107,6 +107,22 @@ The setting travels in the bot's bundle (bundle format 3). The destination check
 - **Existing bots** get that row once, when this version first starts, after which no code reads "unset". Nothing is posted in their chats.
 - **The network choice** stored with Off is open, so a bot the owner turns On has the network until they block it. Where On can't start, the card shows.
 
+## Local servers
+
+What becomes of a server a sandboxed command starts, and how the owner opens one.
+
+- **Where they are kept apart.** Linux and WSL 2, sandbox on, network Blocked or Public web: each bot has one network namespace of its own (`src/mms/bots/sandbox/localNetwork.ts`), which every held command of Mousse's runner joins (background commands, secret commands, Pi's `bash`). A server one of them starts on `127.0.0.1` is reached by the bot's next such command, by no other bot, and by nothing on this computer.
+  - A holder keeps the namespace: bubblewrap with `--unshare-net` and nothing else to do (`cat` on a pipe Mousse holds), started on a command's first need and ended with Mousse. It runs without `--dev`: with it, bubblewrap nests a second user namespace, and joining the network is then refused.
+  - A command joins with `nsenter -U -n --preserve-credentials -t <holder>` (util-linux), then starts its own bubblewrap without a network namespace of its own. Its process namespace, files and lifetime are as before.
+  - With the public web, one relay runs in the namespace for the bot (on its `127.0.0.1:3128`, to Mousse's proxy's socket) instead of one per command, which would collide on the port. The commands get the proxy variables as before. A relay that can't start fails that command's start; until one starts, the row says "Inside each command" with why.
+  - The relay and each forward's socat run under `setpriv --pdeathsig KILL` where util-linux has it, so they end with Mousse even when Mousse is killed; the holder ends with it through bubblewrap's `--die-with-parent`.
+  - A start that a tighter setting overtakes (the holder, the relay, a forward) ends as soon as it is up, and gives the command nothing.
+  - Without `nsenter`, or where joining is refused, each command keeps a network of its own as before ("Inside each command"), and nothing can be opened.
+- **Where they can't be.** Network Direct, and macOS with a network: servers listen on this computer's own network ("Reachable on this computer"); Seatbelt has no network of its own to keep them in. macOS with the network Blocked: commands can't listen at all ("Can't listen"). Windows: no Mousse sandbox. Claude Code's and Codex's own commands keep a network of their own: a bot on them starts servers as background commands, and the dialog's tooltip says so.
+- **The owner's choice**, part of the setting and its revision (`servers`, `bot_sandbox` v21): **Inside only** (every bot's start) or **Ask to open**. It shows as a control only where servers are kept apart; elsewhere the row says what holds.
+- **Ask to open.** The bot asks with `permission_ask`, `{server: {port, hostPort?}}`, once its server runs. The card offers **Open in browser** (a free port Mousse picks on this computer's `127.0.0.1`, opened as `http://f<8 hex>.localhost:<port>/` so the page gets no cookies or storage of other local apps, which browsers share across ports of `127.0.0.1` and `localhost`; the page opens when the answering window is on the bot's computer), **Open on port N** (the port it asked for, else the same port; never below 1024) and **Don't allow**. Either open is `bots.sandbox.forward` with the ask's id, at the revision the card's window read: owner only, as the setting (a Mousse window here, a person key from another device). A plain Allow is refused. Don't allow holds that port until the owner writes again (the repeat guard). No card where servers aren't kept apart, with Inside only, when nothing of the bot runs in its namespace yet, or when the port is open already; the bot is told why, or where it is.
+- **A forward** is Mousse listening on this computer's `127.0.0.1:<port>` and handing each connection to a Unix socket in a folder of this user's alone, where socat, joined to the namespace, connects it to the server's port inside. At most eight per bot, counting those still opening. It shows under Local servers with its remove button, and the bot is told its address. It closes when the owner removes it, when the setting changes in any way that is not purely wider (the sandbox off, a narrower network, Inside only), when the bot is paused, deleted or loses Run commands, and when Mousse stops. Forwards are never stored.
+
 ## Network choices
 
 Each launcher declares the networks it gives; any other choice is `unavailable` (`network_mode`), never swapped for a wider or narrower one:
@@ -120,7 +136,7 @@ Each launcher declares the networks it gives; any other choice is `unavailable` 
 
 ## The owner's view
 
-About → Can use has one **Sandbox** row with its state ("Off", "On · Public web", "On · Can't start"). It opens a dialog on the modal surface that names the bot's computer and holds every setting: the switch, Files (the bot's folders; owner-granted folders fill this section later), Network, Local servers (what holds now; opening one to the owner's browser comes later), the bot's secrets with each one's rule, Approvals (Auto, or Full commands, the permission the owner allows on a card) and a summary of what commands reach, from the resolver. New bot shows the same controls as a step after Runs on, off by default, and the bot is written with them before its first turn.
+About → Can use has one **Sandbox** row with its state ("Off", "On · Public web", "On · Can't start"). It opens a dialog on the modal surface that names the bot's computer and holds every setting: the switch, Files (the bot's folders; owner-granted folders fill this section later), Network, Local servers (**Inside only** or **Ask to open** where the sandbox keeps them apart, else what holds; each opened one with its remove button; see Local servers below), the bot's secrets with each one's rule, Approvals (Auto, or Full commands, the permission the owner allows on a card) and a summary of what commands reach, from the resolver. New bot shows the same controls as a step after Runs on, off by default, and the bot is written with them before its first turn.
 
 The words below are from the first version, before the dialog; button names are now **Repair** and **Turn off this limit**.
 
@@ -168,6 +184,8 @@ The words below are from the first version, before the dialog; button names are 
 - Copying `bots.permissions.set`'s remote route: it has no person key.
 - Showing the switch while background commands, secret commands or subagents still followed the old rules.
 - A bare `*` list of hosts on Claude Code: the pinned CLI refuses it.
+
+- Holding servers apart on macOS: Seatbelt can allow loopback only for all of this computer's services at once, which would let a Blocked command reach them.
 
 ## Revisit when
 

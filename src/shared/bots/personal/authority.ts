@@ -452,4 +452,10 @@ export interface BotCommandSandbox {
    * posts its own (Mousse's runner keeping a background command, `BotSandboxCard.launch`).
    */
   runner(launch: 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
+  /**
+   * What a held command of Mousse's runner joins to share the bot's own sandbox network (Linux, network Blocked or
+   * Public web; `BotLocalNetworks`), started now: the program and arguments it runs under. Undefined: a network of
+   * its own. Throws, as a failed start, when the public web's relay can't start.
+   */
+  localNetwork?(policy: BotSandboxPolicy): Promise<{ enter: readonly string[] } | undefined>
 }
