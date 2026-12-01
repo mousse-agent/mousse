@@ -115,25 +115,6 @@
       "expiresAt": "2026-12-01T07:18:15.348Z"
     },
     {
-      "task": "i147-true-stop-reasons",
-      "session": "Animatrix-855b6f",
-      "machine": "Animatrix",
-      "branch": "i147-true-stop-reasons",
-      "paths": [
-        "src/mms/run/types.ts",
-        "src/mms/run/RunEngine.ts",
-        "src/mms/run/terminal.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/bots/launchedThreads.ts",
-        "src/mms/bots/jobs.ts",
-        "src/shared/bots/personal/jobs.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/MmsProfileServices.ts"
-      ],
-      "claimedAt": "2026-12-01T06:33:41.661Z",
-      "expiresAt": "2026-12-01T08:33:41.661Z"
-    },
-    {
       "task": "net-helper-lost-key-recovery",
       "session": "Avarnics-Mac-mini.local-619ce2",
       "machine": "Avarnics-Mac-mini.local",
