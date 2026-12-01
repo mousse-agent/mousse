@@ -91,6 +91,17 @@
       "expiresAt": "2026-12-01T00:52:22.633Z"
     },
     {
+      "task": "secform",
+      "session": "Animatrix-0b8fb7",
+      "machine": "Animatrix",
+      "branch": "secform",
+      "paths": [
+        "src/mms/secrets"
+      ],
+      "claimedAt": "2026-12-01T09:26:44.540Z",
+      "expiresAt": "2026-12-01T11:26:44.540Z"
+    },
+    {
       "task": "worktree-cleanup-on-merge-archive-idle",
       "session": "Animatrix-9e6b0e",
       "machine": "Animatrix",
