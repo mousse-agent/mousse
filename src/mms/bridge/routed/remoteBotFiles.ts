@@ -148,6 +148,8 @@ export class RemoteBotFiles {
   private readonly webShown = new Map<string, Promise<Map<string, string>>>()
   /** Writes of each bot's `WEB_SHOWN` file, one after another. */
   private readonly webShownWrites = new Map<string, Promise<void>>()
+  /** Copies being moved into their places (`exclusive`), by place. */
+  private readonly settling = new Map<string, Promise<void>>()
   /** This run's copies being written start so (`TEMP`); a temp file named otherwise was left by an earlier run. */
   private readonly temp = `${TEMP}${randomUUID().slice(0, 8)}-`
 
@@ -292,7 +294,7 @@ export class RemoteBotFiles {
     const oldest = [...kept.entries()].sort((a, b) => a[1].used - b[1].used)
     for (const [place, entry] of oldest) {
       if (bytes <= maxBytes && kept.size <= maxFiles) break
-      if (place === keep || this.loading.has(place) || this.seeding.has(place)) continue
+      if (place === keep || this.loading.has(place) || this.seeding.has(place) || this.settling.has(place)) continue
       kept.delete(place)
       bytes -= entry.size
       await rm(place, { recursive: true, force: true }).catch(() => undefined)
@@ -306,6 +308,18 @@ export class RemoteBotFiles {
       return name ? join(place, name) : undefined
     } catch {
       return undefined
+    }
+  }
+
+  /** Runs `work` on `place` after the work on it begun before, so two never move a copy into it at once. */
+  private async exclusive<T>(place: string, work: () => Promise<T>): Promise<T> {
+    const mine = (this.settling.get(place) ?? Promise.resolve()).then(work)
+    const tail = mine.then(() => undefined, () => undefined)
+    this.settling.set(place, tail)
+    try {
+      return await mine
+    } finally {
+      if (this.settling.get(place) === tail) this.settling.delete(place)
     }
   }
 
@@ -458,7 +472,17 @@ export class RemoteBotFiles {
       // Drawn from the bytes the message names, or Bridge off: nothing to ask, not even whether that computer draws
       // (it may be away).
       if (kept && (!this.options.enabled() || (expected && keptOf === expected.slice(0, 16)))) return await this.shown(place, kept, (await stat(kept)).size)
-      if (!(await this.options.pictures?.(node).catch(() => false))) return undefined
+      let draws: boolean
+      try {
+        draws = (await this.options.pictures?.(node)) === true
+      } catch (error) {
+        // That computer can't be reached to say whether it draws: a drawing kept here shows, unless the message names other
+        // bytes. Any other failure reads the file itself, which says what went wrong.
+        const code = (error as { code?: unknown } | null)?.code
+        if (kept && !expected && (isUnreachedCode(code) || code === 'deadline_exceeded')) return await this.shown(place, kept, (await stat(kept)).size)
+        draws = false
+      }
+      if (!draws) return undefined
       const release = await this.reads.enter(node, signal)
       try {
         const ask: RemoteFileAsk = { width, describe: true }
@@ -634,14 +658,29 @@ export class RemoteBotFiles {
         const sum = digest.digest('hex')
         const target = of ? this.webPlace(node, botId, of, width) : this.webPlace(node, botId, sum)
         const name = of ? `thumb-${width}-${of.slice(0, 16)}.webp` : `web-${sum.slice(0, 16)}.${mime.slice('image/'.length).replace('jpeg', 'jpg')}`
-        await mkdir(target, { recursive: true, mode: 0o700 })
-        const at = join(target, basename(temp))
-        await rename(temp, at)
-        const copy = await this.settle(node, botId, stamp, target, at, name)
-        if (!of) {
-          const written = await stat(copy.path).catch(() => undefined)
-          if (written) this.remember(copy.path, `${written.size}:${written.mtimeMs}`, sum)
-        }
+        // Two messages showing the same picture may finish together: one moves its bytes in at a time, and one that
+        // finds the same bytes there already uses them.
+        const copy = await this.exclusive(target, async () => {
+          const there = await this.copyAt(target)
+          const same = there && (of ? basename(there) === name : (await this.hashOf(there)) === sum)
+          if (there && same) {
+            await rm(temp, { force: true })
+            if (this.stamp(node, botId) !== stamp) throw dropped()
+            return this.shown(target, there, (await stat(there)).size)
+          }
+          await mkdir(target, { recursive: true, mode: 0o700 })
+          const at = join(target, basename(temp))
+          await rename(temp, at)
+          const settled = await this.settle(node, botId, stamp, target, at, name)
+          if (!of) {
+            const written = await stat(settled.path).catch(() => undefined)
+            if (written) this.remember(settled.path, `${written.size}:${written.mtimeMs}`, sum)
+          }
+          return settled
+        }).catch(async (error: unknown) => {
+          await rm(temp, { force: true }).catch(() => undefined)
+          throw error
+        })
         // That computer handed these bytes over for this message and address: a copy of them is its picture from now on.
         await this.noteShown(node, botId, stamp, messageId, address, of ?? sum)
         return { ...copy, ...(info ? { info } : {}) }

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteBotFiles, type RemoteFileAsk, type RemoteFilePage } from '../../../../src/mms/bridge/routed/remoteBotFiles'
 import type { NodeId } from '../../../../src/shared/net'
@@ -72,7 +72,10 @@ describe('the copies of another computer’s bots’ files', () => {
     new RemoteBotFiles({
       folder,
       enabled: () => true,
-      pictures: async () => describes,
+      pictures: async () => {
+        if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
+        return describes
+      },
       ...limits,
       read: async (_node, _botId, ref, offset, _signal, ask): Promise<RemoteFilePage> => {
         asks.push(ask)
@@ -228,6 +231,28 @@ describe('the copies of another computer’s bots’ files', () => {
     expect(readFileSync(original.path).equals(data)).toBe(true)
   })
 
+  it('shows a drawing kept here while its computer is away, for a message that names no hash, and never for other bytes or over a refusal', async () => {
+    describes = true
+    const data = png(20 * PAGE, 3)
+    there.set('photo.png', { name: 'photo.png', data })
+    drawings.set('photo.png', webp(PAGE + 100))
+    const drawn = await files().fetch(NODE, BOT, 'photo.png', undefined, undefined, 900)
+    // Started again (from a bot stream's first page, which names no hash), Bridge on, that computer away, and no copy of
+    // the file itself here: the drawing shows.
+    online = false
+    reads = []
+    const again = await files().fetch(NODE, BOT, 'photo.png', undefined, undefined, 900)
+    expect(again.path).toBe(drawn.path)
+    expect(readFileSync(again.path).equals(drawings.get('photo.png')!)).toBe(true)
+    expect(reads).toEqual([])
+    // A message that names other bytes does not get it.
+    await expect(files().fetch(NODE, BOT, 'photo.png', undefined, sha(png(100, 9)), 900)).rejects.toMatchObject({ code: 'computer_offline' })
+    // A refusal there is not hidden behind it.
+    online = true
+    refusal = new DomainRpcError('bot_not_found', 'This bot is gone.')
+    await expect(files().fetch(NODE, BOT, 'photo.png', undefined, undefined, 900)).rejects.toMatchObject({ code: 'bot_not_found' })
+  })
+
   it('reads the file itself from an older computer, which is never sent what it does not take, and from one that draws none', async () => {
     const data = png(3 * PAGE)
     there.set('photo.png', { name: 'photo.png', data })
@@ -309,8 +334,11 @@ describe('the copies of pictures from the web another computer’s bots’ messa
   let drawn: Buffer | undefined
   let asked: Array<{ messageId: string; offset: number; width?: number }>
   let online: boolean
+  /** While set, every read waits for it. */
+  let hold: Promise<void> | undefined
 
   beforeEach(() => {
+    hold = undefined
     dir = mkdtempSync(join(tmpdir(), 'remote-web-pictures-'))
     kept = png(100 * 1024, 1)
     drawn = undefined
@@ -326,6 +354,7 @@ describe('the copies of pictures from the web another computer’s bots’ messa
     read: async () => { throw new Error('no files here') },
     readWeb: async (_node, _botId, messageId, src, offset, _signal, width) => {
       asked.push({ messageId, offset, ...(width ? { width } : {}) })
+      if (hold) await hold
       if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
       if (src !== ADDRESS) throw new DomainRpcError('image_not_found', 'That message shows no such picture.')
       const bytes = width && drawn ? drawn : kept
@@ -372,6 +401,30 @@ describe('the copies of pictures from the web another computer’s bots’ messa
     expect(second.path).toBe(first.path)
     asked = []
     online = false
+    expect((await session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))).path).toBe(first.path)
+    expect(asked).toEqual([])
+  })
+
+  it('shows one picture two replies read at once from one copy, and remembers it for both', async () => {
+    let release!: () => void
+    hold = new Promise<void>((resolve) => { release = resolve })
+    // One piece each: once let go, both go straight to keeping what they read.
+    kept = png(8 * 1024, 4)
+    const cache = session()
+    const both = Promise.all([cache.fetchWeb(NODE, BOT, 'm1', ADDRESS, undefined), cache.fetchWeb(NODE, BOT, 'm2', ADDRESS, undefined)])
+    await vi.waitFor(() => expect(asked.filter((ask) => ask.offset === 0).map((ask) => ask.messageId).sort()).toEqual(['m1', 'm2']))
+    // Both reads go on together and finish together.
+    release()
+    const [first, second] = await both
+    expect(second.path).toBe(first.path)
+    expect(readFileSync(first.path).equals(kept)).toBe(true)
+    // One copy, nothing half written beside it.
+    expect(readdirSync(dirname(first.path))).toEqual([basename(first.path)])
+    // Both replies show it after a restart, with that computer away.
+    hold = undefined
+    online = false
+    asked = []
+    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))).path).toBe(first.path)
     expect((await session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))).path).toBe(first.path)
     expect(asked).toEqual([])
   })
