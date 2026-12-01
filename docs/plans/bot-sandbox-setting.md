@@ -49,7 +49,7 @@ Codex with the sandbox off keeps the command grant gate and read-only children: 
   - Windows has no Claude Code sandbox: unavailable while On.
 - **Codex**: the named `mousse-bot` profile on macOS and Linux, with `network.enabled` from the setting and the rest of the disk denied (`":root" = "deny"`), which keeps Codex from retrying a failed command outside the sandbox and from widening an approved `require_escalated` one; with the sandbox on, an approval with a reason or extra permissions is declined. Unavailable on Windows (`unsandboxed_retry`), where Codex's `workspace-write` sandbox can't deny a path, so a failed command would run again outside it. The setting's revision is part of the key that decides when a Codex process is reused. While the owner has Codex command rules (`rules/*.rules` with a rule), the sandbox is unavailable with its own reason and the card, since a rule runs a command outside it; with the sandbox off those rules apply as in the owner's own Codex threads.
 - **Mousse's own runner** (background commands, secret commands, Pi's `bash`): one shared launcher.
-  - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace only when the network is blocked. With the network open it uses this computer's network as is, so it reaches services on this computer and the local network, which Claude Code's proxy refuses.
+  - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace unless the network is Direct. Direct uses this computer's network as is, so it reaches services on this computer and the local network, which Mousse's proxy refuses. Public web runs the command behind Mousse's relay (Shipped helpers, below), which gives it Mousse's proxy and nothing else.
   - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
   - Windows: no Mousse sandbox, so unavailable while On.
   - Background commands start through Mousse's command runner ([bot-command-runner.md](bot-command-runner.md)): it checks the revision as it starts one, owns its lifetime, and keeps one the sandbox can't start for the card's **Allow once** and **Keep allowing**.
@@ -77,8 +77,24 @@ A subagent reads the bot's setting and revision, is resolved against its own ent
 ## Unavailable
 
 - Nothing is blocked silently. Work that needs commands waits once, and Mousse (not the model) posts one card per reason in the bot's chat. About shows the same state. A card names the launcher that failed, and stays open until that launcher starts or the sandbox is off.
-- **Install what's missing** shows only where a package fixes it (Linux or WSL 2 without `socat` or `bubblewrap`). It opens an owner's terminal on the bot's computer with the package manager's command typed (`apt-get`, `dnf`, `pacman` or `zypper`, read from `/etc/os-release`). The owner signs in to `sudo` there. When the terminal closes, Mousse checks again and resumes. Mousse ships no helper programs.
-- WSL 1, blocked user namespaces, and an OS or provider with no sandbox get no Install button.
+- **Install what's missing** shows only where a package fixes it (Linux or WSL 2 without `socat` or `bubblewrap`). It opens an owner's terminal on the bot's computer with the package manager's command typed (`apt-get`, `dnf`, `pacman` or `zypper`, read from `/etc/os-release`). The owner signs in to `sudo` there. When the terminal closes, Mousse checks again and resumes. Mousse's Linux packages ship bubblewrap and socat (Shipped helpers, below), so this shows only where those are missing, such as a build without them.
+- WSL 1, blocked user namespaces, and an OS or provider with no sandbox get no Install button. Their reasons are specific: WSL 1 has no user namespaces and needs WSL 2; where AppArmor allows user namespaces only to profiled programs (Ubuntu 23.10 and later), the card's details say so; a bot folder on a Windows drive the sandbox can't use says to keep the bot's folders in the Linux file system. The owner's way out is another computer (WSL 2 or Linux) or **Turn off this limit**.
+
+## Shipped helpers
+
+Mousse's Linux app and CLI (which runs bots on servers and in WSL 2) carry `resources/sandbox-helpers`, built for each architecture (x64 and arm64) by `scripts/build-sandbox-helpers.mjs`:
+
+- `bwrap/bwrap`: bubblewrap 0.13.1 from its release source, with libcap linked in, so it needs only glibc 2.35 or later.
+- `socat/socat`: socat 1.8.1.3, built without TLS or readline, for Claude Code's own sandbox, which runs socat to reach its proxy from inside its network namespace.
+- `relay/mousse-sandbox-relay`: Mousse's relay (`native/sandbox-helpers`, Rust, no crates). Mousse's runner binds it and its proxy's Unix socket into a command's sandbox (`/run/mousse-sandbox/`). It checks the proxy answers, listens on the sandbox's own `127.0.0.1:3128`, relays each connection to the socket byte for byte, runs the command with `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and their lowercase forms) naming that port and `NODE_USE_ENV_PROXY=1` (Node 24's `fetch` ignores the proxy variables without it), and exits with the command's code. When it can't, it prints `mousse-sandbox-relay: …` and exits 125, which reads as a failed start.
+- `sources/`: what the licences (LGPL-2.0-or-later, GPL-2.0, libcap's BSD-3-Clause) ask to ship with them: the exact source archives bubblewrap and socat were built from, the script that built them, and libcap's copyright and licence.
+
+How they are chosen (`linuxHelpers.ts`):
+
+- The shipped ones come first, the system's on the command's own PATH second. Each bubblewrap is probed in turn and the first that starts is the one launches use.
+- Where AppArmor allows user namespaces only to profiled programs (`kernel.apparmor_restrict_unprivileged_userns = 1`), the system's `bwrap` comes first: Ubuntu's `bwrap-userns-restrict` profile names `/usr/bin/bwrap`, and a bubblewrap at any other path starts nothing there.
+- Claude Code takes no path for bubblewrap or socat from Mousse (only managed settings can set one), so a held turn puts the shipped folders first on its PATH and keeps them readable inside its sandbox.
+- `MOUSSE_SANDBOX_HELPERS=system` turns the shipped helpers off; the sandbox then uses the system's alone, as before.
 
 ## Transfer
 
@@ -98,7 +114,8 @@ Each launcher declares the networks it gives; any other choice is `unavailable` 
 |---|---|---|---|---|
 | Claude Code | yes | yes, Mousse's proxy | unavailable | Public web |
 | Codex | yes | unavailable | yes | Direct |
-| Mousse's runner (Pi, background, secret) | yes | unavailable until the proxy relay ships | yes | Direct |
+| Mousse's runner (background, secret) | yes | yes on Linux and WSL 2, Mousse's relay to Mousse's proxy; unavailable on macOS | yes | Direct |
+| Pi's `bash` (on Mousse's runner) | yes | unavailable | yes | Direct |
 
 ## The owner's view
 
@@ -150,7 +167,6 @@ The words below are from the first version, before the dialog; button names are 
 - Copying `bots.permissions.set`'s remote route: it has no person key.
 - Showing the switch while background commands, secret commands or subagents still followed the old rules.
 - A bare `*` list of hosts on Claude Code: the pinned CLI refuses it.
-- Shipping `socat` or `bubblewrap` with Mousse: AppArmor and user namespaces, one build per architecture, and licences.
 
 ## Revisit when
 

@@ -2,6 +2,7 @@ import type { ScheduledMissedRuns, TellMe } from '../../types'
 import type { NeutralTool } from '../../harness/tools'
 import type { ProviderSelection } from '../../harness/types'
 import type { BotMessageSender } from './botMessages'
+import type { BotThreadSender } from './chat'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
 import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
@@ -416,7 +417,7 @@ export type BotActivationTrigger =
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**

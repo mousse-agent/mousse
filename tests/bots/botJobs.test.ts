@@ -32,8 +32,12 @@ describe('a thread\'s standing as a job', () => {
     ['a queued run that Stop cancelled', { status: 'cancelled', outcome: { interruptedBy: 'user' } }, 'owner'],
     ['its launcher\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'launcher' } }, 'launcher'],
     ['an agent\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'agent' } }, 'agent'],
-    ['a restart', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
-    ['a queued run a restart cancelled', { status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a restart someone asked for', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'requested' } }, 'requested_restart'],
+    ['a crash', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'crash' } }, 'crash'],
+    ['a full disk', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'storage_full' } }, 'disk_full'],
+    ['a restart whose cause was not recorded', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'unknown' } }, 'restart'],
+    ['a restart from before the record', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a queued run a crash cancelled', { status: 'cancelled', outcome: { interruptedBy: 'daemon_restart', restartCause: 'crash' } }, 'crash'],
     ['a provider cut-off', { status: 'interrupted', outcome: { interruptedBy: 'provider' } }, undefined],
     ['an uncertain run', { status: 'uncertain', outcome: { interruptedBy: 'daemon_restart' } }, undefined],
     ['a run that finished', { status: 'completed', outcome: null }, undefined],
@@ -230,7 +234,10 @@ describe('the ledger in the bot engine', () => {
   // "stopped", and it told the owner they had stopped them. The notice and the ledger line now say who or what did.
   it.each([
     ['owner', /\(stopped: your owner stopped it\)/],
-    ['restart', /\(stopped: Mousse restarted and cut its turn off; nobody stopped it\)/],
+    ['requested_restart', /\(stopped: Mousse was restarted \(the app quit, updated or was asked to stop\) and cut its turn off; nobody stopped it\)/],
+    ['crash', /\(stopped: Mousse crashed and cut its turn off; nobody stopped it\)/],
+    ['disk_full', /\(stopped: Mousse stopped because the disk was full and cut its turn off; nobody stopped it\)/],
+    ['restart', /\(stopped: Mousse restarted and cut its turn off \(why was not recorded\); nobody stopped it\)/],
     ['launcher', /\(stopped: the turn that started it was stopped, which stopped it too; nobody stopped this thread itself\)/],
     ['agent', /\(stopped: an agent stopped it, not your owner\)/]
   ] as const)('a job stopped by %s: its notice and its ledger line say so', async (cause, said) => {
@@ -478,13 +485,14 @@ describe('the ledger in the bot engine', () => {
     expect(input.startsWith('<mousse_notice kind="thread_message" reply="if-needed" ref="t6">\n')).toBe(true)
     expect(input).toContain('mousse://thread/t6')
     expect(input).toContain('<quoted from="its message">\nWhich branch should I base the fix on?\n</quoted>')
-    // The owner sees no line for it; the one kept for the flood guard below stays out of the chat.
-    expect(chatOf(f, botId).some((message) => message.text === '"Fix the login page" sent you a message')).toBe(false)
+    const visible = () => chatOf(f, botId).filter((message) => message.fromThread?.threadId === 't6')
+    expect(visible()).toMatchObject([{ text: 'Which branch should I base the fix on?', fromThread: { threadId: 't6', title: 'Fix the login page' } }])
     expect(f.store.chatRowsAfter(botId, 'bm_wake_threadmsg_t6_', 0)).toBe(1)
 
     // A retry of the same request: the same turn, nothing posted again.
     expect(await send('Which branch should I base the fix on?', 'k1')).toEqual({ bot: 'Alpha', replayed: true })
     expect(messageTurns()).toHaveLength(1)
+    expect(visible()).toHaveLength(1)
 
     // While the bot answers, more wait.
     await send('Also: the tests need a database.', 'k2')
@@ -509,6 +517,7 @@ describe('the ledger in the bot engine', () => {
     expect(input).toContain('Your owner tagged you')
     expect(input).not.toContain('A thread you started')
     expect(input).toContain('<quoted from="its message">\nPlease review PR 12.\n</quoted>')
+    expect(chatOf(f, botId)).toContainEqual(expect.objectContaining({ text: 'Please review PR 12.', fromThread: { threadId: 't8', title: 'Desk' } }))
     // No job: the bot did not start this thread, so it is not told when it finishes.
     expect(f.store.openJobsOn('t8')).toEqual([])
   })
@@ -554,7 +563,7 @@ describe('wake-ups and thread notices stay out of the chat', () => {
   }
   afterEach(() => f.close())
 
-  it('while the bot works on a thread\'s message the chat shows no typing, working line or live status, and no event is sent for it', async () => {
+  it('shows the agent message without telling the owner or showing the bot typing', async () => {
     await setUp()
     const events: unknown[] = []
     f.bots.events.on('activity', (event) => events.push(event))
@@ -573,10 +582,11 @@ describe('wake-ups and thread notices stay out of the chat', () => {
     expect(summary.stateText).not.toBe('Working…')
     expect(f.bots.service.chatList(botId).live).toBeUndefined()
     expect(events).toEqual([])
-    expect(emitted).toEqual([])
+    expect(emitted).toMatchObject([{ message: { text: 'Which branch?', fromThread: { threadId: 't1', title: 'Fix the login page' } } }])
     // What the bot then says posts as any reply.
     await finish(f, payload, 'completed', { text: 'Base it on master.' })
     expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', text: 'Base it on master.' })
+    expect(chatOf(f, botId).at(-1)?.fromThread).toBeUndefined()
   })
 
   it('lines older versions posted for wake-ups and thread notices no longer show, nor count as unread', async () => {
@@ -586,6 +596,7 @@ describe('wake-ups and thread notices stay out of the chat', () => {
     f.store.db.transaction(() => {
       f.bots.chat.post({ id: 'bm_wake_w1', botId, author: 'bot', kind: 'notice', text: 'Following up', lane: 'chat' })
       f.bots.chat.post({ id: 'bm_wake_job_j1_a1', botId, author: 'bot', kind: 'notice', text: '"Part 1" finished', lane: 'chat' })
+      f.bots.chat.post({ id: 'bm_wake_threadmsg_t1_a1', botId, author: 'bot', kind: 'notice', text: '"Part 1" sent you a message', lane: 'chat' })
     })
     expect(chatOf(f, botId)).toHaveLength(shown)
     expect(f.store.unread(botId, 0)).toBe(unread)

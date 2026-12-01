@@ -147,3 +147,24 @@ describe('background subagent and thread IPC filtering in main', () => {
     expect(sent.filter((entry) => entry.channel === 'threads:activity').length).toBeLessThanOrEqual(2)
   })
 })
+
+describe('a thread\'s action history in main', () => {
+  it('tells the window which thread\'s history or workspace changed, here or on another computer, without the action', () => {
+    pushWindowEvent('actions.updated', { threadId: 'bg-1', action: { id: 'a1', changedPaths: [{ path: 'big.txt' }] } }, 'bg-1')
+    pushWindowEvent('workspace.updated', { threadId: 'nod_0123456789abcdefghjkmnpqrs:t1', metadata: {} }, 'nod_0123456789abcdefghjkmnpqrs:t1')
+    expect(sent.filter((entry) => entry.channel === 'actions:updated').map((entry) => entry.data)).toEqual([
+      { threadId: 'bg-1' },
+      { threadId: 'nod_0123456789abcdefghjkmnpqrs:t1' }
+    ])
+  })
+
+  it('asks the service for the prompts\' view only when the window does', async () => {
+    guiMms.request.mockClear()
+    await invoke('actions:list', 'selected-1', { view: 'prompts' })
+    await invoke('actions:list', 'selected-1')
+    expect(guiMms.request.mock.calls.map((call) => (call as unknown[]).slice(0, 2))).toEqual([
+      ['actions.list', { threadId: 'selected-1', view: 'prompts' }],
+      ['actions.list', { threadId: 'selected-1' }]
+    ])
+  })
+})

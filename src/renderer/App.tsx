@@ -188,8 +188,9 @@ export default function App() {
 
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   // The app panel stays laid out while it slides out (app.css: .main-area.is-closing).
-  const panelOpen = mainAreaOpen && layoutMode === 'projects'
-  const panelClosing = usePanelClosing(panelOpen) && layoutMode === 'projects'
+  const panelAvailable = layoutMode === 'projects' || (botThread !== null && mainView === 'subagent')
+  const panelOpen = mainAreaOpen && panelAvailable
+  const panelClosing = usePanelClosing(panelOpen) && panelAvailable
   const panelShown = panelOpen || panelClosing
 
   const setMainAreaOpen = useAppStore((s) => s.setMainAreaOpen)
@@ -739,7 +740,7 @@ export default function App() {
 
         <aside
           ref={sidebarRef}
-          className={`sidebar${!(mainAreaOpen || panelClosing) || botThread ? ' sidebar-full' : ''}`}
+          className={`sidebar${!panelShown ? ' sidebar-full' : ''}`}
           style={layoutMode === 'chats' && !botThread ? { display: 'none' } : undefined}
         >
           {inboxThread && <RunStrip />}

@@ -3,13 +3,17 @@ import { homedir } from 'node:os'
 import { posix } from 'node:path'
 import { LINUX_RUN_KEPT_OPEN, LINUX_SYSTEM_FOLDERS } from '../../harness/linuxFolders'
 import { botSandboxOsName, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
-import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
+import { runningBotConnectProxy, sharedBotConnectProxy, type BotConnectProxy } from './connectProxy'
+import { bubblewrapCandidates, chosenBubblewrap, linuxSandboxHelpers, probeBubblewrapCandidates, type BubblewrapUse, type LinuxSandboxHelpers } from './linuxHelpers'
+import { isWsl1, linuxStartFailure, missingPackages, probeBubblewrap, runProbe } from './probe'
 
 /**
  * The one launcher of the bot commands Mousse starts itself: background commands (`watch_start`), secret commands
  * (`secret_run`) and Pi's `bash` (docs/plans/bot-sandbox-setting.md, "Mousse's own runner"). With the sandbox on:
- * - Linux: bubblewrap with the system's own folders read-only, the bot's folders writable, a private `/tmp`, new
- *   process, IPC and host-name namespaces, and a new network namespace only when the network is blocked;
+ * - Linux: bubblewrap (the one Mousse ships, else the system's: `linuxHelpers.ts`) with the system's own folders
+ *   read-only, the bot's folders writable, a private `/tmp`, new process, IPC and host-name namespaces, and a new
+ *   network namespace unless the network is Direct; with the public web, Mousse's relay inside it takes the command's
+ *   connections to Mousse's proxy (`connectProxy.ts`), which reaches public addresses only;
  * - macOS: `sandbox-exec` with a profile over the same folders: the home folder unreadable but for the bot's folders,
  *   writes only to the bot's folders, and the network denied only when blocked;
  * - Windows: no sandbox, so the policy is unavailable.
@@ -21,20 +25,45 @@ const PROVIDER = 'Mousse'
 /** The macOS program that runs a command under a Seatbelt profile. */
 export const SANDBOX_EXEC = '/usr/bin/sandbox-exec'
 
-/** Whether Mousse's runner can hold commands here with `network`: undefined when it can, else why not. */
-export async function probeMousseRunner(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; network: BotSandboxNetwork; run?: typeof runProbe }): Promise<BotSandboxUnavailable | undefined> {
+/**
+ * Whether Mousse's runner can hold commands here with `network`: undefined when it can, else why not. On Linux each
+ * bubblewrap is tried in turn (`bubblewrapCandidates`: the shipped one, then the system's) and the first that starts is
+ * the one launches use; with the public web, Mousse's proxy starts and the command runs through the shipped relay.
+ */
+export async function probeMousseRunner(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; network: BotSandboxNetwork; run?: typeof runProbe; helpers?: LinuxSandboxHelpers; proxy?: () => Promise<BotConnectProxy> }): Promise<BotSandboxUnavailable | undefined> {
   const run = input.run ?? runProbe
   if (input.platform === 'linux') {
     if (isWsl1()) return { reason: 'wsl1', provider: PROVIDER, repair: 'none' }
-    const bwrap = onChildPath('bwrap', input.env)
-    if (!bwrap) return missingPackages(['bubblewrap'], PROVIDER)
-    return probeBubblewrap(bwrap, input.env, input.network, PROVIDER, run)
+    const helpers = input.helpers ?? linuxSandboxHelpers(input.platform)
+    const candidates = bubblewrapCandidates(input.env, helpers)
+    if (!candidates.length) return missingPackages(['bubblewrap'], PROVIDER)
+    let wrap: { args: string[]; command: string[] } | undefined
+    if (input.network.kind === 'public') {
+      if (!helpers.relay) return { reason: 'network_mode', provider: PROVIDER, network: 'public', repair: 'none' }
+      let socket: string | undefined
+      try {
+        socket = (await (input.proxy ?? sharedBotConnectProxy)()).socket
+      } catch (error) {
+        return { reason: 'start_failed', provider: PROVIDER, repair: 'none', detail: `${PROXY_NOT_RUNNING} ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) }
+      }
+      if (!socket) return { reason: 'start_failed', provider: PROVIDER, repair: 'none', detail: PROXY_NOT_RUNNING }
+      const route = { relay: helpers.relay, socket }
+      // The probe shares the system's root read-only: a /run of its own holds the relay and the socket.
+      wrap = { args: ['--tmpfs', '/run', ...publicWebBinds(route)], command: publicWebCommand() }
+    }
+    const unshareNet = input.network.kind !== 'direct' && input.network.kind !== 'open'
+    return probeBubblewrapCandidates(candidates, bubblewrapUse(input.network), (program) => probeBubblewrap(program, input.env, unshareNet, PROVIDER, run, wrap))
   }
   if (input.platform === 'darwin') {
     const result = await run(SANDBOX_EXEC, ['-p', seatbeltProfile({ writable: [], readable: [], home: homedir(), network: input.network }), '/usr/bin/true'], input.env)
     return result.code === 0 ? undefined : { reason: 'start_failed', provider: PROVIDER, repair: 'none', ...(result.output.trim() ? { detail: result.output.trim().slice(-600) } : {}) }
   }
   return { reason: 'unsupported_os', provider: PROVIDER, os: botSandboxOsName(input.platform), repair: 'none' }
+}
+
+/** What Mousse's runner starts bubblewrap for with `network` (a saved `open` is Direct here). */
+function bubblewrapUse(network: BotSandboxNetwork): BubblewrapUse {
+  return network.kind === 'open' ? 'direct' : network.kind
 }
 
 /** The folders one command may use. */
@@ -60,10 +89,11 @@ export function botRunnerFolders(workspace: { roots: readonly string[]; access: 
  * The program and arguments that run `command` under a held policy here: a shell command (`/bin/sh -c`), or a program
  * and its arguments as they are.
  */
-export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held' }>, command: string | readonly string[], folders: MousseRunnerFolders, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { program: string; args: string[] } {
+export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held' }>, command: string | readonly string[], folders: MousseRunnerFolders, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, helpers?: LinuxSandboxHelpers): { program: string; args: string[] } {
   if (platform === 'linux') {
-    const bwrap = onChildPath('bwrap', env) ?? '/usr/bin/bwrap'
-    return { program: bwrap, args: bubblewrapArgs(command, { ...folders, network: policy.network }) }
+    const shipped = helpers ?? linuxSandboxHelpers(platform)
+    const bwrap = chosenBubblewrap(env, bubblewrapUse(policy.network), shipped) ?? '/usr/bin/bwrap'
+    return { program: bwrap, args: bubblewrapArgs(command, { ...folders, network: policy.network, ...(policy.network.kind === 'public' ? { publicWeb: publicWebRoute(shipped) } : {}) }) }
   }
   if (platform === 'darwin') {
     // Seatbelt matches real paths (`/private/var`, not `/var`).
@@ -119,9 +149,12 @@ export function linkHops(path: string): string[] {
  */
 export function heldStartFailure(input: { platform: NodeJS.Platform; code: number | null; output: string; provider: string; spawnError?: string }): BotSandboxUnavailable | undefined {
   if (input.spawnError === 'ENOENT') return input.platform === 'linux' ? missingPackages(['bubblewrap'], input.provider) : { reason: 'start_failed', provider: input.provider, repair: 'none', detail: `${SANDBOX_EXEC} could not start (ENOENT)` }
+  if (input.spawnError === PUBLIC_WEB_NOT_READY) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: PROXY_NOT_RUNNING }
   if (input.spawnError) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: `The sandbox could not start (${input.spawnError})` }
   const output = input.output.trimStart()
   if (input.platform === 'linux' && input.code === 1 && output.startsWith('bwrap: ')) return linuxStartFailure(output, input.provider)
+  // The relay never started the command (its own words, and the exit code of a command that never ran).
+  if (input.platform === 'linux' && input.code === RELAY_NOT_STARTED && output.startsWith(`${RELAY_NAME}: `)) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().split('\n')[0]!.slice(0, 600) }
   if (input.platform === 'darwin' && input.code !== 0 && output.startsWith('sandbox-exec: ')) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().slice(-600) }
   return undefined
 }
@@ -136,11 +169,14 @@ export function heldStartFailure(input: { platform: NodeJS.Platform; code: numbe
  */
 export function bubblewrapArgs(
   command: string | readonly string[],
-  input: MousseRunnerFolders & { network: BotSandboxNetwork },
+  input: MousseRunnerFolders & { network: BotSandboxNetwork; publicWeb?: PublicWebRoute },
   fs: { exists(path: string): boolean; link(path: string): string | undefined } = { exists: existsSync, link: symbolicLink }
 ): string[] {
-  // This computer's network only for Direct (or a saved `open`, which is Direct here): anything else gets none.
+  // This computer's network only for Direct (or a saved `open`, which is Direct here): anything else gets none of it,
+  // the public web only Mousse's proxy, through the relay (`publicWeb`).
   const host = input.network.kind === 'direct' || input.network.kind === 'open'
+  const publicWeb = input.network.kind === 'public' ? input.publicWeb : undefined
+  if (input.network.kind === 'public' && !publicWeb) throw new Error('A command with the public web needs its route to Mousse\'s proxy.')
   const args = ['--die-with-parent', '--new-session', ...(host ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--unshare-uts']
   const special = new Set(['/proc', '/dev', '/sys', '/tmp'])
   for (const folder of [...LINUX_SYSTEM_FOLDERS.filter((path) => !special.has(path)), ...LINUX_RUN_KEPT_OPEN, ...(host ? LINUX_RESOLVER_FOLDERS : [])]) {
@@ -150,13 +186,70 @@ export function bubblewrapArgs(
     else args.push('--ro-bind', folder, folder)
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
+  if (publicWeb) args.push(...publicWebBinds(publicWeb), ...PUBLIC_WEB_ENV.flatMap(([name, value]) => ['--setenv', name, value]))
   const writable = new Set(input.writable)
   const binds = [...writable, ...input.readOnly.filter((folder) => !writable.has(folder))]
     .map((folder, order) => ({ folder, order, flag: writable.has(folder) ? '--bind' : '--ro-bind' }))
     .sort((a, b) => depth(a.folder) - depth(b.folder) || a.order - b.order)
   for (const bind of binds) args.push(bind.flag, bind.folder, bind.folder)
-  args.push('--chdir', input.cwd, ...innerArgv(command))
+  args.push('--chdir', input.cwd, ...(publicWeb ? publicWebCommand() : []), ...innerArgv(command))
   return args
+}
+
+/** The shipped relay and the proxy's Unix socket on this computer: how a command with the public web reaches it. */
+export interface PublicWebRoute {
+  relay: string
+  socket: string
+}
+
+/** The relay's name, which begins every line it prints. */
+const RELAY_NAME = 'mousse-sandbox-relay'
+/** The exit code the relay gives a command it never started. */
+export const RELAY_NOT_STARTED = 125
+/** Where the relay and the proxy's socket are inside the sandbox (its own `/run`, which holds nothing else of this computer's). */
+const SANDBOX_RELAY = '/run/mousse-sandbox/relay'
+const SANDBOX_PROXY_SOCKET = '/run/mousse-sandbox/proxy.sock'
+/** The sandbox's own loopback port the relay listens on: its network namespace has nothing else. */
+export const SANDBOX_PROXY_PORT = 3128
+
+/**
+ * What a command with the public web is told of its proxy: every spelling programs read (curl, git, pip and npm read the
+ * lowercase ones, Go programs such as `gh` the uppercase ones), the sandbox's own loopback kept off it, and
+ * `NODE_USE_ENV_PROXY=1`, without which Node's own `fetch` (Node 24) ignores them and finds no name server.
+ */
+export const PUBLIC_WEB_ENV: readonly (readonly [string, string])[] = (() => {
+  const proxy = `http://127.0.0.1:${SANDBOX_PROXY_PORT}`
+  const local = 'localhost,127.0.0.1,::1'
+  return [
+    ['HTTP_PROXY', proxy], ['HTTPS_PROXY', proxy], ['ALL_PROXY', proxy], ['http_proxy', proxy], ['https_proxy', proxy], ['all_proxy', proxy],
+    ['NO_PROXY', local], ['no_proxy', local], ['NODE_USE_ENV_PROXY', '1']
+  ] as const
+})()
+
+/** The relay and the proxy's socket, read-only, at their places in the sandbox. */
+function publicWebBinds(route: PublicWebRoute): string[] {
+  return ['--ro-bind', route.relay, SANDBOX_RELAY, '--ro-bind', route.socket, SANDBOX_PROXY_SOCKET]
+}
+
+/** The relay, before the command it starts. */
+function publicWebCommand(): string[] {
+  return [SANDBOX_RELAY, '--listen', String(SANDBOX_PROXY_PORT), '--socket', SANDBOX_PROXY_SOCKET, '--']
+}
+
+/** A held start whose public web can't be given now (no relay shipped, or the proxy not running), as a spawn error's code (letters only, as `BotEngine.watcherSandboxFailed` reads one). */
+export const PUBLIC_WEB_NOT_READY = 'EMOUSSEPROXY'
+
+/** What the card's details say when Mousse's proxy for the public web isn't running. */
+const PROXY_NOT_RUNNING = "Mousse's network proxy for sandboxed commands is not running."
+
+/**
+ * The route of a command with the public web now: the shipped relay and the running proxy's socket (the sandbox's
+ * probe started it). Throws an error whose code is `PUBLIC_WEB_NOT_READY` when either is missing, which reads as a
+ * failed start (`heldStartFailure`).
+ */
+export function publicWebRoute(helpers: LinuxSandboxHelpers, proxy: BotConnectProxy | undefined = runningBotConnectProxy()): PublicWebRoute {
+  if (helpers.relay && proxy?.socket) return { relay: helpers.relay, socket: proxy.socket }
+  throw Object.assign(new Error(PROXY_NOT_RUNNING), { code: PUBLIC_WEB_NOT_READY })
 }
 
 /** How many folders deep a path is. */

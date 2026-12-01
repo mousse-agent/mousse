@@ -7,19 +7,27 @@
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useThreadQueue } from '../../src/renderer/hooks/useThreadQueue'
+import { useChatsStore } from '../../src/renderer/stores/chatsStore'
+import { MainViewPanel } from '../../src/renderer/components/MainViewPanel'
+import { ThreadChip } from '../../src/renderer/components/ThreadChip'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
+import { useSideThreadStore } from '../../src/renderer/stores/sideThreadStore'
 import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { useComputersStore } from '../../src/renderer/lib/computers'
-import type { Thread, ThreadLineage } from '../../src/shared/types'
+import type { QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
 
 // The transcript is not part of this check: the shell shows the composer.
 vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
   const { createElement: create } = await import('react')
   const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
-  return { MousseAgentChatShell: ({ composer }: { composer: never }) => create(ComposerNoticeProvider, null, composer) }
+  const { QueuedMessages } = await import('../../src/renderer/components/QueuedMessages')
+  return { MousseAgentChatShell: ({ composer, queue }: { composer: never; queue?: never }) =>
+    create(ComposerNoticeProvider, null, queue ? create(QueuedMessages, { queue }) : null, composer) }
 })
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -57,6 +65,9 @@ const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
 const getMessages = vi.fn<(threadId: string) => Promise<unknown[]>>()
 const platformRequest = vi.fn<(method: string, params?: unknown) => Promise<unknown>>()
 const sendToThread = vi.fn<(threadId: string, request: { content: string }) => Promise<unknown>>()
+const listQueue = vi.fn<(threadId: string) => Promise<QueuedMessage[]>>()
+const removeQueued = vi.fn<(threadId: string, itemId: string) => Promise<void>>()
+const queueListeners = new Set<(event: { threadId: string; items: QueuedMessage[] }) => void>()
 const never = () => new Promise<never>(() => undefined)
 
 const ASKED = { id: 'u1', role: 'user' as const, content: 'Fix the build', timestamp: '2026-11-18T10:00:00.000Z' }
@@ -70,9 +81,15 @@ beforeEach(() => {
   getMessages.mockReset().mockImplementation(never)
   platformRequest.mockReset().mockImplementation(never)
   sendToThread.mockReset().mockResolvedValue({})
+  listQueue.mockReset().mockResolvedValue([])
+  removeQueued.mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
-    threads: { newSideChat, focus },
+    threads: { newSideChat, focus, select: vi.fn(async () => undefined) },
+    queue: { list: listQueue, remove: removeQueued, onUpdated: (listener: Parameters<typeof queueListeners.add>[0]) => {
+      queueListeners.add(listener)
+      return () => queueListeners.delete(listener)
+    } },
     orchestrator: { getMessages, sendToThread },
     platformRequest: { request: platformRequest }
   })
@@ -98,13 +115,85 @@ afterEach(() => {
   host.remove()
   document.body.innerHTML = ''
   useAppStore.setState(initialState, true)
-  useSideChatsStore.setState({ openByParent: {}, transcripts: {} })
+  useChatsStore.setState({ activeBotId: null, botThread: null })
+  queueListeners.clear()
+  useSideChatsStore.setState({ openByParent: {}, transcripts: {}, loaded: {}, loadErrors: {} })
+  useSideThreadStore.getState().clear()
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   vi.unstubAllGlobals()
 })
 
 const render = () => act(() => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(SideChatsPanel))))
 const tab = () => [...host.querySelectorAll('.main-view-tab')].find((item) => item.querySelector('.main-view-tab-label'))!
 const rowNames = () => [...host.querySelectorAll('.side-chats-list .lineage-name')].map(text)
+
+it('opens a subagent chip beside its parent and restores full navigation when switched off', async () => {
+  act(() => useAppStore.setState((state) => ({
+    sidebarMode: 'projects',
+    threadsSidebarOpen: false,
+    threads: [...state.threads, thread('reviewer', 'Reviewer', {
+      parentThreadId: 'parent', rootThreadId: 'parent', relationship: 'subagent'
+    })]
+  })))
+  await act(async () => root.render(createElement(Fragment, null,
+    createElement(ThreadChip, { threadId: 'reviewer' }), createElement(MainViewTabs), createElement(MainViewPanel))))
+  const chip = host.querySelector<HTMLAnchorElement>('a[aria-label^="Open thread Reviewer"]')!
+  await act(async () => { chip.click() })
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Open in main view"]')).not.toBeNull())
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+  expect(getMessages).toHaveBeenCalledWith('reviewer')
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Reviewer"]')!.click() })
+  expect(host.querySelector('[aria-label="Open in main view"]')).toBeNull()
+
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
+  await act(async () => { chip.click() })
+  expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
+})
+
+it('shows and removes the side thread’s queued follow-up', async () => {
+  listQueue.mockResolvedValue([{ id: 'queued-1', threadId: 'mine', content: 'Try again after the build',
+    enqueuedAt: ASKED.timestamp, order: 0, intent: 'normal', state: 'pending' }])
+  useSideChatsStore.getState().open('parent', 'mine')
+  render()
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Queued messages"]')?.textContent).toContain('Try again after the build'))
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove queued message"]')!.click() })
+  expect(removeQueued).toHaveBeenCalledWith('mine', 'queued-1')
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
+})
+
+it('recovers parent and side queued edits in their own composers', async () => {
+  const recoverParent = vi.fn()
+  function ParentQueue() {
+    useThreadQueue({ threadId: 'parent', onDraftToComposer: recoverParent })
+    return null
+  }
+  useSideChatsStore.getState().open('parent', 'mine')
+  await act(async () => root.render(createElement(Fragment, null, createElement(ParentQueue), createElement(SideChatsPanel))))
+  const parentImage = { name: 'parent.png', mimeType: 'image/png', data: 'cGl4ZWw=' }
+  await act(async () => {
+    useAppStore.getState().setQueueEditDraft('parent', { itemId: 'p', base: 'Previous parent message', draft: 'Edited parent', width: 200, images: [parentImage] })
+    useAppStore.getState().setQueueEditDraft('mine', { itemId: 's', base: 'Previous side message', draft: 'Edited side', width: 200 })
+    for (const listener of queueListeners) {
+      listener({ threadId: 'parent', items: [] })
+      listener({ threadId: 'mine', items: [] })
+    }
+  })
+  expect(recoverParent).toHaveBeenCalledExactlyOnceWith('parent', expect.objectContaining({ text: 'Edited parent', images: [parentImage] }))
+  expect(useAppStore.getState().composerDrafts.mine).toBe('Edited side')
+  expect(host.textContent).not.toContain('parent.png')
+})
+
+it('only offers the subagent tab while the parent is in the bot chat pane', async () => {
+  useAppStore.setState({ sidebarMode: 'chats', mainView: 'subagent', openedSurfaceKinds: ['files'] })
+  useChatsStore.setState({ activeBotId: 'bot-1', botThread: { botId: 'bot-1', threadId: 'parent' } })
+  useSideThreadStore.getState().openSubagent('parent', 'guest')
+  await act(async () => root.render(createElement(MainViewTabs)))
+  expect(host.querySelector('nav')?.textContent?.trim()).toBe('Subagent')
+  expect(host.querySelector('[aria-label="Add panel"]')).toBeNull()
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Close Subagent"]')!.click() })
+  expect(useAppStore.getState().mainAreaOpen).toBe(false)
+  expect(useChatsStore.getState().botThread).toEqual({ botId: 'bot-1', threadId: 'parent' })
+})
 
 describe('the Side chats panel', () => {
   it('lists the open thread\'s live side chats, forks a new one and opens it under a titled tab that goes back', async () => {

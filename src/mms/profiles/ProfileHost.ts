@@ -1,4 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs'
+import type { DaemonEndCause } from '../run/types'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -243,6 +244,11 @@ export class ProfileHost {
         error: error instanceof Error ? error.message : String(error)
       })
     }
+  }
+
+  /** Why every open profile is going down (`MmsProfileServices.noteStopCause`), before any of them drains. */
+  noteStopCause(cause: DaemonEndCause): void {
+    for (const services of this.live.values()) services.noteRunEngineStopCause(cause)
   }
 
   async stopAll(): Promise<void> {

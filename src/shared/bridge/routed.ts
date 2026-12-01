@@ -154,6 +154,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'pty.create': ['cwd'],
   // An owner from before it removes an operation's events once any window's cursor moved past them.
   'providers.events': ['ack'],
+  // An owner from before it answers with the whole history, which the window then summarizes itself.
+  'actions.list': ['view'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -387,7 +389,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.approvalRules': read('thread', ['threadId']),
   // The thread's saved approval requests and their answers, which its transcript shows where they were asked.
   'threads.approvalRequests': read('thread', ['threadId']),
-  'actions.list': read('thread', ['threadId', GEN]),
+  // Version 2: `view: 'prompts'` answers only what the thread's prompts show (`PromptHistory`), not every action and receipt.
+  'actions.list': read('thread', ['threadId', GEN, 'view'], { version: 2, since: { view: 2 } }),
   'actions.getAffectedFiles': read('thread', ['threadId', 'actionId', GEN], {
     required: ['actionId']
   }),

@@ -75,6 +75,8 @@ export interface RunOutcome {
    * this thread itself. It settles as a user's Stop does. `user` is only a Stop aimed at this thread.
    */
   interruptedBy?: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'provider' | 'bot_wall'
+  /** With `interruptedBy: 'daemon_restart'`: why the daemon went down (a requested restart, a crash, a full disk). */
+  restartCause?: RestartCause
   uncertainReason?: string
   stopRequested?: boolean
   /**
@@ -337,9 +339,30 @@ export interface DaemonEpochRecord {
   pid: number
   startedAt: string
   heartbeatAt: string
-  /** Set on clean shutdown; null after a crash (or while the daemon is live). */
+  /**
+   * Set once a shutdown drained cleanly; null while the daemon is live, after a crash, and after a stop that could not
+   * drain in time (the conservative reading boot recovery's tool safety relies on). Not why it ended: that is `endCause`.
+   */
   endedAt: string | null
+  /**
+   * Why this daemon went down, written as its shutdown starts (so a stop forced past its deadline keeps it): `live` until
+   * then, so a row still `live` at the next boot is a daemon that died without a shutdown (an abrupt exit). Null on a row
+   * from before the column existed.
+   */
+  endCause: DaemonEndCause | 'live' | null
 }
+
+/**
+ * Why a daemon (or a profile's run engine) went down: a stop someone asked for (the app quitting or updating, a stop
+ * request, a signal), a crash (an uncaught failure, or dying with no shutdown at all), or the disk being full.
+ */
+export type DaemonEndCause = 'requested' | 'crash' | 'storage_full'
+
+/**
+ * Why a restart cut a run off (`RunOutcome.restartCause`, with `interruptedBy: 'daemon_restart'`): the daemon's
+ * `DaemonEndCause`, or `unknown` when the daemon before predates the record (or the cause could not be written).
+ */
+export type RestartCause = DaemonEndCause | 'unknown'
 
 export type ToolInvocationStatus = 'started' | 'committed' | 'failed' | 'outcome_unknown'
 

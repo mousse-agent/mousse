@@ -1710,7 +1710,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const owner = ownerAskTools(ctx)
       const status = result.run.status === 'completed' ? 'done' : result.run.status === 'failed' ? 'failed' : 'stopped'
       // Who or what stopped it there, as that computer recorded it: a restart there is never told as the owner's Stop.
-      const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: typeof result.run.interruptedBy === 'string' ? result.run.interruptedBy : undefined } })
+      const text = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
+      const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: text(result.run.interruptedBy), restartCause: text(result.run.restartCause) } })
       owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status, stoppedBy)
     }
     return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result))

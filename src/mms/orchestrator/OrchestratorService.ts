@@ -204,6 +204,7 @@ import {
   type InboxRecord,
   type EffectRecord,
   type ProviderRef,
+  type RestartCause,
   type RunPause,
   type RunRecord,
   type RunResumePayload,
@@ -1393,6 +1394,18 @@ function launchedFilter(opts: { onlyLaunched?: readonly string[]; launchedSince?
   const named = new Set(opts.onlyLaunched ?? [])
   const since = opts.launchedSince === undefined ? undefined : Date.parse(opts.launchedSince)
   return (threadId, createdAt) => named.has(threadId) || (since !== undefined && createdAt !== undefined && Date.parse(createdAt) >= since)
+}
+
+/**
+ * The transcript mark of a turn a restart cut off, from why the daemon went down (`RunOutcome.restartCause`): a crash, a
+ * full disk, or a restart someone asked for. Unknown (a run from before the record): `crashed()` says whether the daemon
+ * before failed to drain its stop.
+ */
+function restartTurnEnd(cause: RestartCause | undefined, crashed: () => boolean): Pick<TurnEnd, 'cause' | 'reason'> {
+  if (cause === 'crash') return { cause: 'crash' }
+  if (cause === 'storage_full') return { cause: 'crash', reason: 'disk_full' }
+  if (cause === 'requested') return { cause: 'daemon_restart' }
+  return { cause: crashed() ? 'crash' : 'daemon_restart' }
 }
 
 export class OrchestratorService extends EventEmitter {
@@ -4208,7 +4221,9 @@ export class OrchestratorService extends EventEmitter {
           ? [...new Set(engine.tools.listForRun(lastRun.runId).filter((tool) => !tool.idempotent && (tool.status === 'started' || tool.status === 'outcome_unknown')).map((tool) => tool.tool))]
           : []
         // Why the turn reads Interrupted: the boot that cut it off recorded whether the daemon before it crashed.
-        const turnEnd: TurnEnd = { cause: engine.restartTranscriptCrashed(lastRun.runId) ? 'crash' : 'daemon_restart', ...(tools.length ? { tools } : {}) }
+        // Why it went down, as recorded on the run (a requested restart, a crash, a full disk); a run from before that
+        // record falls back to whether the daemon before drained its stop.
+        const turnEnd: TurnEnd = { ...restartTurnEnd(lastRun.outcome?.restartCause, () => engine.restartTranscriptCrashed(lastRun.runId)), ...(tools.length ? { tools } : {}) }
         const saved = store.mutateThreadData(threadId, (current) => {
           if (isLeaseHeldByLivePeer(threadDir).held) throw new StaleActivitySkipped()
           const timestamp = new Date().toISOString()
@@ -4352,9 +4367,13 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  private cancelOrphanedAdmission(runId: string, error: string): void {
+  /**
+   * Cancels a run whose admission never reached a queue: one a restart orphaned, or (`refused`) a send the thread refused
+   * while this daemon runs. A refusal is no restart, so it records no restart cause (`restartCause` present and unset).
+   */
+  private cancelOrphanedAdmission(runId: string, error: string, opts: { refused?: boolean } = {}): void {
     this.markRun(runId, (runs, id) => {
-      if (runs.getRun(id)?.status === 'queued') runs.markTerminal(id, 'cancelled', { interruptedBy: 'daemon_restart', error })
+      if (runs.getRun(id)?.status === 'queued') runs.markTerminal(id, 'cancelled', { interruptedBy: 'daemon_restart', error, ...(opts.refused ? { restartCause: undefined } : {}) })
     })
   }
 
@@ -15700,7 +15719,7 @@ export class OrchestratorService extends EventEmitter {
           opts.onAdmitted(run.runId)
         } catch (error) {
           logDebug('OrchestratorService', 'admission observer failed', error, { threadId, runId: run.runId })
-          this.cancelOrphanedAdmission(run.runId, 'The send was refused: ' + (error instanceof Error ? error.message : String(error)))
+          this.cancelOrphanedAdmission(run.runId, 'The send was refused: ' + (error instanceof Error ? error.message : String(error)), { refused: true })
           throw error
         }
       }
@@ -15742,7 +15761,7 @@ export class OrchestratorService extends EventEmitter {
     if (session.isTurnRunning() || opts?.forceQueue || externalLease || waitingOnUser || heldByPause || heldByCompaction || steerRunId) {
       if (expectedBranch || opts?.refuseQueue) {
         const busy = new DomainRpcError('thread_busy', 'Wait for the current turn to finish.')
-        if (run) this.cancelOrphanedAdmission(run.runId, busy.message)
+        if (run) this.cancelOrphanedAdmission(run.runId, busy.message, { refused: true })
         throw busy
       }
       if (steerItemId) this.touchUserActivityAndNotify(threadId)
@@ -18134,7 +18153,8 @@ export class OrchestratorService extends EventEmitter {
       // The line says why the turn was cut off, for its mark in the transcript (a wall is no cut-off). An agent's Stop,
       // or its launcher's, is on the run's stored outcome from the moment it was asked for, before this abort.
       const stopBy = engineRunId !== undefined ? this.runEngine?.getRun(engineRunId)?.outcome?.stopRequestedBy : undefined
-      const turnEnd: TurnEnd | undefined = restart ? { cause: 'daemon_restart' } : wall ? undefined : { cause: stopBy ?? 'user' }
+      // A shutdown's cut-off says why the daemon is going down (`RunEngine.noteEnding`: requested, a crash, a full disk).
+      const turnEnd: TurnEnd | undefined = restart ? restartTurnEnd(this.runEngine?.store.restartCause, () => false) : wall ? undefined : { cause: stopBy ?? 'user' }
       this.addSystemMessage(
         restart ? RESTART_INTERRUPTED_TEXT : wall ? 'Paused: waiting for the owner.' : TURN_STOPPED_TEXT,
         turnEnd ? { turnId: engineRunId, turnEnd } : undefined

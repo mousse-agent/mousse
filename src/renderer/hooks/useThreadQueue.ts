@@ -34,6 +34,8 @@ export function withDraftAppended(current: string, text: string): string {
 
 export interface UseThreadQueueOptions {
   threadId: string | null
+  /** A side panel owns only its thread. The main composer handles edits in other threads. */
+  sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
   optimisticItems?: QueuedMessage[]
   onQueueObserved?: (threadId: string, items: QueuedMessage[]) => void
@@ -171,7 +173,10 @@ export function sameQueuedSend(item: QueuedMessage, optimistic: QueuedMessage): 
  */
 const EMPTY_QUEUE: QueuedMessage[] = []
 
-export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, hiddenRequestIds, replyOpen = true, turnActive = false, turnSettingUp = false }: UseThreadQueueOptions): ThreadQueue {
+// A visible side composer can recover its own edits and keep their attachments with it.
+const sideQueueOwners = new Set<string>()
+
+export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, hiddenRequestIds, replyOpen = true, turnActive = false, turnSettingUp = false }: UseThreadQueueOptions): ThreadQueue {
   const replyOpenRef = useRef(replyOpen)
   replyOpenRef.current = replyOpen
   const [loadedItems, setItems] = useState<QueuedMessage[]>([])
@@ -276,6 +281,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
   // is not recovered. The message's text changed elsewhere while the draft has no changes: the draft follows it. An
   // edit read back after a reload gets the message's images again from the queue.
   const reconcileEdit = useCallback((thread: string, list: QueuedMessage[]) => {
+    if (thread !== threadIdRef.current && sideQueueOwners.has(thread)) return
     const store = useAppStore.getState()
     const draft = store.queueEditDrafts[thread]
     if (!draft || draft.saving) return
@@ -317,7 +323,9 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
     // Prefer the select snapshot's queue:updated so we don't race thread.snapshot with queue.list.
     // Pushes for hidden threads also reconcile sends whose acknowledgements have yet to arrive.
     let settled = false
+    if (sidePanel && threadId) sideQueueOwners.add(threadId)
     const unsub = window.mousse.queue.onUpdated(({ threadId: updatedId, items: next }) => {
+      if (sidePanel && updatedId !== threadId) return
       rememberQueue(updatedId, next)
       if (updatedId !== threadId) {
         if (updatedId === useAppStore.getState().openingThreadId) openingList.current = { threadId: updatedId, items: next }
@@ -349,6 +357,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
     }, 120)
     return () => {
       unsub()
+      if (sidePanel) sideQueueOwners.delete(threadId)
       window.clearTimeout(fallback)
       // The list this thread had when it stopped being shown, for an edit of it still saving.
       if (useAppStore.getState().queueEditDrafts[threadId] && itemsThreadRef.current === threadId) hiddenLists.current.set(threadId, itemsRef.current)
@@ -359,7 +368,7 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, loadQueue, reconcileEdit, rememberQueue])
+  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)

@@ -8,7 +8,9 @@
  */
 import { createServer as createHttpServer, request as httpRequest, type IncomingHttpHeaders, type Server as HttpServer } from 'node:http'
 import { connect, createServer, type AddressInfo, type Server } from 'node:net'
+import { existsSync, statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
+import { dirname } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { refusedAddress, startBotConnectProxy, type BotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
 
@@ -47,10 +49,10 @@ async function httpServer(): Promise<{ port: number; seen: IncomingHttpHeaders[]
   return { port: (server.address() as AddressInfo).port, seen }
 }
 
-/** Sends a CONNECT for `target` and, once answered, `payload` through the tunnel: what came back. */
-function tunnel(proxyPort: number, target: string, payload = 'ping'): Promise<{ status: string; echoed: string }> {
+/** Sends a CONNECT for `target` (to the proxy's port, or its Unix socket) and, once answered, `payload` through the tunnel: what came back. */
+function tunnel(proxyAt: number | string, target: string, payload = 'ping'): Promise<{ status: string; echoed: string }> {
   return new Promise((resolve, reject) => {
-    const socket = connect(proxyPort, '127.0.0.1')
+    const socket = typeof proxyAt === 'number' ? connect(proxyAt, '127.0.0.1') : connect(proxyAt)
     let buffer = ''
     let status: string | undefined
     socket.setEncoding('utf8')
@@ -157,6 +159,20 @@ describe('startBotConnectProxy', () => {
     expect((await tunnel(proxy.port, `${lan}:${port}`)).status).toBe('HTTP/1.1 403 Forbidden')
     expect((await viaProxy(proxy.port, `http://${lan}:${port}/`)).status).toBe(403)
     expect(seen).toEqual([])
+  })
+
+  // Linux and macOS: the runner binds the socket into a sandbox there; Windows has no such sandbox.
+  it.runIf(process.platform !== 'win32')('answers on its Unix socket with the same rules, in a folder only this user opens, removed when it stops', async () => {
+    const echo = await echoServer()
+    const open = await proxyWith({ refuses: () => false, socket: true })
+    expect(await tunnel(open.socket!, `127.0.0.1:${echo.port}`, 'through the socket')).toEqual({ status: 'HTTP/1.1 200 Connection Established', echoed: 'through the socket' })
+    // Mousse's own rules: this computer's loopback is refused there as on the port.
+    const strict = await startBotConnectProxy({ socket: true })
+    expect((await tunnel(strict.socket!, `127.0.0.1:${echo.port}`)).status).toBe('HTTP/1.1 403 Forbidden')
+    if (process.platform !== 'win32') expect(statSync(dirname(strict.socket!)).mode & 0o777).toBe(0o700)
+    await strict.close()
+    expect(existsSync(dirname(strict.socket!))).toBe(false)
+    expect(echo.connections()).toBe(1)
   })
 
   it('a CONNECT that names no host and port is refused', async () => {

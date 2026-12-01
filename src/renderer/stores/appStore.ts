@@ -886,7 +886,7 @@ const DEFAULT_MAIN_VIEW: MainView = 'browser'
  * ones saved before Diff and Review became the Changes tab may name Review (now Changes, `git`),
  * and ones saved before the composer mode picker was removed may hold Plan or Build with no way back. */
 export function sanitizeSavedWorkspace<T extends { mainView: MainView; openedSurfaceKinds: MainView[]; chatMode?: ChatMode }>(workspace: T): T {
-  const retired = (view: unknown) => view === 'agents'
+  const retired = (view: unknown) => view === 'agents' || view === 'subagent'
   const renamed = (view: MainView): MainView => ((view as string) === 'review' ? 'git' : view)
   const openedSurfaceKinds = Array.isArray(workspace.openedSurfaceKinds)
     ? [...new Set(workspace.openedSurfaceKinds.filter((kind) => !retired(kind)).map(renamed))]
@@ -994,6 +994,8 @@ function personalWorkspaceOf(profileId: string) {
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
       if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
+      // The tab's subagent is kept only for the life of this window.
+      next.panelByThread = Object.fromEntries(Object.entries(next.panelByThread).filter(([, panel]) => panel?.view !== 'subagent'))
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }

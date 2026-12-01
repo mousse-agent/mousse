@@ -3,7 +3,7 @@ import type { ReactNode, RefObject } from "react";
 import type { SubagentCardModel } from "../../../adapters/subagentCards";
 import { IconChevronDown, IconChevronRight } from "../../../../lib/icons";
 import { isSubagentStartTool } from "../../../../../shared/subagentTools";
-import { openThread } from "../../../../lib/openThread";
+import { openSubagentThread } from "../../../../lib/sideThreadActions";
 import { useProviderSnapshotsStore } from "../../../../lib/providerSnapshots";
 import { SubagentAvatar } from "../../../../components/SubagentAvatar";
 import { Collapse } from "../../../../components/ui/Collapse";
@@ -182,7 +182,7 @@ function LiveSubagentCard({ card }: { card: SubagentCardModel }) {
         now={now}
         result={result}
         inheritedProvider={inheritedProvider}
-        onOpen={(threadId) => void openThread(threadId)}
+        onOpen={(threadId) => void openSubagentThread(threadId)}
       />
     </div>
   );

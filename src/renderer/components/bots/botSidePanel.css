@@ -1,3 +1,10 @@
+/* A thread tab shares narrow windows evenly enough for both chats to be usable. */
+@media (max-width: 1000px) {
+  .bot-side-slide:has(> .bot-side[data-view='thread']) {
+    max-width: min(50%, calc(100% - 240px));
+  }
+}
+
 /* A bot's browser full screen: the side panel takes the chat pane's place in the centre pane, the browser alone (no tab
    strip, no edge to drag), until it leaves full screen. The chat stays mounted behind it. */
 .chat-workspace:has(> .bot-side-slide.is-fullscreen) > .bot-chat-pane { display: none; }

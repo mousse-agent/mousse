@@ -66,6 +66,7 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     requests.dispose()
     rmSync(base, { recursive: true, force: true })
   })
@@ -147,8 +148,9 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
   })
 
   it('held, where the sandbox\'s program is not on this computer: the sandbox\'s start failure, and nothing ran', async () => {
-    // A Linux computer without bubblewrap (bubblewrap looked up on an empty PATH); where `/usr/bin/bwrap` is there after
-    // all, a macOS one without `sandbox-exec`.
+    // A Linux computer without bubblewrap (the shipped helpers off, bubblewrap looked up on an empty PATH); where
+    // `/usr/bin/bwrap` is there after all, a macOS one without `sandbox-exec`.
+    vi.stubEnv('MOUSSE_SANDBOX_HELPERS', 'system')
     const platform = existsSync('/usr/bin/bwrap') ? 'darwin' : 'linux'
     const result = await runWithSecrets({ command: 'echo ran > ran.txt', cwd: files, secrets: [], mask: (text) => text, scratchRoot: join(base, 'run'), baseEnv: { PATH: join(base, 'nothing') }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform })
     expect(result.sandboxFailed).toMatchObject(platform === 'linux' ? { reason: 'missing_packages', missing: ['bubblewrap'], repair: 'install' } : { reason: 'start_failed' })
@@ -165,7 +167,9 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
   })
 
   it.skipIf(WINDOWS)('held, where the sandbox prints the secret while failing to start: the failure it reports has it masked', async () => {
-    // A stand-in for bubblewrap on PATH that fails as bubblewrap does, quoting the command's environment.
+    // A stand-in for bubblewrap on PATH that fails as bubblewrap does, quoting the command's environment (the shipped
+    // helpers off, so it is the one used).
+    vi.stubEnv('MOUSSE_SANDBOX_HELPERS', 'system')
     const bin = join(base, 'fake-bin')
     mkdirSync(bin, { recursive: true })
     writeFileSync(join(bin, 'bwrap'), ['#!/bin/sh', 'echo "bwrap: Can not bind mount $API_TOKEN: No such file or directory" >&2', 'exit 1', ''].join(String.fromCharCode(10)), { mode: 0o755 })

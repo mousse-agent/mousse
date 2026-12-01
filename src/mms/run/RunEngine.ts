@@ -50,6 +50,7 @@ import {
   type EffectRecord,
   type ProviderRef,
   type ReceiptRecord,
+  type DaemonEndCause,
   type RunOutcome,
   type RunPause,
   type RunPauseEnd,
@@ -554,6 +555,10 @@ export class RunEngine extends EventEmitter {
   readonly outbox: EffectOutbox
   readonly tools: ToolInvocations
   readonly daemonEpochs: DaemonEpoch
+  /** Why this daemon is going down, once its shutdown started (`noteEnding`). */
+  private endingCause: DaemonEndCause | null = null
+  /** A cause noted before the boot opened this daemon's epoch, recorded once it does. */
+  private pendingEndingCause: DaemonEndCause | null = null
   readonly inbox: Inbox
   readonly delegations: Delegations
   /** Remote subagents' tasks and the runs on other computers that do them (issue #469). */
@@ -970,7 +975,11 @@ un_time_limits). */
     this.epochs.clear()
     const report = this.store.db.transaction((): BootReport => {
       const now = this.now()
-      const { epoch, previous, previousCrashed } = this.daemonEpochs.begin(this.pid, now)
+      const { epoch, previous, previousCrashed, previousCause } = this.daemonEpochs.begin(this.pid, now)
+      // Every run this boot (and this daemon, until its own shutdown starts) ends as cut off by a restart records why the
+      // daemon before went down: a requested restart, a crash or a full disk (unknown for a row from before the record).
+      this.store.restartCause = previousCause ?? undefined
+      this.endingCause = null
       const active = this.store
         .listNonTerminalRuns()
         .filter((run) => ACTIVE_STATUSES.has(run.status))
@@ -1005,6 +1014,8 @@ un_time_limits). */
           this.writeTerminal(run, run.epoch, 'uncertain', {
             uncertainReason: 'non_idempotent_tool_in_flight',
             error: `Non-idempotent tools were in flight when the daemon stopped: ${names.join(', ')}.`,
+            // Why the daemon went down still holds for a run left uncertain (its transcript mark reads it).
+            ...(previousCause ? { restartCause: previousCause } : {}),
             ...(retired ? { errorCode: 'binding_stale' } : {})
           })
           uncertain.push(run.runId)
@@ -1076,6 +1087,10 @@ un_time_limits). */
       return { interrupted, uncertain, epoch, orphanedChildren, recoveredWakes, strandedQueued, approvals }
     })
     this.daemonEpoch = report.epoch
+    // A stop that came while the daemon was still starting: recorded on the epoch now open.
+    const pending = this.pendingEndingCause
+    this.pendingEndingCause = null
+    if (pending) this.noteEnding(pending)
     return report
   }
 
@@ -2183,9 +2198,33 @@ un_time_limits). */
     return this.daemonEpoch !== null && this.daemonEpochs.heartbeat(this.daemonEpoch, this.now())
   }
 
+  /**
+   * Why this daemon is going down, as its shutdown starts (before anything drains): kept on its epoch row, so the next
+   * boot says why runs were cut off even when this stop is forced past its deadline, and stamped from now on on every
+   * run this daemon ends as cut off by the restart. The first cause stays (a crash during a requested stop is that stop).
+   * A row that cannot be written (a full disk under the run database) still leaves this daemon's own cut-offs labelled.
+   */
+  noteEnding(cause: DaemonEndCause): void {
+    // Before its boot opened an epoch (a stop during startup): kept, and recorded as soon as the epoch opens.
+    if (this.daemonEpoch === null) {
+      this.pendingEndingCause ??= cause
+      return
+    }
+    if (this.endingCause) return
+    this.endingCause = cause
+    this.store.restartCause = cause
+    try {
+      this.daemonEpochs.noteEnding(this.daemonEpoch, cause)
+    } catch (error) {
+      console.warn('why the daemon is stopping could not be recorded', { cause, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   /** Clean shutdown: closes this daemon's epoch so the next boot does not treat it as a crash. */
   shutdown(): void {
     if (this.daemonEpoch === null) return
+    // A drained stop nobody said more about is one someone asked for.
+    this.noteEnding('requested')
     this.daemonEpochs.end(this.daemonEpoch, this.now())
     this.daemonEpoch = null
   }

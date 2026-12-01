@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest'
 import { CLAUDE_WSL_WINDOWS_DRIVE, claudeSandboxStartFailure, claudeSandboxSupport, windowsDriveMounted } from '../../../src/mms/bots/sandbox/claudeSupport'
+import { forgetChosenBubblewrap, type LinuxSandboxHelpers } from '../../../src/mms/bots/sandbox/linuxHelpers'
 import type { ProbeRun } from '../../../src/mms/bots/sandbox/probe'
 import { claudeCodeDriver } from '../../../src/mms/harness/drivers/claudeCode'
 import { decodeInstanceConfig } from '../../../src/mms/harness/driver'
@@ -16,8 +17,8 @@ const BLOCKED: BotSandboxGivenNetwork = { kind: 'blocked' }
 const OPEN: BotSandboxGivenNetwork = { kind: 'public' }
 
 /** A Linux computer whose PATH is `/usr/bin` and whose programs are `files`. */
-function linux(files: string[], options: { run?: ProbeRun; wsl1?: boolean; proxy?: () => Promise<unknown>; windowsDrive?: boolean } = {}) {
-  const run = vi.fn(async (_program: string, _args: readonly string[]) => options.run ?? { code: 0, output: '' })
+function linux(files: string[], options: { run?: ProbeRun | ((program: string) => ProbeRun); wsl1?: boolean; proxy?: () => Promise<unknown>; windowsDrive?: boolean; helpers?: LinuxSandboxHelpers; restricted?: boolean } = {}) {
+  const run = vi.fn(async (program: string, _args: readonly string[]) => (typeof options.run === 'function' ? options.run(program) : options.run) ?? { code: 0, output: '' })
   const proxy = vi.fn(options.proxy ?? (async () => ({ port: 4242 })))
   const support = claudeSandboxSupport({
     platform: 'linux',
@@ -26,7 +27,9 @@ function linux(files: string[], options: { run?: ProbeRun; wsl1?: boolean; proxy
     wsl1: () => options.wsl1 === true,
     windowsDrive: () => options.windowsDrive === true,
     isFile: (path) => files.includes(path.replace(/\\/g, '/')),
-    proxy
+    proxy,
+    helpers: options.helpers ?? {},
+    restricted: () => options.restricted === true
   })
   return { support, run, proxy }
 }
@@ -56,13 +59,45 @@ describe('claudeSandboxSupport: what a probe finds', () => {
       else expect(found).toBeUndefined()
       if (row.started !== undefined) expect(run.mock.calls.length > 0).toBe(row.started)
       if (row.started) {
-        // The bubblewrap on the command's PATH, with the network unshared only when it is blocked.
+        // The bubblewrap on the command's PATH, with a network namespace of its own, as Claude Code's sandbox always has.
         expect(run.mock.calls[0]![0].replace(/\\/g, '/')).toBe('/usr/bin/bwrap')
-        expect(run.mock.calls[0]![1].includes('--unshare-net')).toBe(row.network.kind === 'blocked')
+        expect(run.mock.calls[0]![1].includes('--unshare-net')).toBe(true)
       }
       if (row.proxied !== undefined) expect(proxy.mock.calls.length > 0).toBe(row.proxied)
     })
   }
+
+  const SHIPPED: LinuxSandboxHelpers = { bwrap: '/opt/Mousse/resources/sandbox-helpers/bwrap/bwrap', socat: '/opt/Mousse/resources/sandbox-helpers/socat/socat' }
+  const NAMESPACES_REFUSED: ProbeRun = { code: 1, output: 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted' }
+  const programs = (run: ReturnType<typeof linux>['run']) => run.mock.calls.map(([program]) => program.replace(/\\/g, '/'))
+
+  it("Linux with the helpers Mousse ships and none of the system's: nothing to install, the shipped bubblewrap starts", async () => {
+    forgetChosenBubblewrap()
+    const { support, run } = linux([], { helpers: SHIPPED })
+    expect(await support.probe(BLOCKED)).toBeUndefined()
+    expect(programs(run)).toEqual([SHIPPED.bwrap])
+  })
+
+  it("Linux: the shipped bubblewrap first; when it is refused, the system's", async () => {
+    forgetChosenBubblewrap()
+    const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, run: (program) => (program === SHIPPED.bwrap ? NAMESPACES_REFUSED : { code: 0, output: '' }) })
+    expect(await support.probe(BLOCKED)).toBeUndefined()
+    expect(programs(run)).toEqual([SHIPPED.bwrap, '/usr/bin/bwrap'])
+  })
+
+  it("Linux where AppArmor allows user namespaces only to profiled programs: the system's bubblewrap first", async () => {
+    forgetChosenBubblewrap()
+    const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, restricted: true })
+    expect(await support.probe(BLOCKED)).toBeUndefined()
+    expect(programs(run)).toEqual(['/usr/bin/bwrap'])
+  })
+
+  it('Linux where every bubblewrap is refused: user namespaces blocked, nothing to install', async () => {
+    forgetChosenBubblewrap()
+    const { support, run } = linux(['/usr/bin/bwrap'], { helpers: SHIPPED, restricted: true, run: NAMESPACES_REFUSED })
+    expect(await support.probe(BLOCKED)).toMatchObject({ reason: 'userns_blocked', repair: 'none' })
+    expect(programs(run)).toEqual(['/usr/bin/bwrap', SHIPPED.bwrap])
+  })
 
   it('macOS: a real Seatbelt start, and the proxy with the network open', async () => {
     const run = vi.fn(async (_program: string, _args: readonly string[]): Promise<ProbeRun> => ({ code: 0, output: '' }))
