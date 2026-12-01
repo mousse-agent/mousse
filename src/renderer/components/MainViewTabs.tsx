@@ -125,7 +125,8 @@ export function MainViewTabs() {
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
     const store = useAppStore.getState()
-    store.setMainView(item.view)
+    if (item.view === 'subagent') useAppStore.setState({ mainView: item.view })
+    else store.setMainView(item.view)
     store.setMainAreaOpen(true)
     if (item.view === 'files') {
       const files = useFileWorkspaceStore.getState()

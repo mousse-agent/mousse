@@ -51,6 +51,8 @@ const { default: App } = await import('../../src/renderer/App')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { runCommand } = await import('../../src/renderer/commands/commandRegistry')
+const { openSubagentThread } = await import('../../src/renderer/lib/sideThreadActions')
+const { setSidePanelSettings } = await import('../../src/renderer/lib/sidePanelSettings')
 const { setAnimationSpeed } = await import('../../src/renderer/lib/motion')
 
 let host: HTMLDivElement
@@ -73,7 +75,8 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
-  useChatsStore.setState({ activeBotId: null })
+  useChatsStore.setState({ activeBotId: null, botThread: null })
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   setAnimationSpeed('normal')
   vi.unstubAllGlobals()
 })
@@ -92,6 +95,20 @@ describe('the title bar panel button', () => {
     act(() => panelButton()!.click())
     await settle()
     expect(panelOpen()).toBe(false)
+  })
+
+  it('shows the subagent beside a bot-started thread when only the subagent switch is on', async () => {
+    setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
+    useAppStore.setState({ sidebarMode: 'chats', activeThreadId: 'parent', threadsSidebarOpen: false })
+    useChatsStore.setState({ activeBotId: 'bot-1', botThread: { botId: 'bot-1', threadId: 'parent' } })
+    act(() => root.render(createElement(App)))
+    await settle()
+    expect(panelOpen()).toBe(false)
+    await act(async () => { await openSubagentThread('child') })
+    expect(panelOpen()).toBe(true)
+    expect(host.querySelector('[data-testid="conversation"]')).not.toBeNull()
+    expect(useAppStore.getState().activeThreadId).toBe('parent')
+    expect(panelButton()?.getAttribute('aria-label')).toBe('Hide panel')
   })
 
   it('is not offered on a bot page, where there is no panel, and its shortcut changes nothing', async () => {

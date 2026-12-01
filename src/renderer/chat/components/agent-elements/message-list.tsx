@@ -3270,7 +3270,7 @@ const TurnRow = memo(function TurnRow({
                 )}
               </div>
               {!isTurnStreaming && (
-                <TurnEditSummary messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
+                <TurnEditSummary threadId={threadId} messages={turn.assistantMsgs} turnId={(turn.userMsg as { turnId?: string } | undefined)?.turnId} />
               )}
               {showToolbar ? (
                 <MessageToolbar

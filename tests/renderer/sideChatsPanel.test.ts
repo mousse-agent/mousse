@@ -15,13 +15,15 @@ import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
-import type { Thread, ThreadLineage } from '../../src/shared/types'
+import type { QueuedMessage, Thread, ThreadLineage } from '../../src/shared/types'
 
 // The transcript is not part of this check: the shell shows the composer.
 vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
   const { createElement: create } = await import('react')
   const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
-  return { MousseAgentChatShell: ({ composer }: { composer: never }) => create(ComposerNoticeProvider, null, composer) }
+  const { QueuedMessages } = await import('../../src/renderer/components/QueuedMessages')
+  return { MousseAgentChatShell: ({ composer, queue }: { composer: never; queue?: never }) =>
+    create(ComposerNoticeProvider, null, queue ? create(QueuedMessages, { queue }) : null, composer) }
 })
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
@@ -58,6 +60,8 @@ const newSideChat = vi.fn<(threadId: string) => Promise<{ threadId: string }>>()
 const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
 const getMessages = vi.fn<(threadId: string) => Promise<unknown[]>>()
 const platformRequest = vi.fn<(method: string, params?: unknown) => Promise<unknown>>()
+const listQueue = vi.fn<(threadId: string) => Promise<QueuedMessage[]>>()
+const removeQueued = vi.fn<(threadId: string, itemId: string) => Promise<void>>()
 const never = () => new Promise<never>(() => undefined)
 
 const ASKED = { id: 'u1', role: 'user' as const, content: 'Fix the build', timestamp: '2026-11-18T10:00:00.000Z' }
@@ -70,9 +74,12 @@ beforeEach(() => {
   focus.mockReset().mockResolvedValue(undefined)
   getMessages.mockReset().mockImplementation(never)
   platformRequest.mockReset().mockImplementation(never)
+  listQueue.mockReset().mockResolvedValue([])
+  removeQueued.mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     threads: { newSideChat, focus, select: vi.fn(async () => undefined) },
+    queue: { list: listQueue, remove: removeQueued },
     orchestrator: { getMessages },
     platformRequest: { request: platformRequest }
   })
@@ -129,6 +136,17 @@ it('opens a subagent chip beside its parent and restores full navigation when sw
   setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: false })
   await act(async () => { chip.click() })
   expect(window.mousse.threads.select).toHaveBeenCalledWith('reviewer')
+})
+
+it('shows and removes the side thread’s queued follow-up', async () => {
+  listQueue.mockResolvedValue([{ id: 'queued-1', threadId: 'mine', content: 'Try again after the build',
+    enqueuedAt: ASKED.timestamp, order: 0, intent: 'normal', state: 'pending' }])
+  useSideChatsStore.getState().open('parent', 'mine')
+  render()
+  await vi.waitFor(() => expect(host.querySelector('[aria-label="Queued messages"]')?.textContent).toContain('Try again after the build'))
+  await act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="Remove queued message"]')!.click() })
+  expect(removeQueued).toHaveBeenCalledWith('mine', 'queued-1')
+  expect(useAppStore.getState().activeThreadId).toBe('parent')
 })
 
 describe('the Side chats panel', () => {

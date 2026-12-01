@@ -1,4 +1,5 @@
 import type { Thread } from '../../shared/types'
+import { botThreadShownNow } from './botThread'
 import { botIdHere, threadIdOfHere, useComputersStore } from './computers'
 import { useBotsStore } from '../stores/botsStore'
 import { openThread } from './openThread'
@@ -37,7 +38,7 @@ export function isBotStartedThread(botId: string, threadId: string, thread?: Thr
 export function isSubagentOfActiveThread(threadId: string): boolean {
   const app = useAppStore.getState()
   const parentId = app.activeThreadId
-  if (!parentId || parentId === threadId || app.sidebarMode === 'chats') return false
+  if (!parentId || parentId === threadId) return false
   const listed = app.threads.find((entry) => entry.id === threadId)
   if (listed?.lineage?.parentThreadId === parentId && listed.lineage.relationship === 'subagent') return true
   const subagents = app.subagentsByParent[parentId]
@@ -57,11 +58,12 @@ export async function openSubagentThread(
 ): Promise<void> {
   const app = useAppStore.getState()
   const parentId = app.activeThreadId
-  const panelAvailable = app.sidebarMode !== 'chats'
+  const panelAvailable = app.sidebarMode !== 'chats' || botThreadShownNow()
   if (parentId && parentId !== childThreadId && panelAvailable && shouldOpenSubagentInSidePanel(event)) {
     if (app.mainView !== 'subagent' && !await confirmNavigation()) return
     const current = useAppStore.getState()
-    if (current.activeThreadId !== parentId || current.profileId !== app.profileId || current.sidebarMode === 'chats') return
+    if (current.activeThreadId !== parentId || current.profileId !== app.profileId ||
+        (current.sidebarMode === 'chats' && !botThreadShownNow())) return
     useSideThreadStore.getState().openSubagent(parentId, childThreadId)
     useAppStore.setState({ mainView: 'subagent', mainAreaOpen: true })
     return
@@ -86,8 +88,8 @@ export function closeSubagentSideTab(parentThreadId: string): void {
   })
   if (remaining.length === 0) {
     app.setMainAreaOpen(false)
-    if (app.mainView === 'subagent') app.setMainView('browser')
+    if (app.mainView === 'subagent') useAppStore.setState({ mainView: 'browser' })
   } else if (app.mainView === 'subagent') {
-    app.setMainView(remaining[0]!.view)
+    useAppStore.setState({ mainView: remaining[0]!.view })
   }
 }

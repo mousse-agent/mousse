@@ -21,6 +21,9 @@ import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteC
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { useComputerComposerOptions } from '../../lib/computerModels'
 import { preparedSend } from '../../lib/attachmentPreparation'
+import { QUEUE_DRAFT_MOVED_NOTICE, useThreadQueue, type RecoveredQueueDraft } from '../../hooks/useThreadQueue'
+import { lostImagesLine, restoreQueuedDraft } from '../../lib/queuedDraftRecovery'
+import { turnTakesSteer, withSteersOnTheWay } from '../../lib/steersOnTheWay'
 import { useAttachmentPreparation } from '../../hooks/useAttachmentPreparation'
 import { pickerIdFor, pickerProviders, projectScope, useProviderSnapshots } from '../../lib/providerSnapshots'
 import { MousseAgentChatShell } from '../../chat/components/MousseAgentChatShell'
@@ -29,7 +32,7 @@ import { usePermissionRequests } from '../../hooks/usePermissionRequests'
 import { usePendingQuestions } from '../../hooks/usePendingQuestions'
 import { ChatComposer, attachedFileName, buildComposerMessageContent, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import { ComposerQuestionModal, describeAnswerOutcome } from '../ComposerQuestionModal'
-import { ComposerNoticeProvider, ComposerNoticeSlot } from '../ComposerNotice'
+import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { ComputerNotice, composerFailure, type ComposerFailure } from '../ComputerNotice'
 import { CHAT_TOOL_RENDERERS } from '../automations/inbox/ChatDraftCard'
@@ -128,7 +131,31 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
 
   const permissionRequests = usePermissionRequests(threadId, setError, describeAnswerOutcome)
   const [question, setQuestion] = usePendingQuestions(threadId)
-  const uiMessages = useMemo(() => mousseToUIMessages(messages), [messages])
+  let lastPrompt: (typeof messages)[number] | undefined
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (messages[index]?.role !== 'user') continue
+    lastPrompt = messages[index]
+    break
+  }
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([])
+  const replyOpen = useAppStore((state) => turnTakesSteer(state.turnStates[threadId]))
+  const onQueueDraftToComposer = useCallback((id: string, recovered: RecoveredQueueDraft) => {
+    void restoreQueuedDraft(id, recovered, (_id, files) => setAttachedFiles((current) => [...current, ...files]),
+      (count) => setError(lostImagesLine(count)))
+  }, [setError])
+  const queue = useThreadQueue({
+    threadId,
+    replyOpen,
+    turnActive: isTurnStoppable(turnState),
+    turnSettingUp: turnPhase === 'queued',
+    lastPromptId: lastPrompt?.id ?? null,
+    lastPromptQueueItemId: lastPrompt?.queueItemId ?? null,
+    onDraftToComposer: onQueueDraftToComposer
+  })
+  const uiMessages = useMemo(
+    () => mousseToUIMessages(withSteersOnTheWay(messages, queue.steersOnTheWay, threadId)),
+    [messages, queue.steersOnTheWay, threadId]
+  )
   const shownRef = useRef<UIMessage[]>([])
   const shown = useMemo(() => {
     const next = reuseUIMessages(shownRef.current, permissionRequests.place(uiMessages))
@@ -143,7 +170,6 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
     const current = state.composerDrafts[threadId] ?? ''
     state.setComposerDraft(threadId, typeof value === 'function' ? value(current) : value)
   }, [threadId])
-  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([])
   // Images are made ready as they are attached; Send uses what was prepared.
   const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
   // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A file
@@ -327,6 +353,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
           onSend={() => void send()}
           onStop={stop}
           permissionRequests={permissionRequests.controls}
+          queue={queue}
           enableFind={false}
           beforeTurns={kind === 'sideChat'
             ? <p className="side-chat-fork">{forkLine(thread)}</p>
@@ -355,6 +382,9 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
                     }}
                   />
                 )}
+                <ComposerNoticeSource notice={queue.error ? { tone: 'error', title: queue.error, onDismiss: queue.clearError } : null} />
+                <ComposerNoticeSource notice={queue.draftMoved ? { tone: 'info', title: QUEUE_DRAFT_MOVED_NOTICE, onDismiss: queue.dismissDraftMoved } : null} />
+                <ComposerNoticeSource notice={queue.notice ? { tone: 'info', title: queue.notice, onDismiss: queue.clearNotice } : null} />
                 <ComposerNoticeSlot />
                 <ChatComposer
                   input={input}
