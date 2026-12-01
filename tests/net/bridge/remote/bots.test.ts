@@ -885,6 +885,12 @@ describe('files and About from another device', () => {
     return { first: first!, data: Buffer.concat(parts), pages: parts.length }
   }
 
+  const expectNoPathLeak = (value: unknown, folder: string): void => {
+    const serialized = JSON.stringify(value)
+    expect(serialized).not.toContain(folder)
+    expect(serialized).not.toContain(JSON.stringify(folder).slice(1, -1))
+  }
+
   it('reads any file of the bot\'s files folder in pages, by its place there, never its path', async () => {
     const data = png(100 * 1024)
     const message = await sendWith([{ name: 'shot.png', data }, { name: 'notes.txt', data: Buffer.from('hi') }])
@@ -895,8 +901,8 @@ describe('files and About from another device', () => {
       { name: 'notes.txt', mime: 'text/plain', path: expect.stringMatching(/^attachments\/\d{4}-\d\d-\d\d\/notes\.txt$/) }
     ])
     // Its place inside the folder, never where the folder or the owner's file is on this computer.
-    expect(JSON.stringify(page)).not.toContain(dir)
-    expect(JSON.stringify(page)).not.toContain(f.bots.service.filesFolderOf(botId))
+    expectNoPathLeak(page, dir)
+    expectNoPathLeak(page, f.bots.service.filesFolderOf(botId))
     const picture = await readFile(row.attachments![0]!.path!)
     expect(picture.first).toMatchObject({ name: 'shot.png', mime: 'image/png', size: data.length, image: true })
     expect(picture.pages).toBe(3)
@@ -917,7 +923,7 @@ describe('files and About from another device', () => {
     const attachments = [{ name: 'shot.png', path: join(dir, 'shot.png') }]
     writeFileSync(attachments[0]!.path, data)
     const { message } = await f.bots.service.chatSend({ botId, text: `Look ![elsewhere](${outside})`, attachments, clientRequestId: 'described' })
-    type Page = { messages: Array<{ id: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
+    type Page = { messages: Array<{ id: string; text?: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
     // A list waits for a file's description only so long (a busy disk sends the message without it, and the next list
     // has it), so read until it comes.
     const described = async (expected: (place: string) => unknown) => vi.waitFor(async () => {
@@ -930,7 +936,10 @@ describe('files and About from another device', () => {
     // By its place in the bot's folder only: the owner's file elsewhere is no key another device can read.
     const { page, row } = await described((place) => ({ [place]: { width: 640, height: 480, hash } }))
     const place = row.attachments![0]!.path!
-    expect(JSON.stringify(page)).not.toContain(dir)
+    // The owner's own message text mentions `outside`; nothing else in the page (attachments, pictures) may leak a host path.
+    const pageWithoutText = { ...page, messages: page.messages.map(({ text: _text, ...rest }) => rest) }
+    expectNoPathLeak(pageWithoutText, dir)
+    expectNoPathLeak(pageWithoutText, f.bots.service.filesFolderOf(botId))
     // The first page says it too when asked (version 2), for a message that did not.
     const first = (await call(methods, 'bots.chat.file', { botId, path: place, describe: true })) as { info?: unknown }
     expect(first.info).toEqual({ width: 640, height: 480, hash })
@@ -948,7 +957,7 @@ describe('files and About from another device', () => {
     const data = png(100 * 1024)
     const message = await sendWith([{ name: 'shot.png', data }, { name: 'notes.txt', data: Buffer.from('hi') }])
     const page = (await call(methods, 'bots.chat.list', { botId })) as { messages: Array<{ id: string; attachments?: unknown }> }
-    expect(JSON.stringify(page)).not.toContain(dir)
+    expectNoPathLeak(page, dir)
     const parts: Buffer[] = []
     for (let offset = 0; ;) {
       const part = (await call(methods, 'bots.chat.attachment', { botId, messageId: message.id, index: 0, offset })) as { name: string; mime: string; size: number; offset: number; dataB64: string }
