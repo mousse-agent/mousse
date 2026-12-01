@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../pictureInfo'
 import type { AppletReference } from '../../applets'
 import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
@@ -138,6 +139,13 @@ export interface BotChatMessage {
    * this computer, empty until read (this window only, `stores/remoteBotFiles.ts`).
    */
   attachments?: Array<{ name: string; path: string; previewUrl?: string; remote?: string }>
+  /**
+   * The pictures the message shows, as the bot's computer read them (`PictureInfo`): an image file by its path there
+   * (another device: by its place in the bot's files folder, as `attachments[].remote` names it), a picture from the web
+   * by its address (`webImageAddress`). A window sizes each picture's box from it before the bytes come. Absent from
+   * older services, and for a picture not read yet.
+   */
+  pictures?: Record<string, PictureInfo>
   /** Applets the reply shows under its words, as a thread's reply does (`publish_applet`). Absent from older services. */
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */

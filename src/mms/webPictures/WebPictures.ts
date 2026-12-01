@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { imageTypeOfBytes } from '../../shared/replyImages'
+import type { PictureInfo } from '../../shared/pictureInfo'
+import { pictureInfos as sharedPictureInfos, type PictureInfos } from '../pictures/PictureInfos'
 import { publicImageFetch, WebPictureError, webPictureUrl, type WebPicture, type WebPictureFailure } from '../net-public/publicImageFetch'
 
 /**
@@ -47,6 +49,8 @@ export interface WebPicturesOptions {
   reads?: number
   failureMs?: number
   now?: () => number
+  /** Describes kept copies (`PictureInfo`). Default the process's one cache. */
+  infos?: PictureInfos
 }
 
 const TEMP = '.tmp-'
@@ -90,6 +94,27 @@ export class WebPictures {
     })
     this.loading.set(path, work)
     return work
+  }
+
+  /**
+   * The kept copy of `address` for `scope` described (`PictureInfo`), or undefined when there is none: a picture never
+   * read is not fetched for this, and one that failed is not asked again.
+   */
+  async infoOf(scope: WebPictureScope, address: string): Promise<PictureInfo | undefined> {
+    let url: string
+    try {
+      url = webPictureUrl(address).href
+    } catch {
+      return undefined
+    }
+    const path = join(this.folderOf(scope), hash(url, 32))
+    if (this.loading.has(path) || !(await this.kept()).has(path)) return undefined
+    return (this.options.infos ?? sharedPictureInfos).of(path)
+  }
+
+  /** The kept copy described, for the first piece a window or another computer reads. */
+  describe(kept: KeptWebPicture): Promise<PictureInfo | undefined> {
+    return (this.options.infos ?? sharedPictureInfos).of(kept.path)
   }
 
   /** One piece of a kept copy, for a window or another computer. */

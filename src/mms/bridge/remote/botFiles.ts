@@ -3,7 +3,11 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
-import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import type { PictureInfo } from '../../../shared/pictureInfo'
+import type { PictureInfos } from '../../pictures/PictureInfos'
+import type { PictureThumbs } from '../../pictures/PictureThumbs'
+import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, botFileRef, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
+import type { PictureFiles } from '../../bots/chat/messagePictures'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
 const TYPES: Record<string, string> = {
@@ -136,6 +140,23 @@ export interface BotFilePage {
   dataB64: string
   /** A PNG, JPEG, GIF or WebP by its first bytes. */
   image?: true
+  /** The first page of a picture, when asked (`describe`, `width`): what it is (`PictureInfo`), for a viewer whose message did not say. */
+  info?: PictureInfo
+  /**
+   * The pages are of the picture drawn smaller (`width` asked, `PictureThumbs`), a WebP of this size, drawn from the
+   * original whose hash is `of`; absent when they are the file itself.
+   */
+  thumb?: { width: number; height: number; of: string }
+}
+
+/** What a newer device asks of a picture's pages (`bots.chat.file` version 2). */
+export interface BotFilePageAsk {
+  infos?: PictureInfos
+  thumbs?: PictureThumbs
+  /** The width of the box it shows the picture in: its pages are of the picture drawn that wide, when that is smaller. */
+  width?: number
+  /** Its first page says what the picture is (`info`). */
+  describe?: boolean
 }
 
 const gone = (): never => {
@@ -180,28 +201,83 @@ const svgRefused = (): never => {
 }
 
 /**
- * A page of the file at `ref` inside `folder` (a bot's files folder), for another device. Only a file inside the
- * folder: the path is relative and plain (`isBotFileRef`), the file it reaches after links are followed must still be
- * inside, and it is opened only as that file (`openInside`), so `..`, an absolute path, a link out, a link swapped in
- * and a hard link all read as a file that is not there or is refused. Never SVG, by name or by content
- * (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`.
+ * The file at `ref` inside `folder` (a bot's files folder), opened for another device. Only a file inside the folder:
+ * the path is relative and plain (`isBotFileRef`), the file it reaches after links are followed must still be inside,
+ * and it is opened only as that file (`openInside`), so `..`, an absolute path, a link out, a link swapped in and a
+ * hard link all read as a file that is not there (undefined) or are refused. Never SVG by name (`svgRefused`). The
+ * caller reads the open file only, and closes it.
  */
-export async function readBotFilePage(folder: string, ref: string, offset = 0): Promise<BotFilePage> {
-  if (!isBotFileRef(ref)) gone()
+export async function openBotFile(folder: string, ref: string): Promise<{ handle: FileHandle; size: number; name: string } | undefined> {
+  if (!isBotFileRef(ref)) return undefined
   let root: string
   let real: string
   try {
     root = await realpath(folder)
     real = await realpath(join(root, ...ref.split('/')))
   } catch {
-    return gone()
+    return undefined
   }
-  if (!real.startsWith(root + sep)) gone()
+  if (!real.startsWith(root + sep)) return undefined
   const name = basename(ref)
   if (isSvgName(name) || isSvgName(real)) svgRefused()
   const opened = await openInside(root, real)
-  if (!opened) return gone()
-  const { handle, size } = opened
+  return opened ? { ...opened, name } : undefined
+}
+
+/** How a picture of a bot's files folder that another device may read is kept in `PictureInfos`: by its place there. */
+export const botFileKey = (folder: string, ref: string): string => `bot-file:${folder}\n${ref}`
+
+/**
+ * The picture at `ref` inside `folder` described for another device (`PictureInfo`), read only through the checks of
+ * `openBotFile`: a link out of the folder, a file with other names or an SVG is not described, and what was described
+ * of it before is forgotten, so neither a size nor a hash of a file outside ever reaches that device.
+ */
+export async function describeBotFile(folder: string, ref: string, infos: PictureInfos): Promise<PictureInfo | undefined> {
+  const key = botFileKey(folder, ref)
+  const opened = await openBotFile(folder, ref).catch(() => undefined)
+  if (!opened) {
+    infos.forget(key)
+    return undefined
+  }
+  try {
+    return await infos.ofOpened(key, opened.handle)
+  } finally {
+    await opened.handle.close().catch(() => undefined)
+  }
+}
+
+/**
+ * The files a message of bot `botId` names, as another device may be told of them: only the ones in the bot's files
+ * folder (`folder`), each described through `describeBotFile` at the place that device reads it from, so what it is
+ * told is what it would read, and only once that read is done. Any other file is not described for it at all.
+ */
+export function devicePictureFiles(folder: string, botId: string, infos: PictureInfos): PictureFiles {
+  return {
+    file: async (path) => {
+      const ref = botFileRef(path, botId)
+      return ref ? describeBotFile(folder, ref, infos) : undefined
+    },
+    // Never from memory alone: a file described before may have become a link out since, and only a checked read can
+    // say. A picture not described in time goes without, in the fixed box its window keeps for it.
+    known: () => undefined
+  }
+}
+
+/** Another device is told of no file at all (a source that can't say where the bot's files are). */
+export const NO_PICTURE_FILES: PictureFiles = { file: async () => undefined, known: () => undefined }
+
+/**
+ * A page of the file at `ref` inside `folder` (a bot's files folder), for another device, opened only through
+ * `openBotFile`. Never SVG, by name or by content (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of
+ * `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`. Its description and its drawing smaller are read from the same open file.
+ */
+export async function readBotFilePage(folder: string, ref: string, offset = 0, ask: BotFilePageAsk = {}): Promise<BotFilePage> {
+  const opened = await openBotFile(folder, ref)
+  if (!opened) {
+    ask.infos?.forget(botFileKey(folder, ref))
+    return gone()
+  }
+  const { handle, size, name } = opened
   try {
     if (size > REMOTE_BOT_FILE_BYTES) throw new NetError('too_large', `${name} is too large to open here. Open it on the computer.`)
     if (offset > size) throw new NetError('bad_request')
@@ -211,6 +287,23 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0): 
     const image = sniffImage(head)
     // A name that says picture on bytes that are not one is no picture.
     const named = remoteFileType(name)
+    const key = botFileKey(folder, ref)
+    const info = image && offset === 0 && (ask.describe || ask.width) ? await ask.infos?.ofOpened(key, handle) : undefined
+    // Drawn as wide as the box that shows it: a few pages instead of the whole file.
+    const thumb = image && ask.width ? await ask.thumbs?.ofOpened(key, handle, ask.width, size) : undefined
+    if (thumb) {
+      if (offset > thumb.data.length) throw new NetError('bad_request')
+      return {
+        name,
+        mime: 'image/webp',
+        size: thumb.data.length,
+        offset,
+        dataB64: thumb.data.subarray(offset, offset + REMOTE_BOT_FILE_PAGE_BYTES).toString('base64'),
+        image: true,
+        ...(info ? { info } : {}),
+        thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+      }
+    }
     const part = Buffer.alloc(Math.min(REMOTE_BOT_FILE_PAGE_BYTES, size - offset))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
     return {
@@ -219,7 +312,8 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0): 
       size,
       offset,
       dataB64: part.subarray(0, bytesRead).toString('base64'),
-      ...(image ? { image: true as const } : {})
+      ...(image ? { image: true as const } : {}),
+      ...(info ? { info } : {})
     }
   } finally {
     await handle.close()

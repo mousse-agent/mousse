@@ -723,7 +723,8 @@ describe('a picture a bot of another computer names in its words by its full pat
   it('shows one in the bot’s files folder above its words, read from that computer by its place, never from that path here', async () => {
     await open(maker(), reply(`${FOLDER}\\mocks\\system-instructions\\panel.png`))
     await settle()
-    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png']])
+    // Drawn as wide as its box there (420 CSS pixels at a pixel ratio of 1); no message gave its hash.
+    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png', undefined, 420]])
     // Read here only as its copy here.
     expect(readAsset.mock.calls).toEqual([['panel.png', undefined, null, '/home/me/.mousse/bots/remote-files']])
     expect(picture()?.getAttribute('src')).toBe('blob:preview')
@@ -792,9 +793,140 @@ describe('a picture a bot of another computer names in its words by its full pat
     readAsset.mockImplementationOnce(async () => { throw { code: 'file_unavailable', message: 'gone' } })
     await act(async () => fake.emit.message(BOT, message(2, { text: `Again:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)` })))
     await settle()
-    expect(asked()).toBe(before + 1)
+    // Asked for its drawing as wide as its box, and once more after this computer let that copy go.
+    expect(asked()).toBe(before + 2)
     expect(blocked('File not found')).toBeNull()
     expect(host.querySelector('img[alt="System instructions"]')?.getAttribute('src')).toBe('blob:preview')
+  })
+
+  it('reads its copy by the bytes its message names, so a copy here shows without asking that computer; its box waits at the picture’s size', async () => {
+    const hash = 'c'.repeat(64)
+    let arrive!: () => void
+    const arrived = new Promise<void>((resolve) => { arrive = resolve })
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => {
+      await arrived
+      return { path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'panel.png', size: 4 }
+    })
+    await open(maker(), [message(1, { text: `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`, pictures: { 'mocks/panel.png': { width: 1600, height: 1200, hash } } })])
+    await settle()
+    // Drawn as wide as its box (420 CSS pixels at a pixel ratio of 1) by that computer, from the bytes the message names.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420]])
+    // Loading, in a box of the picture's own shape (420 by 315 for 1600 by 1200).
+    const waiting = host.querySelector<HTMLElement>('.bot-reply-media [aria-busy="true"]')!
+    expect(waiting.getAttribute('aria-label')).toBe('System instructions (loading)')
+    expect([waiting.style.width, waiting.style.aspectRatio]).toEqual(['420px', '420 / 315'])
+    arrive()
+    await settle()
+    const shown = host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    expect([shown.style.width, shown.style.aspectRatio]).toEqual(['420px', '420 / 315'])
+    // Opened, the picture is read as its file is, only now.
+    await click(button('Open picture: System instructions'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash, 420], [BOT, 'mocks/panel.png', hash, undefined]])
+    expect(document.querySelector('.image-preview-overlay img')?.getAttribute('width')).toBe('1600')
+  })
+
+  it('reads a picture from the web its message gives a hash for from its copy here, by that hash, never piece by piece from there', async () => {
+    const hash = 'd'.repeat(64)
+    const address = 'https://example.com/ferry.jpg'
+    await open(maker(), [message(1, { text: `The ferry:\n\n![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash, color: '#336699' } } })])
+    await settle()
+    // Drawn as wide as its box in the words (320 CSS pixels at a pixel ratio of 1), found here by the bytes the message names.
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320]])
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
+    const shown = host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
+    expect([shown.style.width, shown.style.height]).toEqual(['320px', '240px'])
+    // Its copy here, read as a file of this computer is.
+    expect(readAsset.mock.calls.some((call) => String(call[0]).endsWith(`web-${hash.slice(0, 16)}.png`))).toBe(true)
+    // Opened, the picture itself, by the same hash.
+    await click(button('Open image: Ferry'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320], [BOT, 'm1', address, hash, undefined]])
+    // A message that gives no hash (an older computer, or one that had not kept the picture yet) goes the same way, so
+    // what comes is kept here for the next time.
+    await act(async () => fake.emit.message(BOT, message(2, { text: '![Map](https://example.com/map.png)' })))
+    await settle()
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls.at(-1)).toEqual([BOT, 'm2', 'https://example.com/map.png', undefined, 320])
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
+  })
+
+  it('reads a picture from the web piece by piece from there when this computer\'s service is older', async () => {
+    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('Unknown method'), { code: 'method_not_found' }))
+    await open(maker(), [message(1, { text: '![Map](https://example.com/map.png)' })])
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toContain('https://example.com/map.png')
+    expect(host.querySelector('img[alt="Map"]')).not.toBeNull()
+  })
+
+  it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
+    const address = 'https://example.com/ferry.jpg'
+    vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
+    await open(maker(), [message(1, { text: `![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
+    await settle()
+    const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
+    expect(link.getAttribute('href')).toBe(address)
+    const box = link.parentElement!
+    expect(box.classList.contains('bot-image')).toBe(true)
+    expect([box.style.width, box.style.height]).toEqual(['320px', '240px'])
+  })
+
+  it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {
+    const hash = 'e'.repeat(64)
+    await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
+    await settle()
+    // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64]])
+  })
+
+  it('keeps each picture’s box as it first drew when the same message is described later, and reads it no again', async () => {
+    const address = 'https://example.com/ferry.jpg'
+    const panelText = `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`
+    const ferryText = `The ferry:\n\n![Ferry](${address})`
+    // A stream's first page describes nothing.
+    await open(maker(), [message(1, { text: panelText }), message(2, { text: ferryText })])
+    await settle()
+    const panel = () => host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    const ferry = () => host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
+    const frame = () => [panel(), panel().className, panel().getAttribute('style'), ferry(), ferry().className, ferry().getAttribute('style')]
+    const before = frame()
+    const reads = [vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]
+    // The chat's list then says what they are: the same messages, now with their sizes and colours.
+    await act(async () => fake.emit.message(BOT, message(1, { text: panelText, pictures: { 'mocks/panel.png': { width: 1600, height: 400, hash: 'c'.repeat(64), color: '#112233' } } })))
+    await act(async () => fake.emit.message(BOT, message(2, { text: ferryText, pictures: { [address]: { width: 400, height: 1600, hash: 'd'.repeat(64), color: '#445566' } } })))
+    await settle()
+    // The same boxes, the same size: nothing moves.
+    expect(frame()).toEqual(before)
+    expect([vi.mocked(fake.client.remoteFile).mock.calls.length, vi.mocked(fake.client.remoteWebPicture).mock.calls.length]).toEqual(reads)
+  })
+
+  it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {
+    const observed: Array<{ element: Element; callback: IntersectionObserverCallback }> = []
+    class NearObserver {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(element: Element) { observed.push({ element, callback: this.callback }) }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+    }
+    vi.stubGlobal('IntersectionObserver', NearObserver)
+    try {
+      await open(maker(), [message(1, { text: `![Old](${FOLDER}\\old.png)` }), message(2, { text: `![New](${FOLDER}\\new.png)` })])
+      await settle()
+      const asked = () => vi.mocked(fake.client.remoteFile).mock.calls.map(([, path]) => path)
+      expect(asked()).toEqual([])
+      const near = (name: string) => {
+        const entry = observed.find(({ element }) => element.querySelector(`[aria-label="${name} (loading)"]`))!
+        entry.callback([{ isIntersecting: true, target: entry.element } as IntersectionObserverEntry], {} as IntersectionObserver)
+      }
+      await act(async () => near('New'))
+      await settle()
+      expect(asked()).toEqual(['new.png'])
+      await act(async () => near('Old'))
+      await settle()
+      expect(asked()).toEqual(['new.png', 'old.png'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('says one outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {

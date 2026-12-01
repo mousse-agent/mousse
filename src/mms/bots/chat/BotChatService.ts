@@ -38,6 +38,9 @@ import { grantedPermissions, permissionId, starterManifest, withoutPermission } 
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
+import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
+import type { PictureThumbs } from '../../pictures/PictureThumbs'
+import { describedInOrder, localPictureFiles, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -284,6 +287,10 @@ export class BotChatService {
     devices?(): Promise<BotDeviceChoice[] | undefined>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
+    /** Describes the pictures its chats show (`BotChatMessage.pictures`). Default the process's one cache. */
+    pictureInfos?: PictureInfos
+    /** Draws them as wide as their boxes. Default the process's one. */
+    pictureThumbs?: PictureThumbs
     /** Which bots take offered messages (issue #2490). Absent: none does. */
     offerAccess?: Pick<BotOfferAccessStore, 'open'>
   }) {}
@@ -601,6 +608,37 @@ export class BotChatService {
     const messages = this.store.messages(botId, { ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}), limit }).map((row) => this.engine.chat.toMessage(row))
     const live = this.engine.liveActivity(botId)
     return { messages, ...(live ? { live } : {}) }
+  }
+
+  /**
+   * `bots.chat.list` for a window or another device: `chatList`, each message with the pictures it shows described
+   * (`BotChatMessage.pictures`), so the window sizes them before their bytes come. `files` says which files that window
+   * may be told of; by default any, for this computer's own window.
+   */
+  async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}, files?: PictureFiles): Promise<ReturnType<BotChatService['chatList']>> {
+    const listed = this.chatList(botId, page)
+    return { ...listed, messages: await this.withPictures(botId, listed.messages, files) }
+  }
+
+  /** `messages` of `botId` with the pictures they show described (`withMessagePictures`). */
+  withPictures(botId: string, messages: BotChatMessage[], files: PictureFiles = this.localFiles()): Promise<BotChatMessage[]> {
+    const web = this.options.webPictures?.()
+    return withMessagePictures(messages, {
+      files,
+      ...(web ? { web: (address: string) => web.infoOf({ kind: 'bot', id: botId }, address) } : {})
+    })
+  }
+
+  /**
+   * A sender of live messages (`bots.message`) that describes each one's pictures first, keeping their order
+   * (`describedInOrder`). One per listener. `files` says which files its window may be told of, per bot.
+   */
+  describedMessages(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void {
+    return describedInOrder(async (message, botId) => (await this.withPictures(botId, [message], files?.(botId)))[0]!)
+  }
+
+  private localFiles(): PictureFiles {
+    return localPictureFiles(this.options.pictureInfos ?? pictureInfos)
   }
 
   /**
@@ -1129,7 +1167,7 @@ export class BotChatService {
    * another device names a picture of the chat, never an address of its own. The message is looked up again once the
    * piece is read, so a chat cleared meanwhile hands nothing over.
    */
-  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number): Promise<BotWebPicturePiece> {
+  async webPicture(botId: string, messageId: string, src: string, offset: number, length: number, width?: number): Promise<BotWebPicturePiece> {
     const shownBy = () => {
       this.engine.definitionOf(botId)
       const row = this.store.message(messageId)
@@ -1148,9 +1186,21 @@ export class BotChatService {
       if (error instanceof WebPictureError) throw new BotEngineError('web_picture_failed', error.message, { reason: `web_${error.code}` })
       throw error
     }
+    // The first piece says what the picture is, for a message that did not (an older one, or one read before the copy).
+    const info = offset === 0 ? await pictures.describe(kept) : undefined
+    // Drawn as wide as the box that shows it: a few pieces instead of the whole picture.
+    const thumb = width ? await (this.options.pictureThumbs ?? pictureThumbs).of(kept.path, width, kept.size) : undefined
+    if (thumb) {
+      if (offset > thumb.data.length) throw new BotEngineError('invalid_params', 'offset is outside the picture.')
+      shownBy()
+      return {
+        mime: 'image/webp', size: thumb.data.length, offset, dataB64: thumb.data.subarray(offset, offset + length).toString('base64'),
+        ...(info ? { info } : {}), thumb: { width: thumb.width, height: thumb.height, of: thumb.of }
+      }
+    }
     const piece = await pictures.readPiece(kept, offset, length)
     shownBy()
-    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64') }
+    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
   }
 
   /**

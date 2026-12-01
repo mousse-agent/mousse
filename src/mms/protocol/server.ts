@@ -1,3 +1,4 @@
+import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { ACTIVE_RUNS_EVENT, KEEP_AWAKE_CAPABILITY, type SleepBlocker } from '../../shared/keepAwake'
 import { KeepAwakeService, serviceSleepBlocker } from '../power/KeepAwakeService'
@@ -1022,9 +1023,15 @@ export class MmsProtocolServer {
       emitToSubscribers(this.ring.push('bots.changed', event, undefined))
     })
     // A new or changed chat row (run reports, asks and errors notify), and a working bot's live chip.
-    if (services.personalBots) onEmitter(services.personalBots.events, 'message', (event: unknown) => {
-      emitToSubscribers(this.ring.push('bots.message', event, undefined))
-    })
+    // Each goes once the pictures it shows are described (their sizes, for the window to give them their place), in order.
+    if (services.personalBots) {
+      const described = services.personalBots.service?.describedMessages?.()
+      onEmitter(services.personalBots.events, 'message', (event: { botId: string; message: BotChatMessage }) => {
+        const push = (shown: unknown) => emitToSubscribers(this.ring.push('bots.message', shown, undefined))
+        if (described && event?.message) described(event, push)
+        else push(event)
+      })
+    }
     if (services.personalBots) onEmitter(services.personalBots.events, 'tell', (event: unknown) => {
       emitToSubscribers(this.ring.push('bots.tell', event, undefined))
     })
