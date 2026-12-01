@@ -25,9 +25,12 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
-import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import type { PictureInfo } from '../../../shared/pictureInfo'
+import { webImageAddress } from '../../../shared/replyImages'
+import { pictureInfos, pictureThumbs } from '../../pictures/PictureInfos'
 import type { BotStaging } from './botStaging'
 import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import { remoteSaveFolder } from './remoteFolders'
@@ -231,10 +234,13 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.webPicture':
       ok(text(p.messageId, 200) && text(p.src, 4096))
       if (p.offset !== undefined) ok(whole(p.offset, 0, WEB_PICTURE_MAX_BYTES))
+      if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
       break
     case 'bots.chat.file':
       ok(isBotFileRef(p.path))
       if (p.offset !== undefined) ok(whole(p.offset, 0, REMOTE_BOT_FILE_BYTES))
+      if (p.width !== undefined) ok(whole(p.width, BOT_FILE_MIN_WIDTH, BOT_FILE_MAX_WIDTH))
+      if (p.describe !== undefined) ok(p.describe === true)
       break
     case 'bots.applets.get':
     case 'bots.applets.state.get':
@@ -566,7 +572,7 @@ export type RemoteBotMessage = Omit<BotChatMessage, 'attachments' | 'applets' | 
  * device, and says `forYou` to `reader` when it is that device's (`offerCardFor`); with no reader, to nobody.
  */
 export function remoteBotMessage(message: BotChatMessage, botId: string, reader?: string): RemoteBotMessage {
-  const { attachments, error, applets, cards, ...rest } = message
+  const { attachments, error, applets, cards, pictures, ...rest } = message
   // The title is the bot's words: plain, so it can't add a link or an image to the line.
   const named = applets?.length ? applets.map((applet) => `_Applet: ${applet.reference.title.replace(/[\\`*_[\]()<>!#|~]/g, '').trim()}. It opens on the computer._`).join('\n') : undefined
   const ref = (path: string): { path?: string } => {
@@ -588,8 +594,24 @@ export function remoteBotMessage(message: BotChatMessage, botId: string, reader?
     ...(applets?.length ? { applets: applets.map((applet) => ({ reference: applet.reference })) } : {}),
     ...(error ? { error: remoteBotError(error) } : {}),
     ...(attachments ? { attachments: attachments.map((file) => ({ name: file.name, ...remoteFileType(file.path || file.name), ...ref(file.path) })) } : {}),
-    ...(remoteCards?.length ? { cards: remoteCards } : {})
+    ...(remoteCards?.length ? { cards: remoteCards } : {}),
+    ...remotePictures(pictures, botId)
   }
+}
+
+/**
+ * A message's pictures as another device names them: an image file by its place in the bot's files folder (the only
+ * files that device reads), a picture from the web by its address. A file anywhere else is left out: its path on this
+ * computer is no key there.
+ */
+function remotePictures(pictures: BotChatMessage['pictures'], botId: string): { pictures?: Record<string, PictureInfo> } {
+  if (!pictures) return {}
+  const named: Record<string, PictureInfo> = {}
+  for (const [key, info] of Object.entries(pictures)) {
+    const place = webImageAddress(key) ?? botFileRef(key, botId)
+    if (place) named[place] = info
+  }
+  return Object.keys(named).length ? { pictures: named } : {}
 }
 
 const bytes = (value: unknown): number => Buffer.byteLength(canonicalJson(value))
@@ -1167,10 +1189,11 @@ export function remoteBotMethods(options: {
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
-        port.chatList(botId(p), {
+        // Pictures described only as this device may read them: in the bot's files folder, through its checks.
+        await port.chatListShown(botId(p), {
           ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}),
           ...(p.limit !== undefined ? { limit: p.limit as number } : {})
-        }),
+        }, devicePictureFiles(port.filesFolderOf(botId(p)), botId(p), pictureInfos)),
         botId(p),
         context.caller.node
       )
@@ -1179,11 +1202,18 @@ export function remoteBotMethods(options: {
       imagePart(port.attachmentFile(botId(p), p.messageId as string, p.index as number), (p.offset as number | undefined) ?? 0)
     ),
     // A file of the bot's files folder, a page at a time: only inside that folder, never SVG (`readBotFilePage`).
-    method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0)),
+    // Version 2: `width` reads the picture drawn that wide (a few pages, not the whole file), `describe` has its first page
+    // say what it is; a device sends either only to a computer that says it takes them.
+    method('bots.chat.file', async (p, port) => readBotFilePage(port.filesFolderOf(botId(p)), p.path as string, (p.offset as number | undefined) ?? 0, {
+      infos: pictureInfos,
+      thumbs: pictureThumbs,
+      ...(typeof p.width === 'number' ? { width: p.width } : {}),
+      ...(p.describe === true ? { describe: true } : {})
+    })),
     // A picture from the web a message of the bot shows, fetched and kept here, a page at a time. The device's reach is
     // read again once the picture is read: one taken off the bot meanwhile gets nothing.
     method('bots.chat.webPicture', async (p, port, context) => {
-      const piece = await port.webPicture(botId(p), p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, REMOTE_BOT_FILE_PAGE_BYTES)
+      const piece = await port.webPicture(botId(p), p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, REMOTE_BOT_FILE_PAGE_BYTES, p.width as number | undefined)
       reachable(botId(p), context)
       return piece
     }),

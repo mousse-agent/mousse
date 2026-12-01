@@ -48,7 +48,7 @@ import { EditorAsks } from './routed/editorAsks'
 import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
 import { RemoteBotRegistry } from './routed/RemoteBotRegistry'
-import { RemoteBotFiles, type RemoteFilePage } from './routed/remoteBotFiles'
+import { RemoteBotFiles, type RemoteFilePage, type RemoteWebPiece } from './routed/remoteBotFiles'
 import { RemoteBotApplets } from './routed/remoteBotApplets'
 import { RemoteBotTellings } from './routed/RemoteBotTellings'
 import type { RemoteBotMessage } from './remote/RemoteBots'
@@ -64,6 +64,7 @@ import type { StagedWrite } from '../netEngine/session/host'
 import { deviceLabelOf, deviceNameOf } from './routed/deviceName'
 import { clearDeviceRules, deviceActivityOf, messageSendersOf, validateActivityParams } from './deviceActivity'
 import type { BridgeActivityMethod, BridgeActivityParams } from '../../shared/bridge/deviceActivity'
+import { BOT_FILE_PICTURES_VERSION } from '../../shared/bots/personal/remoteFiles'
 
 /** Actual profile services own Bridge; no received DTO supplies a backend or path. */
 export class BridgeProfileService {
@@ -819,8 +820,15 @@ export class BridgeProfileService {
     // The pictures and files their chats show, copied here a page at a time when a window first shows them.
     const remoteBotFiles = new RemoteBotFiles({
       folder: join(services.getProfileHomeDir(), 'bots', 'remote-files'),
-      read: async (node, botId, path, offset, signal) =>
-        (await this.router.client.callBot(node, 'bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteFilePage,
+      read: async (node, botId, path, offset, signal, ask) =>
+        (await this.router.client.callBot(node, 'bots.chat.file', { botId, path, ...(offset ? { offset } : {}), ...(ask?.width ? { width: ask.width } : {}), ...(ask?.describe ? { describe: true } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteFilePage,
+      // A computer from before version 2 refuses `width` and `describe`: they go only to one that says it takes them.
+      pictures: async (node) => ((await this.router.client.botVersions(node))?.['bots.chat.file'] ?? 1) >= BOT_FILE_PICTURES_VERSION,
+      // A picture from the web a message shows, for its copy here by its hash; drawn smaller only by a computer that draws.
+      readWeb: async (node, botId, messageId, src, offset, signal, width) => {
+        const draws = width !== undefined && ((await this.router.client.botVersions(node))?.['bots.chat.webPicture'] ?? 1) >= BOT_FILE_PICTURES_VERSION
+        return (await this.router.client.callBot(node, 'bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}), ...(draws ? { width } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteWebPiece
+      },
       enabled: () => this.bridgeOn()
     })
     // Their applets, read from the bot's computer when a window opens one, with a copy kept here for when it is away.

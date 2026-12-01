@@ -17,6 +17,13 @@ export type LightboxImage = {
   filename?: string;
   /** The image's file on this computer, when it has one (a bot's picture): what `actions` act on. */
   path?: string;
+  /**
+   * The picture as its file is, when `url` is a smaller drawing of it (a picture of another computer's bot): read when
+   * the preview shows it, which shows `url` until then.
+   */
+  original?: () => Promise<string | undefined>;
+  /** The picture's own size, so its box in the preview stays the same when the original replaces the drawing. */
+  size?: { width: number; height: number };
 };
 
 export type ImageLightboxProps = {
@@ -136,6 +143,22 @@ export function ImageLightbox({
     preload(images[index + 1]?.url);
   }, [open, images, index]);
 
+  // A smaller drawing shows at once; the picture as its file is replaces it once read.
+  const [originals, setOriginals] = useState<Record<string, string>>({});
+  const shownImage = open ? images[index] : undefined;
+  useEffect(() => {
+    if (!shownImage?.original || originals[shownImage.id]) return;
+    let live = true;
+    void shownImage.original().then((url) => {
+      if (live && url) setOriginals((was) => ({ ...was, [shownImage.id]: url }));
+    });
+    return () => {
+      live = false;
+    };
+    // The image's id names it: a new set with the same picture reads nothing again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownImage?.id]);
+
   // Lock body scroll while open so the page underneath doesn't move.
   useEffect(() => {
     if (!open) return;
@@ -169,6 +192,7 @@ export function ImageLightbox({
   if (!open) return null;
   const currentImage = images[index];
   if (!currentImage?.url) return null;
+  const shownUrl = originals[currentImage.id] ?? currentImage.url;
 
   // A tall strip at each edge: the whole strip is the button. Its chevron always shows, faint, with no
   // background, and brightens on hover or focus. The looks sit on an inner span, as the app's base button
@@ -222,7 +246,8 @@ export function ImageLightbox({
 
       <img
         key={currentImage.id}
-        src={currentImage.url}
+        src={shownUrl}
+        {...(currentImage.size ? { width: currentImage.size.width, height: currentImage.size.height } : {})}
         alt={currentImage.filename ?? "Image preview"}
         className="max-w-[calc(100vw-11rem)] max-h-[85vh] object-contain select-none"
         onClick={(event) => event.stopPropagation()}

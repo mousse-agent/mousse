@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../pictureInfo'
 import type { BotTelling } from './telling'
 import type { BotCustomSlot, BotModelPick, BotModelSlotKey, BotModelSlots, BotPickCredential, BotSchedule } from './definition'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from './chat'
@@ -180,7 +181,15 @@ export interface BotSystemInstructions {
  * A piece of a picture from the web a bot's message shows (`bots.chat.webPicture`), as the bot's computer fetched and
  * kept it: its type by its bytes, its whole size, where the piece starts, and the piece in base64.
  */
-export interface BotWebPicturePiece { mime: string; size: number; offset: number; dataB64: string }
+export interface BotWebPicturePiece {
+  mime: string
+  size: number
+  offset: number
+  dataB64: string
+  info?: PictureInfo
+  /** The pieces are of the picture drawn smaller (`width` asked): its size, and the hash of the copy it was drawn from. */
+  thumb?: { width: number; height: number; of: string }
+}
 /** One piece of `bots.chat.webPicture` for this computer's window; another device reads 40 KiB pages. */
 export const BOT_WEB_PICTURE_PIECE_BYTES = 1024 * 1024
 
@@ -251,7 +260,7 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
-  'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number }; result: BotWebPicturePiece }
+  'bots.chat.webPicture': { params: { botId: string; messageId: string; src: string; offset?: number; width?: number }; result: BotWebPicturePiece }
   'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
    * The owner taps one of a question's answers (`choice`, its label): their reply to its bubble, which starts or continues
@@ -376,10 +385,11 @@ export interface BotsPersonalV2EventData {
  * to another device: `bots.remote.list`, those bots as this computer lists them (from memory and its copy on disk, never
  * waiting on another computer), and `bots.focus`, a window keeps a bot's chat in view (its chat stream is open while one
  * does), and `bots.remote.file`, the copy on this computer of a file such a bot's chat shows (`path`, its place in the
- * bot's files folder there). Calls about one of those bots are the usual bot methods with its qualified id, routed to
+ * bot's files folder there), and `bots.remote.webPicture`, the copy on this computer of a picture from the web such a
+ * bot's message shows, kept by its content hash. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.webPicture', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -406,7 +416,14 @@ export interface BotsElsewhereApi {
    */
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
-  'bots.remote.file': { params: { botId: string; path: string }; result: { path: string; name: string; size: number } }
+  'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  /**
+   * A picture from the web message `messageId` shows: its copy here when the bot's computer handed it over for that
+   * message and address before (and, when the message gives one, with the content hash `hash` from its `pictures`), else
+   * read from the bot's computer for that message and kept. `width`: drawn as wide as its box there, when that computer
+   * draws one.
+   */
+  'bots.remote.webPicture': { params: { botId: string; messageId: string; src: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }

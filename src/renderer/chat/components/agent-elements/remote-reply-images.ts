@@ -21,9 +21,9 @@ export function replyImageUrl(threadId: string, messageId: string, src: string):
   return pictureUrl(keyOf(threadId, messageId, src));
 }
 
-/** The picture of `src` in a reply of another computer's thread, read when first shown. */
-export function useReplyImage(threadId: string, messageId: string, src: string): PictureLoad {
-  return usePicture(keyOf(threadId, messageId, src), reader(threadId, messageId, src));
+/** The picture of `src` in a reply of another computer's thread, read once it is `near` the view. */
+export function useReplyImage(threadId: string, messageId: string, src: string, near = true): PictureLoad {
+  return usePicture(keyOf(threadId, messageId, src), reader(threadId, messageId, src), near);
 }
 
 /** Forgets the pictures read so far. Tests start clean. */

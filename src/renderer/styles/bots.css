@@ -372,9 +372,16 @@ button.bot-image { cursor: zoom-in; }
 /* Keyboard focus is a fill: the picture dims a little, as the rest of the app highlights. */
 button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-image > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* Its size from its message: the box is the picture's shape, so the picture fills it whole. */
+.bot-image.is-sized { max-width: 100%; }
+/* Until it is drawn, the box has the picture's colour, as its message gave it (inlineBox). */
+.bot-image.is-sized.is-empty:not(.is-failed) { background: var(--picture, color-mix(in srgb, var(--text-secondary) 9%, transparent)); }
+.bot-image.is-sized > img { object-fit: contain; }
 .bot-image.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; }
 .bot-image.is-inline.is-failed { display: inline-flex; }
 .bot-image.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A picture from the web that can't be shown: its link and why, in the box it had (BotImages.tsx, WebThumb). */
+.bot-image.is-failed.is-linked > .an-md-image-web { flex-wrap: wrap; justify-content: center; max-width: 100%; }
 .bot-message-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; }
 /* A web image is never loaded (it would tell its server who read the chat): a quiet link opens it in the browser. */
 .bot-image-link, .chat-markdown a.bot-image-link { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 9px; border-radius: 8px; font-size: var(--bot-meta, 12.5px); line-height: 20px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); text-decoration: none; vertical-align: middle; }
@@ -419,6 +426,19 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-carousel .bot-picture > img { height: 100%; width: auto; max-width: 340px; min-width: 120px; object-fit: cover; }
 .bot-carousel .bot-picture.is-empty { width: 220px; }
 .bot-picture:focus-visible > img { opacity: 0.82; }
+/* A picture whose message gave its size (pictureBoxStyle): the box is the picture's own shape, before and after its
+   bytes come, so nothing moves. */
+.bot-picture.is-single.is-sized { max-width: 100%; height: auto; }
+.bot-picture.is-sized > img, .bot-carousel .bot-picture.is-sized > img { width: 100%; height: 100%; min-width: 0; max-width: none; max-height: none; object-fit: contain; }
+/* Its size not known (an older computer, or not read yet): a fixed box the picture is fitted into, so it never moves either. */
+.bot-picture.is-single.is-unsized { width: min(320px, 100%); height: 220px; }
+.bot-picture.is-single.is-unsized > img { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+.bot-carousel .bot-picture.is-unsized { width: 220px; }
+.bot-carousel .bot-picture.is-unsized > img { width: 100%; min-width: 0; max-width: none; }
+/* Can't be shown: its name and why, in the picture's own box. */
+.bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
+.bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-picture-why { opacity: .75; }
 .bot-carousel { max-width: 100%; border-radius: 12px; outline: none; }
 .bot-carousel-strip { position: relative; }
 .bot-carousel-strip.fades-after .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }

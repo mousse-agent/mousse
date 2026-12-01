@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
@@ -37,7 +38,12 @@ export interface BotRouterPort {
    * A file a bot of another computer's chat shows (`bots.remote.file`): its copy on this computer, read from the bot's
    * files folder there when there is none or it changed. `path` is its place in that folder.
    */
-  file(ctx: HandlerContext, botId: string, path: string): Promise<{ path: string; name: string; size: number }>
+  file(ctx: HandlerContext, botId: string, path: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
+  /**
+   * A picture from the web a message of a bot of another computer shows (`bots.remote.webPicture`): its copy on this
+   * computer by the content hash the message gives, read from the bot's computer for that message when there is none.
+   */
+  webPicture?(ctx: HandlerContext, botId: string, messageId: string, src: string, hash?: string, width?: number): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * An applet a message of a bot of another computer shows (`bots.remote.applet`): its source and saved state, read
    * there; while that computer is away, the copy kept here, `readOnly`.

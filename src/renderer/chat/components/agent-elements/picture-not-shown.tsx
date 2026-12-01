@@ -47,9 +47,3 @@ export function WebPictureNotShown({ label, href, why }: { label?: string; href:
     </a>
   );
 }
-
-/** A picture from the web being read: a quiet box the picture's size will replace, so the words around it hold still. */
-export function WebPictureLoading({ label }: { label?: string }) {
-  const text = label?.trim() || "Picture";
-  return <span className="an-md-image-loading" role="img" aria-busy="true" aria-label={`${text} (loading)`} title={text} />;
-}

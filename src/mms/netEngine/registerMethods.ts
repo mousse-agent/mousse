@@ -5,6 +5,7 @@ import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import { isAgentReach, isBotLevel } from '../../shared/net/local'
 import { isPermissionMode } from '../../shared/permissionMode'
 import {
+  DIRECT_ADDRESS_MAX,
   isNetEngineWay,
   NET_ENGINE_LOCAL_METHODS,
   NET_ENGINE_WAYS,
@@ -130,7 +131,10 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // Pair with IP: one way, the local network or the tailnet; the level is picked in Allow.
   if (method === 'netEngine.invite' && fields.kind === 'direct' && fields.way !== 'lan' && fields.way !== 'tailnet')
     throw new DomainRpcError('bad_request', `${method} with kind "direct" takes way "lan" or "tailnet"`)
-  if (method === 'netEngine.join.direct' && (String(fields.address).length > 256 || String(fields.code).length > 64))
+  if (
+    method === 'netEngine.join.direct' &&
+    (String(fields.address).length > DIRECT_ADDRESS_MAX || String(fields.code).length > 64)
+  )
     throw new DomainRpcError('bad_request', `${method}: address or code too long`)
   if (method === 'netEngine.invite' && fields.way !== undefined && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} takes way as one of ${NET_ENGINE_WAYS.join(', ')}`)

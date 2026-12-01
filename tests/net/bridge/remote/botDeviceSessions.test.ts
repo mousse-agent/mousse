@@ -118,6 +118,8 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
       return { summary: bot, permissions: [], runs: [] }
     },
     chatList: () => { reached.push('chatList'); return { messages: [] } },
+    chatListShown: async () => { reached.push('chatList'); return { messages: [] } },
+    filesFolderOf: () => '/no-files',
     memoryList: () => { reached.push('memoryList'); return { entries: [], gauge: '' } },
     chatAccept: async () => { reached.push('chatAccept'); return { message: {} } },
     update: () => { reached.push('update'); return { bot } },

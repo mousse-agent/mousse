@@ -1041,16 +1041,30 @@ a.an-md-image-web:hover,
 a.an-md-image-web:focus-visible {
   color: var(--text-primary);
 }
-/* A picture from the web being read: a soft box in the picture's place, so nothing jumps when it arrives. */
-.an-md-image-loading {
-  display: inline-block;
-  width: 160px;
+/* A reply's picture (thread-images.tsx, PictureFrame): one box from the moment it is named, the same while it is read,
+   once shown and when it can't be, so the words below never move. A picture not shown here before gets a fixed box
+   and is fitted into it whole; one shown before keeps its own shape (is-sized: its width and aspect ratio). */
+.an-md-picture {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: min(480px, 100%);
   max-width: 100%;
-  height: 120px;
+  height: 270px;
   margin: 8px 0;
+  overflow: hidden;
   border-radius: 8px;
   background: color-mix(in srgb, var(--text-secondary) 9%, transparent);
   vertical-align: top;
+}
+.an-md-picture.is-sized {
+  height: auto;
+}
+.an-md-picture.is-failed > .an-md-image-blocked {
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100% - 16px);
+  text-align: center;
 }
 
 /* The space between stacked tool and thinking rows: an open group's rows (tool-calls-group.tsx) and the live row's

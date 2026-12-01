@@ -9,6 +9,9 @@ import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { mmsJson } from './jsonOutput'
 import { fittedBotMessage, fittedBotPage, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
 import type { ThreadSourceEvent } from './ThreadStreamAdapter'
+import type { PictureFiles } from '../../bots/chat/messagePictures'
+import { pictureInfos } from '../../pictures/PictureInfos'
+import { devicePictureFiles, NO_PICTURE_FILES } from './botFiles'
 
 /**
  * The bot streams of one device on the bot's computer: the bots feed (`bridge.bots.open`) and one bot's chat
@@ -103,6 +106,10 @@ export interface BotStreamsBotsPort {
     list(): { bots: BotSummary[] }
     summary(botId: string): BotSummary
     chatList(botId: string, page?: { beforeSeq?: number; limit?: number }): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatList']>
+    /** A sender of live messages that describes their pictures first, in order (`BotChatService.describedMessages`). */
+    describedMessages?(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
+    /** The bot's files folder, the only files another device is told of (`BotChatService.filesFolderOf`). */
+    filesFolderOf?(botId: string): string
   }
   liveActivity(botId: string): { chip?: BotChip } | undefined
   feedTelling(botId: string): BotFeedTelling & { readSeq: number }
@@ -124,6 +131,18 @@ const SETTLE_MS = 40
  * the ids around it, well inside one delta (32 KiB).
  */
 export const REPLY_BYTES = 24 * 1024
+
+
+/** The files of `botId`'s messages a device of the stream is told of: those of its files folder, as it reads them. */
+function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): PictureFiles {
+  let folder: string | undefined
+  try {
+    folder = service.filesFolderOf?.(botId)
+  } catch {
+    // A bot gone: nothing to describe.
+  }
+  return folder ? devicePictureFiles(folder, botId, pictureInfos) : NO_PICTURE_FILES
+}
 
 function rowOf(port: BotStreamsBotsPort, bot: BotSummary): BotFeedRow {
   const { readSeq, ...telling } = port.feedTelling(bot.id)
@@ -285,6 +304,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         kind: 'mousse.bot',
         version: 1,
         bot,
+        // No picture described: a snapshot can't wait for the checked reads that would say (`devicePictureFiles`); its
+        // pictures keep their fixed boxes, and the list read next describes them.
         page: fittedBotPage(port().service.chatList(botId), botId, reader)
       }
       return mmsJson(snapshot)
@@ -333,9 +354,16 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       const changed = (event: { botId?: unknown }): void => {
         if (event?.botId === botId) refreshRow()
       }
+      // Each message goes once the pictures it shows are described, in the order they came.
+      const described = bots.service.describedMessages?.((id) => deviceFiles(bots.service, id))
       const message = (event: { botId?: unknown; message?: BotChatMessage }): void => {
         if (event?.botId !== botId || !event.message) return
-        send({ type: 'bots.message', data: { botId, message: fittedBotMessage(event.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
+        const go = (shown: { botId: string; message: BotChatMessage }): void => {
+          if (stopped) return
+          send({ type: 'bots.message', data: { botId, message: fittedBotMessage(shown.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
+        }
+        if (described) described({ botId, message: event.message }, go)
+        else go({ botId, message: event.message })
         // Its unread count, last line and telling metadata move with it.
         refreshRow()
       }
