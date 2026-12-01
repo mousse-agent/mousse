@@ -102,6 +102,22 @@ export function jobStopWords(cause: BotJobStopCause): string {
   return STOP_CAUSE_WORDS[cause]
 }
 
+/**
+ * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`):
+ * only a Stop aimed at that thread (`user`) is the owner's. A Stop that reached it from the thread that launched it is
+ * the launcher's, and a restart's cut-off (a clean shutdown or the boot after a crash) is a restart. Unknown otherwise.
+ */
+export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string } | null } | undefined): BotJobStopCause | undefined {
+  if (!run || (run.status !== 'interrupted' && run.status !== 'cancelled')) return undefined
+  switch (run.outcome?.interruptedBy) {
+    case 'user': return 'owner'
+    case 'launcher': return 'launcher'
+    case 'agent': return 'agent'
+    case 'daemon_restart': return 'restart'
+    default: return undefined
+  }
+}
+
 /** Most requests of a thread one notice shows (`jobNoticeInput`), oldest first. */
 export const BOT_NOTICE_ASKS = 3
 /** Most characters of one request a notice shows. */

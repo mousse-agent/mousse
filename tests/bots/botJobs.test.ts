@@ -247,8 +247,8 @@ describe('the ledger in the bot engine', () => {
   // A chat turn's Stop: the bot's chat thread launched every job it ever handed off, so the Stop names the jobs that
   // turn started itself, and the bot's other jobs go on.
   it('the owner\'s Stop of a chat turn reaches only the jobs that turn handed off', async () => {
-    const stops: Array<{ threadId: string; onlyLaunched?: readonly string[] }> = []
-    f.host.stopThread = (threadId, opts) => { stops.push({ threadId, ...(opts?.onlyLaunched ? { onlyLaunched: opts.onlyLaunched } : {}) }) }
+    const stops: Array<{ threadId: string; onlyLaunched?: readonly string[]; launchedSince?: string }> = []
+    f.host.stopThread = (threadId, opts) => { stops.push({ threadId, ...opts }) }
     await handOff('Fix the login page in project Web', 't-earlier', 'm1')
     await f.bots.service.chatSend({ botId, text: 'Open bot threads in a side panel', clientRequestId: 'm2' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
@@ -256,7 +256,8 @@ describe('the ledger in the bot engine', () => {
     f.bots.openJob(botId, activation.id, { threadId: 't-own', title: 'Side panel', project: 'Web', sent: 'Open bot threads in a side panel.' })
     await f.bots.service.chatStop(botId)
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
-    expect(stops).toEqual([{ threadId: activation.threadId, onlyLaunched: ['t-own'] }])
+    // Its recorded jobs, and any launch since the turn began whose job is not recorded yet.
+    expect(stops).toEqual([{ threadId: activation.threadId, onlyLaunched: ['t-own'], launchedSince: activation.createdAt }])
   })
 
   it('a long message names on its job what that thread was handed; the ledger line skips the answer\'s heading', async () => {

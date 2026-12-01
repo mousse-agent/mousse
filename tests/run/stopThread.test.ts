@@ -679,9 +679,15 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
         return { thread, run }
       }
       const earlier = start('Earlier job')
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      const since = new Date().toISOString()
+      await new Promise((resolve) => setTimeout(resolve, 5))
       const own = start('This turn\'s job')
-      await s.d.orch.stopThread(s.parentId, 'user', { onlyLaunched: [own.thread.id] })
+      // Launched since the turn began, its job not recorded yet (its first message is still being sent).
+      const launching = start('A launch still in flight')
+      await s.d.orch.stopThread(s.parentId, 'user', { onlyLaunched: [own.thread.id], launchedSince: since })
       expect(s.run(own.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
+      expect(s.run(launching.run.runId).outcome).toMatchObject({ stopRequested: true, stopRequestedBy: 'launcher' })
       expect(s.run(earlier.run.runId).status).toBe('running')
       expect(s.run(earlier.run.runId).outcome?.stopRequested).toBeFalsy()
       await s.d.orch.stopThread(s.parentId, 'user', { clientRequestId: 'second', onlyLaunched: [] })

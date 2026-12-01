@@ -1,5 +1,6 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
 import { jobLine, jobStopWords, type BotJob, type BotJobAsker, type BotJobState, type BotJobStopCause, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
+export { jobStopCauseOf } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
 import type { BotActivationRow } from './store/BotStore'
@@ -24,21 +25,6 @@ export interface JobThreadView {
   stoppedBy?: BotJobStopCause
 }
 
-/**
- * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`):
- * only a Stop aimed at that thread (`user`) is the owner's. A Stop that reached it from the thread that launched it is
- * the launcher's, and a restart's cut-off (a clean shutdown or the boot after a crash) is a restart. Unknown otherwise.
- */
-export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string } | null } | undefined): BotJobStopCause | undefined {
-  if (!run || (run.status !== 'interrupted' && run.status !== 'cancelled')) return undefined
-  switch (run.outcome?.interruptedBy) {
-    case 'user': return 'owner'
-    case 'launcher': return 'launcher'
-    case 'agent': return 'agent'
-    case 'daemon_restart': return 'restart'
-    default: return undefined
-  }
-}
 
 /**
  * A thread's standing as a job state: it works (its run, a queued message or its subagents go on, or a usage limit

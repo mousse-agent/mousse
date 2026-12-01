@@ -359,10 +359,11 @@ export interface BotEngineHost {
   /** Wakes the effect worker after a `turn.start` was written. */
   notifyEffects(): void
   /**
-   * Stops what runs on a thread (a running dispatch). `onlyLaunched`: of the threads it launched, only these stop with
-   * it (recorded as stopped by their launcher, never by the owner); absent, all of them do.
+   * Stops what runs on a thread (a running dispatch). `onlyLaunched` and `launchedSince`: of the threads it launched,
+   * only those named and those launched since then stop with it (recorded as stopped by their launcher, never by the
+   * owner); absent both, all of them do.
    */
-  stopThread?(threadId: string, opts?: { onlyLaunched?: readonly string[] }): Promise<unknown> | void
+  stopThread?(threadId: string, opts?: { onlyLaunched?: readonly string[]; launchedSince?: string }): Promise<unknown> | void
   /** `bots.changed`. */
   changed?(event: { botId?: string; activationId?: string }): void
   /**
@@ -2626,7 +2627,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       try { runs!.markTerminal(run.runId, 'cancelled', { error: 'bot_activation_ended' }) } catch { /* it started meanwhile */ }
     }
     try {
-      await this.host.stopThread?.(row.threadId, row.lane === 'chat' ? { onlyLaunched: this.jobThreadsOf(row) } : undefined)
+      // A chat turn's Stop reaches the jobs it handed off: those it recorded, and a launch since it began whose job is
+      // not recorded yet. The bot's jobs from other turns go on.
+      await this.host.stopThread?.(row.threadId, row.lane === 'chat' ? { onlyLaunched: this.jobThreadsOf(row), launchedSince: row.createdAt } : undefined)
     } catch (error) {
       console.warn('bot dispatch could not be stopped', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
     }
@@ -10551,10 +10554,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         throw new Error('This thread is not assigned to this turn.')
     },
     trackedThread: (botId, threadId) => this.ownerAsks.forThread(botId, threadId),
-    remoteEnded: (botId, threadId, runId, status) => {
+    remoteEnded: (botId, threadId, runId, status, stoppedBy) => {
       const job = this.store.openJobOn(botId, threadId)
       if (job?.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
-        this.stepJob(job, { status, title: job.title })
+        this.stepJob(job, { status, title: job.title, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
     },
     item: (botId, from, input) => {
       const scope = this.assignedOwnerWork(botId, from)

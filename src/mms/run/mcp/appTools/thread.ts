@@ -18,7 +18,7 @@ import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQu
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
 import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
 import { threadLink } from '../../../../shared/threadLink'
-import { PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
+import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
@@ -1592,7 +1592,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (result.status === 'finished' && result.run) {
       const owner = ownerAskTools(ctx)
       const status = result.run.status === 'completed' ? 'done' : result.run.status === 'failed' ? 'failed' : 'stopped'
-      owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status)
+      // Who or what stopped it there, as that computer recorded it: a restart there is never told as the owner's Stop.
+      const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: typeof result.run.interruptedBy === 'string' ? result.run.interruptedBy : undefined } })
+      owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status, stoppedBy)
     }
     return remoteData(ctx, `What thread ${target.threadId} on ${target.computer} answered`, remoteWaitView(target.threadId, target.computer, result))
   })
