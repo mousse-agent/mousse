@@ -43,7 +43,7 @@ import { TURN_TOKEN_KEY } from '../../../run/mcp/appTools/registry'
 import type { LoginSession } from '../../../providers/LoginSession'
 import { settingsMirror, type MirrorField, type VendorMirror } from '../../vendorMirror'
 import { lockedEnv, withEnforced } from '../../env'
-import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
+import { CLAUDE_BOT_FILE_DATA_NOTE, CLAUDE_FILE_TEXT_TOOLS, CLAUDE_LOCKED_REMOVED_OPTIONS, CLAUDE_PLAN_TOOLS, claudeBotTemp, claudeCommandEnvFile, claudeCommandsRefusal, holdClaudeBotTemp, ClaudeLockedGate, claudeLockedOptions, claudeLockedSettingsFile, claudeOwnStorage, claudeLockedSpawn, type ClaudeLockedTurn } from '../../claude/locked'
 import {
   claudeExtraArgs,
   cliFingerprint,
@@ -3493,7 +3493,12 @@ export class ClaudeSubscriptionProviderService {
     const entrypoint = this.entrypointEnv(baseEnv)
     // A bot turn always defers Mousse's tools behind Claude Code's tool search (the bot's tool catalogue, docs/plans/
     // bot-context.md §15): its tool list stays names only, whatever the size of the list or Claude Code's own default.
-    const turnEnv: NodeJS.ProcessEnv = { ...this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint }), ...(locked ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1', ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
+    const startEnv = this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint })
+    // A bot turn's commands never see the provider's credentials. Held in Claude Code's sandbox, its subprocess scrub
+    // removes them; otherwise (the sandbox off, or no command runs) the scrub is off, since on Linux it needs
+    // bubblewrap and socat and sandboxes every command itself, and Mousse's command file unsets them (`claudeCommandEnvFile`).
+    const commandEnv = !locked ? {} : locked.commands.kind === 'held' ? { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' } : claudeCommandEnvFile(startEnv, join(this.dir, 'bot-commands'))
+    const turnEnv: NodeJS.ProcessEnv = { ...startEnv, ...(locked ? { ...commandEnv, ...CLAUDE_BOT_TOOL_SEARCH_ENV } : {}) }
     // A bot turn's commands (Linux): Claude Code keeps its temporary files in a private folder, and
     // the shared one, which holds every session's command output, is closed to them (`claudeBotTemp`).
     const botTemp = locked ? claudeBotTemp(locked.authority, turnEnv, locked.cwd) : undefined

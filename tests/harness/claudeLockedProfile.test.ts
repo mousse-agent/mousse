@@ -190,7 +190,9 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
     const env = captured.find((options) => options.hooks)!.env!
     for (const name of secrets) expect(env, name).not.toHaveProperty(name)
-    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe('1')
+    // No command runs in a sandbox here: Claude Code's scrub is off, and the command file hides the sign-in.
+    expect(env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe('0')
+    expect(readFileSync(env.CLAUDE_ENV_FILE!, 'utf8')).toMatch(/^unset -v .*\bANTHROPIC_AUTH_TOKEN\b/)
     // A bot turn always loads Mousse's tools on demand (its tool catalogue): the list it starts with is names only.
     expect(env.ENABLE_TOOL_SEARCH).toBe('true')
     if (entry === 'owner' && process.platform !== 'win32') expect(env.TMPDIR).toBe(join(scratch, 'tmp'))
@@ -489,8 +491,11 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
       expect(options.tools).toEqual(['Bash', 'Read', 'ToolSearch'])
       // Every command still goes through the gate, which never asks the person: it goes on to canUseTool.
       expect(decisions.command).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
-      // Every bot command runs with Claude Code's own scrub of credentials from its environment, sandboxed or not.
-      expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe('1')
+      // Held, commands run with Claude Code's own scrub of credentials. Off, the scrub is off (on Linux it needs
+      // bubblewrap and socat, and sandboxes every command), and Mousse's command file unsets the credentials instead.
+      expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe(policy.kind === 'held' ? '1' : '0')
+      if (policy.kind === 'held') expect(options.env).not.toHaveProperty('CLAUDE_ENV_FILE')
+      else expect(readFileSync(options.env!.CLAUDE_ENV_FILE!, 'utf8').trim().split(' ')).toEqual(expect.arrayContaining(['unset', '-v', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_CUSTOM_HEADERS', 'CLAUDE_CODE_OAUTH_TOKEN']))
       if (policy.kind === 'held') expect(settingsOf(options).sandbox).toMatchObject({ enabled: true, filesystem: { allowWrite: [dirs.files, dirs.scratch] }, network: { allowedDomains: [], strictAllowlist: true, httpProxyPort: 4242 } })
       else expect(settingsOf(options)).not.toHaveProperty('sandbox')
     }

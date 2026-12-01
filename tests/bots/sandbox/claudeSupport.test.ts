@@ -127,7 +127,12 @@ describe('claudeSandboxStartFailure: Claude Code\'s words for a sandbox that did
     ['linux', 'Claude Code said: Error: sandbox required but unavailable: bubblewrap (bwrap) not installed, socat not installed', { reason: 'missing_packages', missing: ['socat', 'bubblewrap'] }],
     ['linux', 'bwrap: setting up uid map: Permission denied', { reason: 'userns_blocked' }],
     // What the pinned Claude Code returned for every command on WSL 2 with C: mounted (a live run).
-    ['linux', "Exit code 1\nbwrap: Can't mkdir /mnt/c/Program Files/ClaudeCode: Permission denied", { reason: 'start_failed', detail: expect.stringContaining("Can't mkdir") }],
+    // The card names the Windows drive as the reason, with the folder in Windows' own spelling.
+    ['linux', "Exit code 1\nbwrap: Can't mkdir /mnt/c/Program Files/ClaudeCode: Permission denied", { reason: 'start_failed', detail: expect.stringContaining('while a Windows drive is mounted: it tries to create folders on the drive, such as C:\\Program Files\\ClaudeCode (') }],
+    // Claude Code's subprocess scrub at its start, with no bubblewrap or with an unusable one (2.1.291's words).
+    ['linux', 'Error: bubblewrap is required for subprocess env scrubbing and isolation. Install with: sudo apt-get install -y bubblewrap, set sandbox.bwrapPath in managed settings, or set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 to disable (loses subprocess isolation).', { reason: 'missing_packages', missing: ['bubblewrap'], repair: 'install' }],
+    ['linux', 'Error: sandbox.bwrapPath is set to /opt/bwrap but it is not an executable file. Fix the path in managed settings, or set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 to disable (loses subprocess isolation).', { reason: 'start_failed', detail: expect.stringContaining('/opt/bwrap') }],
+    ['linux', 'Sandbox is required but failed to initialize: sandbox dependencies are missing: socat not installed. Restart to retry.', { reason: 'missing_packages', missing: ['socat'] }],
     ['linux', 'Sandbox is required but failed to initialize: network bridge did not start. Restart to retry.', { reason: 'start_failed', detail: expect.stringContaining('failed to initialize') }],
     ['darwin', 'sandbox-exec: sandbox_apply: Operation not permitted', { reason: 'start_failed', detail: 'sandbox-exec: sandbox_apply: Operation not permitted' }],
     ['darwin', 'Error: sandbox required but unavailable: sandbox-exec not found', { reason: 'start_failed' }],

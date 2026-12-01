@@ -16,7 +16,7 @@ export const CLAUDE_NO_SANDBOX_EVIDENCE = 'no evidence for this Claude Code vers
  * (2.1.291, checked on WSL 2 Ubuntu 24.04) protects its settings folders on every Windows drive it sees, creating the
  * ones that don't exist, which it can't do on a Windows drive: every command then fails before it runs.
  */
-export const CLAUDE_WSL_WINDOWS_DRIVE = "Claude Code's sandbox can't start on WSL while a Windows drive is mounted: it tries to create folders on the drive, such as C:\Program Files\ClaudeCode (bwrap: Can't mkdir /mnt/c/Program Files/ClaudeCode: Permission denied)."
+export const CLAUDE_WSL_WINDOWS_DRIVE = "Claude Code's sandbox can't start on WSL while a Windows drive is mounted: it tries to create folders on the drive, such as C:\\Program Files\\ClaudeCode (bwrap: Can't mkdir /mnt/c/Program Files/ClaudeCode: Permission denied)."
 
 /** Whether a Windows drive is mounted in this Linux (WSL's `drvfs`, or `9p` serving one), from `/proc/mounts`. */
 export function windowsDriveMounted(read: () => string = () => readFileSync('/proc/mounts', 'utf8')): boolean {
@@ -103,11 +103,16 @@ export function claudeSandboxSupport(input: {
  *   `sandbox.failIfUnavailable is set — refusing to start without a working sandbox.`, and it exits 1. Its reasons for
  *   a Linux computer include `bubblewrap (bwrap) not installed` and `socat not installed`;
  * - at a command, when the sandbox fails to set up: `Sandbox is required but failed to initialize: <reason>`;
+ * - at its start on Linux, when its subprocess scrub (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, set only on a turn whose
+ *   commands are held) finds no bubblewrap: `bubblewrap is required for subprocess env scrubbing and isolation. …`, or
+ *   `sandbox.bwrapPath is set to <path> but it is not an executable file. …`, and it exits 1;
  * - bubblewrap's or `sandbox-exec`'s own words, when the sandbox itself fails to start a command (`bwrap: …`,
- *   `sandbox-exec: …`), before any of the command runs.
+ *   `sandbox-exec: …`), before any of the command runs. On WSL, `bwrap: Can't mkdir /mnt/<drive>/…` is the Windows
+ *   drive case (`CLAUDE_WSL_WINDOWS_DRIVE`).
  */
-const CLAUDE_REQUIRED = /sandbox required but unavailable:?([^\n]*)|Sandbox is required but failed to initialize:?([^\n]*)/i
+const CLAUDE_REQUIRED = /sandbox required but unavailable:?([^\n]*)|Sandbox is required but failed to initialize:?([^\n]*)|bubblewrap is required for subprocess env scrubbing[^\n]*|sandbox\.bwrapPath is set to [^\n]*/i
 const SANDBOX_PROGRAM_FAILED = /^(bwrap|sandbox-exec): [^\n]+/m
+const WSL_DRIVE_MKDIR = /^bwrap: Can't mkdir \/mnt\/[a-z]\//im
 
 /**
  * The reason a Claude Code sandbox did not start, read from what Claude Code or a command printed (`text`), or
@@ -120,8 +125,9 @@ export function claudeSandboxStartFailure(text: string, platform: NodeJS.Platfor
   if (!required && !program) return undefined
   const said = (required ? required[0] : program![0]).trim()
   if (platform === 'linux') {
-    const missing: BotSandboxPackage[] = [...(/socat (is )?not (installed|found)/i.test(text) ? ['socat' as const] : []), ...(/(bubblewrap|bwrap)[^\n]*not (installed|found)/i.test(text) ? ['bubblewrap' as const] : [])]
+    const missing: BotSandboxPackage[] = [...(/socat (is )?not (installed|found)/i.test(text) ? ['socat' as const] : []), ...(/(bubblewrap|bwrap)[^\n]*not (installed|found)|bubblewrap is required for subprocess env scrubbing/i.test(text) ? ['bubblewrap' as const] : [])]
     if (missing.length) return missingPackages(missing, CLAUDE_SANDBOX_PROVIDER)
+    if (WSL_DRIVE_MKDIR.test(said)) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_WSL_WINDOWS_DRIVE }
     return linuxStartFailure(said, CLAUDE_SANDBOX_PROVIDER)
   }
   if (platform !== 'darwin' && /unsupported platform|not supported on/i.test(said)) return { reason: 'unsupported_os', provider: CLAUDE_SANDBOX_PROVIDER, os: botSandboxOsName(platform), repair: 'none' }
