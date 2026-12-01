@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from "react";
+import { createContext, useContext, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
 import { botFileImageUrl, useFileImage } from "../../../components/bots/BotImages";
 import { botImageSource, fileNameOf } from "../../../components/bots/imageSources";
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
@@ -6,7 +6,8 @@ import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
 import { UNKNOWN_COMPUTER_NAME, useComputer } from "../../../lib/computers";
 import { pictureFailureLine, webPictureFailureLine } from "../../../lib/pictureLoad";
 import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPictures";
-import { PictureLoading, PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
+import { PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
+import { pictureBox } from "../../../../shared/pictureInfo";
 import { useNearViewport } from "../../../lib/nearViewport";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
@@ -43,46 +44,111 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
   return <PictureNotShown label={alt} />;
 }
 
+/**
+ * The most a picture in a reply takes. A thread's message says nothing of its pictures' sizes, so one not shown before
+ * keeps a fixed box (`.an-md-picture`) it is fitted into; one shown before in this window keeps the shape it had.
+ */
+const THREAD_PICTURE_BOUNDS = { maxWidth: 480, maxHeight: 360 };
+/** Sizes of pictures shown in replies, kept for this window; past it, the oldest go. */
+const KEPT_SIZES = 500;
+const shownSizes = new Map<string, { width: number; height: number }>();
+
+/** Notes the size a picture drew at, for the next time its reply is drawn (`usePictureFrame`). */
+function rememberSize(key: string, event: SyntheticEvent<HTMLImageElement>): void {
+  const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+  if (!width || !height) return;
+  shownSizes.delete(key);
+  shownSizes.set(key, { width, height });
+  if (shownSizes.size > KEPT_SIZES) shownSizes.delete(shownSizes.keys().next().value!);
+}
+
+/**
+ * One box for a picture of a reply, from the moment it is named: the same while it is read, once it is shown, and if it
+ * can't be, so the words around it never move. Its shape is the one the picture had when last shown here, chosen once
+ * when the box first draws; a picture that arrives meanwhile is fitted into it.
+ */
+function usePictureFrame(key: string): { style?: CSSProperties; onLoad(event: SyntheticEvent<HTMLImageElement>): void } {
+  const [style] = useState<CSSProperties | undefined>(() => {
+    const known = shownSizes.get(key);
+    if (!known) return undefined;
+    const box = pictureBox(known, THREAD_PICTURE_BOUNDS);
+    return { width: box.width, aspectRatio: `${box.width} / ${box.height}` };
+  });
+  return { style, onLoad: (event) => rememberSize(key, event) };
+}
+
+function PictureFrame({ state, style, label, boxRef, children }: { state: "loading" | "shown" | "failed"; style?: CSSProperties; label: string; boxRef?: (element: HTMLElement | null) => void; children?: ReactNode }) {
+  const loading = state === "loading";
+  return (
+    <span
+      ref={boxRef}
+      className={`an-md-picture is-${state}${style ? " is-sized" : ""}`}
+      style={style}
+      {...(loading ? { role: "img", "aria-busy": true, "aria-label": `${label} (loading)`, title: label } : {})}
+    >
+      {children}
+    </span>
+  );
+}
+
 /** A picture from the web a reply shows: read from the thread's computer, which fetched and kept it, once near the view. */
 function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; messageId: string; src: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
+  const frame = usePictureFrame(`${threadId}\n${messageId}\n${src}`);
   const image = useWebPicture({ kind: "thread", id: threadId }, messageId, src, () => window.mousse.threads.replyImage(threadId, messageId, src), near);
   const node = isQualifiedId(threadId) ? parseQualifiedId(threadId)?.node : undefined;
   const computer = useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const link = webPictureLink(src);
+  const label = alt?.trim() || "Picture";
   // Bytes that turned out not to draw say so beside the link, as a picture that could not be read does.
   const [brokenUrl, setBrokenUrl] = useState<string>();
-  if (image.step === "ready" && brokenUrl === image.url && link) return <WebPictureNotShown label={alt} href={link} why={webPictureFailureLine("not_picture", computer)} />;
-  if (image.step === "ready") return <MessageImage src={image.url} alt={alt} title={src} onError={() => setBrokenUrl(image.url)} />;
+  if (image.step === "ready" && brokenUrl === image.url && link) {
+    return <PictureFrame state="failed" style={frame.style} label={label}><WebPictureNotShown label={alt} href={link} why={webPictureFailureLine("not_picture", computer)} /></PictureFrame>;
+  }
+  if (image.step === "ready") {
+    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={alt} title={src} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
+  }
   if (image.step === "failed") {
     const why = webPictureFailureLine(image.reason, computer);
-    return link ? <WebPictureNotShown label={alt} href={link} why={why} /> : <PictureNotShown label={alt} why={why} />;
+    return <PictureFrame state="failed" style={frame.style} label={label}>{link ? <WebPictureNotShown label={alt} href={link} why={why} /> : <PictureNotShown label={alt} why={why} />}</PictureFrame>;
   }
-  return <PictureLoading label={alt} boxRef={setBox} />;
+  return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
-/** An image file of this computer a reply shows: read once near the view; a quiet box says it is coming until then. */
+/** An image file of this computer a reply shows: read once near the view; its box says it is coming until then. */
 function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
+  const frame = usePictureFrame(`file:${path}`);
   const image = useFileImage(path, near);
   const label = alt?.trim() || fileNameOf(path);
-  if (image?.url) return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image?.failed) return <PictureNotShown label={label} title={path} />;
-  return <PictureLoading label={label} boxRef={setBox} />;
+  // Bytes that don't draw say so in the same box.
+  const [brokenUrl, setBrokenUrl] = useState<string>();
+  if (image?.url && brokenUrl !== image.url) {
+    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
+  }
+  if (image?.failed || image?.url) return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} /></PictureFrame>;
+  return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
 /** An image file of another computer's thread a reply shows: read from there once near the view. */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const [box, setBox] = useState<HTMLElement | null>(null);
   const near = useNearViewport(box);
+  const frame = usePictureFrame(`${threadId}\n${messageId}\n${src}`);
   const image = useReplyImage(threadId, messageId, src, near);
   const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const label = alt?.trim() || fileNameOf(path);
-  if (image.step === "ready") return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image.step === "failed") return <PictureNotShown label={label} title={path} why={pictureFailureLine(image.reason, computer)} />;
-  return <PictureLoading label={label} boxRef={setBox} />;
+  const [brokenUrl, setBrokenUrl] = useState<string>();
+  if (image.step === "ready" && brokenUrl !== image.url) {
+    return <PictureFrame state="shown" style={frame.style} label={label}><MessageImage framed src={image.url} alt={label} title={path} onLoad={frame.onLoad} onError={() => setBrokenUrl(image.url)} /></PictureFrame>;
+  }
+  if (image.step === "ready" || image.step === "failed") {
+    const why = image.step === "failed" ? pictureFailureLine(image.reason, computer) : undefined;
+    return <PictureFrame state="failed" style={frame.style} label={label}><PictureNotShown label={label} title={path} why={why} /></PictureFrame>;
+  }
+  return <PictureFrame state="loading" style={frame.style} label={label} boxRef={setBox} />;
 }
 
 /** A thread's image rule (`MarkdownImages`), kept at module scope so its parsed blocks stay cached. */

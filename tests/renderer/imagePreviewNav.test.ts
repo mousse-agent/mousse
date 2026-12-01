@@ -314,6 +314,38 @@ describe("a picture from the web a thread's reply shows", () => {
     expect(shownSrc()).toBe('blob:web-1')
   })
 
+  it('keeps one box from the moment it is named: the same while it is read, once shown and when it fails; drawn again, it has the shape the picture had', async () => {
+    let hand!: (value: unknown) => void
+    replyImage.mockImplementation(() => new Promise((resolve) => { hand = resolve }))
+    const draw = async () => act(async () => root.render(createElement(MessageList, { messages: reply('Above.\n\n![Ferry](https://example.com/ferry.jpg)\n\nBelow.'), status: 'ready', threadId: 'thread-1' })))
+    await draw()
+    await act(async () => {})
+    const box = host.querySelector<HTMLElement>('.an-md-picture')!
+    expect(box.getAttribute('aria-label')).toBe('Ferry (loading)')
+    // Its size is not known yet: the fixed box.
+    expect(box.classList.contains('is-sized')).toBe(false)
+    await act(async () => { hand({ data: new Uint8Array([7, 8, 9]), mimeType: 'image/jpeg', size: 3 }) })
+    expect(host.querySelector('.an-md-picture')).toBe(box)
+    const image = box.querySelector('img')!
+    expect(image.getAttribute('src')).toBe('blob:web-1')
+    Object.defineProperty(image, 'naturalWidth', { value: 1600 })
+    Object.defineProperty(image, 'naturalHeight', { value: 900 })
+    await act(async () => { image.dispatchEvent(new Event('load')) })
+    // Shown, the box keeps the shape it had: the picture is fitted into it.
+    expect(box.classList.contains('is-sized')).toBe(false)
+    await act(async () => { image.dispatchEvent(new Event('error')) })
+    expect(host.querySelector('.an-md-picture')).toBe(box)
+    expect(box.classList.contains('is-failed')).toBe(true)
+    expect(box.querySelector('a.an-md-image-web')?.getAttribute('aria-label')).toBe('Ferry (Not a picture, open link)')
+    // The thread drawn again: the box has the picture's shape (1600 by 900, fitted to 480 wide) from the start.
+    await act(async () => root.render(createElement('div')))
+    await draw()
+    const again = host.querySelector<HTMLElement>('.an-md-picture')!
+    expect(again.classList.contains('is-sized')).toBe(true)
+    expect(again.style.width).toBe('480px')
+    expect(again.getAttribute('style')).toContain('aspect-ratio: 480 / 270')
+  })
+
   it("says why it couldn't load beside its link, and loads no address itself", async () => {
     replyImage.mockRejectedValue({ code: 'web_picture_failed', message: 'slow', details: { reason: 'web_too_slow' } })
     await act(async () => root.render(createElement(MessageList, { messages: reply('![Ferry](https://example.com/ferry.jpg)'), status: 'ready', threadId: 'thread-1' })))
