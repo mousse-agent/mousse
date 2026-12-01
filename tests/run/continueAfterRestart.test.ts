@@ -1219,14 +1219,35 @@ describe('continue after restart (SPEC §16.4)', () => {
         const second = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true })
         daemons.push(second)
         expect(second.engine.restartTranscriptCrashed(runId)).toBe(true)
-        // As an older build wrote it: the same marker without the field.
+        // As an older build wrote it: the same marker without the field, and a run with no recorded restart cause.
         second.engine.store.appendEvent({ threadId: RESTART_TRANSCRIPTS_THREAD_ID, runId, type: 'restart.transcript_pending', payload: { threadId: thread.id, epoch: 2 } })
+        second.engine.store.db.statement("UPDATE runs SET outcome = json_remove(outcome, '$.restartCause') WHERE run_id = ?").run(runId)
         expect(second.engine.restartTranscriptCrashed(runId)).toBe(false)
         await second.crash()
         rmSync(lease, { force: true })
         const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
         daemons.push(third)
         expect(lines(third, thread.id)).toEqual([expect.objectContaining({ turnId: runId, turnEnd: { cause: 'daemon_restart' } })])
+      })
+
+      // The run's recorded cause decides the mark, whatever the marker says: a full disk, and a requested restart even
+      // when it was forced past its deadline (the epoch never drained, so the marker records a crash).
+      it.each([
+        ['storage_full', { cause: 'crash', reason: 'disk_full' }],
+        ['requested', { cause: 'daemon_restart' }],
+        ['crash', { cause: 'crash' }]
+      ] as const)('a run cut off with restartCause %s is marked %o', async (cause, mark) => {
+        const dir = setupHome()
+        const { thread, runId, lease } = await cutOff(dir, 'crash')
+        holdLease(lease)
+        const second = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 2, orchestratorBoot: true })
+        daemons.push(second)
+        second.engine.store.db.statement("UPDATE runs SET outcome = json_set(outcome, '$.restartCause', ?) WHERE run_id = ?").run(cause, runId)
+        await second.crash()
+        rmSync(lease, { force: true })
+        const third = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 3, orchestratorBoot: true })
+        daemons.push(third)
+        expect(lines(third, thread.id)).toEqual([expect.objectContaining({ turnId: runId, turnEnd: mark })])
       })
     })
   })

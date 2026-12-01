@@ -430,7 +430,8 @@ describe('a bot\'s work subagents as delegations', () => {
       crashed: true,
       whileDown: (paths) => {
         const run = new DatabaseSync(paths.runDb)
-        run.exec(`ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;
+        run.exec(`ALTER TABLE daemon_epochs DROP COLUMN end_cause; DELETE FROM run_schema_migrations WHERE version = 34;
+          ALTER TABLE remote_subagents DROP COLUMN read_only; DELETE FROM run_schema_migrations WHERE version = 33;
           DROP TABLE remote_held_sends; DELETE FROM run_schema_migrations WHERE version = 32;
           DROP TABLE agent_chain_holds; DROP TABLE agent_chains; DELETE FROM run_schema_migrations WHERE version = 31;
           DROP TABLE tree_revisions; DELETE FROM run_schema_migrations WHERE version = 30;

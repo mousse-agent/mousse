@@ -923,5 +923,14 @@ CREATE INDEX remote_held_sends_state ON remote_held_sends(state, created_at);
     sql: `
 ALTER TABLE remote_subagents ADD COLUMN read_only INTEGER CHECK(read_only IS NULL OR read_only IN (0,1));
 `
+  },
+  {
+    // Why a daemon went down (`DaemonEpochRecord.endCause`): `live` from its boot until its shutdown starts, then
+    // `requested`, `crash` or `storage_full`. A row still `live` at the next boot died with no shutdown (an abrupt exit);
+    // NULL is a row from before this column, whose cause is unknown. `ended_at` keeps its meaning (a drained stop).
+    version: 34,
+    sql: `
+ALTER TABLE daemon_epochs ADD COLUMN end_cause TEXT CHECK(end_cause IS NULL OR end_cause IN ('live','requested','crash','storage_full'));
+`
   }
 ]

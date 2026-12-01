@@ -42,6 +42,54 @@ export function isChildPipeReadFailure(error: unknown): boolean {
   return code === 'ENOTCONN' && syscall === 'read' && /\bcreateSocket\b[\s\S]*\bChildProcess\.spawn\b/.test(error.stack ?? '')
 }
 
+/** The shutdown reason of an uncaught failure that came from a full disk (`daemonStopCauseOf` reads it as `storage_full`). */
+export const STORAGE_FULL_SHUTDOWN_REASON = 'storage_full'
+/** The shutdown reason of any other uncaught failure (a crash). */
+export const CRASH_SHUTDOWN_REASON = 'uncaughtException'
+/** The shutdown reason of a start that failed after the service was built (a crash, unless the disk was full). */
+export const STARTUP_FAILED_SHUTDOWN_REASON = 'startup-failed'
+
+const SQLITE_FULL = 13
+
+/**
+ * Whether a failure came from a full disk: SQLite's "database or disk is full" (`SQLITE_FULL`), or a file write's
+ * `ENOSPC` / `EDQUOT`, on the error or a cause behind it. A disk I/O error (`SQLITE_IOERR`) is not: it is a failing disk
+ * or file, so it stays a crash.
+ */
+export function isStorageFullError(error: unknown): boolean {
+  let current: unknown = error
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    const { errcode, code, message } = current as { errcode?: unknown; code?: unknown; message?: unknown }
+    if (typeof errcode === 'number' && (errcode & 255) === SQLITE_FULL) return true
+    if (code === 'ENOSPC' || code === 'EDQUOT' || code === 'SQLITE_FULL') return true
+    if (typeof message === 'string' && /database or disk is full|no space left on device|\bENOSPC\b/i.test(message)) return true
+    current = (current as { cause?: unknown }).cause
+  }
+  return false
+}
+
+/**
+ * Why the daemon is going down, from its shutdown reason: an uncaught failure is a crash (or a full disk, when it came
+ * from one); every other reason (a stop request, a signal, the app quitting or updating) is a stop someone asked for.
+ */
+export function daemonStopCauseOf(reason: string): 'requested' | 'crash' | 'storage_full' {
+  if (reason === STORAGE_FULL_SHUTDOWN_REASON) return 'storage_full'
+  if (reason === CRASH_SHUTDOWN_REASON || reason === STARTUP_FAILED_SHUTDOWN_REASON) return 'crash'
+  return 'requested'
+}
+
+/**
+ * Records why the daemon is going down on every open profile (`MousseMainService.noteStopCause`), from its shutdown
+ * reason, before anything drains. Never throws: recording why is best effort, and the stop goes on.
+ */
+export function noteDaemonStopCause(state: { mms: { noteStopCause(cause: 'requested' | 'crash' | 'storage_full'): void } | null }, reason: string): void {
+  try {
+    state.mms?.noteStopCause(daemonStopCauseOf(reason))
+  } catch {
+    // The stop itself goes on.
+  }
+}
+
 export function createProcessFailureHandlers(deps: ProcessFailureHandlerDeps): ProcessFailureHandlers {
   let crashing = false
   return {
@@ -63,7 +111,8 @@ export function createProcessFailureHandlers(deps: ProcessFailureHandlerDeps): P
         timer.unref?.()
       })
       void Promise.race([
-        deps.shutdown('uncaughtException', 1).catch(() => undefined),
+        // Why it went down is recorded as the shutdown starts: a full disk, or a crash.
+        deps.shutdown(isStorageFullError(error) ? STORAGE_FULL_SHUTDOWN_REASON : CRASH_SHUTDOWN_REASON, 1).catch(() => undefined),
         timeout
       ]).finally(() => {
         if (timer) clearTimeout(timer)

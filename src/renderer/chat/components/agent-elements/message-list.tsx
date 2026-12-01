@@ -439,6 +439,9 @@ function FoldedSubagentsCount({ count }: { count: number }) {
   );
 }
 
+/** A crash whose reason was a full disk (`TurnEnd.reason`). */
+const DISK_FULL_WORDS = { word: "Interrupted", detail: "Mousse stopped during this turn because the disk was full." };
+
 const TURN_END_WORDS: Record<TurnEnd["cause"], { word: string; detail: string }> = {
   user: { word: "Stopped", detail: "You stopped this turn before it finished." },
   agent: { word: "Stopped", detail: "An agent in another thread stopped this turn." },
@@ -458,7 +461,7 @@ function FinishedLabel({ durationMs, continued = false, end }: { durationMs: num
     const text = durationMs == null ? (continued ? "Continued" : "Worked") : continued ? formatContinuedFor(durationMs) : formatWorkedFor(durationMs);
     return <span title={long}>{text}</span>;
   }
-  const { word, detail } = TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user;
+  const { word, detail } = end.cause === "crash" && end.reason === "disk_full" ? DISK_FULL_WORDS : TURN_END_WORDS[end.cause] ?? TURN_END_WORDS.user;
   const why = end.tools?.length ? `${detail} May have run: ${end.tools.join(", ")}` : detail;
   return (
     <span className="turn-work-end" data-turn-end={end.cause} title={why}>
@@ -835,6 +838,8 @@ export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; end?: Turn
 export type TurnEndMark = {
   messageId: string;
   cause: TurnEnd["cause"];
+  /** With `crash`: what brought Mousse down, when known (`disk_full`). */
+  reason?: TurnEnd["reason"];
   tools?: string[];
   /**
    * When a Stop ended the turn: its line is written as the turn stops. A restart's or a crash's line can be written at
@@ -859,6 +864,7 @@ function turnEndMark(marker: UIMessage, end: TurnEnd): TurnEndMark {
     mark = {
       messageId: marker.id,
       cause: end.cause,
+      ...(end.reason ? { reason: end.reason } : {}),
       ...(end.tools?.length ? { tools: end.tools } : {}),
       ...(stoppedAt != null ? { endedAt: stoppedAt } : {}),
     };

@@ -69,7 +69,7 @@ import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
 import { isPersonMessage } from './run/mcp/appTools/agentMessage'
 import { EffectWorker } from './run/EffectWorker'
-import { TERMINAL_RUN_STATUSES, type RunRecord, type ThreadEvent } from './run/types'
+import { TERMINAL_RUN_STATUSES, type DaemonEndCause, type RunRecord, type ThreadEvent } from './run/types'
 import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
 import { readRunResultText } from './run/delegation/hold'
 import { Reconciler } from './run/Reconciler'
@@ -2794,7 +2794,28 @@ export class MmsProfileServices {
   }
 
   /** Close admission synchronously, before any teardown await can admit another request. */
+  /**
+   * Why this profile's run engine is going down, before anything drains (`RunEngine.noteEnding`): the daemon says so
+   * first when it knows (a crash, a full disk); any other stop is one someone asked for (`beginShutdown`).
+   */
+  noteStopCause(cause: DaemonEndCause): void {
+    this.noteRunEngineStopCause(cause)
+  }
+
+  /** This profile's own part of `noteStopCause`: its run engine's epoch, and nothing else. */
+  noteRunEngineStopCause(cause: DaemonEndCause): void {
+    // A partially constructed profile has no engine yet.
+    const engine = this.runEngine as RunEngine | undefined
+    try {
+      engine?.noteEnding(cause)
+    } catch (error) {
+      console.warn('why the profile is stopping could not be noted', error)
+    }
+  }
+
   beginShutdown(): void {
+    // Unless the daemon already said why (a crash, a full disk), this stop is one someone asked for.
+    this.noteRunEngineStopCause('requested')
     // The start's deferred passes stop at their next step; what waits for the lifecycle pass goes on (and is refused).
     this.startupWorkStopped = true
     this.cancelPlaceSweep?.()

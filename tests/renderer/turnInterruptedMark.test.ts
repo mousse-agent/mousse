@@ -75,6 +75,12 @@ describe('the mark on a cut-off turn', () => {
     expect(host.textContent).not.toContain(RESTART_INTERRUPTED_TEXT)
   })
 
+  // A crash from a full disk carries its reason beside the cause, so a viewer that predates it still reads a crash.
+  it('a crash whose reason was a full disk says so in its tooltip', () => {
+    show([...turn('r1', 0), stopLine('r1', { cause: 'crash', reason: 'disk_full' }, 7, RESTART_INTERRUPTED_TEXT)])
+    expect(marks()).toEqual([{ word: 'Interrupted after 7s', title: 'Mousse stopped during this turn because the disk was full.' }])
+  })
+
   it('a crash that may have run tools names them in the tooltip', () => {
     show([...turn('r1', 0), stopLine('r1', { cause: 'crash', tools: ['bash'] }, 8, RESTART_INTERRUPTED_TEXT)])
     expect(marks()).toEqual([{ word: 'Interrupted after 7s', title: 'Mousse quit during this turn. May have run: bash' }])
