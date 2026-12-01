@@ -49,13 +49,15 @@ function serversText(on: boolean, network: BotSandboxNetwork['kind']): { text: s
 /**
  * On or off, Files, Network and Local servers: the Sandbox dialog's settings, and New bot's Sandbox step. `reach`: the
  * summary from the bot's computer, for a made bot; New bot has none. `blocked`: why nothing can change here (tooltip).
+ * `botId`: the made bot, handed to the Files section; New bot has none.
  */
-export function BotSandboxControls({ value, onChange, busy = false, blocked, reach }: {
+export function BotSandboxControls({ value, onChange, busy = false, blocked, reach, botId }: {
   value: { sandbox: 'on' | 'off'; network: BotSandboxNetwork }
   onChange(change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork }): void
   busy?: boolean
   blocked?: string
   reach?: readonly BotSandboxReachLine[]
+  botId?: string
 }) {
   const networkId = useId()
   const on = value.sandbox === 'on'
@@ -71,7 +73,7 @@ export function BotSandboxControls({ value, onChange, busy = false, blocked, rea
   return <>
     <BotSandboxItem title={BOT_SANDBOX_SWITCH} testId="bot-sandbox-switch"
       control={<span title={blocked ?? (on ? undefined : OFF_TIP)}><Switch label={BOT_SANDBOX_SWITCH} checked={on} disabled={locked} onChange={(next) => onChange({ sandbox: next ? 'on' : 'off' })} /></span>} />
-    <BotSandboxFiles on={on} {...(reach?.find((line) => line.id === 'files') ? { line: reach.find((line) => line.id === 'files')! } : {})} />
+    <BotSandboxFiles on={on} {...(botId ? { botId } : {})} {...(reach?.find((line) => line.id === 'files') ? { line: reach.find((line) => line.id === 'files')! } : {})} />
     <BotSandboxItem title="Network" titleId={networkId} dimmed={!on} testId="bot-sandbox-network"
       control={<span title={blocked ?? (!on ? 'Applies when the sandbox is on.' : saved)}><Segmented<BotSandboxNetworkKind | 'open'> value={kind} ariaLabelledBy={networkId} disabled={locked || !on}
         options={BOT_SANDBOX_NETWORK_KINDS.map((option) => ({ value: option, label: BOT_SANDBOX_NETWORK_NAMES[option], title: BOT_SANDBOX_NETWORK_TIPS[option] }))}
@@ -152,7 +154,7 @@ export function BotSandboxDialog({ bot, detail, onClose }: { bot: Pick<BotSummar
   return <Modal open title={BOT_SANDBOX_LABEL} onClose={close} className={`bot-sandbox-dialog${closing ? ' is-closing' : ''}`}>
     <p className="bot-sandbox-where" title="A bot's sandbox is kept on the computer that runs it">On {view.computer}</p>
     <div className="bot-sandbox-section" data-testid="bot-sandbox-dialog">
-      <BotSandboxControls value={view.setting} busy={busy} {...(blocked ? { blocked } : {})} reach={reach}
+      <BotSandboxControls value={view.setting} busy={busy} {...(blocked ? { blocked } : {})} reach={reach} botId={bot.id}
         onChange={(change) => void store().set(bot.id, change, true)} />
       {secrets !== undefined && <>
         {secrets.length
