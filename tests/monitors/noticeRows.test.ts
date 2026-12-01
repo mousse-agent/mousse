@@ -10,7 +10,7 @@ import type { UIMessage } from 'ai'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { OpenableNoticeRow } from '../../src/renderer/chat/components/agent-elements/tools/SubagentNotice'
 import { SubagentCardsContext } from '../../src/renderer/chat/components/agent-elements/tools/subagent-cards-context'
-import { monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
+import { collapseMonitorRepeats, isMonitorOnlyNotice, monitorNoticeLine } from '../../src/renderer/chat/adapters/subagentNotice'
 import { planWakeNotice } from '../../src/mms/run/delegation/notice'
 import type { AgentNotePayload, InboxRecord, MonitorEventPayload, ThreadWakePayload } from '../../src/mms/run/types'
 import type { SubagentNoticeItem } from '../../src/shared/subagents'
@@ -105,5 +105,57 @@ describe('the transcript', () => {
     expect(html).not.toContain('chat-user-bubble')
     const open = renderToStaticMarkup(createElement(OpenableNoticeRow, { item: planned.items[0]!, initiallyOpen: true }))
     expect(open).toContain('<div class="subagent-notice-words" data-kind="note">Merge it if green.</div>')
+  })
+})
+
+describe('commands in a finished turn', () => {
+  const command = (id: string, title: string, end: NonNullable<SubagentNoticeItem['monitor']>['end'], tail?: string): SubagentNoticeItem =>
+    ({ delegationId: id, childThreadId: 'parent', title, runStatus: 'monitor', fullyShown: true, event: 'monitor', monitor: { kind: 'background', lines: [], end, ...(tail ? { tail } : {}) } })
+  const message = (id: string, role: 'user' | 'assistant', parts: unknown[], metadata?: unknown): UIMessage =>
+    ({ id, role, parts, createdAt: '2026-11-20T12:00:00.000Z', metadata }) as unknown as UIMessage
+  const render = (messages: UIMessage[]) =>
+    renderToStaticMarkup(createElement(SubagentCardsContext.Provider, { value: new Map() }, createElement(MessageList, { messages, status: 'ready' })))
+  const nightly = (n: number) => command(`watch-${n}`, 'Watch nightly run 46414566262', { reason: 'exit', code: 0 }, `run ${n} ok`)
+
+  it('a notice is monitor-only when every item is a monitor event', () => {
+    expect(isMonitorOnlyNotice([nightly(1)])).toBe(true)
+    expect(isMonitorOnlyNotice([nightly(1), { delegationId: 'd', childThreadId: 'c', title: 'Reviewer', runStatus: 'completed', fullyShown: true }])).toBe(false)
+    expect(isMonitorOnlyNotice([])).toBe(false)
+  })
+
+  it('identical rows collapse into the last one with a count; different ones stay', () => {
+    const restart = command('npm', 'npm ci, build helper', { reason: 'restart' })
+    const collapsed = collapseMonitorRepeats([[nightly(1)], null, [nightly(2), restart], [nightly(3)]])
+    expect(collapsed[0]).toEqual([])
+    expect(collapsed[1]).toBeNull()
+    expect(collapsed[2]).toEqual([restart])
+    expect(collapsed[3]).toEqual([{ ...nightly(3), repeats: 3 }])
+  })
+
+  it('a notice that also reports a subagent is left as it is', () => {
+    const result: SubagentNoticeItem = { delegationId: 'd', childThreadId: 'c', title: 'Reviewer', runStatus: 'completed', fullyShown: true }
+    expect(collapseMonitorRepeats([[nightly(1), result], [nightly(2)]])).toEqual([[nightly(1), result], [{ ...nightly(2) }]])
+  })
+
+  it('fold behind "Worked for" instead of piling up above the answer, one row per command with its count', () => {
+    const notices = [1, 2, 3, 4].map((n) => message(`n${n}`, 'user', [{ type: 'text', text: '<mousse_notice kind="monitor_event" />' }], { subagentNotice: [nightly(n)] }))
+    const html = render([
+      message('u1', 'user', [{ type: 'text', text: 'Ship it' }]),
+      message('a1', 'assistant', [{ type: 'tool-Bash', toolCallId: 'c1', state: 'output-available', input: { command: 'gh run watch' }, output: 'ok' }], { endedAt: Date.parse('2026-11-20T12:10:00.000Z') }),
+      ...notices,
+      message('a2', 'assistant', [{ type: 'text', text: 'Nightly is green.' }], { endedAt: Date.parse('2026-11-20T12:20:00.000Z') })
+    ])
+    expect(html).toContain('Nightly is green.')
+    expect(html).toContain('Worked for')
+    // Closed, the fold mounts nothing of the work: no command rows above the answer.
+    expect(html).not.toContain('Command “Watch nightly run 46414566262”')
+  })
+
+  it('opened, the commands read as one row with a count', () => {
+    const row = renderToStaticMarkup(createElement(OpenableNoticeRow, { item: { ...nightly(4), repeats: 10 } }))
+    expect(row).toContain('Command “Watch nightly run 46414566262”')
+    expect(row).toContain('finished')
+    expect(row).toContain('×10')
+    expect(row).toContain('aria-label="10 times"')
   })
 })
