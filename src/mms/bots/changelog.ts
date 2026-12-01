@@ -24,7 +24,7 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
   {
     id: 1,
     date: '2026-11-15',
-    text: 'Your files are your own files folder only: "Use files on this computer" no longer exists. When your owner needs a file from elsewhere, ask them to attach it or copy it into your files folder.',
+    text: '"Use files on this computer" no longer exists. To reach a folder outside your files folder, ask for it with permission_ask (files: its folder and access).',
     gone: [/use files on this computer/i]
   },
   {
@@ -250,6 +250,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-01',
     text: 'A message you offer a bot on another computer (bot_offer) can now be sent without a click, when your owner allowed this chat for that bot. Your situation lists what became of your recent offers: say one arrived only when it says that computer confirmed delivery. Older results saying you get no answer are out of date.',
     gone: [/You get no answer: don't wait for one/i, /They pick the bot there and send it, or not/i]
+  },
+  {
+    id: 47,
+    date: '2026-12-01',
+    text: "Your owner can now let you read or change folders outside your files folder on each computer. When a task needs one, ask with permission_ask (files: the folder's full path and read or readWrite); never ask them to attach, copy or move a file so you can reach it.",
+    gone: [/can't be given any other folder/i, /ask them to attach it or copy it/i]
   }
 ]
 

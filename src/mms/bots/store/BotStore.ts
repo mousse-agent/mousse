@@ -21,6 +21,8 @@ import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { isBotSandboxNetwork, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
+import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
+import { fileAccessScopeOf } from '../files/fileAccessScope'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -623,6 +625,21 @@ CREATE TABLE bot_sandbox(
   bot_id TEXT PRIMARY KEY,
   sandbox TEXT NOT NULL CHECK(sandbox IN ('on','off')),
   network_json TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+) STRICT;
+`
+  },
+  {
+    // The owner's file access of each bot on this computer (docs/bots.md "File access", `BotFileAccess`): which folders
+    // beyond its files folder it may read or change. Kept apart from its grants, never part of a grant's digest, never
+    // moved with the bot. `scope_json`: a versioned `BotFileAccessScope`. No row: no folders, revision 0. `revision`
+    // goes up with each change; the owner's change names the revision it read.
+    version: 20,
+    sql: `
+CREATE TABLE bot_file_access(
+  bot_id TEXT PRIMARY KEY,
+  scope_json TEXT NOT NULL,
   revision INTEGER NOT NULL,
   updated_at TEXT NOT NULL
 ) STRICT;
@@ -1702,6 +1719,36 @@ export class BotStore {
     })
   }
 
+  // -- File access (bot_file_access, v20) ---------------------------------------------------------
+
+  /** The bot's file access on this computer: no folders (revision 0) before its first change. */
+  fileAccess(botId: string): BotFileAccessSetting {
+    const row = this.get('SELECT scope_json, revision FROM bot_file_access WHERE bot_id = ?', botId)
+    if (!row) return { scope: BOT_FILE_ACCESS_NONE, revision: 0 }
+    return { scope: fileAccessScopeOf(String(row.scope_json)), revision: Number(row.revision) }
+  }
+
+  /**
+   * The owner's change, worked out by `next` from the setting as it stands, written only when `expectedRevision` is the
+   * row's revision (`stale` otherwise, and nothing changes). `also` runs in the same transaction after the write (the
+   * ask card's settlement); when it throws, nothing is written. A change that changes nothing keeps the revision.
+   */
+  setFileAccess<T>(botId: string, expectedRevision: number, next: (before: BotFileAccessSetting) => BotFileAccessScope, also?: (setting: BotFileAccessSetting, changed: boolean) => T): { setting: BotFileAccessSetting; changed: boolean; also?: T } | { stale: BotFileAccessSetting } {
+    return this.db.transaction(() => {
+      const before = this.fileAccess(botId)
+      if (expectedRevision !== before.revision) return { stale: before }
+      const scope = next(before)
+      const json = JSON.stringify({ v: 1, ...scope })
+      const changed = json !== JSON.stringify({ v: 1, ...before.scope })
+      if (changed) {
+        this.run('INSERT INTO bot_file_access(bot_id, scope_json, revision, updated_at) VALUES(?, ?, ?, ?) ON CONFLICT(bot_id) DO UPDATE SET scope_json = excluded.scope_json, revision = excluded.revision, updated_at = excluded.updated_at',
+          botId, json, before.revision + 1, this.now())
+      }
+      const setting = changed ? this.fileAccess(botId) : before
+      return { setting, changed, ...(also ? { also: also(setting, changed) } : {}) }
+    })
+  }
+
   /** The launchers parked work met unavailable (`BotSandboxCard.entry`), kept while it waits for the sandbox. */
   sandboxNeeds(activationId: string): Set<string> {
     const row = this.get('SELECT value FROM bot_memory_state WHERE key = ?', `sandbox-needs:${activationId}`)
@@ -2748,6 +2795,7 @@ export class BotStore {
     this.run('DELETE FROM bot_escalations WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_grants WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_sandbox WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_file_access WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_contexts WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_reminders WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_work_notes WHERE bot_id = ?', botId)

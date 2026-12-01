@@ -57,6 +57,7 @@ interface Classified {
 const READ_TOOLS = new Set(['read', 'list', 'search'])
 const WRITE_TOOLS = new Set(['edit', 'write'])
 const LOOK_BACK_TOOLS = new Set(['memory_search', 'memory_read', 'memory_list'])
+const HOSTED_FILE_TOOLS: Readonly<Record<string, string>> = { files_read: 'read', files_list: 'list', files_write: 'write' }
 const PATH_ARGUMENTS = ['path', 'file_path', 'filePath', 'notebook_path', 'directory', 'dir'] as const
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {})
@@ -167,6 +168,9 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
   const tool = chipToolName(name)
   const args = record(input)
   if (READ_TOOLS.has(tool) || WRITE_TOOLS.has(tool)) return classifyFile(tool, input, ctx)
+  // Mousse's hosted file tools read as the built-ins they stand for.
+  const hosted = HOSTED_FILE_TOOLS[tool]
+  if (hosted) return classifyFile(hosted, input, ctx)
   if (LOOK_BACK_TOOLS.has(tool)) {
     const query = tool === 'memory_search' ? str(args.query) : undefined
     return { kind: 'lookback', icon: 'memory', live: 'looking back', ...(query ? { detail: shortChipText(query, 30) } : {}) }

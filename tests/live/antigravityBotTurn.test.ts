@@ -21,6 +21,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { RunCounters } from '../../src/mms/harness/budget'
 import type { BotAuthority, NormalisedCall } from '../../src/shared/bots/personal/authority'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const live = process.env.MOUSSE_LIVE_AGY === '1'
 const binary = process.env.MOUSSE_AGY_BINARY || findOnPath(cliNames('agy'), { env: process.env, searchPath: agyStandalonePaths() })
@@ -39,7 +40,7 @@ const scratchDir = (name: string) => {
 /** A bot authority granting files and commands in `cwd` only, recording each call it checks. */
 function botFor(cwd: string): { bot: Pick<BotAuthority, 'check'>; checked: NormalisedCall[] } {
   const checked: NormalisedCall[] = []
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'live-activation',
     role: 'activation',
     permissions: { tools: ['read', 'list', 'search', 'edit', 'write', 'shell'], appTools: [], mcp: [], skills: [], workspace: { roots: [cwd], access: 'write', scratch: scratchDir('scratch') } },

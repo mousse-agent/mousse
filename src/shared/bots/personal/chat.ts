@@ -6,6 +6,7 @@ import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
 import type { ComputerFailureKind } from '../../bridge/computerErrors'
 import type { BotLane, BuiltInBot } from './definition'
+import type { BotFileAsk } from './fileAccess'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -83,6 +84,12 @@ export interface BotAskCard {
    */
   once?: true
   allowedOnce?: true
+  /**
+   * A folder ask (`{files: {folder, access}}`): the folder and access the bot asked for, and why. Its card answers Read
+   * only, Read and write (`bots.fileAccess.set` with the ask's id, widened to the drive or the whole computer if the owner
+   * picks) or Don't allow (`not_now`); a plain Allow is refused. Absent from other asks and from older services.
+   */
+  files?: BotFileAsk & { reason?: string }
 }
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'

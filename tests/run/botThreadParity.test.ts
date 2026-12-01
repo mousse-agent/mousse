@@ -24,6 +24,7 @@ import { botVariantSays, canonicalToolName } from '../../src/shared/toolAliases'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const NOW = '2026-11-16T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
@@ -63,7 +64,7 @@ describe('a bot uses what a thread\'s agent can', () => {
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
     const role = options.role ?? 'activation'
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
       // The bot's command sandbox off: its commands run like the owner's own.
       sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'this computer', runner: async () => ({ kind: 'open', revision: 1 }) },

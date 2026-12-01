@@ -99,7 +99,9 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
     'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
     'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
-    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } },
+    'bots.fileAccess.get': { botId },
+    'bots.fileAccess.set': { botId, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices' && name !== 'bots.transfer.import') as Named[]

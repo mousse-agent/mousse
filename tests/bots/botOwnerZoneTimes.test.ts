@@ -10,6 +10,7 @@ import { BOT_DEFAULT_APP_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
 import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const INDIA = 'Asia/Calcutta'
 
@@ -95,7 +96,7 @@ describe('a bot\'s memory, on its owner\'s clock', () => {
     turns.register(appTurn({
       threadId: 'thread-a',
       runId: run.runId,
-      bot: createBotAuthority({
+      bot: createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-1',
         role: 'activation',
         permissions: { tools: [], appTools: [...BOT_DEFAULT_APP_TOOLS], mcp: [], skills: [], workspace: null },

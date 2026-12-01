@@ -251,7 +251,7 @@ describe('bot method params', () => {
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger; nor is an offer's
     // outcome, which the same report again leaves as it was.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.systemInstructions.get', 'bots.transfer.read'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.chat.webPicture', 'bots.devices.get', 'bots.fileAccess.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.offers.outcome', 'bots.sandbox.get', 'bots.sandbox.install', 'bots.systemInstructions.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({ 'bots.offers.outcome': { capability: 'chat', mutating: false } })
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
@@ -289,6 +289,8 @@ describe('bot method params', () => {
       'bots.systemInstructions.set': { capability: 'write', mutating: true },
       'bots.sandbox.get': { capability: 'read', mutating: false },
       'bots.sandbox.set': { capability: 'write', mutating: true },
+      'bots.fileAccess.get': { capability: 'read', mutating: false },
+      'bots.fileAccess.set': { capability: 'write', mutating: true },
       'bots.sandbox.install': { capability: 'write', mutating: false },
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
@@ -706,6 +708,8 @@ describe('the bot level of the calling device', () => {
       'bots.systemInstructions.set': { botId: BOT, text: 'My own rules.', window: 'person' },
       'bots.sandbox.get': { botId: BOT },
       'bots.sandbox.set': { botId: BOT, sandbox: 'off', window: 'person' },
+      'bots.fileAccess.get': { botId: BOT },
+      'bots.fileAccess.set': { botId: BOT, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' },
       'bots.sandbox.install': { botId: BOT, window: 'person' },
       'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
       'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
