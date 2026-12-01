@@ -96,6 +96,11 @@ interface Attachment {
   busy?: boolean
   /** Snapshots waiting for the stream's first snapshot, told when it fails busy. */
   readyWaiters: Set<() => void>
+  /**
+   * A window's `focus` tried to attach and failed: the read that window makes next (`snapshot` with the same lease)
+   * takes this failure instead of trying again. Used once; any other attempt, or the lease letting go, clears it.
+   */
+  focusFailed?: { lease: string; error: unknown }
   /** Attempts to attach again since the stream last caught up. */
   retries?: number
   /** The next attempt to attach again, while the thread is in view. */
@@ -201,7 +206,11 @@ export class AttachedThreads {
     this.touch(attachment)
     // A computer that is offline keeps the lease; the thread is attached when it is back. Any other failure is tried
     // again while the thread stays in view.
-    await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+    await this.attach(attachment).catch((error: unknown) => {
+      // The window reads the thread next: that read is given this failure, not a second attempt (`snapshot`).
+      attachment.focusFailed = { lease, error }
+      this.attachFailed(attachment, error)
+    })
   }
 
   unfocus(lease: string, node: NodeId, threadId: string): void {
@@ -209,6 +218,7 @@ export class AttachedThreads {
     held?.delete(this.key(node, threadId))
     if (held && !held.size) this.leases.delete(lease)
     const attachment = this.threads.get(this.key(node, threadId))
+    if (attachment?.focusFailed?.lease === lease) attachment.focusFailed = undefined
     if (attachment && !this.focused(attachment)) this.touch(attachment)
   }
 
@@ -219,6 +229,7 @@ export class AttachedThreads {
     this.leases.delete(lease)
     for (const key of held) {
       const attachment = this.threads.get(key)
+      if (attachment?.focusFailed?.lease === lease) attachment.focusFailed = undefined
       if (attachment && !this.focused(attachment)) this.touch(attachment)
     }
   }
@@ -424,6 +435,8 @@ export class AttachedThreads {
   private attach(attachment: Attachment): Promise<void> {
     if (attachment.handle) return Promise.resolve()
     if (attachment.attaching) return attachment.attaching
+    // A new attempt (a retry, the computer back online, another window's read): an earlier failure no longer stands.
+    attachment.focusFailed = undefined
     const { hub, client } = this.options
     // The hub can report the stream failed before its attach has returned: that handle is not kept.
     let failed = false
@@ -519,16 +532,16 @@ export class AttachedThreads {
     if (attachment.handle && !attachment.catching && !attachment.stale) attachment.confirmedAt = Date.now()
     if (update.kind === 'snapshot') {
       const before = this.told(attachment)
-      const resync = attachment.installed || before !== undefined
       attachment.replica = false
       attachment.served = undefined
       attachment.view.install(update.value)
       attachment.installed = true
       attachment.markReady()
-      // The first live snapshot after a whole read or the offline copy, and any snapshot after the first (the
-      // computer restarted, or the link was lost for long), replaces what windows hold: at once, or, while the
-      // stream catches up, once it has.
-      if (resync && this.focused(attachment)) {
+      // A thread in view is given the stream's transcript as soon as it has one: the first, which a window opening
+      // the thread shows before the rest of its snapshot (agents, tasks, terminals) is read; one after a whole read or
+      // the offline copy; and any later one (the computer restarted, or the link was lost for long). At once, or,
+      // while the stream catches up, once it has.
+      if (this.focused(attachment)) {
         if (attachment.catching) attachment.catching.owed ??= before ?? { questions: [], active: false }
         else this.pushResync(attachment, before)
       }
@@ -750,15 +763,21 @@ export class AttachedThreads {
    * the view the stream feeds; a routed read adds what the stream does not carry (agents, tasks,
    * terminals, claimed messages, activity). A computer that cannot be reached answers from the copy
    * of the stream kept on disk, marked as such.
+   *
+   * `lease`: the connection reading it. A window opening a thread holds it first (`focus`); when that attempt to
+   * attach failed, this read takes its failure rather than trying again at once.
    */
-  async snapshot(node: NodeId, threadId: string, qualified: string): Promise<unknown> {
+  async snapshot(node: NodeId, threadId: string, qualified: string, lease?: string): Promise<unknown> {
     const attachment = this.obtain(node, threadId)
     this.touch(attachment)
     let online = true
     let streamed = true
     // Why the computer could not be reached, in its own words (offline, not sharing, needs an update, did not answer).
     let unreached: DomainRpcError | undefined
+    const failed = lease !== undefined && attachment.focusFailed?.lease === lease ? attachment.focusFailed : undefined
+    attachment.focusFailed = undefined
     try {
+      if (failed && !attachment.handle && !attachment.attaching) throw failed.error
       await this.attach(attachment)
       await this.waitReady(attachment)
       // The first view is the newest: what the stream replays to catch up is in it, not sent after it. A slow one

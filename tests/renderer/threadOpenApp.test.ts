@@ -46,6 +46,7 @@ const listeners: {
   selected?: (payload: { id: string }) => void
   view?: (view: unknown) => void
   message?: (payload: { threadId: string; message: unknown }) => void
+  messages?: (payload: { threadId: string; messages: unknown[]; replace?: boolean }) => void
 } = {}
 function bridge(): unknown {
   const pending: Record<string, unknown> & (() => void) = Object.assign(() => {}, {})
@@ -58,6 +59,7 @@ function bridge(): unknown {
       if (path === 'threads' && key === 'onSelected') return (listener: typeof listeners.selected) => { listeners.selected = listener; return () => undefined }
       if (path === 'threads' && key === 'onView') return (listener: typeof listeners.view) => { listeners.view = listener; return () => undefined }
       if (path === 'orchestrator' && key === 'onThreadMessage') return (listener: typeof listeners.message) => { listeners.message = listener; return () => undefined }
+      if (path === 'orchestrator' && key === 'onThreadMessages') return (listener: typeof listeners.messages) => { listeners.messages = listener; return () => undefined }
       if (path === 'threads' && key === 'select') return async () => undefined
       return node(String(key))
     },
@@ -69,6 +71,7 @@ function bridge(): unknown {
 const { default: App } = await import('../../src/renderer/App')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { selectThread } = await import('../../src/renderer/lib/threadActions')
+const { qualifyId } = await import('../../src/shared/threadRef')
 
 let host: HTMLDivElement
 let root: Root
@@ -142,5 +145,44 @@ describe('opening a thread the window has no transcript for', () => {
     act(() => listeners.view!({ threadId: 't-live', messages: [message('live-1')], agents: [], tasks: [] }))
     await settle()
     expect(shown()).toEqual({ thread: 't-live', messages: 'live-1 live-2' })
+  })
+})
+
+describe('opening a thread of another computer', () => {
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const remote = (id: string) => qualifyId(NODE, id)
+  async function mounted(): Promise<void> {
+    act(() => root.render(createElement(App)))
+    await settle()
+    act(() => useAppStore.setState({ workspaceReady: true, threads: [...useAppStore.getState().threads, started(remote('r1')), started(remote('r2')), started(remote('r3'))] as never }))
+  }
+
+  it('shows it as soon as its whole transcript arrives; the view that follows adds its agents and keeps a message that came live', async () => {
+    await mounted()
+    await act(async () => { void selectThread(remote('r1')) })
+    act(() => listeners.selected!({ id: remote('r1') }))
+    expect(shown().thread).toBe('t-shown')
+    // The transcript, sent as soon as the stream has it, while the rest of the view is still being read.
+    act(() => listeners.messages!({ threadId: remote('r1'), messages: [message('r1-1')], replace: true }))
+    expect(shown()).toEqual({ thread: remote('r1'), messages: 'r1-1' })
+    act(() => listeners.message!({ threadId: remote('r1'), message: { ...message('r1-2'), timestamp: new Date(Date.now() + 1000).toISOString() } }))
+    await settle()
+    expect(shown()).toEqual({ thread: remote('r1'), messages: 'r1-1 r1-2' })
+    // The rest of the view, read before that message, brings the agents and leaves the transcript as it is.
+    act(() => listeners.view!({ threadId: remote('r1'), messages: [message('r1-1')], agents: [{ id: 'agent-1', name: 'Helper' }], tasks: [] }))
+    await settle()
+    expect(shown()).toEqual({ thread: remote('r1'), messages: 'r1-1 r1-2' })
+    expect(useAppStore.getState().agents.map((agent) => agent.id)).toEqual(['agent-1'])
+  })
+
+  it('keeps the transcript of a thread the window moved away from aside, and shows only the one now chosen', async () => {
+    await mounted()
+    await act(async () => { void selectThread(remote('r2')) })
+    await act(async () => { void selectThread(remote('r3')) })
+    act(() => listeners.messages!({ threadId: remote('r2'), messages: [message('r2-1')], replace: true }))
+    expect(shown()).toEqual({ thread: 't-shown', messages: 'shown-1' })
+    act(() => listeners.messages!({ threadId: remote('r3'), messages: [message('r3-1')], replace: true }))
+    expect(shown()).toEqual({ thread: remote('r3'), messages: 'r3-1' })
+    expect(frames.some((frame) => frame.thread === remote('r2'))).toBe(false)
   })
 })

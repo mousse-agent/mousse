@@ -236,6 +236,37 @@ describe('a thread of another computer whose stream looks attached but is no lon
   })
 })
 
+describe('a window opening a thread whose stream could not be attached', () => {
+  it('reads it with the failure of its own hold, once; another window, a new attempt and the computer coming back try again', async () => {
+    const f = fake()
+    const read = (lease: string) => f.attached.snapshot(NODE, 't1', `${NODE}:t1`, lease)
+    const tries = () => f.hub.attach.mock.calls.length
+    // Its hold fails; the read that follows takes that failure instead of a second attempt.
+    f.answers.push(new NetError('peer_offline'))
+    await f.focus()
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(1)
+    // Used once: the next read tries again.
+    f.answers.push(new NetError('peer_offline'))
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(2)
+    // Another window's read is not given this window's failure, and its attempt ends this one's.
+    f.answers.push(new NetError('peer_offline'), new NetError('peer_offline'), new NetError('peer_offline'))
+    await f.focus()
+    await expect(read('other')).rejects.toMatchObject({ code: 'computer_offline' })
+    await expect(read('window')).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(tries()).toBe(5)
+    // The computer comes back before the read: the stream it attached is read, not the old failure.
+    f.answers.push(new NetError('peer_offline'))
+    await f.focus()
+    await f.attached.nodeOnline(NODE)
+    f.deliver([message('m1', T0)], 1)
+    f.reads([{}])
+    expect(((await read('window')) as Loose).messages).toHaveLength(1)
+    expect(tries()).toBe(7)
+  })
+})
+
 describe('a window that missed when its cached copy became current', () => {
   afterEach(() => {
     vi.useRealTimers()
