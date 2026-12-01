@@ -127,6 +127,17 @@
       "expiresAt": "2026-12-01T21:19:06.110Z"
     },
     {
+      "task": "fix-quota-resume-bot-chat",
+      "session": "Animatrix-572c88",
+      "machine": "Animatrix",
+      "branch": "fix-quota-resume-bot-chat",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-01T19:23:43.469Z",
+      "expiresAt": "2026-12-01T21:23:43.469Z"
+    },
+    {
       "task": "fix-side-panel-approvals-model-switching",
       "session": "Animatrix-766f4a",
       "machine": "Animatrix",
