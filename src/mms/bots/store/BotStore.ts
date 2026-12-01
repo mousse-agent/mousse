@@ -2380,6 +2380,15 @@ export class BotStore {
     })
   }
 
+  /** Whether job `id` has a notice turn issued for run `runId` (`BotIssuedFor.run`): that run's end was reported. */
+  noticeIssuedFor(id: string, runId: string): boolean {
+    const prefix = `job:${id}:`
+    return Boolean(this.get(
+      "SELECT 1 FROM bot_activations WHERE substr(idempotency_key, 1, length(?)) = ? AND json_extract(trigger_json, '$.issued.run') = ? LIMIT 1",
+      prefix, prefix, runId
+    ))
+  }
+
   /**
    * Removes a follow-up row the thread observer opened on its own (no turn, no ask, no notice sent yet) when it turns
    * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.

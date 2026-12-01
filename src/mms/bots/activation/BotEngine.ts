@@ -10736,11 +10736,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * opened there on its own first gives way to it. Undefined when the ask has no job on that thread yet (its first send:
    * the caller opens it) or the thread is held by other work.
    */
-  private ownerAskJob(botId: string, ask: string, threadId: string): { jobId: string } | undefined {
+  private ownerAskJob(botId: string, ask: string, threadId: string, runId?: string): { jobId: string } | undefined {
     const open = this.store.openJobOn(botId, threadId)
     if (open?.ownerAsk === ask) return { jobId: open.id }
     if (open && !this.store.dropObservedFollowUp(open.id)) return undefined
     const job = this.store.jobsOfOwnerAsk(botId, ask).find((entry) => entry.threadId === threadId)
+    // A send settled after its run ended and the job's notice for that run went out (the observer took the run first):
+    // the job's end covers it, so it is not reopened, or the same end would be reported again.
+    if (job?.endedAt && runId && this.store.noticeIssuedFor(job.id, runId)) return { jobId: job.id }
     const reopened = job && this.store.reopenJob(job.id)
     if (!reopened) return undefined
     this.changed({ botId })
@@ -10837,6 +10840,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return { ...this.assignedOwnerWork(botId, parent.id), limited: true }
     }
     scope.limited = unattendedChatTurn(row) || ask !== undefined || (row.lane === 'chat' && !ownerChatTurn(row) && row.provenance !== 'first_message')
+    // Resume's retry of a turn that another bot's message handed a saved ask to (`chatToRetry`) is that handoff again,
+    // while it is still the ask's assignment (`handoffOfKey`).
+    if (row.lane === 'chat' && row.idempotencyKey.startsWith(RESUME_KEY_PREFIX)) {
+      const handed = this.handoffOfKey(botId, row.idempotencyKey)
+      if (handed) bind({ ask: handed.ask, handoff: handed.key }, row.createdAt)
+    }
     if (!unattendedChatTurn(row)) return scope
     const main = this.store.dispatch(row.id, 1)?.prompt
     const events = [row, ...(main?.merged ?? []).map((id) => this.store.activation(id)).filter((entry): entry is BotActivationRow => entry !== undefined)]
@@ -11178,7 +11187,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (memory && home) this.ownerAsks.linkItem(memory, home, launch.ask, result.threadId)
         if (!result.threadId || !result.sent || launch.threadId) return undefined
         // More work for the ask on its thread keeps the ask's one job, reopened when its earlier run had ended.
-        const kept = launch.operation ? this.ownerAskJob(botId, launch.ask, result.threadId) : undefined
+        const kept = launch.operation ? this.ownerAskJob(botId, launch.ask, result.threadId, result.runId) : undefined
         if (kept) return kept
         return this.openJob(botId, from, {
           threadId: result.threadId, title: result.title ?? '', sent: result.sent, project: result.project, ownerAsk: launch.ask
@@ -11753,7 +11762,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const row = this.store.newestActivation(botId, 'chat')
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     const owner = ['chat:', 'answer:'].find((start) => row.idempotencyKey.startsWith(start))
-    const key = owner ? `${owner}${RESUME_KEY_PREFIX}${row.id}` : `${RESUME_KEY_PREFIX}${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`
+    // Another bot's message that handed this bot a saved ask by the owner's tap keeps its key behind the `resume:`, so
+    // the retry is that handoff again (`handoffOfKey`, checked again then against the ask's current assignment).
+    const handed = owner ? undefined : this.handoffOfKey(botId, row.idempotencyKey)
+    const key = owner
+      ? `${owner}${RESUME_KEY_PREFIX}${row.id}`
+      : handed ? `${RESUME_KEY_PREFIX}${row.idempotencyKey}` : `${RESUME_KEY_PREFIX}${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`
     try {
       return { row, key, admitted: this.admissible(botId) }
     } catch {
@@ -12129,7 +12143,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Held to the device the holding turn acted for (a schedule's, or work's, too), and still to its limit there now; and
     // to the device whose tap answered it (`answered_from_json`), as a message from it would be.
     const device = this.resultDevice(origin, action.answered_from_json)
-    const readOnly = this.threadsActFor(origin) ? undefined : 'not_owner' as const
+    // A turn that acts only through a handoff (`handedOnlyAsk`) gives its result turn reading only: that turn's key no
+    // longer names the handoff, so it could not be held to that one ask, and owner-wide rights are never its.
+    const readOnly = threadsActOf(origin) ? undefined : 'not_owner' as const
     const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
@@ -13571,7 +13587,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
     const messageId = input.requestKey ? requestedMessageId(`bot:${botId}:thread:${row.threadId ?? from}`, input.requestKey) : randomUUID()
     const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to, input.message.trim()) : undefined
-    if (replayed) return replayed
+    if (replayed) {
+      // A handoff replays only the handoff it made: a key that sent a plain message never reads as having handed an ask.
+      if (input.handoff !== undefined && !this.ownerAsks.handedWith(botId, input.handoff, messageId))
+        throw new BotEngineError('client_request_id_conflict', `This clientRequestId already sent ${replayed.to} a message that handed nothing on, so the ask is still yours. Nothing more was sent: use a new clientRequestId for the handoff.`)
+      return replayed
+    }
     const message = input.message.trim()
     if (!message) throw new BotEngineError('invalid_params', 'bot_send needs a message.')
     if (message.length > MAX_BOT_MESSAGE_CHARS) throw new BotEngineError('invalid_params', `A message to another bot is at most ${MAX_BOT_MESSAGE_CHARS} characters. Shorten it; nothing was sent.`)
@@ -13622,6 +13643,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // while the bot holds a message, what it sends next waits behind it, so Continue sends them in order.
     const held = this.store.heldChainSteps(botId).filter((hold) => hold.kind === 'message')
     const budgetFrom = this.store.chainBudgetFrom(botId).seq
+    // A handoff goes now or not at all: never held, and never joined to a held copy of the same words.
+    if (input.handoff !== undefined && (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER))
+      throw new BotEngineError('invalid_params', `Your messages to bots wait for your owner's Continue now, so the handoff can't go. Nothing was sent: tell your owner.`)
     // The same message to the same bot while its first copy waits for the owner, since the same owner message or
     // Continue, becomes that copy (issue #2044): the repeat's id replays it from now on. One held before the owner wrote
     // again is another chain's: this one is a new message, held behind it.
@@ -13635,8 +13659,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (input.requestKey && !payload.joined?.includes(messageId)) this.store.updateHeldChainStep(same.holdId, { ...payload, joined: [...payload.joined ?? [], messageId] } satisfies HeldBotMessage)
       return { to: target.name, held: { holdId: same.holdId }, replayed: true, joined: true }
     }
-    if (input.handoff !== undefined && (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER))
-      throw new BotEngineError('invalid_params', `Your messages to bots wait for your owner's Continue now, so the handoff can't go. Nothing was sent: tell your owner.`)
     if (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER) {
       const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId, budgetFrom } satisfies HeldBotMessage, heldMessageId(messageId))
       this.changed({ botId })
@@ -13666,6 +13688,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const undelivered = this.deliverBotMessageInTx(botId, target.botId, sender, `${message}\n\n[Mousse] Your owner's tap handed you their saved ask ${ask} ("${handed}"). It is yours now: start its work with thread_create or thread_send and ask: ${ask}, with exactly "${handed}" as its first message; add details in later messages.`, activationId, messageId, device ? { device } : undefined)
         // Not delivered: the handoff is undone with it, so the ask stays yours and nothing half happened.
         if (undelivered) throw new BotEngineError(undelivered.code, `${target.name} can't take messages now, so nothing was sent and the ask is still yours. Tell your owner; once ${target.name} can take messages, hand it on again, or do the work yourself.`)
+        // A full queue drops the newest turn as it is queued: the turn that would do the ask's work must be waiting.
+        if (this.store.activation(activationId)?.status !== 'queued')
+          throw new BotEngineError('queue_full', `${target.name} has too many messages waiting, so nothing was sent and the ask is still yours. Tell your owner, or hand it on again once ${target.name} has caught up.`)
         return undefined
       }
       return this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId)

@@ -22,6 +22,14 @@ function expectResultNotice(text: string, delegationId: string): void {
   expect(text).toContain('It worked in your own folder, shared with you; Mousse merged nothing.')
 }
 
+/** A note sent to the thread with `attention: none` (as a bot's note to a thread its turn was not given is): it never starts a turn. */
+function quietNote(w: { d: { engine: { inbox: { append(row: Record<string, unknown>): { inboxId: string } } } }; parent: { id: string } }) {
+  return w.d.engine.inbox.append({
+    threadId: w.parent.id, runId: null, kind: 'reconcile_notice',
+    payload: { kind: 'agent_note', senderThreadId: 'elsewhere', senderRunId: 'run-elsewhere', senderTitle: 'Elsewhere', senderAccess: 'agent', from: 'bot', text: 'FYI: only so you know.', attention: 'none' }
+  })
+}
+
 describe('delivering a subagent result to its parent (issue #142)', () => {
   const world = useSubagentWorld()
 
@@ -120,6 +128,22 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       expect(w.d.engine.delegations.get(w.out.first.delegationId)!.status).toBe('acknowledged')
       const message = w.d.orch.getMessages(w.parent.id).find((entry) => entry.role === 'user' && entry.content.startsWith(RESULT_NOTICE))!
       expect(message.subagentNotice?.[0]).toMatchObject({ delegationId: w.out.first.delegationId, fullyShown: true })
+    })
+
+    it('a steer that missed its turn carrying only notes sent with attention none starts no turn: they wait, pending, for the next one', async () => {
+      const w = await finished()
+      w.d.engine.acknowledgeDelegation(w.out.first.delegationId)
+      const note = quietNote(w)
+      const run = w.d.engine.listRuns(w.parent.id)[0]
+      const effect = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [note.inboxId] } })
+      w.d.engine.inbox.markDelivered([note.inboxId], effect.effectId)
+      const runs = w.d.engine.listRuns(w.parent.id).length
+      ;(w.d.orch as any).executeTurnSteerEffect(effect)
+      expect(w.d.engine.inbox.get(note.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
+      expect(w.d.orch.listQueue(w.parent.id)).toEqual([])
+      expect(w.d.engine.listRuns(w.parent.id)).toHaveLength(runs)
+      // Nor does rule 4 wake the thread for it.
+      expect(w.reconciler.runOnce().wakes.wakes).toEqual([])
     })
 
     it('a queued steer whose rows were read before it started delivers nothing', async () => {
@@ -368,6 +392,28 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       // The turn's own prompt is not a steer.
       expect(w.d.orch.getMessages(w.parent.id).find((message) => message.role === 'user' && !message.steered)).toBeDefined()
       await w.finish()
+    })
+
+    it('notes sent with attention none, steered in and unread when the turn ends, start no turn: they wait, pending, for the next one', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const w = await finished()
+      w.d.engine.acknowledgeDelegation(w.out.first.delegationId)
+      const note = quietNote(w)
+      w.steps['wait'] = async () => { await gate }
+      const turn = w.say('wait')
+      turn.catch(() => undefined)
+      await waitFor(() => w.d.engine.getActiveRun(w.parent.id) !== null, 'the parent turn to start')
+      const run = w.d.engine.getActiveRun(w.parent.id)!
+      const steer = w.d.engine.outbox.enqueue({ threadId: w.parent.id, runId: run.runId, kind: 'turn.steer', payload: { runId: run.runId, threadId: w.parent.id, text: 'x', inboxIds: [note.inboxId] } })
+      w.d.engine.inbox.markDelivered([note.inboxId], steer.effectId)
+      await waitFor(() => w.d.engine.outbox.get(steer.effectId)?.status === 'succeeded', 'the steer to run')
+      release()
+      await turn.catch(() => undefined)
+      await w.settled(run.runId)
+      expect(w.d.engine.inbox.get(note.inboxId)).toMatchObject({ status: 'pending', deliveredBy: null })
+      expect(w.d.engine.listRuns(w.parent.id).filter((entry) => entry.source === 'steer-followup')).toEqual([])
+      expect(w.reconciler.runOnce().wakes.wakes).toEqual([])
     })
 
     it('a user steer and a result steer, both unread when the turn ends, each arrive once', async () => {

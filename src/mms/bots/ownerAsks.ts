@@ -217,6 +217,13 @@ export class OwnerAsks {
    * The ask that bot `to`'s turn started by bot `from`'s message `messageId` was handed (`handoff`), while that handoff
    * is still the ask's assignment: its ask and the handoff's key. Undefined for an ordinary message, which grants nothing.
    */
+  /** Whether bot `botId` handed saved ask `ask` on with its message `messageId` (`handoff`). */
+  handedWith(botId: string, ask: string, messageId: string): boolean {
+    return Boolean(this.store.get(
+      `SELECT 1 FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? AND json_extract(payload_json, '$."$op"') = 'handoff'
+       AND json_extract(payload_json, '$.message') = ?`, botId, ask, messageId))
+  }
+
   handedBy(to: string, from: string, messageId: string): { ask: string; key: string } | undefined {
     const row = this.store.get(
       `SELECT ask_id, request_key FROM bot_owner_ask_launches WHERE bot_id = ? AND json_extract(payload_json, '$."$op"') = 'handoff'
@@ -450,6 +457,11 @@ export class OwnerAsks {
       return launchOf<T>(ask, previous)
     if (previous.state === 'reserved' || previous.state === 'uncertain')
       throw new Error(`The last send of this ask (${String(previous.request_key)}) is not confirmed yet. Read the thread with thread_read to see whether it arrived; the turn that sent it may retry it.`)
+    // As a first launch: another ask's send there not confirmed yet would leave which ask a run there is for unknown.
+    if (this.store.get(
+      "SELECT 1 FROM bot_owner_ask_launches WHERE bot_id = ? AND kind = 'send' AND destination = ? AND ask_id <> ? AND state IN ('reserved', 'uncertain')",
+      botId, destination, ask
+    )) throw new Error('Another ask has a pending send to this thread.')
     const attempt = Number(previous.attempt) + 1
     const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
     const now = this.store.now()

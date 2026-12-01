@@ -212,6 +212,7 @@ import {
   type TransferRecord,
   type WakeTurnPayload,
   type AgentNotePayload,
+  isQuietNoteRow,
   isRetiredInboxRow
 } from '../run/types'
 import {
@@ -8280,6 +8281,11 @@ export class OrchestratorService extends EventEmitter {
     const run = engine.getRun(runId)
     // A person's run-bound steer is saved with the queue while it waits (`durable`); a notice or an agent's steer is not.
     if (run && !TERMINAL_RUN_STATUSES.has(run.status) && this.steerThread(threadId, content, notice, carried, origin, limit, undefined, sender, { durable: true })) return
+    // Notes sent with `attention: none` alone never start a turn: they go back to wait for a turn something else starts.
+    if (carried && this.quietRowsOnly(carried.inboxIds)) {
+      engine.inbox.release(carried.inboxIds, effect.effectId)
+      return
+    }
     // The run's provider turn is over while it still saves its answer: the steer is the next turn, ahead of what was
     // queued, as a steer the turn never read is.
     this.enqueueLateSteer(threadId, content, carried, notice, runId, origin, limit, sender, this.turnInputClosed(threadId, runId))
@@ -8657,6 +8663,14 @@ export class OrchestratorService extends EventEmitter {
         return delegation.workspace === 'shared' ? 'It worked in your own folder, shared with you; Mousse merged nothing.' : undefined
       }
     }
+  }
+
+  /** Whether every row of `inboxIds` is a note sent with `attention: none` (`isQuietNoteRow`): such notes never start a turn. */
+  private quietRowsOnly(inboxIds: readonly string[]): boolean {
+    const engine = this.runEngine
+    if (!engine || inboxIds.length === 0) return false
+    const rows = engine.inbox.getMany([...inboxIds])
+    return rows.length === inboxIds.length && rows.every(isQuietNoteRow)
   }
 
   /**
@@ -15093,6 +15107,11 @@ export class OrchestratorService extends EventEmitter {
         }
         flush()
         const [entry] = remaining.splice(at, 1)
+        // Notes sent with `attention: none` alone never start a turn: they wait for the thread's next one.
+        if (this.quietRowsOnly(entry.inboxIds)) {
+          this.runEngine?.inbox.release(entry.inboxIds, entry.effectId)
+          continue
+        }
         try {
           this.enqueueCarrying(session.threadId, { content: entry.text, mode }, { source: 'steer-followup', internal: true }, [entry], entry.subagentNotice)
         } catch {

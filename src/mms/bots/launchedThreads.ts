@@ -1,6 +1,6 @@
 import type { EventEmitter } from 'node:events'
 import { BOT_LAUNCHED_ENDED_SHOWN, compareLaunched, launchedGoing, type BotLaunchedThread } from '../../shared/bots/personal/chat'
-import type { EffectRecord, RunRecord, ThreadEvent } from '../run/types'
+import { TERMINAL_RUN_STATUSES, type EffectRecord, type RunRecord, type ThreadEvent } from '../run/types'
 import type { RunEngine } from '../run/RunEngine'
 import { subagentDescendantsIn } from '../../shared/threadLineage'
 import { listPendingQueue } from '../queue/ThreadMessageQueue'
@@ -353,7 +353,10 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const listed = launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below], loadMessageQueue: (id) => profile.threads.loadMessageQueue(id) } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
-  const run = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
+  // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
+  const latest = ended ? profile.engine.store.listRuns(threadId, { limit: 1 })[0] : undefined
+  const run = latest && TERMINAL_RUN_STATUSES.has(latest.status) ? latest : undefined
   // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
   const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined
   const asks = listed.status === 'needs_input' ? profile.pending?.(threadId).map(threadAsk) : undefined
