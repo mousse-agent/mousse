@@ -9,7 +9,7 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
@@ -44,7 +44,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
+vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 // Voice chat's session, without a microphone or speech models: only the target the chat gave it.
@@ -1943,7 +1943,13 @@ describe('the composer', () => {
   })
 
   it('# lists the owner\u2019s threads to tag: a private one is greyed as one bots can\u2019t read, and a pick goes as its link', async () => {
+    // jsdom has no scrolling: the list's highlighted row is scrolled into view, so stub it for this test only.
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
     Element.prototype.scrollIntoView = () => undefined
+    onTestFinished(() => {
+      if (scroll) Object.defineProperty(Element.prototype, 'scrollIntoView', scroll)
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
     const at = AT
     useAppStore.setState({ threads: [
       { id: 'thread-b', name: 'Design notes', createdAt: at, updatedAt: at, startedAt: at, order: 0 },
