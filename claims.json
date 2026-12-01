@@ -18,18 +18,6 @@
       "expiresAt": "2026-12-01T08:15:08.137Z"
     },
     {
-      "task": "bot-chat-show-more",
-      "session": "Animatrix-e28ee6",
-      "machine": "Animatrix",
-      "branch": "bot-chat-show-more",
-      "paths": [
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/styles/bots.css"
-      ],
-      "claimedAt": "2026-12-01T05:49:53.484Z",
-      "expiresAt": "2026-12-01T07:49:53.484Z"
-    },
-    {
       "task": "bot-file-access",
       "session": "Animatrix-9ab3af",
       "machine": "Animatrix",
