@@ -49,10 +49,12 @@ export function writeTerminalRun(
     // launcher's, wherever the end is written (the turn that was aborted, a Stop that settles locally, the
     // reconciler, a paused run's end): `user` stays only for a Stop a person aimed at this thread.
     const stopBy = outcome?.interruptedBy === 'user' ? run.outcome?.stopRequestedBy : undefined
+    // A restart's cut-off says why the daemon went down (a requested restart, a crash, a full disk), wherever it is written.
+    const restartCause = outcome?.interruptedBy === 'daemon_restart' && !outcome.restartCause && store.restartCause ? store.restartCause : undefined
     const merged =
       outcome || run.outcome
         ? (JSON.parse(
-            stableStringify({ ...(run.outcome ?? {}), ...(outcome ?? {}), ...(stopBy ? { interruptedBy: stopBy } : {}) })
+            stableStringify({ ...(run.outcome ?? {}), ...(outcome ?? {}), ...(stopBy ? { interruptedBy: stopBy } : {}), ...(restartCause ? { restartCause } : {}) })
           ) as RunOutcome)
         : undefined
     const next = store.casRunStatus({

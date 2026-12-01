@@ -74,6 +74,47 @@ describe('RunEngine boot (SPEC §12.5)', () => {
     })
   })
 
+  // Each run a restart cut off says why the daemon went down, read from the epoch the daemon before left: its shutdown
+  // records the cause as it starts, so a stop forced past its deadline keeps it; no shutdown at all is a crash.
+  describe('why a restart cut a run off (restartCause)', () => {
+    it.each([
+      ['a requested restart that drained', 'requested', true, 'requested'],
+      ['a requested restart forced past its deadline', 'requested', false, 'requested'],
+      ['a crash its shutdown drained', 'crash', true, 'crash'],
+      ['a full disk', 'storage_full', true, 'storage_full'],
+      ['an abrupt exit with no shutdown', undefined, false, 'crash']
+    ] as const)('%s', async (_name, noted, drained, cause) => {
+      const first = daemon(10)
+      const run = await running(first.engine, 't', 'req-1')
+      if (noted) first.engine.noteEnding(noted)
+      if (drained) first.engine.shutdown()
+      const second = daemon(20)
+      expect(second.boot.interrupted).toEqual([run.runId])
+      expect(second.store.getRun(run.runId)).toMatchObject({ status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: cause } })
+    })
+
+    it('a daemon from before the record cuts its runs off with an unknown cause', async () => {
+      const first = daemon(10)
+      const run = await running(first.engine, 't', 'req-1')
+      first.store.db.statement('UPDATE daemon_epochs SET end_cause = NULL').run()
+      const second = daemon(20)
+      expect(second.store.getRun(run.runId)?.outcome).toMatchObject({ interruptedBy: 'daemon_restart', restartCause: 'unknown' })
+    })
+
+    it('a turn cut off while the daemon shuts down carries the cause of that shutdown, and the first cause stays', async () => {
+      const first = daemon(10)
+      const run = await running(first.engine, 't', 'req-1')
+      first.engine.noteEnding('storage_full')
+      first.engine.noteEnding('requested')
+      first.engine.markTerminal(run.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
+      expect(first.store.getRun(run.runId)?.outcome).toMatchObject({ interruptedBy: 'daemon_restart', restartCause: 'storage_full' })
+      // A Stop is no restart: it carries no restart cause.
+      const stopped = await running(first.engine, 't2', 'req-2')
+      first.engine.markTerminal(stopped.runId, 'interrupted', { interruptedBy: 'user' })
+      expect(first.store.getRun(stopped.runId)?.outcome?.restartCause).toBeUndefined()
+    })
+  })
+
   it('marks a crashed run with a non-idempotent tool in flight uncertain and lists the tool', async () => {
     const first = daemon(10)
     const run = await running(first.engine, 't', 'req-1')
@@ -112,7 +153,8 @@ describe('RunEngine boot (SPEC §12.5)', () => {
 
     const second = daemon(20)
     expect(second.boot).toEqual({ interrupted: [run.runId, starting.runId], uncertain: [], epoch: 2, orphanedChildren: [], recoveredWakes: [], strandedQueued: [], approvals: NO_APPROVALS })
-    expect(second.store.getRun(run.runId)!.outcome).toEqual({ interruptedBy: 'daemon_restart' })
+    // The daemon before died with no shutdown: a crash.
+    expect(second.store.getRun(run.runId)!.outcome).toEqual({ interruptedBy: 'daemon_restart', restartCause: 'crash' })
     expect(second.store.getAttempt(second.store.getRun(run.runId)!.activeAttemptId!)!.status).toBe('interrupted')
     expect(second.store.getRun(starting.runId)!.status).toBe('interrupted')
   })

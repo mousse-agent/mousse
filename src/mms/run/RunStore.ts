@@ -17,6 +17,7 @@ import {
   type AttemptStatus,
   type ProviderRef,
   type ReceiptRecord,
+  type RestartCause,
   type RunOutcome,
   type RunRecord,
   type RunStatus,
@@ -35,6 +36,11 @@ const TERMINAL_PLACEHOLDERS = TERMINAL_LIST.map(() => '?').join(',')
  * Every mutation is transactional: it joins the caller's `db.transaction` or opens its own.
  */
 export class RunStore {
+  /**
+   * Why a restart cut off the runs ended with `interruptedBy: 'daemon_restart'` now (`writeTerminalRun` records it on
+   * each): the previous daemon's cause from boot, and this daemon's own once its shutdown starts. Unset before boot.
+   */
+  restartCause: RestartCause | undefined
   private readonly eventListeners = new Set<(event: ThreadEvent) => void>()
   /** Threads whose waiting tasks `settleHold` still has to look at, and whether it is looking now. */
   private readonly settleQueue = new Set<string>()

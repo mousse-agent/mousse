@@ -32,8 +32,12 @@ describe('a thread\'s standing as a job', () => {
     ['a queued run that Stop cancelled', { status: 'cancelled', outcome: { interruptedBy: 'user' } }, 'owner'],
     ['its launcher\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'launcher' } }, 'launcher'],
     ['an agent\'s Stop', { status: 'interrupted', outcome: { interruptedBy: 'agent' } }, 'agent'],
-    ['a restart', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
-    ['a queued run a restart cancelled', { status: 'cancelled', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a restart someone asked for', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'requested' } }, 'requested_restart'],
+    ['a crash', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'crash' } }, 'crash'],
+    ['a full disk', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'storage_full' } }, 'disk_full'],
+    ['a restart whose cause was not recorded', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart', restartCause: 'unknown' } }, 'restart'],
+    ['a restart from before the record', { status: 'interrupted', outcome: { interruptedBy: 'daemon_restart' } }, 'restart'],
+    ['a queued run a crash cancelled', { status: 'cancelled', outcome: { interruptedBy: 'daemon_restart', restartCause: 'crash' } }, 'crash'],
     ['a provider cut-off', { status: 'interrupted', outcome: { interruptedBy: 'provider' } }, undefined],
     ['an uncertain run', { status: 'uncertain', outcome: { interruptedBy: 'daemon_restart' } }, undefined],
     ['a run that finished', { status: 'completed', outcome: null }, undefined],
@@ -230,7 +234,10 @@ describe('the ledger in the bot engine', () => {
   // "stopped", and it told the owner they had stopped them. The notice and the ledger line now say who or what did.
   it.each([
     ['owner', /\(stopped: your owner stopped it\)/],
-    ['restart', /\(stopped: Mousse restarted and cut its turn off; nobody stopped it\)/],
+    ['requested_restart', /\(stopped: Mousse was restarted \(the app quit, updated or was asked to stop\) and cut its turn off; nobody stopped it\)/],
+    ['crash', /\(stopped: Mousse crashed and cut its turn off; nobody stopped it\)/],
+    ['disk_full', /\(stopped: Mousse stopped because the disk was full and cut its turn off; nobody stopped it\)/],
+    ['restart', /\(stopped: Mousse restarted and cut its turn off \(why was not recorded\); nobody stopped it\)/],
     ['launcher', /\(stopped: the turn that started it was stopped, which stopped it too; nobody stopped this thread itself\)/],
     ['agent', /\(stopped: an agent stopped it, not your owner\)/]
   ] as const)('a job stopped by %s: its notice and its ledger line say so', async (cause, said) => {

@@ -445,6 +445,7 @@ const TURN_END_WORDS: Record<TurnEnd["cause"], { word: string; detail: string }>
   launcher: { word: "Stopped", detail: "The thread that started this one was stopped, which stopped this turn." },
   daemon_restart: { word: "Interrupted", detail: "Mousse restarted during this turn." },
   crash: { word: "Interrupted", detail: "Mousse quit during this turn." },
+  disk_full: { word: "Interrupted", detail: "Mousse stopped during this turn because the disk was full." },
 };
 
 /**

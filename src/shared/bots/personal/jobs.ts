@@ -86,34 +86,45 @@ export interface JobSetupFailure {
 /**
  * Why a job's thread stopped (`JobThreadView.stoppedBy`), from how its last run ended: the owner's Stop of that thread
  * (`owner`), a Stop of the thread that launched it reaching it (`launcher`), another agent's Stop (`agent`), or a Mousse
- * restart that cut its turn off, crash or not (`restart`). Only `owner` means the owner stopped it.
+ * restart that cut its turn off: one someone asked for (`requested_restart`), a crash (`crash`), the disk being full
+ * (`disk_full`), or a restart whose cause was not recorded (`restart`). Only `owner` means the owner stopped it.
  */
-export type BotJobStopCause = 'owner' | 'launcher' | 'agent' | 'restart'
+export type BotJobStopCause = 'owner' | 'launcher' | 'agent' | 'requested_restart' | 'crash' | 'disk_full' | 'restart'
 
 const STOP_CAUSE_WORDS: Record<BotJobStopCause, string> = {
   owner: 'your owner stopped it',
   launcher: 'the turn that started it was stopped, which stopped it too; nobody stopped this thread itself',
   agent: 'an agent stopped it, not your owner',
-  restart: 'Mousse restarted and cut its turn off; nobody stopped it'
+  requested_restart: 'Mousse was restarted (the app quit, updated or was asked to stop) and cut its turn off; nobody stopped it',
+  crash: 'Mousse crashed and cut its turn off; nobody stopped it',
+  disk_full: 'Mousse stopped because the disk was full and cut its turn off; nobody stopped it',
+  restart: 'Mousse restarted and cut its turn off (why was not recorded); nobody stopped it'
 }
 
-/** Why a job stopped, in words for the bot: "your owner stopped it", "Mousse restarted and cut its turn off; …". */
+/** Why a job stopped, in words for the bot: "your owner stopped it", "Mousse crashed and cut its turn off; …". */
 export function jobStopWords(cause: BotJobStopCause): string {
   return STOP_CAUSE_WORDS[cause]
 }
 
 /**
- * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`):
- * only a Stop aimed at that thread (`user`) is the owner's. A Stop that reached it from the thread that launched it is
- * the launcher's, and a restart's cut-off (a clean shutdown or the boot after a crash) is a restart. Unknown otherwise.
+ * Who or what stopped a job thread's last run, from how the run engine recorded its end (`RunOutcome.interruptedBy`,
+ * and `restartCause` for a restart's cut-off): only a Stop aimed at that thread (`user`) is the owner's. A Stop that
+ * reached it from the thread that launched it is the launcher's; a restart says why the daemon went down when that was
+ * recorded. Unknown otherwise.
  */
-export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string } | null } | undefined): BotJobStopCause | undefined {
+export function jobStopCauseOf(run: { status: string; outcome?: { interruptedBy?: string; restartCause?: string } | null } | undefined): BotJobStopCause | undefined {
   if (!run || (run.status !== 'interrupted' && run.status !== 'cancelled')) return undefined
   switch (run.outcome?.interruptedBy) {
     case 'user': return 'owner'
     case 'launcher': return 'launcher'
     case 'agent': return 'agent'
-    case 'daemon_restart': return 'restart'
+    case 'daemon_restart':
+      switch (run.outcome.restartCause) {
+        case 'requested': return 'requested_restart'
+        case 'crash': return 'crash'
+        case 'storage_full': return 'disk_full'
+        default: return 'restart'
+      }
     default: return undefined
   }
 }

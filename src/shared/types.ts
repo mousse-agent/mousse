@@ -929,7 +929,8 @@ export interface MessageModelSelection {
  */
 export interface TurnEnd {
   /** `launcher`: the Stop of the thread that launched this one reached it; nobody stopped this thread itself. */
-  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
+  /** `daemon_restart`: a restart someone asked for (or one whose cause is unknown); `disk_full`: Mousse stopped because the disk was full. */
+  cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash' | 'disk_full'
   tools?: string[]
 }
 

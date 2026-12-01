@@ -878,6 +878,7 @@ function runView(run: RunRecord): RunWaitRun {
     status: run.status as RunStatus,
     ...(outcome?.error ? { error: String(outcome.error).slice(0, 1_000) } : {}),
     ...(outcome?.interruptedBy ? { interruptedBy: outcome.interruptedBy } : {}),
+    ...(outcome?.restartCause ? { restartCause: outcome.restartCause } : {}),
     ...(run.status === 'paused' && pause ? { pause: { reason: pause.reason, until: pause.until, estimated: pause.estimated } } : {})
   }
 }

@@ -2,7 +2,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics } from '../src/cli/daemonDiagnostics'
+import { createProcessFailureHandlers, DAEMON_LOG_RELATIVE_PATH, daemonStopCauseOf, installDaemonDiagnostics, isStorageFullError, noteDaemonStopCause } from '../src/cli/daemonDiagnostics'
+import { RunStoreError } from '../src/mms/run/db/RunStoreError'
 import { normalizeAppError } from '../src/shared/errors'
 import { logError, logWarn, setDiagSink } from '../src/mms/log/diag'
 import { RotatingFileLog } from '../src/mms/log/rotatingFileLog'
@@ -100,6 +101,38 @@ describe('process failure handlers', () => {
     expect(lines[0]).toContain('uncaughtException')
     expect(deps.shutdown).toHaveBeenCalledWith('uncaughtException', 1)
     expect(deps.flushSync).toHaveBeenCalled()
+  })
+
+  // Why the daemon went down is recorded as its shutdown starts (`daemonStopCauseOf`): a full disk is not a plain crash.
+  it.each([
+    ['a plain error', new Error('something broke'), 'uncaughtException'],
+    ['SQLite\'s disk full, as node:sqlite throws it', Object.assign(new Error('database or disk is full'), { code: 'ERR_SQLITE_ERROR', errcode: 13 }), 'storage_full'],
+    ['an extended SQLITE_FULL code', Object.assign(new Error('full'), { errcode: 13 | (1 << 8) }), 'storage_full'],
+    ['a write with no room', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }), 'storage_full'],
+    ['a quota exceeded', Object.assign(new Error('quota'), { code: 'EDQUOT' }), 'storage_full'],
+    ['the run store\'s storage_full with SQLite\'s full error behind it', new RunStoreError('storage_full', 'Profile database storage is full or failing.', { cause: Object.assign(new Error('database or disk is full'), { errcode: 13 }) }), 'storage_full'],
+    // A failing disk or file is a crash, not a full disk (10:51, 1 Dec 2026).
+    ['SQLite\'s disk I/O error', Object.assign(new Error('disk I/O error'), { code: 'ERR_SQLITE_ERROR', errcode: 10 | (3 << 8) }), 'uncaughtException'],
+    ['the run store\'s storage_full over a disk I/O error', new RunStoreError('storage_full', 'Profile database storage is full or failing.', { cause: Object.assign(new Error('disk I/O error'), { errcode: 10 }) }), 'uncaughtException'],
+    ['a thrown string', 'boom', 'uncaughtException']
+  ])('an uncaught failure from %s shuts down as %s', async (_name, error, reason) => {
+    const { deps, handlers } = setup()
+    handlers.onUncaughtException(error)
+    await vi.waitFor(() => expect(deps.exit).toHaveBeenCalledWith(1))
+    expect(deps.shutdown).toHaveBeenCalledWith(reason, 1)
+    expect(isStorageFullError(error)).toBe(reason === 'storage_full')
+  })
+
+  it.each([
+    ['storage_full', 'storage_full'], ['uncaughtException', 'crash'],
+    ['stop-request', 'requested'], ['SIGTERM', 'requested'], ['SIGINT', 'requested'], ['stop-signal', 'requested'], ['electron-quit', 'requested']
+  ] as const)('a shutdown for %s records %s, before anything drains, and never throws', (reason, cause) => {
+    expect(daemonStopCauseOf(reason)).toBe(cause)
+    const noted: string[] = []
+    noteDaemonStopCause({ mms: { noteStopCause: (value) => { noted.push(value) } } }, reason)
+    expect(noted).toEqual([cause])
+    expect(() => noteDaemonStopCause({ mms: { noteStopCause: () => { throw new Error('disk full') } } }, reason)).not.toThrow()
+    expect(() => noteDaemonStopCause({ mms: null }, reason)).not.toThrow()
   })
 
   it('keeps running when a child program\'s pipe fails to start reading, and only then', async () => {

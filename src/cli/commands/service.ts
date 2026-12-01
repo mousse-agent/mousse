@@ -32,7 +32,7 @@ import {
   MmsOwnerBusyError,
   resolveOwnerStatus
 } from '../../mms/ownership/MmsOwnerLease'
-import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics } from '../daemonDiagnostics'
+import { DAEMON_LOG_RELATIVE_PATH, installDaemonDiagnostics, noteDaemonStopCause } from '../daemonDiagnostics'
 import { capDaemonStartupOutput } from '../startupLog'
 import { installElectronDaemonQuit } from '../electronDaemonLifetime'
 import { resolveDaemonHostInvocation } from '../daemonHost'
@@ -163,6 +163,9 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
       await shutdownDaemonLifecycle(state)
       return
     }
+    // Why the daemon is going down, recorded before anything drains, so a stop forced past its deadline keeps it and
+    // the next boot says why its runs were cut off: a requested stop, a crash, or a full disk.
+    noteDaemonStopCause(state, reason)
     // Once asked to stop, the process ends within the deadline, even if a teardown step never answers.
     if (exitDeadline) {
       armDaemonExitDeadline(state, {

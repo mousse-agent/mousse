@@ -1,4 +1,5 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
+import type { DaemonEndCause } from './run/types'
 import { registerChatMethods } from './chats/registerMethods'
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
@@ -258,6 +259,12 @@ export class MousseMainService extends MmsProfileServices {
     } catch (error) {
       console.warn('endpoints.json was not rewritten', error instanceof Error ? error.message : String(error))
     }
+  }
+
+  /** Why the daemon is going down, for this profile and every other open one, before anything drains. */
+  override noteStopCause(cause: DaemonEndCause): void {
+    super.noteStopCause(cause)
+    this.profileHost?.noteStopCause(cause)
   }
 
   override stop(options: { timeoutMs?: number } = {}): Promise<void> {
