@@ -1731,7 +1731,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async purgeTombstoneForImport(botId: string): Promise<void> {
     const existing = this.store.registry(botId)
-    if (!existing) return
+    // File access never comes back with a bot: a row left from when it lived here before is dropped.
+    if (!existing) {
+      this.store.run('DELETE FROM bot_file_access WHERE bot_id = ?', botId)
+      return
+    }
     if (!existing.deletedAt) throw new BotEngineError('bot_exists', 'This bot already lives on this computer.')
     const threads = this.store.botThreads(botId)
     await this.host.memory?.purge(botId)

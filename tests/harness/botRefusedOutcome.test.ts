@@ -19,6 +19,7 @@ import type { NeutralTool } from '../../src/shared/harness/tools'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { delegationFixture, type DelegationFixture } from '../run/delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const ASKED = 'Asked the owner; carry on without it.'
 
@@ -47,7 +48,7 @@ function folders() {
  */
 function runAuthority(input: { tools: NeutralTool[]; appTools?: string[]; root?: string; scratch?: string; asks: (call: NormalisedCall) => boolean }) {
   const signal = new AbortController().signal
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: { tools: input.tools, appTools: input.appTools ?? [], mcp: [], skills: [], workspace: input.root ? { roots: [input.root], access: 'read', scratch: input.scratch! } : null },

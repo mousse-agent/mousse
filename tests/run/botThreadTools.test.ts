@@ -21,6 +21,7 @@ import type { ChatMessage, Thread } from '../../src/shared/types'
 import { botWorkInto, projectBotWork } from '../../src/mms/run/delegation/botWork'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const NOW = '2026-11-13T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
@@ -71,7 +72,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       botTools: { escalate: true, consult: false, memory: true, ...(options.threads ? { threads: options.threads } : {}), ...(options.catalogue ? { catalogue: options.catalogue } : {}) }
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    const created = createBotAuthority({
+    const created = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false, ...(options.disabled ? { disabled: options.disabled } : {}),
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })
@@ -801,7 +802,7 @@ describe('a bot\'s chat reaching its work\'s row in the thread tree (thread_stop
       botTools: { escalate: true, consult: false, memory: true, threads: 'all' }
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'chat-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })

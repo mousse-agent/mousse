@@ -15,6 +15,7 @@ import type { ComputerUseToolHost } from '../../src/mms/run/mcp/appTools/compute
 import { BOT_COMPUTER_PERMISSION, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const THREAD = 'bot-run'
 const base = mkdtempSync(join(tmpdir(), 'mousse-bot-computer-request-'))
@@ -70,7 +71,7 @@ describe('a bot run calling the setup request', () => {
     const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'run' }) }, activity: { onAppResult: vi.fn(), onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const { registry } = createAppToolRegistry({ host: fake.host, engine: fx.engine, turns, bots: () => deps, botMemory: () => undefined })
     const { permissions } = compiled({ computer: opts.computer, botTools: { ...JOB, ...(opts.scheduled ? { scheduled: true } : {}), ...(opts.catalogue ? { catalogue: opts.catalogue } : {}) } })
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })

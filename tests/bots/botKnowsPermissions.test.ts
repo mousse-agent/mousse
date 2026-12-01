@@ -20,6 +20,7 @@ import { BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_BROWSER_TOOLS, BOT_GROUP_P
 import { withPermission } from '../../src/shared/bots/personal/escalation'
 import type { BotManifest } from '../../src/shared/bots/personal/definition'
 import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const ALLOWED = 'What your owner allows now'
 
@@ -195,7 +196,7 @@ describe("a bot's thread lists only tools a bot can hold", () => {
 
   it('a browser tool the owner has not allowed says so and how to ask, on every path a call takes', async () => {
     const authority = (appTools: string[]) => ({
-      ...createBotAuthority({
+      ...createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-1', role: 'activation', permissions: { tools: [], appTools, mcp: [], skills: [], workspace: null },
         waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
       }),

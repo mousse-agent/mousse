@@ -9,6 +9,7 @@ import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
 import { WriterEpisode } from '../../src/mms/harness/pi/episode'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>()
@@ -26,7 +27,7 @@ function fixture() {
   mkdirSync(files); mkdirSync(scratch)
   const path = join(files, 'todo.md')
   writeFileSync(path, 'one\n')
-  const authority = (activationId = 'a', folder = files, state = new Map<string, BotFileReadState>()) => createBotAuthority({
+  const authority = (activationId = 'a', folder = files, state = new Map<string, BotFileReadState>()) => createBotAuthority({ files: NO_FILE_SCOPE,
     activationId, role: 'activation', permissions: { tools: ['read', 'edit', 'write', 'shell'], appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', scratch, files: folder } },
     waiting: () => false, counters: new RunCounters(), time: { deadline: () => Infinity, signal: new AbortController().signal }, spend: null,
     fileReads: state

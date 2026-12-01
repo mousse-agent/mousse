@@ -17,6 +17,7 @@ import { botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import { botAppToolRefusal, checkBuiltinCall, wallMessage } from '../../src/shared/bots/personal/walls'
 import type { HarnessCaps, RunPolicy } from '../../src/shared/harness/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 let base: string
 let root: string
@@ -73,7 +74,7 @@ const authorityFor = (grant: BotManifest = manifest(), waiting = false, narrow?:
 
 const authorityOf = (compiled: CompileResult, waiting = false, mcp: Array<`${string}::${string}`> = []): BotAuthority => {
   if (!compiled.ok) throw new Error(compiled.error.message)
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: { ...compiled.permissions, mcp },
@@ -259,7 +260,7 @@ describe('the files folder under the starter grant', () => {
       const grant = botStarterManifest()
       const compiled = compile({ grant, filesFolder: files, botTools: { escalate: true, consult: false, memory: true, frontDesk } })
       if (!compiled.ok) throw new Error(compiled.error.message)
-      const bot = createBotAuthority({
+      const bot = createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
         counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
       })
@@ -301,7 +302,7 @@ describe('BotAuthority.check', () => {
     if (!compiled.ok) throw new Error(compiled.error.message)
     const elsewhere = join(base, 'elsewhere')
     const approved = new Set([JSON.stringify(['rm -rf build', elsewhere])])
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null,
       commandApproved: (text, cwd) => approved.has(JSON.stringify([text, cwd]))
@@ -474,7 +475,7 @@ describe('onAllowed (Bot Phase 1 §5.8)', () => {
   const observed = (onAllowed: (call: unknown) => void) => {
     const compiled = compile()
     if (!compiled.ok) throw new Error(compiled.error.message)
-    return createBotAuthority({
+    return createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
       role: 'activation',
       permissions: compiled.permissions,

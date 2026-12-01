@@ -44,6 +44,7 @@ import type { ToolLedger } from '../../src/mms/run/mcp/appTools/types'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import type { BotCommandSandbox } from '../../src/shared/bots/personal/authority'
 import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const repoRoot = resolve(__dirname, '..', '..')
 const dirs: string[] = []
@@ -69,7 +70,7 @@ function sandboxOf(policy: BotSandboxPolicy = HELD_BLOCKED, failed: BotSandboxUn
 }
 
 function authorityFor(tools: NeutralTool[], workspace: { root: string; scratch: string; access?: 'read' | 'write' }, appTools: string[] = ['thread_read'], sandbox: BotCommandSandbox = sandboxOf()) {
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     sandbox,
@@ -410,7 +411,7 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
 
 describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/plans/bot-sandbox-setting.md)', () => {
   function shellAuthority(tools: NeutralTool[], dirs: { root: string; scratch: string; files: string }, sandbox: BotCommandSandbox) {
-    return createBotAuthority({
+    return createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', sandbox,
       permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [dirs.root], access: 'read', writeRoots: [], scratch: dirs.scratch, files: dirs.files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
@@ -627,7 +628,7 @@ describe('locked Claude Code: launch options (item 1, 4, 7)', () => {
     const project = temp('claude-locked-project-')
     const service = { standaloneWorkspace: vi.fn(() => '/mousse/standalone/bot-thread'), chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
     const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, { admit: async () => ({ ok: true as const, sandboxEvidence: false }) })
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', sandbox: sandboxOf(),
       permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
@@ -733,7 +734,7 @@ describe('locked Claude Code: who runs bots', () => {
     const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
     const integrations = { resolve: vi.fn(async () => ({ mcpServers: { github: {} }, warnings: [] })) }
     const owner = new ClaudeSubscriptionAdapter(() => service as never, () => integrations as never)
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', sandbox: sandboxOf(),
       permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },

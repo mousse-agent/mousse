@@ -22,6 +22,7 @@ import type { CodexConnection } from '../../src/mms/harness/vendors/codex/CodexA
 import { CodexInstallation } from '../../src/mms/harness/vendors/codex/installation'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import type { BotSandboxPolicy } from '../../src/shared/bots/personal/sandbox'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const onPath = (name: string) => (process.env.PATH ?? '').split(':').some((dir) => dir && existsSync(join(dir, name)))
 const SANDBOX = (process.platform === 'linux' && onPath('bwrap')) || process.platform === 'darwin'
@@ -100,7 +101,7 @@ describe(`a bot's Codex command with the sandbox on never runs outside it, on th
     const scratch = join(root, name, 'scratch')
     for (const dir of [files, scratch]) mkdirSync(dir, { recursive: true })
     const policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: `act-${name}`, role: 'activation',
       permissions: { tools: ['read', 'shell'], appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },

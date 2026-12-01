@@ -10,6 +10,7 @@ import { RunCounters, TurnBudget } from '../../src/mms/harness/budget'
 import type { BotAuthority, BotCommandSandbox } from '../../src/shared/bots/personal/authority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { harness, script, setup } from './piRpcEngineFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 // PR 6 6c-1: a bot's authority over Pi's built-in tools at the gate (`/pi/gate`), on the real pinned
 // Pi child: the tool must be granted, and every path must sit in a granted root (write access for a
@@ -26,7 +27,7 @@ function sandboxOf(policy: BotSandboxPolicy = { kind: 'open', revision: 1 }, sta
 }
 
 function bot(root: string, scratch: string, tools: NeutralTool[], access: 'read' | 'write' = 'read'): BotAuthority {
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     sandbox: sandboxOf(),
@@ -91,8 +92,9 @@ describe('a bot’s authority over Pi’s built-in tools (Pi RPC engine, real ch
     expect(results.map(refused)).toEqual([false, true, true, false, true])
     expect(String(results[0].response)).toContain('inside-content')
     for (const event of results) expect(String(event.response)).not.toContain('outside-secret')
-    expect(String(results[1].response)).toContain('This bot is not allowed to read')
-    expect(String(results[2].response)).toContain('This bot is not allowed to change')
+    // Outside the folders allowed: refused, and told which folder to ask for.
+    expect(String(results[1].response)).toContain("is outside the folders you're allowed. Ask with permission_ask, folder")
+    expect(String(results[2].response)).toContain("is outside the folders you're allowed. Ask with permission_ask, folder")
     // `edit` was never granted, so the turn never offered it: it does not exist for the model.
     expect(String(results[4].response)).toBe('Tool edit not found')
     expect(existsSync(join(root, 'blocked.txt'))).toBe(false)
@@ -169,7 +171,7 @@ describe('the built-ins a bot\'s turn offers', () => {
     const scratch = join(root, '..', 'scratch')
     const files = join(root, '..', 'files')
     for (const dir of [scratch, files]) mkdirSync(dir, { recursive: true })
-    const base = createBotAuthority({
+    const base = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
       role: 'activation',
       sandbox: sandboxOf(),
@@ -205,7 +207,7 @@ describe('a permission the owner switched off for the bot, at Pi\'s gate (real c
     for (const dir of [scratch, files]) mkdirSync(dir, { recursive: true })
     writeFileSync(join(files, 'own.txt'), 'own-file')
     let commandsOff = false
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
       role: 'activation',
       sandbox: sandboxOf(),
@@ -286,7 +288,7 @@ describe("a bot's bash runs as its command sandbox says (Pi RPC engine, real chi
     for (const dir of [scratch, files]) mkdirSync(dir, { recursive: true })
     writeFileSync(join(files, 'own.txt'), 'own-file')
     const folders = { root, files, scratch }
-    const base = createBotAuthority({
+    const base = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1',
       role: 'activation',
       sandbox: sandbox(folders),
