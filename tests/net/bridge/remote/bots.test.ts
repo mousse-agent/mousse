@@ -906,12 +906,19 @@ describe('files and About from another device', () => {
     const attachments = [{ name: 'shot.png', path: join(dir, 'shot.png') }]
     writeFileSync(attachments[0]!.path, data)
     const { message } = await f.bots.service.chatSend({ botId, text: `Look ![elsewhere](${outside})`, attachments, clientRequestId: 'described' })
-    const page = (await call(methods, 'bots.chat.list', { botId })) as { messages: Array<{ id: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
-    const row = page.messages.find((entry) => entry.id === message.id)!
-    const place = row.attachments![0]!.path!
+    type Page = { messages: Array<{ id: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
+    // A list waits for a file's description only so long (a busy disk sends the message without it, and the next list
+    // has it), so read until it comes.
+    const described = async (expected: (place: string) => unknown) => vi.waitFor(async () => {
+      const read = (await call(methods, 'bots.chat.list', { botId })) as Page
+      const found = read.messages.find((entry) => entry.id === message.id)!
+      expect(found.pictures).toEqual(expected(found.attachments![0]!.path!))
+      return { page: read, row: found }
+    }, { timeout: 5000, interval: 20 })
     const hash = createHash('sha256').update(data).digest('hex')
     // By its place in the bot's folder only: the owner's file elsewhere is no key another device can read.
-    expect(row.pictures).toEqual({ [place]: { width: 640, height: 480, hash } })
+    const { page, row } = await described((place) => ({ [place]: { width: 640, height: 480, hash } }))
+    const place = row.attachments![0]!.path!
     expect(JSON.stringify(page)).not.toContain(dir)
     // The first page says it too when asked (version 2), for a message that did not.
     const first = (await call(methods, 'bots.chat.file', { botId, path: place, describe: true })) as { info?: unknown }
@@ -922,8 +929,7 @@ describe('files and About from another device', () => {
     changed[changed.length - 1] = 1
     writeFileSync(copy, changed)
     utimesSync(copy, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
-    const again = (await call(methods, 'bots.chat.list', { botId })) as typeof page
-    expect(again.messages.find((entry) => entry.id === message.id)!.pictures).toEqual({ [place]: { width: 640, height: 480, hash: createHash('sha256').update(changed).digest('hex') } })
+    await described(() => ({ [place]: { width: 640, height: 480, hash: createHash('sha256').update(changed).digest('hex') } }))
   })
 
   // `bots.chat.attachment` stays for the phone app until it moves to `bots.chat.file` (#2023).
