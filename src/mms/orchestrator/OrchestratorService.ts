@@ -11316,6 +11316,8 @@ export class OrchestratorService extends EventEmitter {
         threadId: item.threadId,
         clientRequestId: `queue:${item.id}`,
         source: item.source ?? 'queue',
+        // A message another computer queued is that computer's, recorded with its run.
+        ...(item.sentFrom?.node ? { sentFrom: item.sentFrom.node } : {}),
         // A message an agent queued is still its run: it counts toward the chain of agent messages and is held
         // behind a pause, wherever it was written (the send, or an edit that made it the agent's).
         ...(item.origin?.kind === 'agent' ? { agentOrigin: { hops: item.origin.hops ?? 1, ...(item.origin.chain ? { chain: item.origin.chain } : {}) } } : {}),
@@ -15475,9 +15477,13 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The run's event log says which computer its turn is for, so blocking that computer finds it. */
+  /**
+   * The run's event log says which computer its turn is for, so blocking that computer finds it. A run its admission
+   * already recorded it on (`RunCommand` send `sentFrom`) gets no second row.
+   */
   private recordRunSentFrom(threadId: string, runId: string, node: string): void {
     try {
+      if (this.runSentFromNodes(threadId, runId)?.includes(node)) return
       this.runEngine?.store.appendEvent({ threadId, runId, type: 'run.sent_from', payload: { node } })
     } catch (error) {
       logDebug('OrchestratorService', 'sender of a message could not be recorded on the run', error, { threadId, runId })
@@ -15583,6 +15589,8 @@ export class OrchestratorService extends EventEmitter {
         clientRequestId,
         source: opts?.source ?? 'protocol',
         prompt: text,
+        // The computer an authenticated routed call sent it from, recorded with the run (`run.sent_from`).
+        ...(opts?.sentFrom?.node ? { sentFrom: opts.sentFrom.node } : {}),
         ...(opts?.steer && opts.steerRunId !== undefined ? { explicitSteerRunId: opts.steerRunId } : {}),
         ...(steerRunId && this.threadStore ? {
           steer: {

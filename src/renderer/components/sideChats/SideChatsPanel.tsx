@@ -18,7 +18,9 @@ import { stopThreadNow } from '../../lib/stopThread'
 import { composerFilePaths, fileAttachments, prestageImages, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../../lib/composerFilePaths'
 import type { NodeId } from '../../../shared/net'
 import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteComputers'
-import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputer, useSelfNode } from '../../lib/computers'
+import { useBotsStore } from '../../stores/botsStore'
+import { threadTaggableBots } from '../../lib/composerBotChips'
 import { useComputerComposerOptions } from '../../lib/computerModels'
 import { preparedSend } from '../../lib/attachmentPreparation'
 import { useAttachmentPreparation } from '../../hooks/useAttachmentPreparation'
@@ -154,6 +156,11 @@ function SideChatColumn({ thread }: { thread: Thread }) {
   const threadId = thread.id
   // The computer that runs the side chat, when it is not this one: the computer of the thread it was opened from.
   const remoteNode = (thread.node ?? undefined) as NodeId | undefined
+  // `@` tags the owner's bots by the ids that name them on the side chat's own computer, as a thread's composer does
+  // (`threadTaggableBots`). A tag alone sends the bot nothing.
+  const ownBots = useBotsStore((state) => state.bots)
+  const selfNode = useSelfNode(Boolean(remoteNode))
+  const mentionBots = useMemo(() => threadTaggableBots(ownBots, remoteNode, selfNode), [ownBots, remoteNode, selfNode])
   const transcript = useSideChatsStore((state) => state.transcripts[threadId])
   useEffect(() => {
     if (!remoteNode) {
@@ -367,6 +374,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
                 enabledSkills={NO_SKILLS}
                 disableSkillsPicker
                 slashCommands={false}
+                mentionBots={mentionBots}
                 placeholder="Ask in this side chat"
                 loading={busy}
                 stoppable={busy || isTurnStoppable(turnState)}

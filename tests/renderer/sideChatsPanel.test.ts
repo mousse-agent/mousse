@@ -11,6 +11,8 @@ import { MainViewTabs } from '../../src/renderer/components/MainViewTabs'
 import { SideChatsPanel } from '../../src/renderer/components/sideChats/SideChatsPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useSideChatsStore } from '../../src/renderer/stores/sideChatsStore'
+import { useBotsStore } from '../../src/renderer/stores/botsStore'
+import { useComputersStore } from '../../src/renderer/lib/computers'
 import type { Thread, ThreadLineage } from '../../src/shared/types'
 
 // The transcript is not part of this check: the shell shows the composer.
@@ -54,6 +56,7 @@ const newSideChat = vi.fn<(threadId: string) => Promise<{ threadId: string }>>()
 const focus = vi.fn<(threadId: string, focused: boolean) => Promise<void>>()
 const getMessages = vi.fn<(threadId: string) => Promise<unknown[]>>()
 const platformRequest = vi.fn<(method: string, params?: unknown) => Promise<unknown>>()
+const sendToThread = vi.fn<(threadId: string, request: { content: string }) => Promise<unknown>>()
 const never = () => new Promise<never>(() => undefined)
 
 const ASKED = { id: 'u1', role: 'user' as const, content: 'Fix the build', timestamp: '2026-11-18T10:00:00.000Z' }
@@ -66,10 +69,11 @@ beforeEach(() => {
   focus.mockReset().mockResolvedValue(undefined)
   getMessages.mockReset().mockImplementation(never)
   platformRequest.mockReset().mockImplementation(never)
+  sendToThread.mockReset().mockResolvedValue({})
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     threads: { newSideChat, focus },
-    orchestrator: { getMessages },
+    orchestrator: { getMessages, sendToThread },
     platformRequest: { request: platformRequest }
   })
   useAppStore.setState({
@@ -211,5 +215,42 @@ describe('the Side chats panel of a thread on another computer', () => {
     act(() => tab().querySelector<HTMLButtonElement>('.main-view-tab-select')!.click())
     expect(host.querySelector('[data-side-chat]')).toBeNull()
     expect(focus).toHaveBeenLastCalledWith(SIDE, false)
+  })
+
+  it("tags the owner's bots with @ by the ids that name them on that computer, as a thread's composer does", async () => {
+    const SELF = 'nod_sidechatdesk00000000000000'
+    Element.prototype.scrollIntoView ??= () => undefined
+    const look = { colour: 'teal', accessory: 'cap' }
+    useBotsStore.setState({ bots: [
+      { id: 'alpha', name: 'Alpha', description: 'Reviews pull requests.', look },
+      { id: `${NODE}:far`, name: 'Comet', description: 'Plans trips.', look, lives: { node: NODE, name: 'Studio' } }
+    ] as never, loaded: true })
+    useComputersStore.setState({ devices: [{ node: SELF, name: 'Desk', self: true }] } as never)
+    getMessages.mockResolvedValue([])
+    useAppStore.setState({ activeThreadId: PARENT, threads: [there(PARENT, 'Fix the build'), there(SIDE, 'Why', sideOf(PARENT))] })
+    useSideChatsStore.setState({ openByParent: { [PARENT]: SIDE }, transcripts: { [SIDE]: [] } })
+    render()
+    await act(async () => undefined)
+    const composer = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer(), value)
+      composer().setSelectionRange(value.length, value.length)
+      composer().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const press = (key: string) => act(async () => { composer().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+    const rows = () => [...host.querySelectorAll('#composer-command-suggestions [role="option"] .composer-suggestion-text')].map((row) => row.textContent)
+
+    await type('ask @')
+    expect(host.querySelector('#composer-command-suggestions')?.getAttribute('aria-label')).toBe('Bots to tag')
+    expect(rows()).toEqual(['AlphaReviews pull requests.', 'CometStudio · Plans trips.'])
+    await type('ask @Alpha')
+    await press('Enter')
+    await type(`${composer().value}and @Comet`)
+    await press('Enter')
+    await type(`${composer().value}now`)
+    await press('Enter')
+    await act(async () => undefined)
+    // This computer's bot by this computer's node; the side chat's own computer's bot by its own id there.
+    expect(sendToThread).toHaveBeenCalledWith(SIDE, expect.objectContaining({ content: `ask [@Alpha](mousse://bot/${SELF}:alpha) and [@Comet](mousse://bot/${NODE}:far) now` }))
   })
 })

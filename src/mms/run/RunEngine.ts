@@ -137,6 +137,11 @@ export type RunCommand =
        * remote bridge, source `remote`). Recorded as `outcome.sentByOwner`, so the run holds `person` (`startedByPerson`).
        */
       sentByOwner?: true
+      /**
+       * The other computer an authenticated routed call sent this from (its node). Recorded on the run's log as
+       * `run.sent_from` in the transaction that creates the run, so the run never exists without it.
+       */
+      sentFrom?: string
     }
   | { kind: 'stop'; threadId: string; clientRequestId: string; runId: string; actor?: AgentActor }
   | {
@@ -2358,6 +2363,8 @@ un_time_limits). */
         userMessageId: command.userMessageId,
         ...(Object.keys(outcome).length ? { outcome } : {})
       })
+      // Which computer sent it, with the run: what decides what that computer's person may reach from this turn.
+      if (command.sentFrom) store.appendEvent({ threadId: command.threadId, runId: run.runId, type: 'run.sent_from', payload: { node: command.sentFrom } })
       if (tracked) {
         // Whatever the caller recorded, the row is never wider than any earlier task of this thread.
         const accessLevel = narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(command.threadId)))

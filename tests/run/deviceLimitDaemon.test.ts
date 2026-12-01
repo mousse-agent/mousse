@@ -61,6 +61,23 @@ describe('turns from another computer', () => {
     expect(modeOf(first.runId!)).toBe('full')
   })
 
+  it('record the sending computer with the run it admits, even when the note written after admission fails', async () => {
+    daemon = phase6Daemon(home!, [piAdapter(async () => 'done')])
+    const thread = daemon.store.createThread('Provenance')
+    daemon.orch.setThreadModelOverride(thread.id, PI)
+    // The best-effort note after admission (the thread's last sender and the run's log) is never written.
+    const late = vi.fn()
+    ;(daemon.orch as unknown as { recordRunSentFrom: () => void }).recordRunSentFrom = late
+    const sent = await daemon.orch.send('hello', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack', sentFrom: { node: 'nod_laptop' } })
+    const events = daemon.engine.store.db.statement("SELECT run_id, payload FROM thread_events WHERE type = 'run.sent_from'").all() as Array<{ run_id: string; payload: string }>
+    expect(events.map((event) => [event.run_id, JSON.parse(event.payload)])).toEqual([[sent.runId, { node: 'nod_laptop' }]])
+    expect(late).toHaveBeenCalled()
+    // The owner's own message here records none.
+    await waitFor(() => daemon!.engine.listRuns(thread.id).every((run) => run.status === 'completed'), 'the turn to finish')
+    const own = await daemon.orch.send('mine', false, { threadId: thread.id, source: 'gui', awaitMode: 'ack', localSender: true })
+    expect(daemon.engine.store.db.statement("SELECT 1 AS found FROM thread_events WHERE run_id = ? AND type = 'run.sent_from'").get(own.runId)).toBeUndefined()
+  })
+
   /** A thread at Full access whose first turn is held, so the test decides what the turn reads. */
   async function holdingThread() {
     const gate = deferred()

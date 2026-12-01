@@ -19,6 +19,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { NetError, newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import { botTurnLimit } from '../../src/mms/bridge/remote/botReach'
 import { otherComputersBots } from '../../src/mms/bridge/routed/otherComputersBots'
 import type { FeedState } from '../../src/mms/bridge/routed/RemoteBotRegistry'
 import { computerConnecting, statusRefusal, translateNetError } from '../../src/mms/bridge/routed/computerErrors'
@@ -48,8 +49,11 @@ interface Computer {
   feed: FeedState
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
-  /** A third computer's bot level here, the bots its Devices leave out and its limit (a thread's `from`). */
-  third: Map<string, { level: BotLevel; hidden: Set<string>; limit: PermissionMode }>
+  /**
+   * A third computer's bot level here, the bots its Devices leave out and its limit (a thread's `from`); `blocked` here,
+   * or `gone` from the account.
+   */
+  third: Map<string, { level: BotLevel; hidden: Set<string>; limit: PermissionMode; blocked?: true; gone?: true }>
   port?: OtherComputersBotsPort
 }
 
@@ -67,16 +71,19 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 function computer(name: string): Computer {
   const c = { node: newId('node') as NodeId, name, level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>(), third: new Map() } as Computer
   c.f = botFixture({ otherComputersBots: () => c.port })
+  const canReach = (botId: string, node: string): boolean => {
+    const third = c.third.get(node)
+    return third ? third.level !== 'off' && !third.hidden.has(botId) : c.level !== 'off' && !c.hidden.has(botId)
+  }
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
     deviceLimit: (node) => c.third.get(node)?.limit ?? 'accept_edits',
-    reach: {
-      level: (node) => c.third.get(node)?.level ?? c.level,
-      canReach: (botId, node) => {
-        const third = c.third.get(node)
-        return third ? third.level !== 'off' && !third.hidden.has(botId) : c.level !== 'off' && !c.hidden.has(botId)
-      }
-    }
+    reach: { level: (node) => c.third.get(node)?.level ?? c.level, canReach, turnLimit: botTurnLimit({
+      blocked: (node) => c.third.get(node)?.blocked === true,
+      present: () => [laptop.node, pc.node, ...[...c.third].filter(([, third]) => !third.gone).map(([node]) => node)],
+      canReach,
+      limit: (node) => c.third.get(node)?.limit ?? 'accept_edits'
+    }) }
   })
   return c
 }
@@ -387,6 +394,15 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     ] as const)('%s for that computer there is refused with its code, and nothing reaches the bot', async (code, third) => {
       pc.third.set(STUDIO, { ...third, hidden: new Set([...third.hidden].map((id) => (id === 'ALPHA' ? alpha : id))) })
       await expect(tellFrom('k2')).rejects.toMatchObject({ code })
+      expect(threadTurns()).toEqual([])
+    })
+
+    it.each([
+      ['blocked there, though its bot level and the bot\'s Devices still name it', { blocked: true as const }],
+      ['gone from the account', { gone: true as const }]
+    ] as const)('a computer %s is refused as not shared, and nothing reaches the bot', async (_name, change) => {
+      pc.third.set(STUDIO, { level: 'full', hidden: new Set(), limit: 'accept_edits', ...change })
+      await expect(tellFrom('k3')).rejects.toMatchObject({ code: 'bot_not_shared' })
       expect(threadTurns()).toEqual([])
     })
   })

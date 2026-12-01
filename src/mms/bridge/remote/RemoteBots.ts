@@ -864,9 +864,11 @@ export function remoteBotMethods(options: {
   deviceLimit?(node: string): PermissionMode
   /**
    * Which bots the calling device reaches and what it may do with them (`BotReachPort`): its bot level here, and each
-   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full.
+   * bot's Devices choice. Absent (tests of other things only): every device reaches every bot at Full. `turnLimit`: the
+   * gate a computer named but not calling (a thread message's `from`) passes, as a bot turn held to it does: not blocked
+   * here, still on the account, reaching the bot; without it only the bot level and the bot's Devices are checked.
    */
-  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor'>>
+  reach?: Pick<BotReachPort, 'canReach' | 'level'> & Partial<Pick<BotReachPort, 'hiddenFor' | 'turnLimit'>>
   /**
    * A bot a device just made: it is kept within reach of that device (its choice gains the device), so the device is not
    * locked out of what it made. A bot with a choice of its own saved (asked for at creation, or set since) is left as it
@@ -1402,18 +1404,20 @@ export function remoteBotMethods(options: {
     method('bots.threadMessage.send', async (p, port, context) => {
       const thread = p.thread as { id: string; title: string }
       // A person on a third computer wrote the turn (`from`, as the calling computer's run recorded it): that computer
-      // must reach the bot here too, through the same gate as its own calls, and the turn is held to the narrower limit.
-      // It only narrows: the calling computer was checked as it always is.
+      // must reach the bot here too, as a bot turn held to it must (`turnLimit`: not blocked here, still on the account,
+      // its bot level not Off, the bot's Devices include it), and the turn is held to the narrower limit. It only
+      // narrows: the calling computer was checked as it always is.
       let limit = limitOf(context)
       for (const node of (p.from as string[] | undefined) ?? []) {
         admit(node, 'use')
         reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
-        let theirs: PermissionMode = 'ask'
+        let theirs: PermissionMode | null = 'ask'
         try {
-          theirs = options.deviceLimit?.(node) ?? 'ask'
+          theirs = options.reach?.turnLimit ? options.reach.turnLimit(botId(p), node) : options.deviceLimit?.(node) ?? 'ask'
         } catch {
-          // Unreadable: the strictest.
+          theirs = null
         }
+        if (theirs === null) return absent()
         if (isStricter(theirs, limit)) limit = theirs
       }
       try {
