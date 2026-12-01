@@ -688,6 +688,8 @@ export interface OrchestratorSendOptions extends TurnSender {
   continuationOfRunId?: string
   /** Required when `continuationOfRunId` names an `uncertain` run. */
   acknowledgeUncertain?: boolean
+  /** With `continuationOfRunId`: a recovery of work a restart cut off, refused after a Stop (`RunEngine.continuationRefusal`). */
+  restartRecovery?: boolean
   /** A follow-up on a subagent (`continue_subagent`): the run and its delegation row are written together. */
   delegation?: SendDelegation
   /**
@@ -852,7 +854,10 @@ class StaleActivitySkipped extends Error {}
 const CONTINUATION_REFUSALS: ReadonlySet<string> = new Set([
   'continuation_not_found',
   'continuation_source_active',
-  'uncertain_not_acknowledged'
+  'uncertain_not_acknowledged',
+  'continuation_exists',
+  'continuation_not_restart',
+  'continuation_stopped'
 ])
 
 /**
@@ -931,6 +936,11 @@ interface AgentSendOptions {
   chainHold?: string
   notify?: { messageKey: string }
   runningMinutes?: number
+  /**
+   * A bot's message that carries on a run of the thread cut off by a restart (its assigned recovery): the run it continues,
+   * refused once that run was continued or stopped (`RunEngine.continuationRefusal`).
+   */
+  continuation?: { runId: string; restartRecovery: true }
 }
 
 /**
@@ -5961,7 +5971,7 @@ export class OrchestratorService extends EventEmitter {
   private async admitAgentMessage(
     threadId: string,
     input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number },
+    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number; continuation?: AgentSendOptions['continuation'] },
     ctx: { bot?: { botId: string; name: string }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
   ): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
@@ -6007,6 +6017,7 @@ export class OrchestratorService extends EventEmitter {
         ...(options.forceQueue ? { forceQueue: true } : {}),
         ...(options.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
         ...(options.chainHold ? { chainHold: options.chainHold } : {}),
+        ...(options.continuation ? { continuationOfRunId: options.continuation.runId, restartRecovery: true } : {}),
         onAdmit: () => this.claimAgentMessage(repeatKey, claim)
       }
     )).catch((error: unknown) => {
@@ -15660,7 +15671,7 @@ export class OrchestratorService extends EventEmitter {
         } : {}),
         ...(opts?.agent ? { actor: opts.agent } : {}),
         ...(opts?.delegation ? { delegation: opts.delegation } : {}),
-        ...(opts?.continuationOfRunId ? { continuationOfRunId: opts.continuationOfRunId, acknowledgeUncertain: opts.acknowledgeUncertain === true } : {}),
+        ...(opts?.continuationOfRunId ? { continuationOfRunId: opts.continuationOfRunId, acknowledgeUncertain: opts.acknowledgeUncertain === true, ...(opts.restartRecovery ? { restartRecovery: true } : {}) } : {}),
         ...(deniesApprovals
           ? { settleApprovals: { ...(opts?.continuationOfRunId || opts?.source === 'wake' || !text.trim() ? {} : { feedback: text }), answeredBy: opts?.actor ?? { kind: 'user' as const } } }
           : {}),

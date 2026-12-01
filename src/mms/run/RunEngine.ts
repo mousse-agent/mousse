@@ -73,6 +73,12 @@ export type RunCommand =
       /** Required with `continuationOfRunId` when that run is `uncertain`. */
       acknowledgeUncertain?: boolean
       /**
+       * With `continuationOfRunId`: the send recovers work a restart cut off (a bot's assigned recovery), so it is
+       * refused unless the continued run was cut off by the daemon's stop and no Stop of the thread came after it was
+       * admitted (`continuationRefusal`).
+       */
+      restartRecovery?: boolean
+      /**
        * A follow-up on a subagent's thread (`continue_subagent`): the run and its delegation row are
        * written in one transaction. Without it, a run a person makes on a subagent's thread is
        * tracked the same way (`FOLLOW_UP_SOURCES`).
@@ -2485,7 +2491,14 @@ un_time_limits). */
       reject('parent_stopping', 'The thread was stopped after this run started; the run cannot continue subagents.')
   }
 
-  /** SPEC §16.4: a continuation names an ended run of the same thread; `uncertain` needs acknowledgement. */
+  /**
+   * SPEC §16.4: a continuation names an ended run of the same thread; `uncertain` needs acknowledgement. A run that was
+   * cut off (`interrupted`, `uncertain`) is continued at most once, whoever asks (a person's Continue, a bot's recovery,
+   * under any request key): decided here, in the transaction that would create the run, so two at once never both start.
+   * The continue turn of answered approvals is the exception: it delivers the answers it binds, once each.
+   * A retry of the same request replays before this. A restart recovery (`restartRecovery`) also needs the run to have
+   * been cut off by the daemon's stop, and no Stop of the thread since it was admitted.
+   */
   private continuationRefusal(command: Extract<RunCommand, { kind: 'send' }>): string | null {
     if (!command.continuationOfRunId) return null
     const source = this.store.getRun(command.continuationOfRunId)
@@ -2493,6 +2506,15 @@ un_time_limits). */
     // The continue turn of a pause is the one send that names a run that has not ended yet.
     if (source.status === 'paused' && isResumeSource(command.source)) return null
     if (!TERMINAL_RUN_STATUSES.has(source.status)) return 'continuation_source_active'
+    // An approvals' continue turn keeps its own rule: each delivers the answers it binds, once (`bindDelivery`).
+    if ((source.status === 'interrupted' || source.status === 'uncertain') && !command.bindDelivery && this.store.db
+      .statement("SELECT 1 FROM runs WHERE thread_id = ? AND json_extract(outcome, '$.continuationOf') = ? LIMIT 1")
+      .get(command.threadId, source.runId))
+      return 'continuation_exists'
+    if (command.restartRecovery) {
+      if (source.status !== 'interrupted' || source.outcome?.interruptedBy !== 'daemon_restart') return 'continuation_not_restart'
+      if (isRunAdmissionStale(this.store, source.runId)) return 'continuation_stopped'
+    }
     if (source.status === 'uncertain' && !command.acknowledgeUncertain) return 'uncertain_not_acknowledged'
     return null
   }

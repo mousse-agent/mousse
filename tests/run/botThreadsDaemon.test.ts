@@ -229,6 +229,43 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.orch.questions.listPendingForThread(waiting.id)).toHaveLength(1)
   })
 
+  // A bot's recovery of a run a restart cut off (issue #2541): the service passes it to the Run Engine as a continuation
+  // of that run, which the thread admits once, whoever asks first, and never after a Stop.
+  it.each(['recovery first', 'Continue first', 'Stop since'] as const)('its recovery of a cut-off run, with %s, continues that run at most once', async (order) => {
+    const w = world()
+    const target = w.d.store.createThread('Cut off', w.project.id)
+    w.d.orch.setThreadModelOverride(target.id, PI)
+    const cut = await w.d.engine.dispatch({ kind: 'send', threadId: target.id, clientRequestId: 'before-restart', source: 'gui' })
+    if (cut.status !== 'accepted') throw new Error('send rejected')
+    w.d.engine.markStarting(cut.runId)
+    w.d.engine.markRunning(cut.runId)
+    w.d.engine.markTerminal(cut.runId, 'interrupted', { interruptedBy: 'daemon_restart' })
+    const recover = (key: string) => w.orch.sendToThreadAsAgent(target.id, { content: 'Carry on where you stopped.' }, {
+      clientRequestId: `thread_send:${w.chat.id}:act-1:${key}`, actor: w.actor, continuation: { runId: cut.runId, restartRecovery: true }
+    })
+    const manual = () => w.d.orch.send('Continue where you left off.', false, { threadId: target.id, clientRequestId: `continue:${cut.runId}`, continuationOfRunId: cut.runId })
+    if (order === 'Stop since') {
+      w.d.engine.stopSubtree({ threadId: target.id, clientRequestId: 'owner-stop' })
+      await expect(recover('r1')).rejects.toMatchObject({ code: 'continuation_stopped' })
+      expect(w.d.engine.listRuns(target.id)).toHaveLength(1)
+      return
+    }
+    if (order === 'Continue first') {
+      await manual()
+      await expect(recover('r1')).rejects.toMatchObject({ code: 'continuation_exists' })
+    } else {
+      const recovered = await recover('r1')
+      expect(w.d.engine.getRun(recovered.runId)?.outcome?.continuationOf).toBe(cut.runId)
+      // The same request again replays; another key, or the person's Continue, makes no second continuation.
+      expect(await recover('r1')).toMatchObject({ runId: recovered.runId, replayed: true })
+      await expect(recover('r2')).rejects.toMatchObject({ code: 'continuation_exists' })
+      await expect(manual()).rejects.toMatchObject({ code: 'continuation_exists' })
+      await w.settled(recovered.runId)
+      expect(w.d.orch.getMessages(target.id).some((entry) => entry.role === 'system' && entry.content === 'Continuing run 1 after a restart.')).toBe(true)
+    }
+    expect(w.d.engine.listRuns(target.id)).toHaveLength(2)
+  })
+
   // A bot's thread that may not start, message, stop or archive threads, whatever let the call get this far.
   const refusals: Array<[string, Parameters<typeof world>[0], (() => void) | undefined, RegExp]> = [
     ['a turn that may only read threads (the bot\'s first message, another bot\'s message)', { held: BOT_THREAD_READ_TOOLS }, undefined, /only in its own turns/],
