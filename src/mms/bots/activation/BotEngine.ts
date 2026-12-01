@@ -3834,7 +3834,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) },
       ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
     })
     // A leading `/` never runs a command: the trigger is text for the model.
@@ -4284,7 +4284,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: dispatch.n,
       prompt: dispatch.prompt.text.startsWith('/') ? ` ${dispatch.prompt.text}` : dispatch.prompt.text,
       // A consult is never given MCP tools (its authority offers none): it is told so, never that it holds them.
-      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) } }),
+      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) } }),
       selection: { ...selection },
       policy: compiled.policy,
       authority,
@@ -4621,7 +4621,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The sandbox's system line of the bot's work, as a chat turn (which hands commands to work) is told it, without starting anything. */
   private sandboxLineNow(botId: string): string {
     const instanceId = this.sandboxWorkInstance(botId)
-    return botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer())
+    return botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer(), this.sandboxAllowances(botId))
+  }
+
+  /** What the owner keeps allowing the bot's background commands, while its sandbox is on (`BotSandboxAllowance`). */
+  private sandboxAllowances(botId: string): readonly BotSandboxAllowance[] | undefined {
+    const setting = this.sandboxSetting(botId)
+    return setting.sandbox === 'on' ? setting.allowances : undefined
   }
 
   /** About → Can use → Sandbox commands: the setting, and what the bot's work commands run with now (probed). */
@@ -9061,7 +9067,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: 0,
       prompt: prompt.startsWith('/') ? ` ${prompt}` : prompt,
       ...this.instructionsOf(definition, definition.main, 'run', {
-        allowed: { ...botAllowedOf(subagentManifest(narrowManifest(effective, definition.main.narrow)), (ids) => this.mcpServerNames(ids)), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
+        allowed: { ...botAllowedOf(subagentManifest(narrowManifest(effective, definition.main.narrow)), (ids) => this.mcpServerNames(ids)), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer, this.sandboxAllowances(row.botId)) },
         subagent: true,
         ...(withheld.length ? { withheld } : {}),
         ...(compiled.permissions.browser && !browser ? { browserOffline: true } : {})

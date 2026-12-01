@@ -400,14 +400,29 @@ function networkWords(network: BotSandboxGivenNetwork): string {
   return network.kind === 'blocked' ? "can't use the network" : network.kind === 'public' ? 'can reach public internet sites only' : "can use this computer's network"
 }
 
-/** The bot's system line on its sandbox, under "What your owner allows now", when it may run commands. */
-export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string): string {
+/**
+ * The bot's system line on its sandbox, under "What your owner allows now", when it may run commands. `allowances`: what
+ * the owner keeps allowing background commands (`BotSandboxAllowance`), said while the sandbox is on.
+ */
+export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string, allowances?: readonly BotSandboxAllowance[]): string {
   if (policy.kind === 'open') return "- Your command sandbox is off. Commands run like your owner's own. Your permissions and approvals still apply."
+  const kept = (allowances ?? []).map((allowance) => ` ${botSandboxAllowanceForBot(allowance, computer)}`).join('')
   if (policy.kind === 'unavailable')
-    return `- Your command sandbox can't start on ${computer}: ${clause(botSandboxReasonText(policy))}. Commands can't run now. Point your owner to "${BOT_SANDBOX_TURN_OFF}" on the card or under ${BOT_SANDBOX_WHERE}, and to "${BOT_SANDBOX_INSTALL}" when the card shows it. Never tell them to type install commands or restart Mousse.`
+    return `- Your command sandbox can't start on ${computer}: ${clause(botSandboxReasonText(policy))}. Commands can't run now. Point your owner to "${BOT_SANDBOX_TURN_OFF}" on the card or under ${BOT_SANDBOX_WHERE}, and to "${BOT_SANDBOX_INSTALL}" when the card shows it. Never tell them to type install commands or restart Mousse.${kept}`
   return policy.network.kind !== 'blocked'
-    ? `- Your command sandbox is on. Commands can change files only in allowed folders and ${networkWords(policy.network)}.`
-    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can choose a network under ${BOT_SANDBOX_WHERE}. Don't work around it.`
+    ? `- Your command sandbox is on. Commands can change files only in allowed folders and ${networkWords(policy.network)}.${policy.network.kind === 'public' ? ` ${BOT_PUBLIC_WEB_TOOLS}` : ''}${kept}`
+    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can choose a network under ${BOT_SANDBOX_WHERE}. Don't work around it.${kept}`
+}
+
+/** What the bot is told of the tools it runs with the public web: how they reach it, and `gh`'s sign-in. */
+export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is not signed in as your owner: public reads work as they are; for anything that needs their GitHub account, run gh with secret_run and a GitHub token secret they gave you, as GH_TOKEN. Don't run gh auth login."
+
+/** One allowance the owner keeps, as the bot's system line says it (`botSandboxSystemLine`). */
+export function botSandboxAllowanceForBot(allowance: BotSandboxAllowance, computer: string): string {
+  if (allowance.access === 'direct')
+    return `Your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}" for your background commands (watch_start) on ${computer}: where the sandbox there can't give the network chosen, they use that computer's network instead, and their files stay limited to allowed folders. Everything else stays as above.`
+  const why = clause(botSandboxReasonText({ reason: allowance.reason, provider: BOT_SANDBOX_RUNNER_PROVIDER, repair: 'none' }))
+  return `Your owner chose "${BOT_SANDBOX_KEEP_ALLOWING}" for your background commands (watch_start) on ${computer}: while the sandbox can't start there for this reason (${why}), they run outside it. Everything else stays as above, and when the sandbox can start there again they run inside it again.`
 }
 
 /**
@@ -431,7 +446,10 @@ export const BOT_SANDBOX_KEEP_ALLOWING = 'Keep allowing'
 export function botRunnerHeldRefusal(unavailable: BotSandboxUnavailable, computer: string): string {
   const reason = clause(botSandboxReasonText(unavailable))
   const repair = unavailable.repair === 'install' || RECHECKABLE.has(unavailable.reason) ? ` To keep the sandbox on, choose **${BOT_SANDBOX_INSTALL}**.` : ''
-  return `This background command did not run: your command sandbox can't start on ${computer}. Mousse is keeping it for your owner's card. Don't start it again or run it another way: if your owner allows it there, Mousse starts it, and its end wakes you as usual. Tell your owner once: "I couldn't start a background command on ${computer}: ${reason}. It's waiting on the card: **${BOT_SANDBOX_ALLOW_ONCE}** runs it this one time outside the sandbox, and **${BOT_SANDBOX_KEEP_ALLOWING}** turns the sandbox off for me and runs it.${repair}"`
+  const keep = botSandboxAllowanceFor(unavailable, '', '').access === 'direct'
+    ? `lets my background commands on ${computer} use its network from now on, with their files still limited to my folders, and runs this one`
+    : `lets my background commands run outside the sandbox on ${computer} while it can't start there for this reason, and runs this one`
+  return `This background command did not run: your command sandbox can't start on ${computer}. Mousse is keeping it for your owner's card. Don't start it again or run it another way: if your owner allows it there, Mousse starts it, and its end wakes you as usual. Tell your owner once: "I couldn't start a background command on ${computer}: ${reason}. It's waiting on the card: **${BOT_SANDBOX_ALLOW_ONCE}** runs it this one time outside the sandbox, and **${BOT_SANDBOX_KEEP_ALLOWING}** ${keep}. My sandbox stays on for everything else, and you can remove this under ${BOT_SANDBOX_WHERE}.${repair}"`
 }
 
 /** What `watch_start` is answered when the owner changed the sandbox after the turn read it: the runner fenced the start. */

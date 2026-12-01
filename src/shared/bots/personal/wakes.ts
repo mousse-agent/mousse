@@ -131,18 +131,18 @@ const END_WORDS: Record<BotWakeEndReason, string> = {
 /** A background command the owner let run outside the sandbox from its card (`BotWakeEvent` watcher's `allowed`). */
 export const WATCHER_ALLOWED_WORDS: Readonly<Record<'once' | 'kept' | 'kept_direct', string>> = Object.freeze({
   once: 'Your owner chose "Allow once" to let this command run outside your command sandbox, this one time. That allows nothing else.',
-  kept: 'TODO_KEPT_OUTSIDE',
-  kept_direct: 'TODO_KEPT_DIRECT'
+  kept: 'Your owner chose "Keep allowing". This command ran outside your command sandbox, and your background commands on this computer will too while the sandbox can\'t start here for the same reason. Your sandbox is still on for everything else. Your instructions say what applies now.',
+  kept_direct: 'Your owner chose "Keep allowing". This command ran with this computer\'s network instead of the one your sandbox gives, its files still limited to your folders, and your background commands here will too. Your sandbox is still on for everything else. Your instructions say what applies now.'
 })
 
 /** `watch_start` called again with the same clientRequestId: nothing new started (the `note` of its answer). */
-export const WATCH_REQUEST_REPLAYED = 'TODO_REPLAYED'
+export const WATCH_REQUEST_REPLAYED = "Nothing new started: this is the command your first call with this clientRequestId started, and it may have ended since. Use this watcherId; don't start it again."
 
 /** `watch_start` called again with the same clientRequestId and another command. */
-export const WATCH_REQUEST_OTHER_COMMAND = 'TODO_OTHER_COMMAND'
+export const WATCH_REQUEST_OTHER_COMMAND = 'This clientRequestId already started another command, so nothing started. Give a new command a new clientRequestId.'
 
 /** `watch_start` called again with the same clientRequestId as a command Mousse keeps for the owner's card. */
-export const WATCH_REQUEST_HELD = 'TODO_HELD'
+export const WATCH_REQUEST_HELD = "This command is already waiting on your owner's card from your first call, so nothing new was kept. Don't start it again or run it another way."
 
 /** A background command the runner stopped because its sandbox setting got stricter while it ran (`revoked`). */
 export const WATCHER_REVOKED_WORDS = "Your command sandbox setting got stricter while it ran, so Mousse stopped it. It may have done part of its work: check what it did before you run it again. Start it again only if it is still needed and your instructions show it is allowed; don't change the command to get around the setting. If it left something half done, tell your owner."

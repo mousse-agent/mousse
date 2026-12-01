@@ -9,7 +9,7 @@ import type { BotModelChange, BotToolHost } from '../../src/mms/bots/seams'
 import type { BotProfileFacts } from '../../src/mms/bots/profile'
 import { createAppToolRegistry } from '../../src/mms/run/mcp/appTools'
 import { botTools, USE_MODEL_REFUSED, workNoteAnswer, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
-import { SILENT_REPLY } from '../../src/shared/bots/personal/wakes'
+import { SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../src/shared/bots/personal/wakes'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import type { BotLane, BotModelSlots, BotSchedule } from '../../src/shared/bots/personal/definition'
@@ -71,6 +71,9 @@ function fakeBots(lane: BotLane = 'chat', options: { owner?: string; changes?: b
     watchers: {
       start: (_botId, from, input) => {
         if (input.match === '(a+)+') throw new Error('match may not repeat a group that repeats itself, such as (a+)+.')
+        // A retry under the key of a call already made starts nothing (the engine's receipt).
+        const first = watched.findIndex((entry) => entry.input.requestKey === input.requestKey)
+        if (input.requestKey && first >= 0) return { watcherId: `rem_w${first + 1}`, until: '2026-11-08T10:00:00.000Z', replayed: true }
         watched.push({ from, input })
         return { watcherId: `rem_w${watched.length}`, until: '2026-11-08T10:00:00.000Z' }
       },
@@ -571,7 +574,12 @@ describe('background commands', () => {
     const bots = fakeBots()
     const started = await bots.call('watch_start', { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 })
     expect(started.value).toMatchObject({ watcherId: 'rem_w1', stopsBy: expect.any(String) })
-    expect(bots.watched).toEqual([{ from: 'a1', input: { sandbox: { kind: 'open', revision: 1 }, command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 } }])
+    // With the call's key (its clientRequestId), so the engine never starts it twice for one call.
+    expect(bots.watched).toEqual([{ from: 'a1', input: { sandbox: { kind: 'open', revision: 1 }, command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90, requestKey: 'call-1' } }])
+    // The same call again: the first command, said to be the first, and nothing new.
+    const again = await bots.call('watch_start', { command: 'gh run watch 123', brief: 'Tell them if the nightly passed.', title: 'Nightly', match: 'completed', minutes: 90 })
+    expect(again.value).toMatchObject({ watcherId: 'rem_w1', replayed: true, note: WATCH_REQUEST_REPLAYED })
+    expect(bots.watched).toHaveLength(1)
     expect((await bots.call('watch_list', {})).value).toEqual([expect.objectContaining({ id: 'rem_w1', command: 'gh run watch 123', stopsBy: expect.any(String) })])
     expect((await bots.call('watch_stop', { watcherId: 'rem_w1' })).value).toEqual({ stopped: true })
     expect(await bots.call('watch_stop', { watcherId: 'rem_w9' })).toMatchObject({ isError: true, text: expect.stringContaining('watch_list') })
