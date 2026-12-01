@@ -3723,7 +3723,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
       ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
     })
     // A leading `/` never runs a command: the trigger is text for the model.
@@ -4173,7 +4173,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       dispatchN: dispatch.n,
       prompt: dispatch.prompt.text.startsWith('/') ? ` ${dispatch.prompt.text}` : dispatch.prompt.text,
       // A consult is never given MCP tools (its authority offers none): it is told so, never that it holds them.
-      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) } }),
+      ...this.instructionsOf(definition, spec, undefined, { allowed: { ...botAllowedOf(narrowManifest(effective, spec.narrow), (ids) => this.mcpServerNames(ids)), mcpNotHere: true, sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) } }),
       selection: { ...selection },
       policy: compiled.policy,
       authority,
@@ -4438,7 +4438,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const target: BotSandboxTarget = instanceId ? { instanceId } : { runner: 'mousse' }
     const policy = this.sandboxes.resolveNow(row.botId, target, launch)
     const computer = this.sandboxComputer()
-    if (policy.kind === 'unavailable' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy)
+    // A chat turn runs no command (it hands them to work): only a launch that runs them meets the sandbox.
+    if (policy.kind === 'unavailable' && launch !== 'chat' && this.holdsCommands(row.botId)) this.sandboxUnavailable(row, policy)
     return {
       policy,
       computer,
@@ -4503,7 +4504,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The sandbox's system line as the bot's next chat turn would get it, without starting anything. */
+  /** The sandbox's system line of the bot's work, as a chat turn (which hands commands to work) is told it, without starting anything. */
   private sandboxLineNow(botId: string): string {
     const instanceId = this.sandboxWorkInstance(botId)
     return botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer())

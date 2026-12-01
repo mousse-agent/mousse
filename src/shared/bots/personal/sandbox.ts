@@ -222,12 +222,16 @@ export function isBotSandboxNetwork(value: unknown): value is BotSandboxNetwork 
 /**
  * The one-time setting of a bot that existed before the switch, from the runtimes its commands ran on here: Off only
  * where every command path already ran outside any sandbox (Claude Code on Windows, Pi, Antigravity), On with the
- * network blocked for anything held, mixed or unknown, including a Linux bot whose sandbox failed to start.
+ * network blocked for anything held, mixed or unknown, including a Linux bot whose sandbox failed to start; with the
+ * network where Codex on Windows ran it, which can't block it.
  */
 export function botSandboxUpgradeDefault(runtimes: readonly (BotSandboxRuntime | undefined)[], platform: string): Omit<BotSandboxSetting, 'revision'> {
   const ranOpen = (runtime: BotSandboxRuntime | undefined): boolean =>
     runtime === 'pi' || runtime === 'antigravity' || (runtime === 'claude' && platform === 'win32')
-  return runtimes.length > 0 && runtimes.every(ranOpen) ? BOT_SANDBOX_OPEN_DEFAULT : BOT_SANDBOX_HELD_DEFAULT
+  if (runtimes.length > 0 && runtimes.every(ranOpen)) return BOT_SANDBOX_OPEN_DEFAULT
+  // Codex on Windows never held a network block (its sandbox blocks the network only through proxy settings a command can
+  // skip): the bot keeps its network, rather than meeting a sandbox that can't block it.
+  return platform === 'win32' && runtimes.includes('codex') ? BOT_SANDBOX_NEW_DEFAULT : BOT_SANDBOX_HELD_DEFAULT
 }
 
 /** The runtime's name in the owner's words. */

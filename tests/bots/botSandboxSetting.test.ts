@@ -37,8 +37,10 @@ describe('the one-time setting of a bot from before the switch', () => {
     // Held, mixed or unknown: on, with the network blocked as before.
     ['Claude Code on Linux (its sandbox may have failed to start)', ['claude'], 'linux', ON_BLOCKED],
     ['Claude Code on macOS', ['claude'], 'darwin', ON_BLOCKED],
-    ['Codex on Windows', ['codex'], 'win32', ON_BLOCKED],
     ['Pi and Codex', ['pi', 'codex'], 'linux', ON_BLOCKED],
+    // Codex on Windows can't block the network (only through proxy settings): it keeps the network it had.
+    ['Codex on Windows', ['codex'], 'win32', { sandbox: 'on', network: { kind: 'open' } }],
+    ['Claude Code and Codex on Windows', ['claude', 'codex'], 'win32', { sandbox: 'on', network: { kind: 'open' } }],
     ['an entry with no sandbox adapter', [undefined], 'linux', ON_BLOCKED],
     ['no entry at all', [], 'win32', ON_BLOCKED]
   ])('%s', (_name, runtimes, platform, expected) => {

@@ -84,6 +84,7 @@ The setting travels in the bot's bundle (bundle format 2). The destination check
 - **Existing bots**, written once when this version first starts, after which no code reads "unset":
   - Off where every command path already ran outside a sandbox: Claude Code on Windows, Pi, Antigravity.
   - On with the network blocked for anything held, mixed or uncertain, including a Linux bot whose sandbox failed to start. It now shows the card with **Turn off sandbox for this bot** instead of failing every command.
+  - On with the network open for a bot on Codex on Windows: Codex's Windows sandbox blocks the network only through proxy settings a command can skip, so it never held a block, and asking for one would only show the card.
 - **New bots**: On with the network open. Where that can't start, the card shows.
 
 ## Words
