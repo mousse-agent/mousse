@@ -65,6 +65,20 @@
       "expiresAt": "2026-12-01T05:35:52.027Z"
     },
     {
+      "task": "bot-sandbox-public-web-tools",
+      "session": "Animatrix-c909ef",
+      "machine": "Animatrix",
+      "branch": "bot-sandbox-public-web-tools",
+      "paths": [
+        "src/mms/bots/sandbox",
+        "src/mms/harness/claude/locked.ts",
+        "src/shared/bots/personal/sandbox.ts",
+        "src/renderer/components/bots/BotSandboxSettings.tsx"
+      ],
+      "claimedAt": "2026-12-01T08:09:45.857Z",
+      "expiresAt": "2026-12-01T10:09:45.857Z"
+    },
+    {
       "task": "codex-plan-usage-via-cliproxy",
       "session": "Animatrix-bf16b5",
       "machine": "Animatrix",
