@@ -80,10 +80,10 @@ function GalleryCard({ card }: { card: BotChatGalleryCard }) {
 
 /**
  * A message's cards, in the order the bot made them; an automation it created as its own row (`BotAutomationRow`), and an
- * offered message with its Send where it is for this computer (`BotOfferRow`; `messageId` and `seq` name its row,
- * `remote` a bot of another computer).
+ * offered message with its Send where it is for this computer (`BotOfferRow`; `messageId` and `seq` name its row, `at`
+ * when it was made, `remote` a bot of another computer).
  */
-export function BotCards({ cards, botId, messageId, seq, remote = false }: { cards: readonly BotChatCard[]; botId?: string; messageId?: string; seq?: number; remote?: boolean }) {
+export function BotCards({ cards, botId, messageId, seq, at, remote = false }: { cards: readonly BotChatCard[]; botId?: string; messageId?: string; seq?: number; at?: string; remote?: boolean }) {
   if (!cards.length) return null
   return <div className="bot-cards">
     {cards.map((card, index) => {
@@ -94,7 +94,7 @@ export function BotCards({ cards, botId, messageId, seq, remote = false }: { car
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />
       if (card.type === 'gallery') return <GalleryCard key={index} card={card} />
       if (card.type === 'sandbox') return botId ? <BotSandboxCardRow key={index} botId={botId} card={card} /> : null
-      if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} /> : null
+      if (card.type === 'offer') return botId ? <BotOfferRow key={index} card={card} botId={botId} remote={remote} {...(messageId !== undefined ? { messageId } : {})} {...(seq !== undefined ? { seq } : {})} {...(at !== undefined ? { at } : {})} /> : null
       return null
     })}
   </div>

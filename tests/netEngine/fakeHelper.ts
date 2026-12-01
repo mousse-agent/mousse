@@ -184,6 +184,12 @@ export class FakeNetwork {
   readonly links = new Map<string, FakeLinkInvite>()
   /** Pair with IP invitations by the address they show (`host:port`). */
   readonly directs = new Map<string, FakeDirect>()
+  /**
+   * Pair with IP: each computer's name by identity, as the operating system gives it (the real helper returns it from
+   * minor 3 as `host_name`, and dials a typed name, whatever its feature list says). A typed `name:port` resolves to
+   * the address that computer's invitation shows; a name nobody has is `not_found`.
+   */
+  readonly hostNames = new Map<string, string>()
   /** Pair with IP provisional grants by host, then device: stored with the grant table, so a helper restart keeps them. */
   readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
@@ -1018,7 +1024,18 @@ export class FakeHelper {
     if (!/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(code))
       return reply({ error: 'bad_code', reason: 'not a code' })
     progress('connecting')
-    const direct = this.network.directs.get(String(message.address))
+    // A name: the address the computer of that name shows, at the port typed.
+    const typed = String(message.address)
+    const at = typed.lastIndexOf(':')
+    const named = /^[\d.]+$/.test(typed.slice(0, at)) || typed.startsWith('[') ? undefined : typed.slice(0, at).toLowerCase()
+    let address = typed
+    if (named !== undefined) {
+      const owner = [...this.network.hostNames].find(([, name]) => name === named)?.[0]
+      const shown = owner && [...this.network.directs].find(([, open]) => open.host === owner)?.[0]
+      if (!shown) return reply({ flow, error: 'not_found', reason: "can't find that computer by name" })
+      address = `${shown.slice(0, shown.lastIndexOf(':'))}:${typed.slice(at + 1)}`
+    }
+    const direct = this.network.directs.get(address)
     const host = direct && this.network.helperOf(direct.host)
     if (!direct || !host?.alive)
       return reply({ flow, error: 'unreachable', reason: "can't reach that address" })
@@ -1790,7 +1807,8 @@ export class FakeHelper {
               code: direct.code,
               attempts_left: direct.attemptsLeft,
               expires_at: Math.floor(Date.now() / 1000) + this.network.inviteLifetimeSecs,
-              ways: [message.way]
+              ways: [message.way],
+              ...(this.network.hostNames.has(this.identity) ? { host_name: this.network.hostNames.get(this.identity) } : {})
             })
           }
           const invitation = randomBytes(16).toString('hex')

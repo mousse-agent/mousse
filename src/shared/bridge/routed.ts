@@ -12,6 +12,7 @@
  */
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
+import { ROUTED_FILES_KEY, ROUTED_FILES_SINCE } from './threadFiles'
 
 /** What a row acts on. */
 export type RoutedTarget =
@@ -346,6 +347,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
     required: ['messageId', 'src']
   }),
+  // A file in the thread's attachment folder (pasted here, or sent with a message from another device), in pages:
+  // only a file directly in that folder, never through a link, never SVG (`bridge/routed/threadFiles.ts`).
+  'thread.attachedFile': read('thread', ['threadId', 'path', 'offset'], { required: ['path'], absolutePath: true }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -504,7 +508,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_AGENT_KEY,
       ROUTED_DEADLINE_KEY,
       ROUTED_AGENT_BOT_KEY,
-      ROUTED_AGENT_CHAIN_KEY
+      ROUTED_AGENT_CHAIN_KEY,
+      ROUTED_FILES_KEY
     ],
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
@@ -514,7 +519,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 8: `deadlineMinutes`, the running time an agent's task may use there (`ROUTED_DEADLINE_KEY`).
     // Version 9: `agentBot`, the personal bot that sent an agent's message (`ROUTED_AGENT_BOT_KEY`).
     // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
-    { required: ['content'], ...staging(['content', 'images']), version: 10, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE } }
+    // Version 11: `files`, documents and other files sent with the message, which may be staged (`bridge/threadFiles.ts`).
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 11, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['orchestrator.send'] } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(
@@ -560,10 +566,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     owned: { requestId: 'question' }
   }),
   // Version 3: `agent`, a message an agent queues (`ROUTED_AGENT_KEY`).
+  // Version 4: `files`, as `orchestrator.send` version 11.
   'queue.enqueue': chat(
     'thread',
-    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY],
-    { required: ['content'], ...staging(['content', 'images']), version: 3, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3 } }
+    ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY],
+    { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: 4, since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3, [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'] } }
   ),
   'queue.edit': chat(
     'thread',

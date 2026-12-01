@@ -383,3 +383,22 @@ html[data-theme='high-contrast'] .downloads-icon-btn.accent { color: var(--text-
 .downloads-popover.computers .downloads-row-glyph { align-self: flex-start; margin-top: -5px; }
 .downloads-everywhere-row { display: flex; align-items: center; gap: 8px; padding: 8px 4px 4px; }
 .downloads-everywhere-row + .downloads-list { margin-top: 8px; }
+/* The computers grouped by the version they run: the version on one quiet line (up-to-date ones say so in the
+   success colour), the computers' names under it, a reason one can't update on its own line. */
+.downloads-versions { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.downloads-version + .downloads-version { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--ui-line); }
+.downloads-version-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 8px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.downloads-version-current { font-weight: 500; color: var(--success); }
+.downloads-version-computers { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.downloads-row.downloads-computer { min-height: 30px; padding: 4px 4px 4px 8px; }

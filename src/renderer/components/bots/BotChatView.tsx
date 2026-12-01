@@ -8,7 +8,9 @@ import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/person
 import { plainCards } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_TEXT } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
-import { botFaceState, useBotsStore } from '../../stores/botsStore'
+import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
+import { errorText } from '../../services/personalBotsClient'
+import { BotChatGrantButton, BotChatGrantNotice, useChatGrant } from './BotChatGrant'
 import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
@@ -462,7 +464,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} onMenuOpen={setMenuOpen} />
       {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} /></div>}
-      {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} remote={remote} />}
+      {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>Wants to <strong>{openAsk.title}</strong></span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
@@ -1055,6 +1057,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const browserWork = browserRun && !unreachable && (legacy ? working || bot.needsOwner
     : turn === browserRun || bot.work?.some((item) => item.id === browserRun && (item.status === 'running' || item.waitsFor === 'answer')))
   const composerArea = useRef<HTMLDivElement>(null)
+  // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
+  const chatGrant = useChatGrant(bot.id, remote, !unreachable)
+  const setGrant = chatGrant.set
+  const endGrant = useCallback(async () => {
+    try {
+      setGrant(await botsClient().grantEnd(bot.id))
+    } catch (cause) {
+      useBotsStore.setState({ error: errorText(cause), errorBotId: bot.id })
+    }
+  }, [bot.id, setGrant])
   // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts.
   const resumed = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
 
@@ -1387,6 +1399,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
+          {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
           <ComposerNoticeSlot />
           {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
             <QuoteLine quote={replying} botName={bot.name} />
@@ -1419,7 +1432,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             slashCommands={false}
             placeholder={`Message ${bot.name}`}
             stoppable={working}
-            extraActions={<BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />}
+            extraActions={<>
+              {remote && <BotChatGrantButton botId={bot.id} botName={bot.name} grant={chatGrant.grant} onGrant={setGrant} field={composerField} />}
+              <BotEmojiButton field={composerField} value={draft} onChange={pasted.change} />
+            </>}
             onSend={() => { if (remote || pasted.beforeSend()) void submitBotChat(bot.id) }}
             onStop={() => void store().stop(bot.id)}
             lastPrompt={lastPrompt}

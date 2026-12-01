@@ -1,5 +1,5 @@
 import type { BotSandboxNetwork, BotSandboxView } from '../../../shared/bots/personal/sandbox'
-import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
+import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -925,8 +925,9 @@ export class BotChatService {
         // A message that joins a turn is read by it as it answers, or with its request: it starts no turn of its own.
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
-        // A turn under a chat's grant keeps its run token only while every message in it carries one.
-        if (joined || target.continues) this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)
+        // A turn under a chat's grant keeps its run token only while every message in it carries one; the message that
+        // takes it off says so, since the turn was told its first message came with the chat allowed.
+        if ((joined || target.continues) && this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
         else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the

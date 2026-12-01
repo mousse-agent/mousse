@@ -126,8 +126,10 @@ describe('the update button and the computers behind this one', () => {
     await act(async () => button('1 computer behind')!.click())
     window.removeEventListener('mousse:settings-section', listen)
     expect(opened).toEqual([])
-    const rows = [...document.querySelectorAll('.downloads-popover .downloads-row-text')].map((row) => row.textContent)
-    expect(rows).toEqual(['This computerv0.9.2Up to date', 'Serverv0.9.1Updates from here', 'Laptopv0.9.0Too old to update from here'])
+    // Up to date under one line with the version, by name only; each other version under its own, with any reason.
+    const groups = [...document.querySelectorAll('.downloads-popover [aria-label="Computers"] > li')]
+      .map((group) => [group.firstElementChild?.textContent, ...[...group.querySelectorAll('li')].map((row) => row.textContent)])
+    expect(groups).toEqual([['v0.9.2Up to date', 'This computer'], ['v0.9.1', 'Server'], ['v0.9.0', 'LaptopToo old to update from here']])
   })
 
   it('counts a computer the service updates over SSH, from its plan read without opening the list', async () => {

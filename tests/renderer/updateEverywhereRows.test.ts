@@ -7,7 +7,7 @@
  * or this one), other platforms, the same platform, an unknown platform, and a name nobody shares.
  */
 import { describe, expect, it } from 'vitest'
-import { computerUpdateRows, computersUsingThis, oneWayNodes, skippedText, type ComputerUpdateRow } from '../../src/renderer/lib/updateEverywhere'
+import { computerUpdateRows, computersUsingThis, groupByVersion, oneWayNodes, skippedText, type ComputerUpdateRow } from '../../src/renderer/lib/updateEverywhere'
 import type { Device } from '../../src/renderer/lib/netDevices'
 import type { NetEngineDevice } from '../../src/shared/netEngine/local'
 import type { RolloutRow } from '../../src/shared/updateRollout'
@@ -106,6 +106,31 @@ describe('computerUpdateRows', () => {
   it('keeps a name as written after "Skipped ·"', () => {
     expect(skippedText("Mousse isn't open there")).toBe("Skipped · Mousse isn't open there")
     expect(skippedText('SSH login failed')).toBe('Skipped · SSH login failed')
+  })
+})
+
+describe('the update list grouped by version', () => {
+  const row = (name: string, from: string | undefined, extra: Partial<ComputerUpdateRow> = {}): ComputerUpdateRow =>
+    ({ node: name, name, ...(from ? { from } : {}), state: 'blocked', how: '', plan: '', ...extra })
+  const shape = (rows: ComputerUpdateRow[]) =>
+    groupByVersion(rows).map((group) => `${group.current ? 'current ' : ''}${group.version ?? '?'}: ${group.rows.map((r) => r.name).join(', ')}`)
+
+  // Inputs: up to date on one version or two; behind on several versions, in any order; a development build; a
+  // computer that never said its version; this computer first in its group.
+  it('puts the up-to-date computers together first, then each other version newest first, unknown last', () => {
+    expect(shape([
+      row('This computer', '0.9.2'),
+      row('Laptop', '0.9.4', { state: 'up-to-date' }),
+      row('Desk', '0.9.1'),
+      row('Mac', '0.9.4', { state: 'up-to-date' }),
+      row('Old', '0.9.2'),
+      row('Silent', undefined),
+      row('Dev', '0.0.0-dev')
+    ])).toEqual(['current 0.9.4: Laptop, Mac', '0.9.2: This computer, Old', '0.9.1: Desk', '0.0.0-dev: Dev', '?: Silent'])
+  })
+
+  it('keeps up-to-date computers on different versions apart, newest first', () => {
+    expect(shape([row('A', '0.9.4', { state: 'up-to-date' }), row('B', '0.9.5', { state: 'up-to-date' })])).toEqual(['current 0.9.5: B', 'current 0.9.4: A'])
   })
 })
 

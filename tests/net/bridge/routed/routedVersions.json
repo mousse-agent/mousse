@@ -395,9 +395,9 @@
     "security": "926c4af141d1208d"
   },
   "orchestrator.send": {
-    "version": 10,
-    "digest": "2277d255498b3dcb",
-    "security": "1447c39a3cdfbf97"
+    "version": 11,
+    "digest": "0165e6a475253604",
+    "security": "be5412b6059d3319"
   },
   "orchestrator.sendAccepted": {
     "version": 1,
@@ -770,9 +770,9 @@
     "security": "b4dd46cdf246cfd1"
   },
   "queue.enqueue": {
-    "version": 3,
-    "digest": "28376f325cba7d57",
-    "security": "1447c39a3cdfbf97"
+    "version": 4,
+    "digest": "8f8b3394da3c3533",
+    "security": "be5412b6059d3319"
   },
   "queue.list": {
     "version": 1,
@@ -968,6 +968,11 @@
     "version": 1,
     "digest": "ae0ab127e121dfb9",
     "security": "926c4af141d1208d"
+  },
+  "thread.attachedFile": {
+    "version": 1,
+    "digest": "49e3d76422f7d6b9",
+    "security": "f1257d2ae9d126db"
   },
   "thread.changesSince": {
     "version": 1,

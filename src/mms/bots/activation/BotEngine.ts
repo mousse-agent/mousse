@@ -137,7 +137,7 @@ import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
 import { BOT_SANDBOX_NEW_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxRefusal, botSandboxSystemLine, botSandboxUpgradeDefault, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxSetting, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
-import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
+import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -12186,6 +12186,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
       throw error
     }
+  }
+
+  /**
+   * What a chat turn of bot `botId` is told of offered messages (issue #2490): its offers from the last
+   * `RECENT_OFFERS_WINDOW_MS`, for whichever device, newest change first, as that device said (`offerShownState`); and,
+   * for turn `activationId` when the owner's message that started it came from a device that takes offers, whether that
+   * message came with "Allow for this chat" on (`BotOwnerTurn.run`, which a later message without one takes off).
+   */
+  offerSituation(botId: string, activationId?: string): { allowed?: true; offers: BotRecentOffer[] } {
+    const row = activationId ? this.store.activation(activationId) : undefined
+    const owner = row && row.botId === botId && row.trigger.kind === 'manual' && ownerChatTurn(row) ? row.trigger.owner : undefined
+    const now = Date.parse(this.store.now())
+    const since = new Date(now - RECENT_OFFERS_WINDOW_MS).toISOString()
+    const offers = this.store.recentRowsWithPrefix(botId, OFFER_ROW_PREFIX, since, RECENT_OFFER_ROWS_READ)
+      .flatMap((message) => (message.cards ?? []).filter((card): card is BotOfferCard => card.type === 'offer' && card.node !== undefined).map((card) => ({ card, at: message.at })))
+      .map(({ card, at }) => ({ card, at, changed: Date.parse(card.stateAt ?? at) }))
+      .sort((a, b) => b.changed - a.changed)
+      .slice(0, RECENT_OFFERS_LISTED)
+      .map(({ card, at }): BotRecentOffer => ({ offerId: card.offerId, message: card.message, computer: card.computer, state: offerShownState(card, at, now), ...(card.sentTo ? { sentTo: card.sentTo } : {}) }))
+    return { ...(owner?.node && owner.offers === BOT_OFFERS_REPORTED && isRunToken(owner.run) ? { allowed: true as const } : {}), offers }
   }
 
   /**
