@@ -25,6 +25,7 @@ vi.mock('../../src/renderer/components/AutomationsPage', () => ({ AutomationsPag
 vi.mock('../../src/renderer/components/ThreadsSidebar', () => ({ ThreadsSidebar: stub('threads-sidebar') }))
 vi.mock('../../src/renderer/components/OrchestratorChat', () => ({ OrchestratorChat: stub('conversation') }))
 vi.mock('../../src/renderer/components/chats/ChatWorkspace', () => ({ ChatWorkspace: stub('chats') }))
+vi.mock('../../src/renderer/components/bots/BotThreadHeader', () => ({ BotThreadHeader: () => null }))
 vi.mock('../../src/renderer/components/MainViewTabs', () => ({ MainViewTabs: () => null }))
 vi.mock('../../src/renderer/components/MainViewPanel', () => ({
   MainViewPanel: ({ open }: { open: boolean }) => createElement('div', { 'data-testid': 'panel-area', 'data-open': String(open) })
@@ -103,10 +104,14 @@ describe('the title bar panel button', () => {
     useChatsStore.setState({ activeBotId: 'bot-1', botThread: { botId: 'bot-1', threadId: 'parent' } })
     act(() => root.render(createElement(App)))
     await settle()
+    // The bridge stub never finishes bootstrap. Mark the conversation ready as the real response would.
+    act(() => useAppStore.setState({ workspaceReady: true }))
     expect(panelOpen()).toBe(false)
     await act(async () => { await openSubagentThread('child') })
     expect(panelOpen()).toBe(true)
-    expect(host.querySelector('[data-testid="conversation"]')).not.toBeNull()
+    const conversation = host.querySelector('[data-testid="conversation"]')
+    expect(conversation).not.toBeNull()
+    expect(conversation?.closest<HTMLElement>('aside.sidebar')?.style.display).not.toBe('none')
     expect(useAppStore.getState().activeThreadId).toBe('parent')
     expect(panelButton()?.getAttribute('aria-label')).toBe('Hide panel')
   })
