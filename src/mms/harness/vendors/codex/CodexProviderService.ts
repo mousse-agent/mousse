@@ -979,11 +979,16 @@ class TurnRun {
     this.questionSignal = AbortSignal.any([signal, this.questionsDone.signal])
   }
 
-  clearRetryTimers(): void {
+  /** Clears only the in-flight retry wait watchdog; keeps any retry-abort fallback timer alive until the turn settles. */
+  clearRetryTimer(): void {
     if (this.retryTimer) {
       clearTimeout(this.retryTimer)
       this.retryTimer = undefined
     }
+  }
+
+  clearRetryTimers(): void {
+    this.clearRetryTimer()
     if (this.retryAbortGraceTimer) {
       clearTimeout(this.retryAbortGraceTimer)
       this.retryAbortGraceTimer = undefined
@@ -1402,7 +1407,7 @@ class TurnRun {
     if (delta) {
       // An empty delta adds nothing to show.
       if (!delta.delta) return
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       this.retries = 0
       if (!this.parts.has(delta.itemId)) this.order.push(delta.itemId)
       this.parts.set(delta.itemId, (this.parts.get(delta.itemId) ?? '') + delta.delta)
@@ -1413,7 +1418,7 @@ class TurnRun {
     const reasoning = notificationParams(notification, 'item/reasoning/summaryTextDelta')
     if (reasoning) {
       if (!reasoning.delta) return
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       this.retries = 0
       // Each reasoning item, and each summary part of one, is a paragraph of its own.
       const key = `${reasoning.itemId}:${reasoning.summaryIndex ?? 0}`
@@ -1428,13 +1433,13 @@ class TurnRun {
     }
     const output = notificationParams(notification, 'item/commandExecution/outputDelta')
     if (output) {
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       this.streamOutput(output.itemId, output.delta)
       return
     }
     const plan = notificationParams(notification, 'turn/plan/updated')
     if (plan) {
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       this.planUpdated(plan.turnId, plan.plan)
       return
     }
@@ -1442,7 +1447,7 @@ class TurnRun {
     if (itemStarted) {
       const { item } = itemStarted
       if (item.type !== 'userMessage') {
-        this.clearRetryTimers()
+        this.clearRetryTimer()
         this.retries = 0
       }
       this.noteHelperItem(item)
@@ -1482,7 +1487,7 @@ class TurnRun {
     }
     const usage = notificationParams(notification, 'thread/tokenUsage/updated')
     if (usage) {
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       const { total, last, modelContextWindow } = usage.tokenUsage
       // Baseline: the thread total before this chat's first model call.
       this.usageStart ??= usageDelta(last, total)
@@ -1492,7 +1497,7 @@ class TurnRun {
     }
     const error = notificationParams(notification, 'error')
     if (error) {
-      this.clearRetryTimers()
+      this.clearRetryTimer()
       if (!error.willRetry) {
         this.lastError = error.error
         return
@@ -1501,7 +1506,6 @@ class TurnRun {
       const parsed = codexRetryDetail(error.error, ++this.retries)
       if (isNonRecoverableCodexRetry(error.error)) {
         this.retryAbort = { error: concreteRetryError(error.error), reason: 'non_recoverable', ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
-        this.selfInterrupted = true
         this.retryOptions?.onAbort(error.turnId || this.turnId)
         return
       }
@@ -1514,7 +1518,6 @@ class TurnRun {
           this.retryTimer = undefined
           if (this.muted || this.retryAbort || this.signal.aborted) return
           this.retryAbort = { error: concreteRetryError(error.error), reason: 'cooldown_timeout', timedOutMs: limitMs, ...(parsed.status !== undefined ? { status: parsed.status } : {}) }
-          this.selfInterrupted = true
           this.retryOptions?.onAbort(abortTurnId || this.turnId)
         }, limitMs)
         this.retryTimer.unref?.()
@@ -4546,6 +4549,7 @@ export class CodexProviderService {
         signal.throwIfAborted()
         this.assertAccount(conn)
         current.turnId = undefined
+        current.retryAbort = undefined
         const completion = current.nextCompletion()
         completion.catch(() => undefined)
         current.startInFlight = true
@@ -4780,10 +4784,7 @@ export class CodexProviderService {
         }
       }
       const seconds = Math.max(1, Math.round((abort.timedOutMs ?? CODEX_RATE_LIMIT_RETRY_TIMEOUT_MS) / 1000))
-      const detail = isCapacityLimitText(failure.message, failure.additionalDetails)
-        ? readProviderStatus(failure.message)?.body ?? failure.message
-        : `Rate limited by provider (wait exceeded ${seconds}s; Codex may be at capacity or on cooldown — try again later)`
-      return providerStatusError(429, detail, {
+      return providerStatusError(429, `Rate limited by provider (wait exceeded ${seconds}s; Codex may be at capacity or on cooldown — try again later)`, {
         provider: 'codex',
         code: 'provider_rate_limited',
         errorInfo: { category: 'unavailable', retryable: false },
@@ -4803,6 +4804,7 @@ export class CodexProviderService {
   private async throwAdoptedFailure(run: TurnRun, signal: AbortSignal, conn: CodexConnection): Promise<void> {
     const turn = run.adoptedFailure
     if (!turn) return
+    if (run.retryAbort && turn.status !== 'completed') throw await this.retryAbortFailure(run.retryAbort, run, conn, signal)
     if (turn.status === 'failed') throw await this.limitOrFailure(this.turnFailure(turn.error, run.lastError), run, conn, signal)
     signal.throwIfAborted()
     throw new Error('Codex interrupted the turn')

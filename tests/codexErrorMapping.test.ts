@@ -145,5 +145,15 @@ describe('codexProviderError (any Codex)', () => {
       message: 'stream disconnected before completion: Codex is at capacity, please try again later',
       errorInfo: { category: 'unavailable', retryable: false }
     })
+    const detailCapacity = codexProviderError(failure({
+      message: 'stream disconnected before completion',
+      additionalDetails: JSON.stringify({ error: { type: 'turn_rate_limit_exceeded', message: 'Codex is at capacity, please try again later' } }),
+      codexErrorInfo: 'other'
+    }))
+    expect(detailCapacity).toMatchObject({
+      code: 'provider_rate_limited',
+      message: 'Codex is at capacity, please try again later',
+      errorInfo: { category: 'unavailable', retryable: false }
+    })
   })
 })

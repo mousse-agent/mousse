@@ -2854,4 +2854,45 @@ describe('Codex retry surfacing, fail-fast on cooldowns, and long Retry-After bo
     expect(result.text).toBe('Recovered')
     expect(server.methods()).not.toContain('turn/interrupt')
   })
+
+  it('keeps the retry-abort fallback timer alive when another error arrives before turn/completed', async () => {
+    const server = retryServer({
+      interruptCompletes: false,
+      onTurnStart: (out) => {
+        out.write(JSON.stringify({
+          method: 'error',
+          params: {
+            threadId: 'thr-1',
+            turnId: 'turn-1',
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 1/5',
+              codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+              additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+            }
+          }
+        }) + '\n')
+        // A second error arrives while turn/interrupt is in flight and turn/completed never arrives.
+        setTimeout(() => {
+          out.write(JSON.stringify({
+            method: 'error',
+            params: {
+              threadId: 'thr-1',
+              turnId: 'turn-1',
+              willRetry: true,
+              error: {
+                message: 'Reconnecting... 2/5',
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } },
+                additionalDetails: 'unexpected status 503 Service Unavailable: no auth available, url: http://127.0.0.1:8317/v1/responses'
+              }
+            }
+          }) + '\n')
+        }, 50)
+      }
+    })
+    const service = create(server)
+    const err = await service.chat({ threadId: 't', cwd: home, model: 'gpt-x', prompt: 'hi', onText: () => {} }).catch((caught: unknown) => caught)
+    expect(err).toBeInstanceOf(CodexTurnFailure)
+    expect((err as CodexTurnFailure).message).toContain('no auth available')
+  })
 })

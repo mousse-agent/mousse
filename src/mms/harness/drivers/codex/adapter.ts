@@ -80,8 +80,9 @@ export function codexHarnessError(error: unknown, instanceId?: string): unknown 
     return fail('auth_expired', 'ChatGPT did not accept this sign-in. Sign in again in Settings → Providers.')
   // Capacity refusals ("Codex is at capacity, please try again later") are not personal ChatGPT plan limits.
   if (isCapacityLimitText(error.message, error.additionalDetails)) {
-    const read = readProviderStatus(error.message)
-    return providerStatusError(status ?? read?.status, read?.body ?? error.message, {
+    const raw = isCapacityLimitText(error.message) ? error.message : (error.additionalDetails ?? error.message)
+    const read = readProviderStatus(raw)
+    return providerStatusError(status ?? read?.status, read?.body ?? raw, {
       provider: 'codex',
       code: 'provider_rate_limited',
       errorInfo: { category: 'unavailable', retryable: false },
@@ -111,7 +112,9 @@ export function codexProviderError(error: CodexTurnFailure): AppError | undefine
   const status = error.httpStatus ?? read?.status
   // OpenAI capacity refusals can arrive as an SSE stream disconnect with no HTTP status (`codexErrorInfo: "other"`).
   if (isCapacityLimitText(error.message, error.additionalDetails)) {
-    return providerStatusError(status, read?.body ?? error.message, {
+    const raw = isCapacityLimitText(error.message) ? error.message : (error.additionalDetails ?? error.message)
+    const rawRead = readProviderStatus(raw)
+    return providerStatusError(status ?? rawRead?.status, rawRead?.body ?? raw, {
       provider: 'codex',
       code: 'provider_rate_limited',
       errorInfo: { category: 'unavailable', retryable: false },
