@@ -20,8 +20,8 @@
     "security": "04f7c680ffd36337"
   },
   "actions.list": {
-    "version": 1,
-    "digest": "5682d15e453fd69e",
+    "version": 2,
+    "digest": "08b0c09668f2dc5f",
     "security": "04f7c680ffd36337"
   },
   "actions.pin": {

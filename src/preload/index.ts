@@ -1046,7 +1046,15 @@ const api = {
     pin: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:pin', params),
     configureRetention: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:configureRetention', params),
     sweepRetention: (threadId: string): Promise<unknown> => invoke('actions:sweepRetention', threadId),
-    list: (threadId: string): Promise<unknown> => invoke('actions:list', threadId),
+    /** `{ view: 'prompts' }` asks for only what the thread's prompts show; an older service answers the whole history. */
+    list: (threadId: string, options?: { view?: 'prompts' }): Promise<unknown> =>
+      options ? invoke('actions:list', threadId, options) : invoke('actions:list', threadId),
+    /** A thread's action history changed (a save, Undo, Redo, a Git action or its Undo retention), here or on another computer. */
+    onUpdated: (cb: (event: { threadId: string }) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, payload: { threadId: string }): void => cb(payload)
+      ipcRenderer.on('actions:updated', handler)
+      return () => ipcRenderer.removeListener('actions:updated', handler)
+    },
     undoLatest: (threadId: string, expectedJournalGeneration: number, expectedTurnId?: string): Promise<unknown> =>
       invoke('actions:undoLatest', threadId, expectedJournalGeneration, expectedTurnId),
     revertCode: (params: Record<string, unknown>): Promise<unknown> => invoke('actions:revertCode', params),

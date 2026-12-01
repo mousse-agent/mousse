@@ -288,6 +288,12 @@ export function bridgeProtocolEvent(
       broadcast('pullRequests:updated', event.data)
       return true
     }
+    // A thread's history (or the workspace its Undo needs) changed: its prompts read their Undo and Edit state again.
+    case 'actions.updated':
+    case 'workspace.updated': {
+      if (threadId != null) broadcast('actions:updated', { threadId })
+      return true
+    }
     // Another view changed what the next commit takes: the Changes tab reads it again.
     case 'git.selectionChanged': {
       broadcast('git:selectionChanged', event.data)

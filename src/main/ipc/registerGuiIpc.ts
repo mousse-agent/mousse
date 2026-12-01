@@ -8,6 +8,7 @@ import { forwardPillEvent, type PillFollowedBot } from '../pill/pillEvents'
 import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
+import { PROMPT_HISTORY_VIEW } from '../../shared/promptHistory'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -2583,8 +2584,9 @@ export function registerGuiIpc(
   registerHandler('workspace:discardPendingChanges', async (_e, threadId: string) =>
     guiMms.request('workspace.discardPendingChanges', { threadId, confirmed: true })
   )
-  registerHandler('actions:list', async (_e, threadId: string) =>
-    guiMms.request('actions.list', { threadId })
+  // `view: 'prompts'` asks for only what the thread's prompts show (`PromptHistory`).
+  registerHandler('actions:list', async (_e, threadId: string, options?: { view?: unknown }) =>
+    guiMms.request('actions.list', options?.view === PROMPT_HISTORY_VIEW ? { threadId, view: PROMPT_HISTORY_VIEW } : { threadId })
   )
   registerHandler('review:files', async (_e, params: Record<string, unknown>) => guiMms.request('review.files', params))
   registerHandler('review:file', async (_e, params: Record<string, unknown>) => guiMms.request('review.file', params))
