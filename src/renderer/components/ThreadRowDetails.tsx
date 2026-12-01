@@ -50,9 +50,9 @@ function useThreadModel(thread: ModelThread) {
 }
 
 /** The logo of the agent a thread runs on, named in its tooltip. */
-export function ThreadModelIcon({ thread }: { thread: ModelThread }) {
+export function ThreadModelIcon({ thread, fallback = null }: { thread: ModelThread; fallback?: ReactNode }) {
   const model = useThreadModel(thread)
-  if (!model) return null
+  if (!model) return fallback
   const base = model.name ?? 'Default model'
   const label = model.badge && model.instanceLabel ? `${base} · ${model.instanceLabel}` : base
   return (
