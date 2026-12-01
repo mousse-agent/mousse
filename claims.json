@@ -68,19 +68,6 @@
       "expiresAt": "2026-12-01T16:42:12.887Z"
     },
     {
-      "task": "fix-regenerate-title-bare-greeting",
-      "session": "Animatrix-9af804",
-      "machine": "Animatrix",
-      "branch": "fix-regenerate-title-bare-greeting",
-      "paths": [
-        "src/shared/threadTitleText.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-12-01T15:12:16.004Z",
-      "expiresAt": "2026-12-01T17:12:16.004Z"
-    },
-    {
       "task": "fix-routed-folder-approval",
       "session": "Animatrix-063128",
       "machine": "Animatrix",
