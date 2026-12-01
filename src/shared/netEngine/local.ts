@@ -1,4 +1,4 @@
-import type { RouteClass, TicketDestination } from './routes'
+import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
  * The daemon methods a Mousse window calls for the new networking (Phase 1a): the switch, the devices and their
@@ -107,6 +107,11 @@ export interface NetEngineDirectInvite {
   address: string
   /** The way's other addresses. */
   addresses: string[]
+  /**
+   * This computer's name, as the other computer may type it instead of the IP address (with the same port): given by
+   * networking that reads one, lowercased; never `localhost`.
+   */
+  hostName?: string
   /** `XXXX-XXXX-XXXX`: only in the reply that made it (or `netEngine.invite.code`), never in the status or logs. */
   code?: string
   attemptsLeft: number
@@ -176,6 +181,74 @@ export function directCode(typed: string): string | undefined {
     code += read
   }
   return code.length === 12 ? `${code.slice(0, 4)}-${code.slice(4, 8)}-${code.slice(8)}` : undefined
+}
+
+/**
+ * The helper feature that dials a typed computer name for Pair with IP (`join.direct {address: "name:port"}`) and
+ * gives the host's name with its code (listed with `pair-with-ip`, from wire minor 4). Without it, Pair with IP takes an IP
+ * address only.
+ */
+export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
+
+/** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
+export const isDirectName = (host: string): boolean => !!host && !parseIpv4(host) && !host.includes(':')
+
+/** `host:port` (an IPv6 address in brackets) split for showing: the host without brackets, and the port. */
+export function splitDirectAddress(address: string): { host: string; port: string } {
+  const v6 = /^\[([^\]]+)\]:(\d+)$/.exec(address)
+  if (v6) return { host: v6[1]!, port: v6[2]! }
+  const at = address.lastIndexOf(':')
+  return at > 0 ? { host: address.slice(0, at), port: address.slice(at + 1) } : { host: address, port: '' }
+}
+
+/** The longest Pair with IP address: a 253-byte name, `:` and a five-digit port. */
+export const DIRECT_ADDRESS_MAX = 253 + 1 + 5
+
+/**
+ * A typed Pair with IP address as the helper reads it before dialling (wire 10.9, "Before dialing"), or undefined for
+ * one it refuses as `bad_address`: the route grammar's `<name>:<port>`, `<IPv4>:<port>` or `[<IPv6>]:<port>` (10.2.1)
+ * with spaces around it dropped, and neither an IPv4-mapped IPv6 address nor a name whose every label is a number
+ * (decimal, or `0x` and hex digits or nothing), which a resolver may read as an IPv4 address. Checked against the
+ * helper's own cases (tests/netEngine/fixtures/direct-address.json).
+ */
+export function parseDirectAddress(text: string): { host: string; port: number; name: boolean } | undefined {
+  const inner = text.replace(/^ +| +$/g, '')
+  // Only spaces are dropped; the route reader would drop any white space.
+  if (inner !== inner.trim()) return undefined
+  const route = parseRoute(`tcp://${inner}`)
+  if (!route) return undefined
+  if (route.literal) {
+    const v6 = route.host.includes(':') ? parseIpv6(route.host) : undefined
+    if (v6 && v6.subarray(0, 10).every((byte) => byte === 0) && v6[10] === 0xff && v6[11] === 0xff) return undefined
+    return { host: route.host, port: route.port, name: false }
+  }
+  if (route.host.split('.').every((label) => /^(?:0x[0-9a-f]*|[0-9]+)$/.test(label))) return undefined
+  return { host: route.host, port: route.port, name: true }
+}
+
+/**
+ * What Pair with IP's joiner typed, as `join.direct` takes it (`host:port`, an IPv6 address in brackets), or the first
+ * thing to fix. The computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without
+ * brackets; a port typed after it (`192.168.1.20:47100`) is used when the Port field is empty. An address the helper
+ * would refuse as `bad_address` is never returned.
+ */
+export function directAddress(computer: string, portText: string, names: boolean): { address: string } | { error: string } {
+  let host = computer.trim()
+  let port = portText.trim()
+  const inline = /^(\[[^\]]*\]|[^:]*):(\d*)$/.exec(host)
+  if (inline) {
+    host = inline[1]!
+    if (!port) port = inline[2]!
+  }
+  if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+  // The computer is read first, with a stand-in port, so its fix is asked for before the port's.
+  const read = parseDirectAddress(`${host}:1`)
+  if (!read || (read.name && !names))
+    return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
+  if (!port) return { error: 'Type its port.' }
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return { error: 'The port is a number from 1 to 65535.' }
+  return { address: `${host}:${port}` }
 }
 
 /** A short device id (16 hex digits) in groups of four, as both computers show it. */
@@ -432,6 +505,9 @@ export const ENGINE_FEATURES = [
   'managed-tunnel',
   'version-refusals',
   'pair-with-ip',
+  // Pair with IP dials a typed computer name (`join.direct {address: "<name>:<port>"}`, `not_found`) and the host gives
+  // its own (`host_name`); listed with `pair-with-ip`, from wire minor 4.
+  'pair-with-ip-names',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
   'front',
   // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).

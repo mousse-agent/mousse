@@ -1,8 +1,12 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
+  DIRECT_NAMES_FEATURE,
+  directAddress,
   directCode,
   groupedId,
+  isDirectName,
+  splitDirectAddress,
   type NetEngineApproval,
   type NetEngineDirectInvite,
   type NetEngineDirectJoin,
@@ -15,19 +19,36 @@ import { RequestAllow } from './RequestAllow'
 import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
 import { CheckIcon, ChoiceRow, clock, toMs, useNow, type TakeInvite } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
+import { hasFeatures } from './ways'
 
 /** A way Pair with IP can show an address for: the same network or the tailnet. */
 export type DirectWay = 'lan' | 'tailnet'
 
 const tries = (left: number): string => (left === 1 ? '1 try left' : `${left} tries left`)
 
+/** Why a computer name may not work where its IP does: shown on the host's name, not as a sentence. */
+const NAME_TIP = 'Finding a computer by name depends on the other computer’s network. If the name doesn’t work, use the IP.'
+
 /**
  * What the joiner's dialog says when a Pair with IP join ends, by the helper's code (pair-with-IP design §4, "The
  * flow"). One short line each; the same for every way an invitation can be missing, as the host answers on purpose.
+ * `name`: the computer name typed, when one was: a name that can't be found or reached says to try its IP.
  */
-export function directJoinText(error: string, attemptsLeft?: number): string {
+export function directJoinText(error: string, attemptsLeft?: number, name?: string): string {
   const left = attemptsLeft === undefined ? '' : ` ${tries(attemptsLeft)}.`
+  if (name)
+    switch (error) {
+      case 'not_found':
+        return `Can’t find ${name}. Try its IP.`
+      case 'unreachable':
+      case 'not_mousse':
+        return `Can’t reach ${name}. Try its IP.`
+      case 'bad_address':
+        return `Mousse doesn’t connect to ${name}. Try its IP.`
+    }
   switch (error) {
+    case 'not_found':
+      return 'Can’t find that computer. Try its IP.'
     case 'unreachable':
       return 'Can’t reach that address.'
     case 'not_mousse':
@@ -295,11 +316,35 @@ export function DirectInvitePanel({
       </div>
     )
 
+  const { host: ip, port } = splitDirectAddress(shown.address)
+  // Its name, said instead of the IP where networking dials names.
+  const hostName = hasFeatures(status, DIRECT_NAMES_FEATURE) ? shown.hostName : undefined
   return (
     <div className="engine-direct">
-      <p className="engine-direct-address" aria-label="Address">
-        {shown.address}
-      </p>
+      <dl className="engine-direct-facts">
+        {hostName && (
+          <div className="engine-direct-fact">
+            <dt title={NAME_TIP}>Computer name</dt>
+            <dd aria-label="Computer name" title={`${hostName}\n${NAME_TIP}`}>
+              {hostName}
+            </dd>
+          </div>
+        )}
+        <div className="engine-direct-fact">
+          <dt>IP</dt>
+          <dd aria-label="IP">{ip}</dd>
+        </div>
+        <div className="engine-direct-fact">
+          <dt>Port</dt>
+          <dd aria-label="Port">{port}</dd>
+        </div>
+        <div className="engine-direct-fact">
+          <dt>Code</dt>
+          <dd className="engine-direct-code" aria-label="Code" title="Read it to the other computer. It works for one device.">
+            {code}
+          </dd>
+        </div>
+      </dl>
       {shown.addresses.length > 0 &&
         (others ? (
           <ul className="engine-direct-others" aria-label="Other addresses">
@@ -314,13 +359,6 @@ export function DirectInvitePanel({
             Other addresses
           </button>
         ))}
-      <p
-        className="engine-link-code engine-direct-code"
-        aria-label="Code"
-        title="Read it to the other computer. It works for one device."
-      >
-        {code}
-      </p>
       <p className="settings-muted engine-code-line" role="timer">
         {expiresAt !== undefined ? `Expires in ${clock(expiresAt - now)} · ` : ''}
         {tries(shown.attemptsLeft)}
@@ -351,7 +389,8 @@ function stepLine(running: NetEngineDirectJoin): string {
 }
 
 /**
- * Use another computer → Pair with IP: Address and Code in ordinary fields, then Connect. While it runs, its step
+ * Use another computer → Pair with IP: the computer (its name where networking dials names, else its IP address), its
+ * port and the code in ordinary fields, then Connect. While it runs, its step
  * and Cancel; while it waits for Allow, this computer's short id to compare. How it ended is one line under the
  * fields, which keep what was typed so one wrong character can be fixed. The code lives only in this panel's state:
  * it goes when the dialog closes.
@@ -365,9 +404,12 @@ export function DirectJoinPanel({
 }) {
   const { busy, error, setError, call } = useDaemonCall()
   const addressId = useId()
+  const portId = useId()
   const codeId = useId()
   const [address, setAddress] = useState('')
+  const [port, setPort] = useState('')
   const [code, setCode] = useState('')
+  const names = hasFeatures(status, DIRECT_NAMES_FEATURE)
   const [join, setJoin] = useState<string>()
   const current = join ? status?.directJoins?.find((item) => item.join === join) : undefined
   // A join still running from an earlier window (or resumed by a restarted helper) is followed, not started again,
@@ -388,16 +430,31 @@ export function DirectJoinPanel({
     onJoinedRef.current()
   }, [running?.done, running?.join])
 
+  // How the last join ended shows until anything is edited or tried again: then only what is wrong now shows.
+  const [cleared, setCleared] = useState<string>()
+  const edited = (set: (value: string) => void) => (event: ChangeEvent<HTMLInputElement>) => {
+    set(event.target.value)
+    setError('')
+    if (running?.error) setCleared(running.join)
+  }
+
   const connect = async (event: FormEvent) => {
     event.preventDefault()
     if (!canonical || !address.trim()) return
     setError('')
     // The last outcome was shown: it goes before the next try.
-    if (running && (running.error || running.done))
+    if (running && (running.error || running.done)) {
+      setCleared(running.join)
       void window.mousse.platformRequest
         .request('netEngine.join.direct.dismiss', { join: running.join })
         .catch(() => undefined)
-    const answer = await call<{ join: string }>('netEngine.join.direct', { address: address.trim(), code: canonical })
+    }
+    const typed = directAddress(address, port, names)
+    if ('error' in typed) {
+      setError(typed.error)
+      return
+    }
+    const answer = await call<{ join: string }>('netEngine.join.direct', { address: typed.address, code: canonical })
     if (answer) setJoin(answer.value.join)
   }
   const cancel = async () => {
@@ -434,21 +491,46 @@ export function DirectJoinPanel({
       </div>
     )
 
-  const ended = running?.error ? directJoinText(running.error, running.attemptsLeft) : ''
+  // A name typed for the join that ended: one that can't be found or reached says to try its IP.
+  const triedHost = running?.address ? splitDirectAddress(running.address).host : ''
+  const endedError = running?.join !== cleared ? running?.error : undefined
+  const ended = endedError
+    ? directJoinText(endedError, running?.attemptsLeft, isDirectName(triedHost) ? triedHost : undefined)
+    : ''
   return (
     <form className="engine-pair-form" onSubmit={(event) => void connect(event)}>
-      <label className="engine-field-label" htmlFor={addressId}>
-        Address
-      </label>
-      <input
-        id={addressId}
-        className="settings-input"
-        value={address}
-        placeholder="192.168.1.20:47100"
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(event) => setAddress(event.target.value)}
-      />
+      <div className="engine-direct-where">
+        <div className="engine-direct-field">
+          <label className="engine-field-label" htmlFor={addressId}>
+            {names ? 'Computer name or IP' : 'IP address'}
+          </label>
+          <input
+            id={addressId}
+            className="settings-input"
+            value={address}
+            placeholder={names ? 'office-pc or 192.168.1.20' : '192.168.1.20'}
+            title={names ? NAME_TIP : undefined}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={edited(setAddress)}
+          />
+        </div>
+        <div className="engine-direct-field">
+          <label className="engine-field-label" htmlFor={portId}>
+            Port
+          </label>
+          <input
+            id={portId}
+            className="settings-input"
+            value={port}
+            placeholder="47100"
+            inputMode="numeric"
+            autoComplete="off"
+            spellCheck={false}
+            onChange={edited(setPort)}
+          />
+        </div>
+      </div>
       <label className="engine-field-label" htmlFor={codeId}>
         Code
       </label>
@@ -460,9 +542,9 @@ export function DirectJoinPanel({
         autoComplete="off"
         autoCapitalize="characters"
         spellCheck={false}
-        onChange={(event) => setCode(event.target.value)}
+        onChange={edited(setCode)}
       />
-      {running?.error === 'needs_update' ? (
+      {endedError === 'needs_update' ? (
         <div className="engine-check-blocked" role="group" aria-label={NEEDS_UPDATE_LINE}>
           <p role="alert" className="engine-check-line">
             <CheckIcon ok={false} />
