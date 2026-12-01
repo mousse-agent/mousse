@@ -141,9 +141,11 @@ const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => set
  * A refusal for a failed call, named for which reason it was: offline, not sharing its threads with this computer,
  * outdated, not letting this computer's agents work there, or the thread gone there. Any other code is that computer's own.
  *
- * That computer answers `thread_not_found` alike for a thread it never had, one it keeps private and one deleted there,
- * so it means deleted (`remote_thread_gone`) only when the thread is `known` to have been there: one this computer
- * launched, or followed after a message reached it. Otherwise it is `remote_thread_not_found`, which says no more.
+ * That computer answers `thread_not_found` alike for a thread it never had, one it keeps private and one deleted there.
+ * For a thread `known` to have been there (one this computer launched, or followed after a message reached it) it is
+ * `remote_thread_gone`: it is no longer shared with this computer, deleted there or made private, which this computer
+ * cannot tell apart; what follows it (a watch, a stand-in's archive) ends as for a deleted thread. Otherwise it is
+ * `remote_thread_not_found`, which says no more.
  */
 export function remoteReachRefusal(error: unknown, computer: string, what: string, options: { known?: boolean } = {}): RemoteThreadRefusal {
   const code = codeOf(error)
@@ -186,7 +188,7 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
     case 'thread_not_found':
       if (options.known === false)
         return new RemoteThreadRefusal('remote_thread_not_found', `${computer} has no thread by that id that it shares with this computer: it may be private there, deleted, or on another of the user's computers.`, computer)
-      return new RemoteThreadRefusal('remote_thread_gone', `${computer} has no such thread any more: it was deleted there.`, computer)
+      return new RemoteThreadRefusal('remote_thread_gone', `${computer} no longer shares this thread with this computer: it was deleted there, or made private there.`, computer)
     case 'deadline_exceeded':
       return new RemoteThreadRefusal('computer_slow', `${computer} did not answer ${what} in time; it is connected, so try again in a moment.`, computer)
     default:

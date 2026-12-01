@@ -131,7 +131,9 @@ async function launcher(options: { mode?: 'auto' | 'full' | 'accept_edits' | 'as
     const far = t.caller.runEngine.remoteLaunches.listForLauncher(thread.id).at(-1)!.remoteThreadId!
     return { far, id: qualifyId(t.node, far), runId: out.body.runId as string | undefined }
   }
-  return { thread, runId: sent.runId, tool, launch }
+  /** How a runtime's gate reads the call before it runs (`resolveCall`). */
+  const gate = (name: string, args: Record<string, unknown>) => registry.resolveCall(name, args, { threadId: thread.id, runId: sent.runId })
+  return { thread, runId: sent.runId, tool, launch, gate }
 }
 
 /** Every occurrence of the thread id `id` in `text` is qualified with the owner's node (a run id names its thread inside it). */
@@ -1325,6 +1327,31 @@ describe('a thread link pasted from another computer', () => {
     const words = (out: typeof unknown, id: string) => JSON.stringify(out.refusal?.refused).replaceAll(id, '<id>')
     expect(words(hidden, secret.id)).toBe(words(unknown, nobody))
     expect((unknown.refusal?.refused as Loose).fix).toContain('thread_search with computer')
+  }, 120_000)
+
+  it('a link that names this computer stays here, missing or not, whatever that computer lists, for the call and its gate', async () => {
+    const { tool, gate } = await launcher()
+    const mine = t.caller.threads.createThread(`Mine ${++seq}`, undefined, undefined, { started: true } as never)
+    const missing = `gone-here-${++seq}`
+    // That computer's list holds both ids.
+    vi.spyOn(portOf(), 'locate').mockImplementation((id: string) => [qualifyId(t.node, id)])
+    const calls = countCalls()
+    const same = await tool('thread_read', { threadId: `mousse://thread/${qualifyId(t.callerNode, mine.id)}`, view: 'summary' })
+    expect(same.isError, same.text).toBeUndefined()
+    expect(same.body).toMatchObject({ threadId: mine.id, title: mine.name })
+    expect(same.body.computer).toBeUndefined()
+    const gone = await tool('thread_read', { threadId: qualifyId(t.callerNode, missing), view: 'summary' })
+    expect(gone.refusal?.refused).toMatchObject({ code: 'scope_denied' })
+    expect(gone.text).not.toContain(t.node)
+    expect(calls.methods).toEqual([])
+    // A gate judges the same thread the call reads: here for this computer's id, there for a plain id one computer lists.
+    expect(gate('thread_read', { threadId: `mousse://thread/${qualifyId(t.callerNode, missing)}` })).toMatchObject({ args: { threadId: missing } })
+    expect(gate('thread_read', { threadId: missing })).toMatchObject({ args: { threadId: qualifyId(t.node, missing) } })
+    // Two computers list it: the gate is told neither.
+    vi.mocked(portOf().locate!).mockImplementation((id: string) => [qualifyId(t.node, id), qualifyId('nod_33333333333333333333333333', id)])
+    const ambiguous = gate('thread_read', { threadId: missing })
+    expect(ambiguous).toMatchObject({ args: { threadId: missing } })
+    expect(JSON.stringify(ambiguous)).not.toContain('nod_33333333333333333333333333')
   }, 120_000)
 
   it('a private thread does not look there; an id two computers list is refused with both', async () => {

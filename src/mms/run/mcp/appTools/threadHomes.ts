@@ -4,9 +4,9 @@ import { readRefusal, refused, refusalText } from './refusal'
 import type { ToolOutcome } from './types'
 
 /**
- * Where a thread a call names lives, as the registry reads it before any check (`ToolRegistry`): a thread's link
- * (`mousse://thread/<id>`), an id qualified with this computer, and a plain id written on another of the user's computers.
- * It only names the thread: what the caller may do there is decided by the checks that follow, as for the id itself.
+ * Where a thread a call names lives, as the registry reads it (`ToolRegistry`): a thread's link (`mousse://thread/<id>`),
+ * an id qualified with this computer, and a plain id written on another of the user's computers. It only names the
+ * thread: what the caller may do there is decided by the checks, as for the id itself.
  */
 export interface ThreadHomes {
   /** This computer's node, when it has one: an id qualified with it names a thread here. */
@@ -24,19 +24,22 @@ export interface ThreadHomes {
 /** The tools that read a thread: they take its link too, and find a plain id written on another computer. */
 const READS_BY_LINK: ReadonlySet<string> = new Set(['thread_read'])
 
+/** A call's `threadId` as this computer names it, before any check (`declaredThreadArgs`). */
+export interface DeclaredThread {
+  args: Record<string, unknown>
+  /** The call named this computer itself (its node in the id or the link): the thread is here or nowhere. */
+  here: boolean
+}
+
 /**
- * The call's arguments with its `threadId` named the way this computer names threads:
- * - `thread_read` takes a thread's link as well as its id;
- * - an id qualified with this computer is its plain id, for every tool (a link copied here carries this computer);
- * - `thread_read` of a plain id that no thread here has, from a thread that is not private, reads the thread another
- *   computer lists with that id; one listed on several is refused with where, and one listed nowhere is left as it is,
- *   so it is refused as before, in the same words as a thread here the caller may not read.
+ * The call's arguments with its `threadId` named the way this computer names threads, before any check, from the words
+ * of the call alone (no list is read): `thread_read` takes a thread's link as well as its id, and an id qualified with
+ * this computer is its plain id, for every tool, and stays this computer's (`here`).
  */
-export function homedThreadArgs(tool: string, args: Record<string, unknown>, callerThreadId: string, homes: ThreadHomes | undefined): { args: Record<string, unknown> } | { refused: ToolOutcome } {
+export function declaredThreadArgs(tool: string, args: Record<string, unknown>, homes: ThreadHomes | undefined): DeclaredThread {
   const given = args.threadId
-  if (typeof given !== 'string' || !given) return { args }
-  const reads = READS_BY_LINK.has(tool)
-  let id = (reads ? parseThreadLink(given) : null) ?? given
+  if (typeof given !== 'string' || !given) return { args, here: false }
+  let id = (READS_BY_LINK.has(tool) ? parseThreadLink(given) : null) ?? given
   const qualified = parseQualifiedId(id)
   let self: string | undefined
   try {
@@ -44,33 +47,59 @@ export function homedThreadArgs(tool: string, args: Record<string, unknown>, cal
   } catch {
     self = undefined
   }
-  if (qualified && self && qualified.node === self) id = qualified.id
-  if (reads && homes && !parseQualifiedId(id) && id !== callerThreadId) {
-    let found: Array<{ threadId: string; computer: string }> = []
-    try {
-      if (!homes.here(id) && !homes.localOnly(callerThreadId)) found = homes.elsewhere(id)
-    } catch {
-      found = []
-    }
-    if (found.length === 1) id = found[0]!.threadId
-    else if (found.length > 1)
-      return {
-        refused: refused('invalid_arguments', `Several of the user's computers list a thread with id ${id}: ${found.map((entry) => `${entry.computer} (${entry.threadId})`).join(', ')}. Read the one you mean by its qualified id.`, {
-          data: { candidates: found }
-        })
-      }
+  const here = Boolean(qualified && self && qualified.node === self)
+  if (here) id = qualified!.id
+  return { args: id === given ? args : { ...args, threadId: id }, here }
+}
+
+/** Where a plain id another computer lists is read (`locatedThreadArgs`). */
+export interface LocatedThread {
+  args: Record<string, unknown>
+  /** Several computers list it: the call keeps the plain id, and only a refusal of it for not being here names them. */
+  candidates?: Array<{ threadId: string; computer: string }>
+}
+
+/**
+ * `thread_read` of a plain id that no thread here has, from a thread that is not private: the thread another computer
+ * lists with that id, from the lists it shares with this one. Asked only once the call may read threads at all (a bot's
+ * grant), so nothing a list holds is read for a call its grant refuses. An id that named this computer (`here`) is never
+ * looked for elsewhere; one listed nowhere is left as it is.
+ */
+export function locatedThreadArgs(tool: string, declared: DeclaredThread, callerThreadId: string, homes: ThreadHomes | undefined): LocatedThread {
+  const { args, here } = declared
+  const id = args.threadId
+  if (here || !homes || !READS_BY_LINK.has(tool) || typeof id !== 'string' || !id || parseQualifiedId(id) || id === callerThreadId) return { args }
+  let found: Array<{ threadId: string; computer: string }> = []
+  try {
+    if (!homes.here(id) && !homes.localOnly(callerThreadId)) found = homes.elsewhere(id)
+  } catch {
+    found = []
   }
-  return id === given ? { args } : { args: { ...args, threadId: id } }
+  if (found.length === 1) return { args: { ...args, threadId: found[0]!.threadId } }
+  return found.length > 1 ? { args, candidates: found } : { args }
+}
+
+/**
+ * The refusal of a plain id several computers list, in place of the refusal of it for not being here (`scope_denied`):
+ * the checks ran on it first, so a call refused for anything else (a bot's grant) keeps that refusal and names nothing.
+ */
+export function withCandidates(id: string, outcome: ToolOutcome, candidates: LocatedThread['candidates']): ToolOutcome {
+  if (!candidates?.length || !outcome.isError || readRefusal(outcome.text)?.code !== 'scope_denied') return outcome
+  return refused('invalid_arguments', `Several of the user's computers list a thread with id ${id}: ${candidates.map((entry) => `${entry.computer} (${entry.threadId})`).join(', ')}. Read the one you mean by its qualified id.`, {
+    data: { candidates }
+  })
 }
 
 /**
  * What a refused `thread_read` of a plain id adds when this computer has other computers: where else to look. It is
  * added to every such refusal alike, whether a thread here has the id or not, so it tells nothing about threads here.
+ * An id that named this computer gets none: it names a thread here.
  */
 const ELSEWHERE_FIX = 'If it is a thread of another of the user\'s computers, none of them lists it for this one now: that computer may be offline and not listed yet, or the thread private or deleted there. Find it with thread_search with computer, and read it by its qualified id (<computer id>:<thread id>).'
 
-export function withElsewhereFix(tool: string, args: Record<string, unknown>, outcome: ToolOutcome, homes: ThreadHomes | undefined): ToolOutcome {
-  if (!homes || !READS_BY_LINK.has(tool) || !outcome.isError) return outcome
+export function withElsewhereFix(tool: string, declared: DeclaredThread, outcome: ToolOutcome, homes: ThreadHomes | undefined): ToolOutcome {
+  const { args, here } = declared
+  if (here || !homes || !READS_BY_LINK.has(tool) || !outcome.isError) return outcome
   if (typeof args.threadId !== 'string' || parseQualifiedId(args.threadId)) return outcome
   let paired = false
   try {
