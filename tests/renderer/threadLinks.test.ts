@@ -206,6 +206,21 @@ describe('a thread link in a bot\'s message', () => {
       expect(select).toHaveBeenCalledWith('t-fix')
     })
 
+    it('a plain link to a thread this window lists elsewhere names that thread, here or on a third computer', async () => {
+      const THIRD = 'nod_thrd0000000000000000000000'
+      useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread(`${THIRD}:t-mini`, 'Tune the mini'), node: THIRD }] })
+      await showRemote([message(1, { text: 'See mousse://thread/t-fix, mousse://thread/t-mini and mousse://thread/t-plan.' })])
+      expect(titled()).toEqual([
+        ['Fix the login page', 'mousse://thread/t-fix'],
+        ['Tune the mini', `mousse://thread/${THIRD}:t-mini`],
+        ['Plan the trip', `mousse://thread/${DESK}:t-plan`]
+      ])
+      await click(links()[0]!)
+      expect(select).toHaveBeenLastCalledWith('t-fix')
+      await click(links()[1]!)
+      expect(select).toHaveBeenLastCalledWith(`${THIRD}:t-mini`)
+    })
+
     describe('its composer', () => {
       const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
       const dropThread = async (threadId: string, title: string) => {
