@@ -241,6 +241,11 @@ export interface BotToolHost {
      */
     setupFailed?(botId: string, jobId: string, failure: JobSetupFailure): void
     /**
+     * The job the call that started `threadId` opened, ended or not, for a retry of that call (its first reply was lost):
+     * the same job as the first answer named. Undefined when it opened none.
+     */
+    launched?(botId: string, threadId: string): { jobId: string } | undefined
+    /**
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. Throws, with why in words for the thread, when
      * it can't be sent. Absent: threads here can't message their bot.

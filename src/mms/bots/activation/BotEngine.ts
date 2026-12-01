@@ -47,7 +47,7 @@ import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bot
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem } from '../../../shared/bots/personal/chat'
-import { jobAskerOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../jobs'
+import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
@@ -10399,7 +10399,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     if (!job || job.botId !== botId || job.endedAt || BOT_JOB_ENDED.has(job.state)) return
-    void this.deliverJobNotice(job, 'failed', undefined, { status: 'failed', setupFailure: failure }).catch((error: unknown) => {
+    const seen: JobThreadView = { status: 'failed', setupFailure: failure }
+    void this.deliverJobNotice(job, 'failed', endedLine(seen), seen).catch((error: unknown) => {
       console.warn('a bot job\'s notice could not be delivered', { jobId, error: error instanceof Error ? error.message : String(error) })
     })
   }
@@ -10444,7 +10445,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private stepJob(job: BotJob, seen: JobThreadView): void {
     const step = jobStep(job, jobStateOf(seen.status))
     if (!step) return
-    const line = BOT_JOB_ENDED.has(step.state) ? resultLine(seen.result) : undefined
+    const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
     if (!step.notice) {
       if (this.store.moveJob(job.id, job.state, step.state)) this.changed({ botId: job.botId })
       return
@@ -10478,7 +10479,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input' })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
-      this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
+      // A run that never started says why, as the job's line keeps it: the owner sees it with no turn of the bot's.
+      const why = state === 'failed' && seen.setupFailure && line ? ` ${line}` : ''
+      this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}.${why} I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
       return false
     })
     if (started === undefined) return
@@ -11099,6 +11102,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     jobs: {
       open: (botId, from, input) => this.openJob(botId, from, input),
       setupFailed: (botId, jobId, failure) => this.jobSetupFailed(botId, jobId, failure),
+      launched: (botId, threadId) => {
+        const job = this.store.firstJobOn(botId, threadId)
+        return job ? { jobId: job.id } : undefined
+      },
       message: (botId, threadId, input) => this.threadMessage(botId, threadId, input)
     },
     wakes: {

@@ -52,6 +52,14 @@ export function jobStep(job: Pick<BotJob, 'state'>, next: BotJobState | undefine
   return { state: next, notice: next !== 'running' }
 }
 
+/**
+ * The line a job keeps once its thread ended as `seen` says (`BotJob.line`): why its run never started when its worktree
+ * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`).
+ */
+export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure'>): string | undefined {
+  return seen.setupFailure?.reason.trim() ? jobLine(seen.setupFailure.reason) : resultLine(seen.result)
+}
+
 /** A line that only lays the answer out: a heading, a rule, or a code fence. */
 const LAYOUT_LINE = /^(?:#{1,6}(?:\s|$)|([-*_=])(?:\s*\1){2,}$|```|~~~)/
 

@@ -863,7 +863,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
 
   it('a thread it starts answers with its job before its worktree is set up; a worktree that can\'t be made ends that job once, with why', async () => {
     const setupFailed = vi.fn()
-    const { w, gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }), setupFailed })
+    const launched = vi.fn(() => ({ jobId: 'job-1' }))
+    const { w, gate, create, done } = await gitWorld({ open: () => ({ jobId: 'job-1' }), setupFailed, launched })
     try {
       // Answered while the worktree is still being set up: the job, and no setup line to wait for.
       const made = await create('c1')
@@ -878,9 +879,20 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       // The ledger's own read of the thread (after a lost reply or a restart) finds the same failure for that run.
       await w.settled(made.firstMessage.runId)
       expect(jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, made.threadId)).toMatchObject({ status: 'failed', setupFailure: { reason: expect.stringMatching(/^Couldn't/), retryable: true } })
-      // A retry of the call replays the thread, waits on nothing and tells the job nothing more.
-      expect(await create('c1')).toMatchObject({ threadId: made.threadId, replayed: true })
+      // A retry of the call (its first reply lost) replays the thread with the job the first call opened, waits on
+      // nothing and tells the job nothing more.
+      expect(await create('c1')).toMatchObject({ threadId: made.threadId, replayed: true, job: { jobId: 'job-1' } })
+      expect(launched).toHaveBeenCalledWith('b1', made.threadId)
       expect(setupFailed).toHaveBeenCalledOnce()
+      // Retry before the ledger read the run (a restart lost the word above): the ledger reads that run's failure as
+      // Retry starts, before it is cleared.
+      const atRetry: unknown[] = []
+      w.d.orch.on('setup-retry', ({ threadId }: { threadId: string }) => atRetry.push(jobThreadIn({ threads: w.d.store, engine: w.d.engine, asks: () => false }, threadId)))
+      await w.d.orch.retrySetup(made.threadId)
+      expect(atRetry).toEqual([expect.objectContaining({ status: 'failed', setupFailure: expect.objectContaining({ reason: expect.stringMatching(/^Couldn't/), retryable: true }) })])
+      const retried = w.d.engine.store.listRuns(made.threadId, { limit: 1 })[0]!.runId
+      expect(retried).not.toBe(made.firstMessage.runId)
+      await w.settled(retried)
     } finally {
       done()
     }

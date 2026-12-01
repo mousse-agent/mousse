@@ -1178,6 +1178,21 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
   }
   /**
+   * A retry of a personal bot's `thread_create` whose first reply was lost: the job that first call opened on the thread,
+   * so the retry names the same job. Nothing when the ledger is not here or kept none.
+   */
+  const launchedJob = (threadId: string, ctx: ToolCallContext): { job: { jobId: string; next: string } } | undefined => {
+    const deps = bots?.()
+    const activation = deps?.host.activationOf(ctx.caller.threadId)
+    if (!deps?.host.jobs?.launched || !activation) return undefined
+    try {
+      const found = deps.host.jobs.launched(activation.botId, threadId)
+      return found ? { job: { jobId: found.jobId, next: BOT_JOB_NEXT } } : undefined
+    } catch {
+      return undefined
+    }
+  }
+  /**
    * The first run of a thread a personal bot started, which job `jobId` of its ledger follows: the bot is answered without
    * waiting for the thread's folder to be set up, and a worktree that could not be set up for that run ends the job as
    * failed with why (`jobs.setupFailed`), once. False when the ledger can't take it: the caller waits for setup instead.
@@ -2996,6 +3011,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
           : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         if (saved?.launch.threadId) return json({
+          ...launchedJob(saved.launch.threadId, ctx),
           threadId: saved.launch.threadId, link: threadLink(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
         })
         let created: AgentCreatedThread
@@ -3022,9 +3038,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             title: created.title, project: projectName(created.projectId) ?? undefined,
             sent: saved.launch.payload.firstMessage, ...(created.firstMessage?.sent === true ? {} : { uncertain: true })
           })
-          const job = saved
+          const opened = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
             : firstSent ? botJob(created.threadId, created.title, created.projectId, args.firstMessage as string, ctx) : undefined
+          // A retry of the call names the job the first call opened.
+          const job = opened ?? (created.replayed ? launchedJob(created.threadId, ctx) : undefined)
           const told = job ?? (notify && firstSent ? await botNotify(created.threadId, created.title, args.firstMessage as string, ctx) : {})
           // A job the ledger keeps is the answer: the bot hears of a worktree that could not be set up in its job's notice.
           const followed = firstSent && job && created.firstMessage?.sent === true && followJobSetup(created.threadId, created.firstMessage, job.job.jobId, ctx)

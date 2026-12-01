@@ -270,7 +270,8 @@ describe('the ledger in the bot engine', () => {
       expect(input).toContain(`<quoted from="why it did not start">\n${failure.reason}`)
       expect(input).toContain('already exists')
       expect(input).toContain('Retry button')
-      expect(f.store.job(jobId)).toMatchObject({ state: 'failed', endedAt: expect.any(String) })
+      // The ledger keeps why as the job's line: Mousse's plain reason, not Git's output.
+      expect(f.store.job(jobId)).toMatchObject({ state: 'failed', endedAt: expect.any(String), line: failure.reason })
       expect(notices(jobId)).toBe(1)
     }
 
@@ -297,6 +298,27 @@ describe('the ledger in the bot engine', () => {
       f.bots.jobSetupFailed(botId, jobId, failure)
       await flush()
       expect(noticeTurns()).toHaveLength(1)
+    })
+
+    it('a paused bot is told why in its line with the link, whichever way the ledger hears of it, once', async () => {
+      const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
+      f.host.settings = { get: () => settings } as never
+      const told = await handOff('Fix the login page in project Web', 't9', 'm9')
+      const read = await handOff('Fix the signup page in project Web', 't10', 'm10')
+      await f.bots.service.pause(botId)
+      f.bots.jobSetupFailed(botId, told, failure)
+      threads.set('t10', { status: 'failed', title: 'Fix the signup page', setupFailure: failure })
+      f.bots.threadRunEnded('t10')
+      f.bots.jobSetupFailed(botId, told, failure)
+      f.bots.jobSetupFailed(botId, read, failure)
+      await flush()
+      expect(noticeTurns()).toEqual([])
+      for (const [jobId, threadId] of [[told, 't9'], [read, 't10']]) {
+        const reports = chatOf(f, botId).filter((message) => message.kind === 'run_report' && message.text.includes(`mousse://thread/${threadId}`))
+        expect(reports.map((message) => message.text)).toEqual([expect.stringContaining(`failed: mousse://thread/${threadId}. ${failure.reason} I didn't follow up on this: I'm paused.`)])
+        expect(f.store.job(jobId)).toMatchObject({ state: 'failed', line: failure.reason })
+        expect(notices(jobId)).toBe(1)
+      }
     })
 
     it('another bot\'s job is left as it is', async () => {
