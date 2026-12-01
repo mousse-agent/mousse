@@ -34,6 +34,9 @@ const whole: ThreadActionHistory = {
   promptVersions: [{ turnId: 't2', versions: ['main', 'edited'], current: 1 }]
 }
 
+/** The daemon's `thread.freshness` events; the window takes them once, so the listener outlives each test. */
+let freshness: ((event: { threadId: string; cached: boolean; refreshing?: boolean }) => void) | undefined
+
 describe('the prompt controls of an idle thread', () => {
   let host: HTMLDivElement
   let root: Root
@@ -47,7 +50,8 @@ describe('the prompt controls of an idle thread', () => {
     answer = () => promptHistoryOf(whole)
     list.mockClear(); undoLatest.mockClear(); updated = undefined
     ;(window as unknown as { mousse: unknown }).mousse = {
-      actions: { list, undoLatest, activateBranch: vi.fn(async () => ({})), onUpdated: (cb: typeof updated) => { updated = cb; return () => { updated = undefined } } }
+      actions: { list, undoLatest, activateBranch: vi.fn(async () => ({})), onUpdated: (cb: typeof updated) => { updated = cb; return () => { updated = undefined } } },
+      threads: { onFreshness: (cb: typeof freshness) => { freshness = cb; return () => undefined } }
     }
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -101,6 +105,59 @@ describe('the prompt controls of an idle thread', () => {
     await vi.waitFor(() => expect(button('Undo')).toHaveLength(0))
     expect(list).toHaveBeenCalledTimes(2)
     expect(button('Edit')).toHaveLength(1)
+  })
+
+  it('reads again once a thread of another computer is current after its stream was down, with the same transcript', async () => {
+    const messages = mousseToUIMessages([...turn('t1', 'First', 10), ...turn('t2', 'Second', 20)])
+    const render = () => root.render(createElement(PromptUndoProvider, { threadId: 'thread-1', busy: false, revision: messages },
+      createElement(TurnActionsContext.Provider, { value: createTurnActions({ prompt: () => undefined, send: vi.fn(), editPrompt: vi.fn(async () => undefined) }) },
+        createElement(MessageList, { messages, status: 'ready' }))))
+    // The stream is down: the thread shows a cached copy, and its history can't be read.
+    answer = () => { throw new Error('Peer offline') }
+    await act(async () => render())
+    await act(async () => freshness!({ threadId: 'thread-1', cached: true, refreshing: true }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(list).toHaveBeenCalledTimes(1)
+    expect(button('Undo')).toHaveLength(0)
+    // Another thread coming back, and the same transcript shown again, read nothing.
+    await act(async () => freshness!({ threadId: 'other-thread', cached: false }))
+    await act(async () => render())
+    expect(list).toHaveBeenCalledTimes(1)
+    // The stream reconnected and caught up: the controls come back without a new transcript or `actions.updated`.
+    answer = () => promptHistoryOf(whole)
+    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
+    await vi.waitFor(() => expect(button('Undo')).toHaveLength(1))
+    expect(button('Edit')).toHaveLength(2)
+    expect(list).toHaveBeenCalledTimes(2)
+    // Away again, its history changed there with no event reaching here; back, the controls follow it.
+    await act(async () => freshness!({ threadId: 'thread-1', cached: true, refreshing: false }))
+    answer = () => promptHistoryOf({ ...whole, undoTarget: undefined })
+    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
+    await vi.waitFor(() => expect(button('Undo')).toHaveLength(0))
+    expect(list).toHaveBeenCalledTimes(3)
+  })
+
+  it('reads nothing more when a thread that was never out of date is told it is current', async () => {
+    await show()
+    await act(async () => freshness!({ threadId: 'thread-1', cached: false }))
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
+  it('a read that answers after a turn starts is not shown, and the end of the turn reads again', async () => {
+    let release!: (value: unknown) => void
+    answer = () => new Promise(resolve => { release = resolve })
+    const messages = mousseToUIMessages([...turn('t1', 'First', 10), ...turn('t2', 'Second', 20)])
+    const render = (busy: boolean) => root.render(createElement(PromptUndoProvider, { threadId: 'thread-1', busy, revision: messages },
+      createElement(MessageList, { messages, status: 'ready' })))
+    await act(async () => render(false))
+    await act(async () => render(true))
+    await act(async () => release(promptHistoryOf(whole)))
+    expect(button('Undo')).toHaveLength(0)
+    answer = () => promptHistoryOf(whole)
+    await act(async () => render(false))
+    await vi.waitFor(() => expect(button('Undo')).toHaveLength(1))
+    expect(list).toHaveBeenCalledTimes(2)
   })
 
   it('Undo reads the history again before it acts, and sends the target it was shown', async () => {

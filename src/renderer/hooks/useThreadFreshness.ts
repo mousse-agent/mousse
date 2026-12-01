@@ -26,6 +26,15 @@ export function useThreadFreshness(threadId: string | null | undefined): Extract
   return freshness?.cached ? freshness : undefined
 }
 
+/**
+ * Whether `threadId` shows a copy that may be out of date. Only the change of this re-renders, not its `since` or
+ * `refreshing`; a change back to false means the copy is current again (its stream reconnected and caught up).
+ */
+export function useThreadCached(threadId: string | null | undefined): boolean {
+  useEffect(listen, [])
+  return useFreshnessStore((all) => Boolean(threadId && all[threadId]?.cached))
+}
+
 /** "Showing cached copy from 11:44, refreshing…": the time is when the copy was last known current, never now. */
 export function cachedCopyLabel(freshness: { since?: number; refreshing: boolean }, now: number): string {
   const { since, refreshing } = freshness

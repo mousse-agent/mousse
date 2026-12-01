@@ -8,6 +8,7 @@ import { PendingChangesNotice } from './PendingChangesNotice'
 import { useComposerNotice, type ComposerNoticeProps } from './ComposerNotice'
 import { invalidateThreadActionHistory, readPromptHistory, type ThreadActionHistory } from '../utils/threadActionHistory'
 import { editablePromptAction, type PromptHistory } from '../../shared/promptHistory'
+import { useThreadCached } from '../hooks/useThreadFreshness'
 
 export interface PromptUndoState {
   threadId?: string | null
@@ -59,8 +60,9 @@ export function sameHistory(a: PromptHistory | null, b: PromptHistory | null): b
 
 /**
  * One read of the prompts' history for the entire visible transcript. It is read when the thread opens, when a turn
- * ends, when the transcript changes and when the service says the history changed (`actions.onUpdated`, which a
- * thread on another computer forwards too); never on a timer. Undo and Redo read it again before they act.
+ * ends, when the transcript changes, when the service says the history changed (`actions.onUpdated`, which a
+ * thread on another computer forwards too) and when such a thread's copy is current again after its stream was down;
+ * never on a timer. Undo and Redo read it again before they act.
  */
 export function PromptUndoProvider({ threadId, busy, revision, children }: {
   threadId?: string | null; busy: boolean; revision: unknown; children: ReactNode
@@ -87,7 +89,7 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
     void readPromptHistory(threadId).then(value => {
       if (read === latestRead.current && isCurrent()) setHistory(previous => sameHistory(previous, value) ? previous : value)
     }).catch(() => {
-      // A background read says nothing: Undo hides until the next change or reconnect brings a read that succeeds.
+      // A background read says nothing: Undo hides until the next change or a reconnect brings a read that succeeds.
       // An away computer is shown by the bar above the thread; a closing window needs nothing at all.
       if (read === latestRead.current && isCurrent()) setHistory(null)
     })
@@ -104,6 +106,16 @@ export function PromptUndoProvider({ threadId, busy, revision, children }: {
     if (!threadId) return
     return window.mousse.actions.onUpdated?.(event => { if (event?.threadId === threadId) refresh() })
   }, [threadId, refresh])
+
+  // A thread of another computer whose copy was out of date is current again: its stream reconnected and caught up.
+  // Changes made there meanwhile sent no `actions.updated` here, and the transcript may be the same, so read again.
+  const cached = useThreadCached(threadId)
+  const wasCached = useRef(cached)
+  useEffect(() => {
+    const was = wasCached.current
+    wasCached.current = cached
+    if (was && !cached) refresh()
+  }, [cached, refresh])
 
   const undo = async (messageId: string) => {
     const target = history?.undoTarget
