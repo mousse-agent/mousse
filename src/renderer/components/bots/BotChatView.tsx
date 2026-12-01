@@ -20,6 +20,7 @@ import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, fileActions } from './BotFiles'
+import { BotMessageFold } from './BotMessageFold'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
@@ -288,10 +289,10 @@ function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onTo
  * `starts`: the first message of its group, with the group's space above it (messageGroups.ts). `time`: shows its time
  * (the last of a run in one minute does). `marks`: what the bot's replies left on it.
  */
-interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; onReply?(message: BotChatMessage): void }
+interface OwnerMessageProps { botId: string; message: BotChatMessage; pending: boolean; botName: string; quote: boolean; starts: boolean; time: boolean; marks?: OwnerMarks; onReply?(message: BotChatMessage): void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 // Messages render again only when they change: a poll, a live chip or the bot starting work leaves them alone.
-const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botName, quote, starts, time, marks, onReply }: OwnerMessageProps) {
+const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botName, quote, starts, time, marks, onReply, expanded, onToggleExpand }: OwnerMessageProps) {
   const quoted = quote && message.replyTo
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} />}
@@ -304,10 +305,12 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
       <div className="bot-you-content">
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} pictures={message.pictures} />}
         {message.text && <div data-mousse="user-message" className="bot-you-bubble">
-          <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-            <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
-          </div>
-          {(time || pending) && <BubbleTime message={message} pending={pending} />}
+          <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
+            foot={(time || pending) ? <BubbleTime message={message} pending={pending} /> : undefined}>
+            <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
+              <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
+            </div>
+          </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
         </div>}
         {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
@@ -322,6 +325,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
 const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message === b.message && a.asked === b.asked && a.onAction === b.onAction &&
   a.quote === b.quote && a.starts === b.starts && a.time === b.time && a.onReply === b.onReply && a.onApplet === b.onApplet && a.settled === b.settled && a.onRetry === b.onRetry &&
   a.bot.id === b.bot.id && a.bot.name === b.bot.name && a.live === b.live && a.follow === b.follow &&
+  a.expanded === b.expanded && a.onToggleExpand === b.onToggleExpand &&
   Boolean(a.bot.lives) === Boolean(b.bot.lives) && Boolean(a.bot.lives?.offline) === Boolean(b.bot.lives?.offline)
 
 /**
@@ -331,7 +335,7 @@ const sameBotMessage = (a: BotMessageProps, b: BotMessageProps) => a.message ===
  * message, once posted, is drawn in this same bubble (`useReplyKeys`). `follow`: keeps the chat's end in view as the
  * bubble grows.
  */
-interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void }
+interface BotMessageProps { bot: BotSummary; message: BotChatMessage; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; quote: boolean; starts: boolean; time: boolean; onReply(message: BotChatMessage): void; asked?: BotChatMessage; onApplet(applet: BotOpenApplet): void; live?: BotLive; follow?: () => void; onRetry?: () => void; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }
 
 /**
  * A reply's tools hang off its bubble's right edge: beside a wide bubble they move left, inside the transcript. Measured
@@ -389,7 +393,7 @@ const senderName = (from: BotMessageFrom, sender: BotSummary | undefined) => sen
  * Reply show beside it on hover; its applets sit under it; an open ask is quick replies under it. A message another of
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
-const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, onApplet, live, follow, onRetry }: BotMessageProps) {
+const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settled, quote, starts, time, onReply, asked, onApplet, live, follow, onRetry, expanded, onToggleExpand }: BotMessageProps) {
   const store = useBotsStore.getState
   // A bubble that was the chat's live turn eases to each new size: a line that wraps, then its posted message's foot.
   const wasLive = useRef(false)
@@ -469,7 +473,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {from && <span className="bot-from-name">{senderName(from, sender)}</span>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
-      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div>}
+      {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
@@ -801,11 +805,13 @@ export const BOT_AFTER_REPLY_MS = 700
  * A reply whose turn stopped before it finished (a Stop, a failure): what it had written, muted and marked stopped, as a
  * thread keeps a stopped reply. It is this window's only: never stored, never sent to the bot.
  */
-function BotCutReply({ text, starts }: { text: string; starts: boolean }) {
+function BotCutReply({ id, text, starts, expanded, onToggleExpand }: { id: string; text: string; starts: boolean; expanded?: boolean; onToggleExpand?(id: string, expanded: boolean): void }) {
   return <article className={`chat-participant-message from-agent bot-message bot-cut-reply${starts ? ' is-group-start' : ''}`}>
     <div className="bot-message-line">
       <div data-mousse="assistant-message" className="bot-bubble">
-        <BotMarkdown text={text} className="bot-markdown" />
+        <BotMessageFold id={id} measureKey={text} expanded={expanded} onToggle={onToggleExpand}>
+          <BotMarkdown text={text} className="bot-markdown" />
+        </BotMessageFold>
         <div className="bot-bubble-foot"><span className="bot-cut-mark" title="This reply stopped before it was finished, and was not sent.">Stopped</span></div>
       </div>
     </div>
@@ -1018,6 +1024,15 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     if (!next.delete(id)) next.add(id)
     return next
   }), [])
+  // Long messages expanded with "Show more", keyed by message id so the state survives re-renders, streaming and windowing.
+  const [expandedMessages, setExpandedMessages] = useState<ReadonlySet<string>>(() => new Set())
+  const setMessageExpanded = useCallback((id: string, open: boolean) => setExpandedMessages((prev) => {
+    if (prev.has(id) === open) return prev
+    const next = new Set(prev)
+    if (open) next.add(id)
+    else next.delete(id)
+    return next
+  }), [])
   useLayoutEffect(() => {
     if (!revealOlder.current || !firstId) return
     revealOlder.current = false
@@ -1149,18 +1164,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setUnseen(false)
     setAway(false)
   }, [bot.id])
-  // A run of other bots' messages opened or folded moves the end without a scroll: whether the reader is still at it
-  // is read again, so the chat does not pull them to the end while they read a run they opened there.
-  const exchangesSeen = useRef(openExchanges)
+  // A run of other bots' messages or a long message opened or folded moves the end without a scroll: whether the reader
+  // is still at it is read again, so the chat does not pull them to the end while they read what they opened there.
+  const foldsSeen = useRef({ openExchanges, expandedMessages })
   useLayoutEffect(() => {
     const element = transcript.current
-    if (!element || exchangesSeen.current === openExchanges) return
-    exchangesSeen.current = openExchanges
+    if (!element || (foldsSeen.current.openExchanges === openExchanges && foldsSeen.current.expandedMessages === expandedMessages)) return
+    foldsSeen.current = { openExchanges, expandedMessages }
     const held = anchor.current
     held.atEnd = !held.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
     held.height = element.scrollHeight
     if (!held.heading) setAway(!held.atEnd)
-  }, [openExchanges])
+  }, [openExchanges, expandedMessages])
   const toEnd = () => {
     const element = transcript.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
@@ -1371,7 +1386,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
               <summary><span role="note">{row.text}</span></summary>
               {row.expiredReviews.map(message => <BotMessage key={message.id} bot={bot} message={message} onAction={act} quote={false} starts={true} time={false} onReply={reply} onApplet={openApplet} />)}
             </details>
-            : row.cut ? <BotCutReply text={row.text} starts={place.starts} /> : <SystemLine row={row} />}</Fragment>
+            : row.cut ? <BotCutReply id={row.id} text={row.text} starts={place.starts} expanded={expandedMessages.has(row.id)} onToggleExpand={setMessageExpanded} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
           const key = replyKeys.keys.get(message.id) ?? message.id
           // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
@@ -1391,9 +1406,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           return <Fragment key={key}>
             {lead}
             {message.author === 'owner'
-              ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} />
+              ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
-                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} onRetry={message.id === retryOn ? retry : undefined} {...(replyKeys.keys.has(message.id) ? { follow: followEnd } : {})} />}
+                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} onRetry={message.id === retryOn ? retry : undefined} expanded={expandedMessages.has(message.id)} onToggleExpand={setMessageExpanded} {...(replyKeys.keys.has(message.id) ? { follow: followEnd } : {})} />}
           </Fragment>
         }).concat(liveShown ? [<Fragment key={replyKeys.live}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} follow={followEnd} /></Fragment>] : [])}
         {resumed && <p className="bot-system-line" role="status" data-work-id={resumed.id}><span>{resumedWorkLine(bot.name, resumed)}</span></p>}

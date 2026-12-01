@@ -1,7 +1,6 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import { Fragment, memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { UIMessage } from "ai";
-import { FIND_REVEAL_EVENT } from "./find/reveal";
+import { useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
 import { FileAttachment } from "./input/file-attachment";
 import { ImageLightbox } from "./image-lightbox";
@@ -232,33 +231,6 @@ function SenderHeader({ origin, sender }: { origin: AgentOrigin; sender: Message
   return sender.kind === "agent" ? <AgentSenderHeader origin={origin} /> : <BotSenderHeader sender={sender} />;
 }
 
-/**
- * True when the element's text is at least twice the fold height, so folding it hides enough to matter.
- *
- * Measured in the resize observer's callback only, never while React commits: reading a size during a
- * commit lays out the transcript half-way through a move of the turn window (the previous window's
- * spacers still in place), and the browser clamps the scroll position to that layout, undoing a jump
- * such as Find's to the last turn. The observer reports every element once it is observed, before the
- * frame is painted, and the fold is applied in that same frame.
- */
-function useTallEnoughToFold(ref: RefObject<HTMLElement | null>, text: string, foldHeight = PROMPT_FOLD_HEIGHT): boolean {
-  const [tall, setTall] = useState(false);
-  const tallRef = useRef(false);
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      const next = element.scrollHeight >= foldHeight * 2;
-      if (next === tallRef.current) return;
-      tallRef.current = next;
-      flushSync(() => setTall(next));
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [ref, text, foldHeight]);
-  return tall;
-}
-
 /** What a chip in the sent text points at: its icon, the tooltip (where it is), and what a click opens. */
 type SentChipTarget = { icon: "image" | "file" | ChatReference["kind"]; title: string; open?: () => void };
 type SentChipResolver = (chip: SentChipSpan) => SentChipTarget | null;
@@ -377,13 +349,8 @@ export const UserMessage = memo(function UserMessage({
   const foldable = useTallEnoughToFold(textRef, text, agent ? AGENT_FOLD_HEIGHT : PROMPT_FOLD_HEIGHT);
   const folded = foldable && !expanded;
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
-  useEffect(() => {
-    const element = textRef.current;
-    if (!element || !folded) return;
-    const open = () => setExpanded(true);
-    element.addEventListener(FIND_REVEAL_EVENT, open);
-    return () => element.removeEventListener(FIND_REVEAL_EVENT, open);
-  }, [folded]);
+  const revealOnFind = useCallback(() => setExpanded(true), []);
+  useRevealFoldOnFind(textRef, folded, revealOnFind);
 
   const images = userMessageImageTiles(message);
   const files: Array<{ filename: string; size?: number; isImage?: boolean; path?: string }> = [];
