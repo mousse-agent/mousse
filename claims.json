@@ -51,6 +51,17 @@
       "expiresAt": "2026-12-01T05:35:52.027Z"
     },
     {
+      "task": "fix-bot-header-threads-dropdown",
+      "session": "Aeonix-1091f8",
+      "machine": "Aeonix",
+      "branch": "fix-bot-header-threads-dropdown",
+      "paths": [
+        "src/renderer/lib/threadFilter.ts"
+      ],
+      "claimedAt": "2026-12-01T18:52:36.430Z",
+      "expiresAt": "2026-12-01T20:52:36.430Z"
+    },
+    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
