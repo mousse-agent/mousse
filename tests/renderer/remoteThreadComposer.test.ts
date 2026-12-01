@@ -186,8 +186,12 @@ describe('skills in the composer', () => {
     expect(suggestions().some((row) => row.includes('deploy'))).toBe(true)
     expect(suggestions().some((row) => row.includes('here-only'))).toBe(false)
     expect(suggestions().some((row) => row.includes('personal'))).toBe(false)
-    await type('@dep')
+    // Skills stay in `/` (mid-message included); `@` lists files and folders only (#2512).
+    await type('use /dep')
     expect(suggestions().some((row) => row.includes('deploy'))).toBe(true)
+    expect(suggestions().some((row) => row.includes('here-only'))).toBe(false)
+    await type('@dep')
+    expect(suggestions().some((row) => row.includes('deploy'))).toBe(false)
   })
 
   it.each([
