@@ -26,7 +26,7 @@ import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
-import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, remoteBotPicturesOf, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, readRemoteCopy, recheckRemoteCopies, remoteBotPicturesOf, remoteWebPictureHash, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
@@ -446,6 +446,17 @@ export const readRemoteFile: RemoteFileRead = (botId, ref, hash, width) => bots(
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
  */
 export async function readBotWebPicture(botId: string, messageId: string, src: string, width?: number): Promise<FileAsset> {
+  // A bot of another computer whose message gives the picture's hash: its copy kept here by that hash, which this
+  // computer reads from there only when it has none (`bots.remote.webPicture`), so a window or app opened again shows it
+  // without asking. An older service lacks it: the pieces below, as before.
+  const hash = isRemoteBot(botId) ? remoteWebPictureHash(botId, src) : undefined
+  if (hash) {
+    try {
+      return await readRemoteCopy((await bots().remoteWebPicture(botId, messageId, src, hash, width)).path)
+    } catch (cause) {
+      if (!missingMethod(cause)) throw cause
+    }
+  }
   // `width`: drawn as wide as its box by the computer that keeps it, when that computer draws one.
   const first = await bots().webPicture(botId, messageId, src, 0, width)
   const whole = new Uint8Array(first.size)

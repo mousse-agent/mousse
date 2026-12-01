@@ -826,6 +826,28 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(document.querySelector('.image-preview-overlay img')?.getAttribute('width')).toBe('1600')
   })
 
+  it('reads a picture from the web its message gives a hash for from its copy here, by that hash, never piece by piece from there', async () => {
+    const hash = 'd'.repeat(64)
+    const address = 'https://example.com/ferry.jpg'
+    await open(maker(), [message(1, { text: `The ferry:\n\n![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash, color: '#336699' } } })])
+    await settle()
+    // Drawn as wide as its box in the words (320 CSS pixels at a pixel ratio of 1), found here by the bytes the message names.
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320]])
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
+    const shown = host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
+    expect([shown.style.width, shown.style.height]).toEqual(['320px', '240px'])
+    // Its copy here, read as a file of this computer is.
+    expect(readAsset.mock.calls.some((call) => String(call[0]).endsWith(`web-${hash.slice(0, 16)}.png`))).toBe(true)
+    // Opened, the picture itself, by the same hash.
+    await click(button('Open image: Ferry'))
+    await settle()
+    expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320], [BOT, 'm1', address, hash, undefined]])
+    // A message that gives no hash (an older computer, or one that had not kept the picture yet) reads it from there.
+    await act(async () => fake.emit.message(BOT, message(2, { text: '![Map](https://example.com/map.png)' })))
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toContain('https://example.com/map.png')
+  })
+
   it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {
     const observed: Array<{ element: Element; callback: IntersectionObserverCallback }> = []
     class NearObserver {

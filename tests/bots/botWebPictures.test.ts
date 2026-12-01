@@ -5,6 +5,7 @@
  * it; an address it does not show (or shows only as a link, or in code); the owner's message; another bot's message;
  * a fetch that fails; the chat cleared before and during the read.
  */
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { join } from 'node:path'
 import { existsSync, readdirSync } from 'node:fs'
@@ -44,8 +45,8 @@ describe("a bot's pictures from the web", () => {
   })
 
   it('describes a picture it keeps, in its first piece and in the chat’s messages, never fetching one for that', async () => {
-    // A PNG 300 by 200.
-    const sized = Buffer.concat([PNG.subarray(0, 8), Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0x2c, 0, 0, 0, 0xc8]), Buffer.alloc(40)])
+    // A PNG 300 by 200, all one blue.
+    const sized = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#336699' } }).png().toBuffer()
     const { f, asked } = await setUp(() => sized)
     const { botId } = await createBot(f, { reply: `Here:\n\n![Eiffel Tower](${TOWER})` })
     const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
@@ -54,7 +55,8 @@ describe("a bot's pictures from the web", () => {
     expect(before.messages.find((row) => row.id === message.id)!.pictures).toBeUndefined()
     expect(asked).toEqual([])
     const piece = await f.bots.service.webPicture(botId, message.id, TOWER, 0, BOT_WEB_PICTURE_PIECE_BYTES)
-    expect(piece.info).toMatchObject({ width: 300, height: 200 })
+    // Its size, hash and colour, for a box of its shape painted its colour before the bytes come.
+    expect(piece.info).toMatchObject({ width: 300, height: 200, hash: createHash('sha256').update(sized).digest('hex'), color: '#336699' })
     const after = await f.bots.service.chatListShown(botId)
     expect(after.messages.find((row) => row.id === message.id)!.pictures).toEqual({ [TOWER]: piece.info })
     expect(asked).toEqual([TOWER])

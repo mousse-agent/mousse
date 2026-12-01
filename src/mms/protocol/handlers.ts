@@ -2625,6 +2625,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.file(ctx, botId, path, hash, width)
     }
+    case 'bots.remote.webPicture': {
+      // A picture from the web another computer's bot's message shows, kept here by the content hash the message gives.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'messageId', 'src', 'hash', 'width'])
+      const botId = asString(p.botId, 'botId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const src = asString(p.src, 'src', 8192)
+      const hash = asString(p.hash, 'hash', 64)
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
+      const width = asOptionalBoundedInt(p.width, 'width', { min: BOT_FILE_MIN_WIDTH, max: BOT_FILE_MAX_WIDTH })
+      if (!ctx.mms.botRouter?.webPicture) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.webPicture(ctx, botId, messageId, src, hash, width)
+    }
     case 'bots.remote.applet':
     case 'bots.remote.appletState': {
       // An applet another computer's bot's message shows: opened (its source and state read there, or the copy here while

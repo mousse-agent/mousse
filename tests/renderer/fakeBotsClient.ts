@@ -165,6 +165,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
     })),
+    // A picture from the web another computer's bot's message shows, kept here by its hash (`bots.remote.webPicture`).
+    remoteWebPicture: vi.fn((botId, messageId, src, hash, width) => record('remoteWebPicture', [botId, messageId, src, hash, width], () => ({ path: `/home/me/.mousse/bots/remote-files/web-${hash.slice(0, 16)}.png`, name: `web-${hash.slice(0, 16)}.png`, size: 3 }))),
     // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
     webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
     stop: vi.fn((botId) => record('stop', [botId], () => undefined)),

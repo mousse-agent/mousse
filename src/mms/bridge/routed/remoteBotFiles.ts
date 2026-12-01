@@ -25,6 +25,18 @@ export interface RemoteFilePage {
   thumb?: unknown
 }
 
+/** One piece of a picture from the web a bot's message shows, as the bot's computer answers `bots.chat.webPicture`. */
+export interface RemoteWebPiece {
+  mime: string
+  size: number
+  offset: number
+  dataB64: string
+  /** The first piece: what the picture is (`PictureInfo`). */
+  info?: unknown
+  /** The pieces are of the picture drawn smaller (`width` asked): its size, and the hash of the copy it was drawn from. */
+  thumb?: unknown
+}
+
 /** What a read asks of the bot's computer beyond the page (`bots.chat.file` version 2). */
 export interface RemoteFileAsk {
   width?: number
@@ -53,6 +65,11 @@ export interface RemoteBotFilesOptions {
   folder: string
   /** Reads one page of `ref` from the bot's computer (`bots.chat.file`), with what `ask` adds for a newer one. */
   read(node: NodeId, botId: string, ref: string, offset: number, signal?: AbortSignal, ask?: RemoteFileAsk): Promise<RemoteFilePage>
+  /**
+   * Reads one piece of a picture from the web that message `messageId` of the bot shows (`bots.chat.webPicture`), drawn
+   * `width` wide when that computer draws one. Without it, no picture from the web is kept here.
+   */
+  readWeb?(node: NodeId, botId: string, messageId: string, src: string, offset: number, signal?: AbortSignal, width?: number): Promise<RemoteWebPiece>
   /** Whether the bot's computer takes `width` and `describe` (`bots.chat.file` version 2). Default: no. */
   pictures?(node: NodeId): Promise<boolean>
   /**
@@ -329,10 +346,10 @@ export class RemoteBotFiles {
         try {
           await handle.write(head, 0, head.length, 0)
           digest.update(head)
-          await this.rest(node, botId, ref, first, head.length, signal, async (bytes, offset) => {
+          await this.rest(first, head.length, async (bytes, offset) => {
             await handle.write(bytes, 0, bytes.length, offset)
             digest.update(bytes)
-          })
+          }, (offset) => this.page(node, botId, ref, offset, signal))
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
@@ -356,7 +373,7 @@ export class RemoteBotFiles {
    * handed to `write` in order. Each must be the page asked for, of the same file: one that is not (the file changed
    * while it was read) stops the read.
    */
-  private async rest(node: NodeId, botId: string, ref: string, first: RemoteFilePage, step: number, signal: AbortSignal, write: (bytes: Buffer, offset: number) => Promise<void>, ask?: RemoteFileAsk, same: (page: RemoteFilePage) => boolean = () => true): Promise<void> {
+  private async rest<P extends { size: number; offset: number; dataB64: string }>(first: P, step: number, write: (bytes: Buffer, offset: number) => Promise<void>, get: (offset: number) => Promise<P>, same: (page: P) => boolean = () => true): Promise<void> {
     if (step >= first.size) {
       if (step !== first.size) throw unreadable()
       return
@@ -365,9 +382,9 @@ export class RemoteBotFiles {
     const offsets: number[] = []
     for (let offset = step; offset < first.size; offset += step) offsets.push(offset)
     const atOnce = Math.max(1, this.options.pagesAtOnce ?? REMOTE_BOT_FILE_PAGES_AT_ONCE)
-    const asked: Array<Promise<RemoteFilePage>> = []
+    const asked: Array<Promise<P>> = []
     const request = (index: number) => {
-      const page = this.page(node, botId, ref, offsets[index]!, signal, ask)
+      const page = get(offsets[index]!)
       // Read in order below: a page still on its way when an earlier one failed is never waited for.
       page.catch(() => undefined)
       asked[index] = page
@@ -453,9 +470,9 @@ export class RemoteBotFiles {
         const handle = await open(temp, 'w', 0o600)
         try {
           await handle.write(head, 0, head.length, 0)
-          await this.rest(node, botId, ref, first, head.length, signal, async (bytes, offset) => {
+          await this.rest(first, head.length, async (bytes, offset) => {
             await handle.write(bytes, 0, bytes.length, offset)
-          }, { width }, (page) => (page.thumb as { of?: unknown } | undefined)?.of === of)
+          }, (offset) => this.page(node, botId, ref, offset, signal, { width }), (page) => (page.thumb as { of?: unknown } | undefined)?.of === of)
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
@@ -463,6 +480,114 @@ export class RemoteBotFiles {
         }
         await handle.close()
         return { ...(await this.settle(node, botId, stamp, place, temp, `thumb-${width}-${of.slice(0, 16)}.webp`)), ...(info ? { info } : {}) }
+      } finally {
+        release()
+      }
+    } finally {
+      this.running.delete(run)
+    }
+  }
+
+  /**
+   * A picture from the web that message `messageId` of the bot shows (`src`), kept here by its content hash (`hash`, as
+   * the message gives it), so a window opened again, or this computer started again, shows it without asking the bot's
+   * computer. `width`: drawn that wide (`thumb-<width>-<hash>.webp`), when that computer draws one. A copy here is
+   * answered only for the hash asked; otherwise the bot's computer is asked for the message's picture (it checks the
+   * message shows it), and what comes is kept under the hash of the bytes that came, never under one it does not have.
+   * Kept, dropped and limited as the files' copies are.
+   */
+  async fetchWeb(node: NodeId, botId: string, messageId: string, src: string, hash: string, signal?: AbortSignal, width?: number): Promise<RemoteBotFile> {
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
+    const drawn = width === undefined ? undefined : thumbnailWidth(width)
+    const place = this.webPlace(node, botId, hash, drawn)
+    const known = this.loading.get(place)
+    if (known) return known
+    const work = this.loadWeb(node, botId, messageId, src, hash, place, signal, drawn).finally(() => {
+      if (this.loading.get(place) === work) this.loading.delete(place)
+    })
+    this.loading.set(place, work)
+    return work
+  }
+
+  private webPlace(node: NodeId, botId: string, hash: string, width?: number): string {
+    return this.placeOf(node, botId, `web\n${hash}${width ? `\n@${width}` : ''}`)
+  }
+
+  private async loadWeb(node: NodeId, botId: string, messageId: string, src: string, hash: string, place: string, given: AbortSignal | undefined, width: number | undefined): Promise<RemoteBotFile> {
+    const stamp = this.stamp(node, botId)
+    const run = { node, botId, stop: new AbortController() }
+    this.running.add(run)
+    const signal = given ? AbortSignal.any([given, run.stop.signal]) : run.stop.signal
+    try {
+      const kept = await this.copyAt(place)
+      // The bytes the message names are here: nothing to ask.
+      const here = kept && (width ? basename(kept) === `thumb-${width}-${hash.slice(0, 16)}.webp` : (await this.hashOf(kept)) === hash)
+      if (kept && here) return await this.shown(place, kept, (await stat(kept)).size)
+      if (width) {
+        // Not drawn here, but the picture itself is (opened before, or one that computer does not draw smaller).
+        const whole = this.webPlace(node, botId, hash)
+        const original = await this.copyAt(whole)
+        if (original && (await this.hashOf(original)) === hash) return await this.shown(whole, original, (await stat(original)).size)
+      }
+      const readWeb = this.options.readWeb
+      if (!readWeb) throw new DomainRpcError('file_unavailable', 'This picture can’t be shown here.')
+      const piece = async (offset: number): Promise<RemoteWebPiece> => {
+        const answer = await readWeb(node, botId, messageId, src, offset, signal, width)
+        const valid = !!answer && typeof answer.mime === 'string' && Number.isSafeInteger(answer.size) && Number.isSafeInteger(answer.offset) && typeof answer.dataB64 === 'string'
+        if (!valid || answer.offset !== offset || answer.size < 0) throw unreadable()
+        if (answer.size > REMOTE_BOT_FILE_BYTES) throw new DomainRpcError('too_large', 'This picture is too large to show here.')
+        return answer
+      }
+      const release = await this.reads.enter(node, signal)
+      try {
+        const first = await piece(0)
+        const head = Buffer.from(first.dataB64, 'base64')
+        // A picture by its bytes (PNG, JPEG, GIF or WebP), whatever the other computer says; never an SVG.
+        const mime = sniffImage(head)
+        if (!mime || looksLikeSvg(head, head.length === first.size)) throw new DomainRpcError('conflict', 'This picture can’t be shown here.')
+        const thumb = first.thumb as { of?: unknown } | undefined
+        const of = typeof thumb?.of === 'string' && /^[0-9a-f]{64}$/.test(thumb.of) ? thumb.of : undefined
+        if (of && mime !== 'image/webp') throw unreadable()
+        const info = asPictureInfo(first.info)
+        if (this.stamp(node, botId) !== stamp) throw dropped()
+        await mkdir(place, { recursive: true, mode: 0o700 })
+        const temp = join(place, `${this.temp}${randomUUID()}`)
+        const handle = await open(temp, 'w', 0o600)
+        const digest = createHash('sha256')
+        try {
+          await handle.write(head, 0, head.length, 0)
+          digest.update(head)
+          await this.rest(first, head.length, async (bytes, offset) => {
+            await handle.write(bytes, 0, bytes.length, offset)
+            digest.update(bytes)
+          }, piece, (next) => next.size === first.size && next.mime === first.mime && (next.thumb as { of?: unknown } | undefined)?.of === thumb?.of)
+        } catch (error) {
+          await handle.close()
+          await rm(temp, { force: true })
+          throw this.stamp(node, botId) !== stamp ? dropped() : error
+        }
+        await handle.close()
+        // Kept by what came: a drawing by the hash of the copy it was drawn from, the picture by the hash of its bytes.
+        // A message whose hash is no longer the copy there (it fetched the picture again since) gets what that computer
+        // has, and the hash asked keeps no bytes it does not name.
+        const sum = digest.digest('hex')
+        const target = of ? this.webPlace(node, botId, of, width) : this.webPlace(node, botId, sum)
+        const name = of ? `thumb-${width}-${of.slice(0, 16)}.webp` : `web-${sum.slice(0, 16)}.${mime.slice('image/'.length).replace('jpeg', 'jpg')}`
+        let at = temp
+        if (target !== place) {
+          await mkdir(target, { recursive: true, mode: 0o700 })
+          at = join(target, basename(temp))
+          await rename(temp, at)
+          // What was kept for the hash asked is not those bytes.
+          await rm(place, { recursive: true, force: true }).catch(() => undefined)
+          ;(await this.kept()).delete(place)
+        }
+        const copy = await this.settle(node, botId, stamp, target, at, name)
+        if (!of) {
+          const written = await stat(copy.path).catch(() => undefined)
+          if (written) this.remember(copy.path, `${written.size}:${written.mtimeMs}`, sum)
+        }
+        return { ...copy, ...(info ? { info } : {}) }
       } finally {
         release()
       }

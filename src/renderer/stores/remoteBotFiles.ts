@@ -2,6 +2,7 @@ import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import type { BotChatAttachment } from '../../shared/bots/personal/methods'
 import { isBotFileRef } from '../../shared/bots/personal/remoteFiles'
 import { asPictureInfo } from '../../shared/pictureInfo'
+import { webImageAddress } from '../../shared/replyImages'
 import type { FileAsset } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { fileLocation } from '../utils/filesBrowse'
@@ -94,9 +95,29 @@ function notePictureHashes(botId: string, messages: readonly BotChatMessage[]): 
   for (const message of messages) {
     for (const [ref, value] of Object.entries(message.pictures ?? {})) {
       const hash = asPictureInfo(value)?.hash
-      if (hash && isBotFileRef(ref)) hashes.set(keyOf(botId, ref), hash)
+      if (!hash) continue
+      if (isBotFileRef(ref)) hashes.set(keyOf(botId, ref), hash)
+      // A picture from the web, by its address: its copy here is found by this hash (`bots.remote.webPicture`).
+      else if (webImageAddress(ref) === ref) hashes.set(keyOf(botId, webKey(ref)), hash)
     }
   }
+}
+
+const webKey = (address: string) => `web\n${address}`
+
+/**
+ * The content hash the newest message of `botId` gives the picture from the web at `src`, or undefined (a message from
+ * an older computer, or one whose computer had not kept that picture yet when it was listed).
+ */
+export function remoteWebPictureHash(botId: string, src: string): string | undefined {
+  const address = webImageAddress(src)
+  return address ? hashes.get(keyOf(botId, webKey(address))) : undefined
+}
+
+/** Reads a copy kept on this computer, as the Files panel reads a file. */
+export function readRemoteCopy(path: string): Promise<FileAsset> {
+  const at = fileLocation(path)
+  return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
 }
 
 /** Calls `listener` with the bot whose file was just copied here; its chat is placed again. Returns the stop. */
@@ -146,10 +167,7 @@ export const remoteBotPicturesOf = (botId: string): string => `bot\n${botId}\n`
  * folder there the first time, as its sent files are), read as the Files panel reads a file.
  */
 export async function remoteBotPicture(botId: string, ref: string, read: RemoteFileRead, width?: number): Promise<FileAsset> {
-  const readCopy = (path: string) => {
-    const at = fileLocation(path)
-    return window.mousse.fs.readAsset(at.path, undefined, null, at.root)
-  }
+  const readCopy = readRemoteCopy
   // Drawn as wide as its box by the bot's computer when it can (or the file itself when it can't), kept apart from the
   // file's own copy, which Save, Show in folder and the preview read.
   if (width) {

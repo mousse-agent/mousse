@@ -295,3 +295,114 @@ describe('the copies of another computer’s bots’ files', () => {
     else await expect(cache.fetch(NODE, BOT, 'photo.png')).rejects.toMatchObject({ code })
   })
 })
+
+describe('the copies of pictures from the web another computer’s bots’ messages show', () => {
+  const ADDRESS = 'https://example.com/ferry.jpg'
+  let dir: string
+  /** What the bot's computer keeps of the picture now, and what it draws of it. */
+  let kept: Buffer
+  let drawn: Buffer | undefined
+  let asked: Array<{ messageId: string; offset: number; width?: number }>
+  let online: boolean
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'remote-web-pictures-'))
+    kept = png(100 * 1024, 1)
+    drawn = undefined
+    asked = []
+    online = true
+  })
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  /** One profile's copies, in `<profile>/bots/remote-files`, as a fresh start of this computer makes them. */
+  const session = (profile = 'profile-a'): RemoteBotFiles => new RemoteBotFiles({
+    folder: join(dir, profile, 'bots', 'remote-files'),
+    enabled: () => true,
+    read: async () => { throw new Error('no files here') },
+    readWeb: async (_node, _botId, messageId, src, offset, _signal, width) => {
+      asked.push({ messageId, offset, ...(width ? { width } : {}) })
+      if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
+      if (src !== ADDRESS) throw new DomainRpcError('image_not_found', 'That message shows no such picture.')
+      const bytes = width && drawn ? drawn : kept
+      return {
+        mime: width && drawn ? 'image/webp' : 'image/png',
+        size: bytes.length,
+        offset,
+        dataB64: bytes.subarray(offset, offset + PAGE).toString('base64'),
+        ...(offset === 0 ? { info: { width: 640, height: 480, hash: sha(kept), color: '#336699' } } : {}),
+        ...(width && drawn ? { thumb: { width: 480, height: 360, of: sha(kept) } } : {})
+      }
+    }
+  })
+
+  it('keeps it by its hash: a fresh start, or a window opened again, shows the same bytes without asking the bot’s computer', async () => {
+    const first = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    expect(readFileSync(first.path).equals(kept)).toBe(true)
+    // What the bot's computer says it is: its size and colour, for the box before the bytes.
+    expect(first.info).toMatchObject({ width: 640, height: 480, color: '#336699' })
+    expect(asked.length).toBe(3)
+    asked = []
+    // Started again, with the bot's computer away: the copy here by the hash the message gives.
+    online = false
+    const again = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    expect(again.path).toBe(first.path)
+    expect(readFileSync(again.path).equals(kept)).toBe(true)
+    expect(asked).toEqual([])
+    // Another message showing the same bytes finds them too.
+    expect((await session().fetchWeb(NODE, BOT, 'm2', ADDRESS, sha(kept))).path).toBe(first.path)
+    expect(asked).toEqual([])
+  })
+
+  it('keeps a drawing by the picture it was drawn from, and the picture itself for when it is opened', async () => {
+    drawn = webp(8 * 1024)
+    const thumb = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept), undefined, 600)
+    expect(thumb.name).toBe(`thumb-640-${sha(kept).slice(0, 16)}.webp`)
+    expect(readFileSync(thumb.path).equals(drawn)).toBe(true)
+    expect(asked).toEqual([{ messageId: 'm1', offset: 0, width: 640 }])
+    asked = []
+    online = false
+    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept), undefined, 600)).path).toBe(thumb.path)
+    expect(asked).toEqual([])
+    // Opened: the picture itself is read then, once.
+    online = true
+    const whole = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    expect(readFileSync(whole.path).equals(kept)).toBe(true)
+    expect(asked.every((ask) => ask.width === undefined)).toBe(true)
+  })
+
+  it('never keeps bytes under a hash they do not have: a message whose picture changed since asks again', async () => {
+    // The message names bytes the bot's computer no longer has (it fetched the picture again since).
+    const stale = sha(png(100 * 1024, 9))
+    const got = await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, stale)
+    expect(readFileSync(got.path).equals(kept)).toBe(true)
+    expect(asked.length).toBeGreaterThan(0)
+    asked = []
+    // The stale hash keeps nothing: asked again, the bot's computer is asked again.
+    await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, stale)
+    expect(asked.length).toBeGreaterThan(0)
+    asked = []
+    // The hash the bytes have finds them.
+    online = false
+    expect((await session().fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))).path).toBe(got.path)
+    expect(asked).toEqual([])
+  })
+
+  it('is one profile’s, gone with its bot, and never anything but a picture', async () => {
+    await session('profile-a').fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    asked = []
+    // Another profile keeps its own copies.
+    await session('profile-b').fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))
+    expect(asked.length).toBeGreaterThan(0)
+    // A bot lost here takes its copies with it: its pictures are read again, for a message the bot's computer checks.
+    const cache = session('profile-a')
+    cache.dropBots(NODE, [BOT])
+    asked = []
+    online = false
+    await expect(cache.fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))).rejects.toMatchObject({ code: 'computer_offline' })
+    // An SVG, or anything else that is no picture, is not kept.
+    online = true
+    kept = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>')
+    await expect(session('profile-c').fetchWeb(NODE, BOT, 'm1', ADDRESS, sha(kept))).rejects.toMatchObject({ code: 'conflict' })
+    expect(existsSync(join(dir, 'profile-c', 'bots', 'remote-files', NODE, BOT)) ? readdirSync(join(dir, 'profile-c', 'bots', 'remote-files', NODE, BOT)).flatMap((place) => readdirSync(join(dir, 'profile-c', 'bots', 'remote-files', NODE, BOT, place))) : []).toEqual([])
+  })
+})

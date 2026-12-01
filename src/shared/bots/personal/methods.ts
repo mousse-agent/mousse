@@ -385,10 +385,11 @@ export interface BotsPersonalV2EventData {
  * to another device: `bots.remote.list`, those bots as this computer lists them (from memory and its copy on disk, never
  * waiting on another computer), and `bots.focus`, a window keeps a bot's chat in view (its chat stream is open while one
  * does), and `bots.remote.file`, the copy on this computer of a file such a bot's chat shows (`path`, its place in the
- * bot's files folder there). Calls about one of those bots are the usual bot methods with its qualified id, routed to
+ * bot's files folder there), and `bots.remote.webPicture`, the copy on this computer of a picture from the web such a
+ * bot's message shows, kept by its content hash. Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.transfer'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.remote.webPicture', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -416,6 +417,12 @@ export interface BotsElsewhereApi {
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string; hash?: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
+  /**
+   * A picture from the web message `messageId` shows, by the content hash that message gives it (`hash`, from its
+   * `pictures`): its copy here when there is one with those bytes, else read from the bot's computer for that message and
+   * kept. `width`: drawn as wide as its box there, when that computer draws one.
+   */
+  'bots.remote.webPicture': { params: { botId: string; messageId: string; src: string; hash: string; width?: number }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }

@@ -230,7 +230,7 @@ export interface BotRouterOptions {
       chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> & Partial<Pick<RemoteBotRegistry['chats'], 'observe'>>
     }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
-  files?: Pick<RemoteBotFiles, 'fetch' | 'seed'>
+  files?: Pick<RemoteBotFiles, 'fetch' | 'fetchWeb' | 'seed'>
   /** Those bots' applets, read and saved there, with the copies kept here. Absent: none open. */
   applets?: Pick<RemoteBotApplets, 'open' | 'save'>
   /** Whether a session with `node` is open now. */
@@ -1258,6 +1258,25 @@ export class BotRouter implements BotRouterPort {
     } catch (error) {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')
+    }
+  }
+
+  /**
+   * A picture from the web a message of a bot of another computer shows, for a window: its copy here by the content hash
+   * the message gives (`RemoteBotFiles.fetchWeb`), or read from the bot's computer, which checks the message shows it.
+   */
+  async webPicture(ctx: HandlerContext, botId: string, messageId: string, src: string, hash: string, width?: number): Promise<RemoteBotFile> {
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const ref = parseQualifiedId(botId)
+    if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its picture there.')
+    const node = ref.node as NodeId
+    if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
+    if (!this.options.files) throw computerOffline(this.computer(node))
+    try {
+      return await this.options.files.fetchWeb(node, ref.id, messageId, src, hash, ctx.connection.lifetime, width)
+    } catch (error) {
+      if (error instanceof DomainRpcError) throw error
+      throw new DomainRpcError('file_unavailable', 'This picture can’t be shown here.')
     }
   }
 
