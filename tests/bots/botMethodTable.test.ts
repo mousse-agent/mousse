@@ -80,6 +80,10 @@ describe('the bot method table', () => {
       'bots.actions.answer': 'use',
       // Continue sends only what the bot already sent: it grants nothing.
       'bots.chainHold.answer': 'use',
+      // `/secform` in the bot's chat: what the owner gives the bot to use, from a person's window only.
+      'bots.secrets.share': 'use',
+      'bots.secrets.list': 'use',
+      'bots.secrets.revoke': 'use',
       'bots.asks.answer': 'full',
       'bots.personal.pause': 'full',
       'bots.personal.resume': 'full',

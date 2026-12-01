@@ -1593,7 +1593,7 @@ describe('the composer', () => {
       await open()
       await type(box(), '/')
       expect(rows()).toContain('/clearWipe the chat')
-      expect(rows()).toHaveLength(10)
+      expect(rows()).toHaveLength(11)
       await type(box(), '/st')
       expect(rows()).toEqual(['/stopStop all running work', '/statusShow work, threads and schedules'])
       expect(list()!.querySelector('[aria-selected="true"]')?.textContent).toContain('/stop')
@@ -3855,6 +3855,35 @@ it('R2 a timed-out Send is terminal while the card retains its stored timeout ou
 })
 
 // Pasted credentials must remain in the composer's own state until the owner chooses.
+describe('/secform for a bot of another computer', () => {
+  const laptop = { node: 'nod_00000000000000000000000001', name: 'Laptop' }
+  const far = summary(`${laptop.node}:far`, { name: 'Comet', description: 'Plans trips.', lives: laptop })
+  const VALUE = 'sk-Synthetic-RemoteFormValue-1'
+
+  it('opens the form stored on that computer, sends the value there by the bot’s id, and shows its chip with Revoke', async () => {
+    await open(far)
+    await type(box(), '/secform for api key')
+    await press('Enter')
+    const card = host.querySelector<HTMLElement>('.secform-dock')!
+    expect(card.textContent).toContain('Stored on Laptop')
+    await type(card.querySelector<HTMLInputElement>('input[data-private]')!, VALUE)
+    await click(button('Save securely', card))
+    await settle()
+    expect(fake.client.shareSecrets).toHaveBeenCalledTimes(1)
+    expect(fake.client.shareSecrets).toHaveBeenCalledWith(far.id, { fields: [expect.objectContaining({ value: VALUE })], expiry: '1d', singleUse: false })
+    // The form closes; the line the bot's computer posted shows as the chip, read from there.
+    expect(host.querySelector('.secform-dock')).toBeNull()
+    expect(fake.client.send).not.toHaveBeenCalled()
+    const chip = () => host.querySelector('[data-testid="secret-share-chip"]')!
+    expect(chip().getAttribute('data-state')).toBe('saved')
+    expect(chip().textContent).not.toContain(VALUE)
+    await click(button('Revoke', chip()))
+    await settle()
+    expect(fake.client.revokeSecretShare).toHaveBeenCalledWith(far.id, 'share-1')
+    expect(chip().getAttribute('data-state')).toBe('revoked')
+  })
+})
+
 describe('keeping a pasted key private', () => {
   const key = 'sk-E5SyntheticKeyForTestsOnly123456AAAAAAAAAAAAAAAA'
   const field = () => host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!

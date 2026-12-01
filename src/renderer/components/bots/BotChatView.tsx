@@ -42,7 +42,7 @@ import { BotQuestionReplies } from './BotQuestionReplies'
 import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
 import { BotSecretRequests } from './BotSecretRequests'
 import { SecformCard } from '../secrets/SecformCard'
-import { SecretShareChip, SecretSharesContext, useSecretShares } from '../secrets/SecretShareChip'
+import { SecretShareChip, SecretSharesContext, threadSharesSource, useSecretSharesFrom, type SecretSharesSource } from '../secrets/SecretShareChip'
 import { createSecretsClient } from '../../services/secretsClient'
 import { SECFORM_OPEN_EVENT } from './runBotCommand'
 import type { SecformField } from '../../../shared/secform'
@@ -988,7 +988,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // `/secform` in this chat: the open form's fields, and the chips of what was shared with the bot.
   const [secform, setSecform] = useState<SecformField[] | null>(null)
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
-  const secretShares = useSecretShares(remote ? undefined : bot.homeThreadId, secretsClient)
+  // A bot of another computer keeps them there: read and revoked through it, by the bot's qualified id.
+  const sharesSource = useMemo<SecretSharesSource | null>(() => (remote
+    ? { list: () => botsClient().secretShares(bot.id), revoke: (shareId) => botsClient().revokeSecretShare(bot.id, shareId) }
+    : bot.homeThreadId ? threadSharesSource(bot.homeThreadId, secretsClient) : null), [remote, bot.id, bot.homeThreadId, secretsClient])
+  const secretShares = useSecretSharesFrom(sharesSource)
   useEffect(() => {
     setSecform(null)
     const open = (event: Event): void => {
@@ -1029,6 +1033,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     const lines = cuts.length ? [...notes, ...cuts.map((cut) => ({ id: cut.id, at: cut.at, text: cut.text, cut: true as const }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) : notes
     return { rows: withNotes(shaped.rows, lines), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes, cuts])
+  // A bot of another computer sends no change events here: its chips are read again when a chip's line arrives (shared
+  // from another window or device) and when its computer is back.
+  const shareLines = useMemo(() => rows.map((row) => (row.kind === 'system' ? row.secretShare : undefined)).filter(Boolean).join(' '), [rows])
+  const refreshShares = secretShares.refresh
+  useEffect(() => {
+    if (remote && !unreachable && shareLines) refreshShares()
+  }, [remote, unreachable, shareLines, refreshShares])
   // The sent rows and the messages on their way, in one run of groups (a quiet line ends a group), with the day lines.
   const shown = useMemo<BotChatRow[]>(() => (pending.length ? [...rows, ...pending.map((message) => ({ kind: 'message' as const, message }))] : rows), [rows, pending])
   const places = useMemo(() => placeMessages(shown.map((row, index) => (row.kind === 'message' ? { author: senderOf(row.message), at: row.message.at, sending: index >= rows.length } : { author: row.cut ? 'bot' : 'system', at: row.at }))), [shown, rows.length])
@@ -1455,15 +1466,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {unreachable && bot.lives && <p className="bot-away-note" role="status">{bot.lives.name} is offline</p>}
         {/* A secret the bot asked for: typed into its private card, never into the chat. */}
         {!remote && <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} />}
-        {/* /secform: the values go once to this computer's secret store for the bot, never into the chat. */}
-        {!remote && secform && bot.homeThreadId && (
+        {/* /secform: the values go once to the secret store of the bot's computer, for the bot, never into the chat. A bot of
+            another computer gets them over the encrypted link between the two (`bots.secrets.share`). */}
+        {secform && !unreachable && (remote || bot.homeThreadId) && (
           <div className="secform-dock">
             <SecformCard
               fields={secform}
               audiences={[{ value: `bot:${bot.id}`, label: `${bot.name} only` }]}
+              {...(remote && bot.lives ? { storedOn: bot.lives.name } : {})}
               onCancel={() => setSecform(null)}
               onSave={async (save) => {
-                await secretsClient.share({ threadId: bot.homeThreadId!, fields: save.fields, expiry: save.expiry, singleUse: save.singleUse, audience: { kind: 'bot', botId: bot.id } })
+                if (remote) await botsClient().shareSecrets(bot.id, { fields: save.fields, expiry: save.expiry, singleUse: save.singleUse })
+                else await secretsClient.share({ threadId: bot.homeThreadId!, fields: save.fields, expiry: save.expiry, singleUse: save.singleUse, audience: { kind: 'bot', botId: bot.id } })
                 secretShares.refresh()
                 setSecform(null)
               }}

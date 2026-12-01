@@ -46,7 +46,10 @@ import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/P
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
-import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
+import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
+import { SecretRequestError } from '../../secrets/SecretRequests'
+import type { SecretShares } from '../../secrets/SecretShares'
+import { secretShareNote } from '../../secrets/secretShareNote'
 
 /**
  * The Bot UI's daemon side (Bot Phase 1 §5.3, §5.11): create a bot from a look and a sentence,
@@ -506,6 +509,67 @@ export class BotChatService {
    */
   postSecretShare(botId: string, shareId: string, text: string): void {
     this.engine.chat.post({ id: `${SECFORM_LINE_PREFIX}${shareId}`, botId, author: 'bot', kind: 'notice', text, quiet: true, lane: 'chat' })
+  }
+
+  /** The profile's `/secform` store (`SecretShares`), set once the profile has opened its bots. */
+  private secretShares?: () => Pick<SecretShares, 'share' | 'list' | 'revoke'> | undefined
+
+  setSecretShares(shares: () => Pick<SecretShares, 'share' | 'list' | 'revoke'> | undefined): void {
+    this.secretShares = shares
+  }
+
+  /** The store and the bot's chat thread, which keeps what was shared with the bot. */
+  private sharesOf(botId: string): { shares: Pick<SecretShares, 'share' | 'list' | 'revoke'>; threadId: string } {
+    const shares = this.secretShares?.()
+    if (!shares) throw new BotEngineError('secrets_unavailable', 'Secrets cannot be shared here.')
+    this.engine.definitionOf(botId)
+    const threadId = this.store.registry(botId)?.homeThreadId
+    if (!threadId) throw new BotEngineError('secrets_unavailable', "This bot isn't set up yet, so it can't use secrets.")
+    return { shares, threadId }
+  }
+
+  /**
+   * `/secform` for the bot, from a person at a Mousse window here or on another device (`bots.secrets.share`): every
+   * value goes once into this computer's secret store, for the bot alone, and its chat gets the chip's quiet line
+   * (`postSecretShare`). `fields` holds the names, `values` the values in the same order. Nothing returned or thrown
+   * holds a value.
+   */
+  secretsShare(botId: string, input: { fields: unknown; values: unknown; expiry: unknown; singleUse: unknown }): { share: SecretShareView } {
+    const { shares, threadId } = this.sharesOf(botId)
+    const names = Array.isArray(input.fields) ? input.fields : []
+    const values = Array.isArray(input.values) ? input.values : []
+    if (!names.length || names.length !== values.length) throw new BotEngineError('invalid_params', 'Fill in the form again.')
+    const fields = names.map((field, index) => ({ ...(field && typeof field === 'object' ? field : {}), value: values[index] }))
+    let share: SecretShareView
+    try {
+      const { usableIn: _usableIn, ...view } = shares.share({ threadId, fields, expiry: input.expiry, singleUse: input.singleUse, audience: { kind: 'bot', botId } })
+      share = view
+    } catch (error) {
+      throw secretRefusal(error)
+    }
+    // The values are kept already: a line that could not be written must not read as a failed save (a retry would share twice).
+    try {
+      this.postSecretShare(botId, share.shareId, secretShareNote(share))
+    } catch (error) {
+      console.warn('the bot could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) })
+    }
+    return { share }
+  }
+
+  /** The chips of what was shared with the bot (`bots.secrets.list`): names, times and states only. */
+  secretsList(botId: string): { shares: SecretShareView[] } {
+    const { shares, threadId } = this.sharesOf(botId)
+    return { shares: shares.list(threadId) }
+  }
+
+  /** Revoke on a chip (`bots.secrets.revoke`): every secret of that form still kept is deleted now. */
+  secretsRevoke(botId: string, shareId: string): { share: SecretShareView } {
+    const { shares, threadId } = this.sharesOf(botId)
+    try {
+      return { share: shares.revoke(threadId, shareId) }
+    } catch (error) {
+      throw secretRefusal(error)
+    }
   }
 
   secretHome(botId: string): { threadId: string; allowed: boolean } {
@@ -1655,4 +1719,11 @@ export class BotChatService {
   transferImportAbort(transferId: string) {
     return this.engine.transfer.importAbort(transferId)
   }
+}
+
+/** A `/secform` refusal in words that never repeat what was typed; any other failure (a disk error) by kind only. */
+function secretRefusal(error: unknown): BotEngineError {
+  if (error instanceof BotEngineError) return error
+  if (error instanceof SecretRequestError) return new BotEngineError(error.code === 'invalid' ? 'invalid_params' : 'share_gone', error.message)
+  return new BotEngineError('secret_store_failed', 'The secret could not be saved. Nothing was stored.')
 }

@@ -50,7 +50,8 @@ export async function runBotCommand(botId: string, command: BotCommand): Promise
     switch (command.kind) {
       case 'invalid': return fail(botId, command.text)
       case 'secform': {
-        if (bot?.lives) return fail(botId, `Share secrets with this bot in its chat on ${bot.lives.name} for now.`)
+        // A bot of another computer is sent them over the encrypted link, while that computer is reached.
+        if (bot?.lives?.offline) return fail(botId, `${bot.lives.name} is offline. Share secrets with this bot when it is back.`)
         window.dispatchEvent(new CustomEvent(SECFORM_OPEN_EVENT, { detail: { botId, fields: command.fields } }))
         return
       }

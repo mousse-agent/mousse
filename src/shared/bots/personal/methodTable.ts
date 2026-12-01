@@ -55,6 +55,11 @@ export interface BotMethodRemote {
    * (`BotRouter.dispatch`) is refused, so no window speaks as a bot.
    */
   fromBot?: true
+  /**
+   * The keys that hold secret values (`/secform`'s `values`): no part of what the request ledger matches a retry on, so
+   * the ledger keeps not even a hash of one. The result it keeps names the secrets only.
+   */
+  secret?: readonly string[]
 }
 
 /**
@@ -90,6 +95,8 @@ const SYSTEM_TEXT_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Cha
 /** A bot's command sandbox is changed in a Mousse window only. */
 const FILE_ACCESS_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's file access in the Mousse window." }
 const SANDBOX_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's command sandbox in the Mousse window." }
+/** `/secform`'s secrets are shared with a bot, listed and revoked by a person at a Mousse window only. */
+const SECRET_SHARE_CALLERS: BotMethodCallers = { callers: 'window', refusal: 'Share secrets from a Mousse window.' }
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
 /**
@@ -217,6 +224,17 @@ export const BOT_METHODS = {
   'bots.sandbox.launch': { level: 'full', local: chat(['botId', 'launchId', 'answer', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', 'launchId', 'answer', 'expectedRevision', BOT_PERSON_KEY]) },
   // A server of the bot's sandbox opened to its owner (Local servers, or a server ask's card), or closed: the same person alone.
   'bots.sandbox.forward': { level: 'full', local: chat(['botId', 'change', 'expectedRevision', 'askId'], SANDBOX_CALLERS), remote: writes(['botId', 'change', 'expectedRevision', BOT_PERSON_KEY], ['askId']) },
+  // `/secform` in the bot's chat: a person at a Mousse window shares named secrets with the bot, reads their chips and
+  // revokes them, here or on another device (its router marks a window's call with `window: person`). The values travel
+  // in `values`, apart from the names in `fields`, go once into the secret store of the bot's computer for its chat, and
+  // are left out of the request ledger's match (`secret`). No reply holds a value.
+  'bots.secrets.share': {
+    level: 'use',
+    local: chat(['botId', 'fields', 'values', 'expiry', 'singleUse'], SECRET_SHARE_CALLERS),
+    remote: { ...chats(['botId', 'fields', 'values', 'expiry', BOT_PERSON_KEY], ['singleUse']), secret: ['values'] }
+  },
+  'bots.secrets.list': { level: 'use', local: chat(['botId'], SECRET_SHARE_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
+  'bots.secrets.revoke': { level: 'use', local: chat(['botId', 'shareId'], SECRET_SHARE_CALLERS), remote: chats(['botId', 'shareId', BOT_PERSON_KEY]) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 

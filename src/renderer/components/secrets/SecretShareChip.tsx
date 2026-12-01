@@ -13,28 +13,54 @@ export interface SecretShares {
 export const SecretSharesContext = createContext<SecretShares | null>(null)
 
 /**
+ * Where a chat's shared secrets are read and revoked: a thread's or a bot's chat of this computer (`secrets.shares.*`
+ * by thread), or a bot of another computer, through it (`bots.secrets.*` by its qualified id).
+ */
+export interface SecretSharesSource {
+  list(): Promise<SecretShareView[]>
+  revoke(shareId: string): Promise<SecretShareView>
+  /** The thread whose change events (`onSecretSharesChanged`) read the list again: one this computer keeps. */
+  threadId?: string
+}
+
+/** A thread's, or a bot chat's of this computer, by its thread. */
+export function threadSharesSource(threadId: string, client: SecretsClient): SecretSharesSource {
+  return { list: () => client.shares(threadId), revoke: (shareId) => client.revokeShare(threadId, shareId), threadId }
+}
+
+/**
  * The thread's (or bot chat's) shared secrets, read from the computer that keeps them when the chat opens and whenever
  * that computer says they changed. Values never come here: only names, times and states.
  */
 export function useSecretShares(threadId: string | null | undefined, client: SecretsClient): SecretShares & { refresh(): void } {
+  const source = useMemo(() => (threadId ? threadSharesSource(threadId, client) : null), [threadId, client])
+  return useSecretSharesFrom(source)
+}
+
+/**
+ * The same from any source (`SecretSharesSource`), read when the chat opens, on `refresh`, and on this computer's change
+ * events for its thread. A read that fails keeps what is shown (a bot whose computer is offline keeps its chips).
+ */
+export function useSecretSharesFrom(source: SecretSharesSource | null): SecretShares & { refresh(): void } {
   const [shares, setShares] = useState<SecretShareView[]>([])
   const [generation, setGeneration] = useState(0)
   const refresh = useCallback(() => setGeneration((value) => value + 1), [])
+  const threadId = source?.threadId
+
+  useEffect(() => setShares([]), [source])
 
   useEffect(() => {
-    if (!threadId) {
-      setShares([])
-      return
-    }
+    if (!source) return
     let live = true
-    client.shares(threadId).then(
+    source.list().then(
       (next) => { if (live) setShares(next) },
-      () => { if (live) setShares([]) }
+      () => undefined
     )
     return () => { live = false }
-  }, [client, threadId, generation])
+  }, [source, generation])
 
   useEffect(() => {
+    if (!threadId) return
     const off = window.mousse?.orchestrator?.onSecretSharesChanged?.((payload) => {
       if (payload.threadId === threadId) refresh()
     })
@@ -44,12 +70,12 @@ export function useSecretShares(threadId: string | null | undefined, client: Sec
   return useMemo(() => ({
     get: (shareId: string) => shares.find((share) => share.shareId === shareId),
     revoke: async (shareId: string) => {
-      if (!threadId) return
-      const next = await client.revokeShare(threadId, shareId)
+      if (!source) return
+      const next = await source.revoke(shareId)
       setShares((current) => current.map((share) => (share.shareId === shareId ? next : share)))
     },
     refresh
-  }), [shares, threadId, client, refresh])
+  }), [shares, source, refresh])
 }
 
 /** A minute is the finest the chip says ("expires in 40 minutes"), so it is read again each minute. */
