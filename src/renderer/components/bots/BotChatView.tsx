@@ -2,6 +2,7 @@ import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react'
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { ChatWallpaper } from '../ChatWallpaper'
+import { ThreadChip } from '../ThreadChip'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
@@ -19,7 +20,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
-import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, fileActions } from './BotFiles'
+import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatThreadId, fileActions } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
@@ -378,6 +379,8 @@ function useReclampOpenTools(transcript: RefObject<HTMLDivElement | null>) {
 
 /** Who wrote a message, for its groups: the owner, the bot, or another of the owner's bots that sent it a message. */
 function senderOf(message: BotChatMessage): string {
+  const thread = message.fromThread ?? message.question?.thread
+  if (thread) return `thread:${thread.threadId}`
   const from = message.author === 'bot' ? botMessageFrom(message) : undefined
   return from ? `bot:${from.botId ?? from.name}` : message.author
 }
@@ -426,6 +429,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const quoted = quote && message.replyTo
   // Another of the owner's bots sent it: drawn as that bot's own bubble, its face beside it and its name on top.
   const from = useMemo(() => botMessageFrom(row), [row])
+  const fromThread = row.fromThread ?? row.question?.thread
   // The sender as the owner's bots list has it now (its look, its name), by its id; an older row names it only.
   const sender = useBotsStore((s) => (from ? s.bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name)) : undefined))
   const [stepsOpen, setStepsOpen] = useState(false)
@@ -471,6 +475,9 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   const line = <div className="bot-message-line">
     <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
       {from && <span className="bot-from-name">{senderName(from, sender)}</span>}
+      {fromThread && <div className="bot-thread-sender">
+        <ThreadChip botId={bot.id} threadId={chatThreadId(fromThread.threadId, bot.id, remote, false)} sender={fromThread} />
+      </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} />}
       <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
       {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
@@ -479,7 +486,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
       {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
-      {stepsOpen && <BotSteps chips={steps} />}
+      {stepsOpen && <BotSteps botId={bot.id} chips={steps} />}
       {(steps.length > 0 || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {steps.length > 0 && <WorkedToggle ms={ms} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime message={message} />}

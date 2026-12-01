@@ -88,6 +88,17 @@ afterEach(() => {
 })
 
 describe('changed files after a turn', () => {
+  it('reviews changes in the side thread’s workspace', async () => {
+    const select = vi.fn(async (id: string) => { useAppStore.setState({ activeThreadId: id, openingThreadId: null }) })
+    Object.assign(window.mousse, { threads: { select } })
+    act(() => root.render(createElement(TurnEditSummary, { messages, turnId, threadId: 'child' })))
+    click(host.querySelector('.turn-edits-review'))
+    await settle()
+    expect(select).toHaveBeenCalledWith('child')
+    expect(useChangesStore.getState().byThread.child?.requested).toBeTruthy()
+    expect(useChangesStore.getState().byThread.t1?.requested).toBeUndefined()
+  })
+
   it('is one collapsed line by default: count, line totals, Review and a chevron', () => {
     draw()
     const line = host.querySelector('.turn-edits-line')!

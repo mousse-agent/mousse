@@ -105,12 +105,11 @@ describe('a relayed owner answer in the thread', () => {
 
 describe('a thread question in the bot chat', () => {
   const question = (extra: Partial<BotChatQuestion> = {}): BotChatQuestion => ({ questionId: 'q1', choices: [{ label: 'Postgres' }], other: true, status: 'open', thread: { threadId: 't1', title: 'Fix login' }, ...extra })
-  it('names the thread it is from; with no options to tap, the owner replies in words', () => {
+  it('offers the thread’s choices and a way to reply in words', () => {
     act(() => root.render(createElement(BotQuestionReplies, { question: question(), onAnswer: async () => true, onOther: () => undefined })))
-    expect(host.textContent).toContain('Asked in Fix login')
-    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Postgres', 'Other…'])
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Postgres', 'Other…'])
     act(() => root.render(createElement(BotQuestionReplies, { question: question({ choices: [] }), onAnswer: async () => true, onOther: () => undefined })))
-    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Reply…'])
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Reply…'])
   })
 
   it('lists options that can\'t be buttons as the thread wrote them: plain text, spacing and line breaks kept, no Markdown', () => {
@@ -121,7 +120,6 @@ describe('a thread question in the bot chat', () => {
     expect(items.every((item) => item.style.whiteSpace === 'pre-wrap')).toBe(true)
     // Markdown punctuation stays text: nothing is drawn bold, as code, or as a link.
     expect(host.querySelector('.bot-question-options strong, .bot-question-options code, .bot-question-options a')).toBeNull()
-    // Buttons stay what they were: the thread's title and Reply.
-    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Fix login', 'Reply…'])
+    expect([...host.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Reply…'])
   })
 })

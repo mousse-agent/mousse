@@ -37,7 +37,8 @@ export function withThreadPanel<T extends ThreadPanelFields>(before: T, patch: P
     const keys = Object.keys(panelByThread)
     for (const key of keys.slice(0, Math.max(0, keys.length - MAX_SAVED_THREAD_PANELS))) delete panelByThread[key]
   }
-  const saved = entering === null ? undefined : before.panelByThread[entering]
+  const saved = (entering === null ? undefined : before.panelByThread[entering])
+    ?? (before.mainView === 'subagent' ? { open: false, view: 'browser' as const } : undefined)
   // An update that spreads the whole state names every field (and the same map): only a changed value is its own.
   const spread = patch.panelByThread === before.panelByThread
   const own = (key: 'mainAreaOpen' | 'mainView') => patch[key] !== undefined && (!spread || patch[key] !== before[key])

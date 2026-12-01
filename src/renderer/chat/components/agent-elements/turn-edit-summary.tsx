@@ -5,6 +5,7 @@ import { useActiveProjectPath } from "../../../hooks/useActiveProjectPath";
 import { useTurnChangedFiles } from "../../../lib/turnChangedFilesSetting";
 import { Collapse } from "../../../components/ui/Collapse";
 import { useAppStore } from "../../../stores/appStore";
+import { openThread } from "../../../lib/openThread";
 import { openTurnInChanges } from "../../../components/changes/openChanges";
 import { FileExtIcon } from "./icons/file-ext-icon";
 import { useGoneFiles, useRecordedTurn, type PresenceQuery, type RecordedTurn } from "./turn-recorded-files";
@@ -282,10 +283,14 @@ function Stat({ added, removed }: { added: number; removed: number }) {
  * list mounts this only for a finished turn, so nothing is read while a turn runs. A listed file the turn deleted, or
  * that is gone from its path now, is struck through.
  */
-export function TurnEditSummary({ messages, turnId }: { messages: UIMessage[]; turnId?: string }) {
+export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
+  messages: UIMessage[];
+  turnId?: string;
+  threadId?: string | null;
+}) {
   const mode = useTurnChangedFiles();
-  const root = useActiveProjectPath();
-  const threadId = useAppStore((s) => s.activeThreadId);
+  const threadId = useAppStore((s) => shownThreadId ?? s.activeThreadId);
+  const root = useActiveProjectPath(threadId);
   const caseInsensitive = useAppStore((s) => s.appInfo?.platform === "win32");
   const edits = useMemo(() => (mode === "off" ? null : collectEdits(messages, root)), [mode, messages, root]);
   // A turn that ran no tool changed no file. A folder that is not on disk is not read: reading would bring it back.
@@ -309,7 +314,13 @@ export function TurnEditSummary({ messages, turnId }: { messages: UIMessage[]; t
     removed += file.removed;
   }
   const countLabel = `${files.length} file${files.length === 1 ? "" : "s"} changed`;
-  const review = (file?: string) => void openTurnInChanges(threadId, turnId, file);
+  const review = async (file?: string) => {
+    if (threadId && useAppStore.getState().activeThreadId !== threadId) {
+      await openThread(threadId);
+      if (useAppStore.getState().activeThreadId !== threadId) return;
+    }
+    await openTurnInChanges(threadId, turnId, file);
+  };
   const toggleLabel = open ? "Hide changed files" : "Show changed files";
 
   return (
@@ -318,7 +329,7 @@ export function TurnEditSummary({ messages, turnId }: { messages: UIMessage[]; t
         <FileText size={14} strokeWidth={1.8} className="turn-edits-icon" aria-hidden="true" />
         <span className="turn-edits-count">{countLabel}</span>
         <Stat added={added} removed={removed} />
-        <button type="button" className="turn-edits-review" title="Review this turn's changes" onClick={() => review()}>
+        <button type="button" className="turn-edits-review" title="Review this turn's changes" onClick={() => void review()}>
           Review
         </button>
         <button
@@ -344,7 +355,7 @@ export function TurnEditSummary({ messages, turnId }: { messages: UIMessage[]; t
                   title={gonePath ?? file.path}
                   aria-label={`Review ${file.path}`}
                   data-gone={gonePath ? "" : undefined}
-                  onClick={() => review(file.source)}
+                  onClick={() => void review(file.source)}
                 >
                   <FileExtIcon filename={name} className="turn-edits-file-icon" />
                   <span className="turn-edits-file-name">{name}</span>

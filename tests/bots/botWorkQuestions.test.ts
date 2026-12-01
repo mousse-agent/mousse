@@ -149,6 +149,7 @@ describe('work that asks', () => {
     const { workId, work, asked, bubble } = await workThatAsks()
     // The bubble is the bot's own words from its work, under the message that asked for the work, with its answers.
     expect(bubble).toMatchObject({ kind: 'notice', author: 'bot', replyTo: { id: asked.id }, question: { status: 'open', choices: [{ label: 'Flat A' }, { label: 'Flat B' }] } })
+    expect(bubble.fromThread).toMatchObject({ threadId: work.payload.threadId, title: 'Flat hunt' })
     expect(bubble.text.slice(0, bubble.plainFrom)).toBe(FLATS.question)
     // Every later call of that turn is refused (never a wall), so the turn ends; the same call is allowed once it carries
     // on (below), and in work that asked nothing.
@@ -196,7 +197,7 @@ describe('work that asks', () => {
     expect(resumed.prepared.authority.check(web)).toEqual({ ok: true })
     await finish(f, resumed.payload, 'completed', { text: 'I booked a viewing of Flat B for Saturday.' })
     expect(f.store.activation(workId)?.status).toBe('done')
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B for Saturday.', replyTo: { id: asked.id } })
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B for Saturday.', replyTo: { id: asked.id }, fromThread: { threadId: resumed.payload.threadId, title: 'Flat hunt' } })
   })
 
   it('a reply in the owner’s words on its bubble answers it; any other message leaves the work waiting', async () => {

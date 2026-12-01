@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
-import type { BotSandboxNetwork, BotSandboxPackage, BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import type { BotSandboxPackage, BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 
 /**
  * The checks a bot's sandbox start goes through on this computer (docs/plans/bot-sandbox-setting.md, "Detection"):
@@ -29,6 +29,15 @@ function fileExists(path: string): boolean {
   }
 }
 
+/** Whether this Linux runs in WSL (1 or 2): its kernel names Microsoft. */
+export function isWsl(read: () => string = () => readFileSync('/proc/version', 'utf8')): boolean {
+  try {
+    return /microsoft/i.test(read())
+  } catch {
+    return false
+  }
+}
+
 /** Whether this Linux is WSL 1, which has no user namespaces (its kernel names Microsoft, but no WSL 2 kernel). */
 export function isWsl1(read: () => string = () => readFileSync('/proc/version', 'utf8')): boolean {
   let version: string
@@ -40,14 +49,50 @@ export function isWsl1(read: () => string = () => readFileSync('/proc/version', 
   return /Microsoft/.test(version) && !/microsoft-standard|WSL2/i.test(version)
 }
 
+/**
+ * Whether AppArmor lets only programs it has a profile for use unprivileged user namespaces (Ubuntu 23.10 and later,
+ * `kernel.apparmor_restrict_unprivileged_userns = 1`). There a bubblewrap at any path but the one a profile names
+ * starts no sandbox, and even `/usr/bin/bwrap` needs Ubuntu's `bwrap-userns-restrict` profile (loaded by default from
+ * Ubuntu 25.04).
+ */
+export function appArmorRestrictsUserns(read: () => string = () => readFileSync('/proc/sys/kernel/apparmor_restrict_unprivileged_userns', 'utf8')): boolean {
+  try {
+    return read().trim() === '1'
+  } catch {
+    return false
+  }
+}
+
 /** Words bubblewrap and the kernel print when user namespaces are refused (AppArmor, sysctl, a container). */
 const USERNS_REFUSED = /setting up uid map|uid map: Permission denied|No permissions to creat(e|ing) (a )?new namespace|unprivileged user namespaces|Creating new namespace failed|clone3?\(\).*(Operation not permitted|EPERM)|Operation not permitted/i
 
-/** What a failed Linux sandbox start says, as a reason (`start_failed` keeps what it printed). */
-export function linuxStartFailure(output: string, provider: string): BotSandboxUnavailable {
+/** What the card's details say first when AppArmor's rule is what refuses user namespaces. */
+export const APPARMOR_USERNS_DETAIL = "This Linux's AppArmor rule for user namespaces (kernel.apparmor_restrict_unprivileged_userns) blocks the sandbox. It allows them only to programs with an AppArmor profile, such as /usr/bin/bwrap with Ubuntu's bwrap-userns-restrict profile."
+
+/**
+ * bubblewrap's words when it is refused a folder on a Windows drive WSL mounted (`/mnt/<drive>/…`). A folder that is
+ * simply missing there is not the drive's fault, and keeps bubblewrap's own words.
+ */
+const WSL_DRIVE_FAILED = /^bwrap: (?:Can't (?:mkdir|bind mount|create file at)|Failed to (?:mount|bind))[^\n]*\/mnt\/[a-z]\/[^\n]*(?:Permission denied|Operation not permitted|Read-only file system)[^\n]*/im
+
+/** What the card's details say first when a bot's folder is on a Windows drive the sandbox can't use. */
+export const WSL_DRIVE_DETAIL = "A folder this bot's commands use is on a Windows drive, which the sandbox can't use here. Keep the bot's folders in the Linux file system, or turn off this limit."
+
+/**
+ * What a failed Linux sandbox start says, as a reason (`start_failed` keeps what it printed): WSL 1; a Windows drive
+ * the sandbox can't use; user namespaces refused, saying so when AppArmor's rule is why; else what it printed.
+ */
+export function linuxStartFailure(output: string, provider: string, restricted: () => boolean = appArmorRestrictsUserns, wsl: () => boolean = isWsl): BotSandboxUnavailable {
   if (isWsl1()) return { reason: 'wsl1', provider, repair: 'none' }
-  if (USERNS_REFUSED.test(output)) return { reason: 'userns_blocked', provider, repair: 'none', ...(output.trim() ? { detail: output.trim().slice(-600) } : {}) }
-  return { reason: 'start_failed', provider, repair: 'none', ...(output.trim() ? { detail: output.trim().slice(-600) } : {}) }
+  const said = output.trim()
+  // Only on WSL is `/mnt/<letter>/` a Windows drive.
+  const drive = WSL_DRIVE_FAILED.test(said) && wsl() ? WSL_DRIVE_FAILED.exec(said) : null
+  if (drive) return { reason: 'start_failed', provider, repair: 'none', detail: `${WSL_DRIVE_DETAIL} (${drive[0].trim()})`.slice(0, 600) }
+  if (USERNS_REFUSED.test(said)) {
+    const detail = restricted() ? `${APPARMOR_USERNS_DETAIL}${said ? ` (${said.slice(-300)})` : ''}` : said.slice(-600)
+    return { reason: 'userns_blocked', provider, repair: 'none', ...(detail ? { detail } : {}) }
+  }
+  return { reason: 'start_failed', provider, repair: 'none', ...(said ? { detail: said.slice(-600) } : {}) }
 }
 
 /** The missing packages as a reason that Install can fix. */
@@ -98,11 +143,14 @@ export function runProbe(program: string, args: readonly string[], env: NodeJS.P
 }
 
 /**
- * Starts `true` in bubblewrap the way a bot's sandbox starts it: the system read-only, new user, network (when blocked)
- * and process namespaces. Undefined when it ran; the reason when it did not.
+ * Starts `true` in bubblewrap the way a bot's sandbox starts it: the system read-only, new user and process namespaces,
+ * and a network namespace of its own unless the sandbox shares this computer's (`unshareNet`); that is where AppArmor's
+ * rule shows, as bubblewrap can't set up the new namespace's loopback. `wrap`: what the sandbox runs its command
+ * through, with the files that needs (Mousse's relay, for the public web). Undefined when it ran; the reason when it did
+ * not.
  */
-export async function probeBubblewrap(program: string, env: NodeJS.ProcessEnv, network: BotSandboxNetwork, provider: string, run: typeof runProbe = runProbe): Promise<BotSandboxUnavailable | undefined> {
-  const args = ['--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', ...(network.kind === 'blocked' ? ['--unshare-net'] : []), 'true']
+export async function probeBubblewrap(program: string, env: NodeJS.ProcessEnv, unshareNet: boolean, provider: string, run: typeof runProbe = runProbe, wrap?: { args: readonly string[]; command: readonly string[] }): Promise<BotSandboxUnavailable | undefined> {
+  const args = ['--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', ...(unshareNet ? ['--unshare-net'] : []), ...(wrap?.args ?? []), ...(wrap?.command ?? []), 'true']
   const result = await run(program, args, env)
   return result.code === 0 ? undefined : linuxStartFailure(result.output, provider)
 }

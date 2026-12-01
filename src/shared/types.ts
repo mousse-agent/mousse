@@ -7,7 +7,7 @@ import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
-export type MainView = 'browser' | 'terminal' | 'files' | 'git' | 'pullRequest' | 'sideChats' | 'documents'
+export type MainView = 'browser' | 'terminal' | 'files' | 'git' | 'pullRequest' | 'sideChats' | 'documents' | 'subagent'
 
 export type ScheduledJobState = 'scheduled' | 'running' | 'paused' | 'completed' | 'error'
 
@@ -929,7 +929,13 @@ export interface MessageModelSelection {
  */
 export interface TurnEnd {
   /** `launcher`: the Stop of the thread that launched this one reached it; nobody stopped this thread itself. */
+  /** `daemon_restart`: a restart someone asked for (or one whose cause is unknown); `crash`: Mousse went down unexpectedly. */
   cause: 'user' | 'agent' | 'launcher' | 'daemon_restart' | 'crash'
+  /**
+   * With `crash`: what brought Mousse down, when known (`disk_full`: the disk was full). A separate field, so a viewer
+   * that predates it still reads the cut-off as a crash.
+   */
+  reason?: 'disk_full'
   tools?: string[]
 }
 

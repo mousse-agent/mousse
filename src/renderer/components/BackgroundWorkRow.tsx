@@ -19,7 +19,7 @@ import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './sub
 import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
-import { openThread } from '../lib/openThread'
+import { openSubagentThread } from '../lib/sideThreadActions'
 import './backgroundWorkRow.css'
 
 /** What a line's leading mark is: a subagent's provider circle, or the kind of work it is. */
@@ -353,7 +353,7 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
     ? backgroundLines(subagents, work, {
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
-        openSubagent: (childThreadId) => void openThread(childThreadId),
+        openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
         openNative: (toolCallId) => showNative({ threadId, toolCallId })
       }, { native, inheritedProvider })
     : []

@@ -6,7 +6,7 @@ import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 
 export interface SurfaceChoice {
-  id: MainView
+  id: Exclude<MainView, 'subagent'>
   label: string
   /** The registry command that opens this surface; its binding is what the menu rows show. */
   commandId: CommandId
@@ -50,6 +50,8 @@ export function surfaceTabItems(input: {
   terminalLocations?: Record<string, TerminalLocation>
   /** The title of the side chat the Side chats tab shows, when one is open. */
   openSideChat?: string
+  /** A subagent open beside the active thread in the side panel, when one is open. */
+  openSubagent?: { id: string; title: string }
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   const appendFiles = () => input.files?.forEach((path) => items.push({
@@ -107,6 +109,16 @@ export function surfaceTabItems(input: {
       closable: true
     })
   })
+  if (input.openSubagent) {
+    items.push({
+      key: 'subagent',
+      view: 'subagent',
+      label: input.openSubagent.title,
+      title: input.openSubagent.title,
+      resourceId: input.openSubagent.id,
+      closable: true
+    })
+  }
   return items
 }
 

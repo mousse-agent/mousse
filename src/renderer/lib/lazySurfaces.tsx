@@ -45,6 +45,7 @@ export const ChangesPanel = lazyNamed(() => import('../components/changes/Change
 export const PullRequestPanel = lazyNamed(() => import('../components/PullRequestPanel'), 'PullRequestPanel')
 export const DocumentPanel = lazyNamed(() => import('../components/DocumentPanel'), 'DocumentPanel')
 export const SideChatsPanel = lazyNamed(() => import('../components/sideChats/SideChatsPanel'), 'SideChatsPanel')
+export const SubagentSidePanel = lazyNamed(() => import('../components/sideChats/SubagentSidePanel'), 'SubagentSidePanel')
 
 /** The panel area's tabs that stay mounted once mounted (their editors, PTYs and browser guests live there). */
 export type KeptPanel = 'files' | 'terminal' | 'browser'
@@ -85,6 +86,7 @@ export function preloadSplitSurfaces(): void {
     () => import('../components/editors/MarkdownPreview').then((module) => module.preloadMarkdownHighlight()),
     PullRequestPanel.preload,
     SideChatsPanel.preload,
+    SubagentSidePanel.preload,
     DocumentPanel.preload,
     SettingsPage.preload,
     AutomationsPage.preload,

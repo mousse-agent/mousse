@@ -16,6 +16,7 @@ import { setThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { setThreadPathInTitleBar } from '../lib/threadPathSetting'
 import { setReplyPreviews } from '../lib/replyPreviewSetting'
 import { setContextRingInComposer } from '../lib/contextRingSetting'
+import { setSidePanelSettings } from '../lib/sidePanelSettings'
 import { setAnimationSpeed } from '../lib/motion'
 import { applyFrostedComposer } from '../lib/frostedComposer'
 import { applyThemeCss, setUserThemeActive } from '../lib/themeCss'
@@ -259,6 +260,10 @@ function applyChatDisplay(appearance: AppearanceSettings): void {
   setThreadPathInTitleBar(normalized.threadPathInTitleBar)
   setReplyPreviews(normalized.replyPreviews)
   setContextRingInComposer(normalized.contextRingInComposer)
+  setSidePanelSettings({
+    openBotThreadsInSidePanel: normalized.openBotThreadsInSidePanel,
+    openSubagentsInSidePanel: normalized.openSubagentsInSidePanel
+  })
 }
 
 async function syncWindowBackground(): Promise<void> {

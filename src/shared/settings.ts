@@ -94,6 +94,10 @@ export interface AppearanceSettings {
   frostedComposerSaturation: number
   /** The composer shows the context ring (how full the model's context is). Off by default. */
   contextRingInComposer: boolean
+  /** Opening a thread from a personal bot's chat shows it in the side panel beside the chat. On by default. */
+  openBotThreadsInSidePanel: boolean
+  /** Opening a subagent from its parent agent thread shows it in the side panel beside the thread. On by default. */
+  openSubagentsInSidePanel: boolean
 }
 
 export type AnimationSpeed = 'off' | 'fast' | 'normal' | 'slow'
@@ -1005,7 +1009,9 @@ export function getDefaultSettings(): MousseSettings {
       frostedComposerOpacity: FROSTED_COMPOSER_RANGES.frostedComposerOpacity.default,
       frostedComposerBlur: FROSTED_COMPOSER_RANGES.frostedComposerBlur.default,
       frostedComposerSaturation: FROSTED_COMPOSER_RANGES.frostedComposerSaturation.default,
-      contextRingInComposer: false
+      contextRingInComposer: false,
+      openBotThreadsInSidePanel: true,
+      openSubagentsInSidePanel: true
     },
     notifications: {
       threadCompletionSound: true,
@@ -1154,7 +1160,11 @@ export function normalizeAppearance(
     frostedComposerBlur: clampFrostedComposer('frostedComposerBlur', raw.frostedComposerBlur),
     frostedComposerSaturation: clampFrostedComposer('frostedComposerSaturation', raw.frostedComposerSaturation),
     contextRingInComposer:
-      typeof raw.contextRingInComposer === 'boolean' ? raw.contextRingInComposer : defaults.contextRingInComposer
+      typeof raw.contextRingInComposer === 'boolean' ? raw.contextRingInComposer : defaults.contextRingInComposer,
+    openBotThreadsInSidePanel:
+      typeof raw.openBotThreadsInSidePanel === 'boolean' ? raw.openBotThreadsInSidePanel : defaults.openBotThreadsInSidePanel,
+    openSubagentsInSidePanel:
+      typeof raw.openSubagentsInSidePanel === 'boolean' ? raw.openSubagentsInSidePanel : defaults.openSubagentsInSidePanel
   }
 }
 

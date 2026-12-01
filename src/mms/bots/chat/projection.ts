@@ -413,13 +413,25 @@ export class BotChatProjection {
     // A question's bubble, or a nudge of it (any other bot row that carries it): its words, then its answers as plain text
     // for an app that doesn't draw them (`plainFrom`).
     const asks = question && row.author === 'bot' && question.messageId ? question : undefined
+    const relay = asks?.spec.relay
+    const direct = row.kind === 'text' && row.id.startsWith(`${WAKE_LINE_PREFIX}threadmsg_`)
+    const activationId = direct ? /_(act_[\w-]+)$/.exec(row.id)?.[1] : row.activationId
+    const activation = !relay && activationId && (direct || row.kind === 'run_report' || asks?.lane === 'run')
+      ? this.store.activation(activationId) : undefined
+    const work = activation?.trigger.kind === 'work' && activation.threadId
+      ? { threadId: activation.threadId, title: activation.trigger.title } : undefined
+    const jobId = row.kind === 'run_report' ? /^bm_(job_[\w-]+)_act_[\w-]+$/.exec(row.id)?.[1] : undefined
+    const job = jobId ? this.store.job(jobId) : undefined
+    const fromThread = relay ? { threadId: relay.threadId, title: relay.title }
+      : direct && activation?.trigger.kind === 'manual' ? activation.trigger.fromThread
+      : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards) : []
     // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
     const listed = asks ? threadOptionsOf(asks.spec) : undefined
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')
     // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
-    const said = row.author === 'bot' ? readSilentReply(row.text).text : row.text
+    const said = row.author === 'bot' && !direct ? readSilentReply(row.text).text : row.text
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
@@ -430,6 +442,7 @@ export class BotChatProjection {
       at: row.at,
       author: row.author,
       kind: row.kind,
+      ...(fromThread ? { fromThread } : {}),
       // Reserved ids keep permission switch lines quiet after a restart without a message schema change.
       // A wake's line too: it says why the bot speaks unasked.
       ...(row.kind === 'notice' && isServiceLine(row.id) ? { systemLine: true as const } : {}),

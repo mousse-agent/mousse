@@ -42,7 +42,9 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // 20: the chat lane on Codex and Pi says hello in about 62,015 characters, on Claude Code about 26,603.
 // What bots call the owner (the base line on using only the situation's name, and save_owner_name, core so the chat on
 // Codex and Pi has it without a lookup) adds about 650: the chat lane on Codex and Pi says hello in about 62,665 characters.
-const CEILING = { codexPi: 62_700, claude: 26_700 } as const
+// Thread links carrying their computer (#2516, remote_thread_not_found and remote_thread_gone explanations in REMOTE_REACH)
+// add about 566 across the core thread tools: the chat lane on Codex and Pi says hello in about 63,231 characters.
+const CEILING = { codexPi: 63_300, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {

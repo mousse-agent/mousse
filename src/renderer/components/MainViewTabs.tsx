@@ -7,8 +7,11 @@ import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
-import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, Terminal, X } from '../lib/icons'
+import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { useShownBotThread } from '../lib/botThread'
+import { useOpenSubagent } from '../stores/sideThreadStore'
+import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
 import { surfaceTabItems, type SurfaceTabItem } from '../lib/surfaces'
@@ -24,7 +27,8 @@ const TAB_ICONS = {
   git: GitCompare,
   pullRequest: GitPullRequest,
   sideChats: MessagesSquare,
-  documents: FileText
+  documents: FileText,
+  subagent: RowSubagent
 } as const
 
 export function MainViewTabs() {
@@ -41,6 +45,8 @@ export function MainViewTabs() {
   const activeBrowserId = useAppStore((state) => state.browserActiveTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
+  const openSubagent = useOpenSubagent(activeThreadId)
+  const subagentOnly = useShownBotThread() !== null
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
@@ -73,21 +79,22 @@ export function MainViewTabs() {
     browsers: visibleBrowsers,
     documents,
     ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
+    ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
       node,
       computerName: node ? byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
     })))
-  })
+  }).filter((item) => !subagentOnly || item.view === 'subagent')
   const visibleViews = items.map((item) => item.view).join(',')
 
   useEffect(() => {
-    if (!visibleViews) return
+    if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
     if (views.includes(mainView)) return
     setMainView(views[0] as SurfaceTabItem['view'])
-  }, [visibleViews, mainView, setMainView])
+  }, [visibleViews, mainView, setMainView, subagentOnly])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -120,7 +127,8 @@ export function MainViewTabs() {
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return
     const store = useAppStore.getState()
-    store.setMainView(item.view)
+    if (item.view === 'subagent') useAppStore.setState({ mainView: item.view })
+    else store.setMainView(item.view)
     store.setMainAreaOpen(true)
     if (item.view === 'files') {
       const files = useFileWorkspaceStore.getState()
@@ -172,6 +180,10 @@ export function MainViewTabs() {
       closePanelIfLast()
       return
     }
+    if (item.view === 'subagent') {
+      if (activeThreadId) closeSubagentSideTab(activeThreadId)
+      return
+    }
     store.closeSurfaceKind(item.view)
     closePanelIfLast()
   }
@@ -204,7 +216,7 @@ export function MainViewTabs() {
         return (
           <div
             key={item.key}
-            className={`main-view-tab${selected ? ' active' : ''}${item.back ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
+            className={`main-view-tab${selected ? ' active' : ''}${item.back || item.view === 'subagent' ? ' is-side-chat' : ''}${item.view === 'browser' ? ' is-browser' : ''}`}
             onKeyDown={(event) => {
               if (item.view === 'files' && item.resourceId && event.key === 'Delete') {
                 event.preventDefault()
@@ -249,7 +261,7 @@ export function MainViewTabs() {
           </div>
         )
       })}
-      <div className="main-view-tab-add-wrap" ref={addRef}>
+      {!subagentOnly && <div className="main-view-tab-add-wrap" ref={addRef}>
         <button
           ref={addButtonRef}
           type="button"
@@ -276,7 +288,7 @@ export function MainViewTabs() {
           </div>,
           document.body
         )}
-      </div>
+      </div>}
     </nav>
     </div>
   )

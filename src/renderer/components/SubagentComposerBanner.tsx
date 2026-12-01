@@ -2,7 +2,7 @@ import { useRef } from 'react'
 import { ChevronRight } from '../lib/icons'
 import { isRunningSubagent } from '../../shared/subagents'
 import { useSubagents } from '../hooks/useSubagents'
-import { openThread } from '../lib/openThread'
+import { openSubagentThread } from '../lib/sideThreadActions'
 import { samePlainData, useAppStore } from '../stores/appStore'
 import { BANNER_MAX_DEPTH, collectNeedingInput, needingInputLabel, type NeedingInput } from './subagentBannerLogic'
 import './subagentComposerBanner.css'
@@ -70,7 +70,7 @@ export function SubagentComposerBanner({ threadId }: { threadId: string | null }
       {threadId && subagents.filter(isRunningSubagent).map((subagent) => (
         <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={2} />
       ))}
-      <SubagentComposerBannerView asking={asking} onOpen={(childThreadId) => void openThread(childThreadId)} />
+      <SubagentComposerBannerView asking={asking} onOpen={(childThreadId) => void openSubagentThread(childThreadId)} />
     </>
   )
 }

@@ -5,13 +5,17 @@
  * The argument and profile rows are tables at the modules that decide. The real-sandbox rows run only where bubblewrap
  * runs (Linux) or `sandbox-exec` does (macOS); the manual steps for those are in the PR.
  */
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
-import { onChildPath } from '../../../src/mms/bots/sandbox/probe'
+import { startBotConnectProxy, stopSharedBotConnectProxy, type BotConnectProxy } from '../../../src/mms/bots/sandbox/connectProxy'
+import { chosenBubblewrap, findLinuxSandboxHelpers } from '../../../src/mms/bots/sandbox/linuxHelpers'
+import { botRunnerFolders, bubblewrapArgs, heldStartFailure, linkHops, LINUX_RESOLVER_FOLDERS, mousseHeldSpawn, PUBLIC_WEB_NOT_READY, seatbeltProfile } from '../../../src/mms/bots/sandbox/mousseRunner'
+import { APPARMOR_USERNS_DETAIL, linuxStartFailure, WSL_DRIVE_DETAIL } from '../../../src/mms/bots/sandbox/probe'
 import { mousseRunnerSupport } from '../../../src/mms/bots/sandbox/runnerSupport'
 import { botSandboxReasonText, type BotSandboxNetwork } from '../../../src/shared/bots/personal/sandbox'
 
@@ -126,6 +130,9 @@ describe("a held command's start: the sandbox's own failure, or the command's", 
     ['bubblewrap could not find a folder', 'linux', 1, "bwrap: Can't find source path /gone: No such file or directory", undefined, 'start_failed'],
     ['bubblewrap is not there', 'linux', null, '', 'ENOENT', 'missing_packages'],
     ['sandbox-exec refused', 'darwin', 71, 'sandbox-exec: sandbox_apply: Operation not permitted\n', undefined, 'start_failed'],
+    ["the relay couldn't reach Mousse's proxy", 'linux', 125, "mousse-sandbox-relay: can't reach Mousse's network proxy at /run/mousse-sandbox/proxy.sock: Connection refused\n", undefined, 'start_failed'],
+    ["Mousse's proxy wasn't running at the start", 'linux', null, '', PUBLIC_WEB_NOT_READY, 'start_failed'],
+    ['a command that exits 125 by itself', 'linux', 125, 'docker: invalid reference format', undefined, undefined],
     // The command's own failures: never the sandbox's.
     ['the command failed', 'linux', 1, 'make: *** No rule to make target', undefined, undefined],
     ['the command printed bwrap\'s words but succeeded', 'linux', 0, 'bwrap: hello', undefined, undefined],
@@ -134,6 +141,21 @@ describe("a held command's start: the sandbox's own failure, or the command's", 
   ] as const)('%s', (_name, platform, code, output, spawnError, reason) => {
     const failure = heldStartFailure({ platform, code, output, provider: 'Mousse', ...(spawnError ? { spawnError } : {}) })
     expect(failure?.reason).toBe(reason)
+  })
+
+  it("a bot folder on a Windows drive, and AppArmor's rule, say so in the details", () => {
+    const refusedDrive = "bwrap: Can't mkdir /mnt/c/Users/me/bot: Permission denied"
+    const drive = linuxStartFailure(refusedDrive, 'Mousse', () => false, () => true)
+    expect(drive).toMatchObject({ reason: 'start_failed', detail: expect.stringContaining(WSL_DRIVE_DETAIL) })
+    expect(drive.detail).toContain('/mnt/c/Users/me/bot')
+    // A folder that is simply missing there (seen on WSL 2) is not the drive's fault.
+    const missing = "bwrap: Can't find source path /mnt/c/gone: No such file or directory"
+    expect(linuxStartFailure(missing, 'Mousse', () => false, () => true)).toMatchObject({ reason: 'start_failed', detail: missing })
+    // Off WSL, /mnt/c is any folder: bubblewrap's own words.
+    expect(linuxStartFailure(refusedDrive, 'Mousse', () => false, () => false)).toMatchObject({ reason: 'start_failed', detail: refusedDrive })
+    const refused = 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted'
+    expect(linuxStartFailure(refused, 'Mousse', () => true)).toMatchObject({ reason: 'userns_blocked', detail: expect.stringContaining(APPARMOR_USERNS_DETAIL) })
+    expect(linuxStartFailure(refused, 'Mousse', () => false)).toMatchObject({ reason: 'userns_blocked', detail: refused })
   })
 
   it('a missing bubblewrap is one Install fixes', () => {
@@ -163,8 +185,8 @@ describe("who can't start it, in the owner's words", () => {
   })
 })
 
-// The real sandbox, where this computer has it.
-const BWRAP = process.platform === 'linux' ? onChildPath('bwrap', process.env) : undefined
+// The real sandbox, where this computer has it: the bubblewrap a launch uses (the shipped one, else the system's).
+const BWRAP = process.platform === 'linux' ? chosenBubblewrap(process.env, 'blocked') : undefined
 const SANDBOX_EXEC = process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')
 
 describe.runIf(BWRAP !== undefined || SANDBOX_EXEC)('a held command in the real sandbox', () => {
@@ -194,5 +216,82 @@ describe.runIf(BWRAP !== undefined || SANDBOX_EXEC)('a held command in the real 
     const interfaces = (network: BotSandboxNetwork) => run(network, 'cat /proc/net/dev').stdout.split('\n').slice(2).map((line) => line.split(':')[0]!.trim()).filter(Boolean)
     expect(interfaces(BLOCKED)).toEqual(['lo'])
     expect(interfaces(OPEN).some((name) => name !== 'lo')).toBe(true)
+  })
+})
+
+// The helpers this checkout built (scripts/build-sandbox-helpers.mjs), on Linux: the shipped bubblewrap, and the public
+// web through Mousse's relay to a proxy on this computer.
+const SHIPPED = process.platform === 'linux' ? findLinuxSandboxHelpers() : {}
+
+describe.runIf(SHIPPED.bwrap !== undefined && SHIPPED.relay !== undefined)("a held command in the shipped bubblewrap, with the public web through Mousse's relay", () => {
+  let base: string | undefined
+  let proxy: BotConnectProxy | undefined
+  let site: Server | undefined
+  afterEach(async () => {
+    await proxy?.close()
+    site?.close()
+    proxy = undefined
+    site = undefined
+    await stopSharedBotConnectProxy()
+    if (base) rmSync(base, { recursive: true, force: true })
+  })
+
+  /** A folder for the bot, and a site on this computer that the test's proxy lets through (Mousse's refuses loopback). */
+  async function start(): Promise<{ files: string; port: number }> {
+    base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-relay-')))
+    const files = join(base, 'files')
+    mkdirSync(files)
+    site = createServer((_req, res) => res.end('hello from the site'))
+    await new Promise<void>((resolve) => site!.listen(0, '127.0.0.1', resolve))
+    proxy = await startBotConnectProxy({ refuses: () => false, socket: true })
+    return { files, port: (site.address() as AddressInfo).port }
+  }
+
+  /** Runs `script` in bash, held with the public web; never blocks this process, where the proxy answers. */
+  function held(files: string, script: string, socket = proxy!.socket!): Promise<{ code: number | null; out: string }> {
+    const args = bubblewrapArgs(['/bin/bash', '-c', script], { cwd: files, writable: [files], readOnly: [], network: { kind: 'public' }, publicWeb: { relay: SHIPPED.relay!, socket } })
+    return new Promise((resolve) => {
+      const child = spawn(SHIPPED.bwrap!, args, { cwd: files, stdio: ['ignore', 'pipe', 'pipe'] })
+      let out = ''
+      child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+      child.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')))
+      child.on('close', (code) => resolve({ code, out }))
+    })
+  }
+
+  it("starts in the probe, the public web included; launched as a bot's command is, Mousse's own proxy refuses this computer", async () => {
+    const { files, port } = await start()
+    expect(await mousseRunnerSupport({ platform: 'linux', env: process.env, helpers: SHIPPED }).probe({ kind: 'public' })).toBeUndefined()
+    // The launch a background or secret command gets: the shared proxy the probe started, with its rules.
+    const request = `exec 3<>/dev/tcp/127.0.0.1/3128 && printf 'GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3 && cat <&3`
+    const launch = mousseHeldSpawn({ kind: 'held', revision: 1, network: { kind: 'public' } }, ['/bin/bash', '-c', request], { cwd: files, writable: [files], readOnly: [] }, 'linux', process.env, SHIPPED)
+    const out = await new Promise<string>((resolve) => {
+      const child = spawn(launch.program, launch.args, { cwd: files, stdio: ['ignore', 'pipe', 'pipe'] })
+      let text = ''
+      child.stdout.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')))
+      child.stderr.on('data', (chunk: Buffer) => (text += chunk.toString('utf8')))
+      child.on('close', () => resolve(text))
+    })
+    expect(out).toContain('403')
+    expect(out).not.toContain('hello from the site')
+  })
+
+  it('reaches a site through the proxy, and not directly; it is told where the proxy is', async () => {
+    const { files, port } = await start()
+    const request = `exec 3<>/dev/tcp/127.0.0.1/3128 && printf 'GET http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' >&3 && cat <&3`
+    expect((await held(files, request)).out).toContain('hello from the site')
+    // The computer's loopback is not the sandbox's: the site can't be reached around the proxy.
+    expect((await held(files, `exec 3<>/dev/tcp/127.0.0.1/${port} && echo reached`)).out).not.toContain('reached')
+    expect((await held(files, 'echo "$HTTPS_PROXY $https_proxy $NODE_USE_ENV_PROXY"')).out.trim()).toBe('http://127.0.0.1:3128 http://127.0.0.1:3128 1')
+  })
+
+  it("passes the command's exit code through; a proxy that doesn't answer starts nothing", async () => {
+    const { files } = await start()
+    expect((await held(files, 'exit 7')).code).toBe(7)
+    const dead = join(base, 'dead.sock')
+    writeFileSync(dead, '')
+    const result = await held(files, 'echo ran', dead)
+    expect(result.out).not.toContain('ran')
+    expect(heldStartFailure({ platform: 'linux', code: result.code, output: result.out, provider: 'Mousse' })).toMatchObject({ reason: 'start_failed', detail: expect.stringContaining("can't reach Mousse's network proxy") })
   })
 })
