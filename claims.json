@@ -65,6 +65,26 @@
       "expiresAt": "2026-12-01T10:09:45.857Z"
     },
     {
+      "task": "issue-2541-continue-owner-asks",
+      "session": "Animatrix-25b729",
+      "machine": "Animatrix",
+      "branch": "issue-2541-continue-owner-asks",
+      "paths": [
+        "src/mms/bots/ownerAsks.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/activation/turnKinds.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bots/store/BotStore.ts",
+        "src/shared/bots/personal/questions.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/run/mcp/appTools/bots.ts",
+        "src/mms/run/RunEngine.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-12-01T10:06:58.433Z",
+      "expiresAt": "2026-12-01T12:06:58.433Z"
+    },
+    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
