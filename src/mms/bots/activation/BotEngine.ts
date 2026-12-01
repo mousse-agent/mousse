@@ -127,7 +127,7 @@ import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
-import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
@@ -11104,8 +11104,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const current = this.ownerAsks.currentThread(botId, ask)
         // More work for the ask on the thread it works in: the same job, a new delivery on its one assignment.
         if (current === input.destination && input.retryFrom === undefined) {
-          const step = this.continuationOf(botId, input.destination, input.target, owner, scope.restarts.has(input.destination), scope.runs.get(input.destination))
-          return this.ownerAsks.reserve({ ...input, ask, ...step, mayStart: false, botId, from, caller, limit, workEnded })
+          // The same turn asking again: its one continuation there, replayed as it was frozen.
+          const replay = this.ownerAsks.ownContinuation<typeof input.payload>(ask, from, input.destination)
+          if (replay) return replay
+          const restart = !owner && scope.restarts.has(input.destination)
+          const step = this.continuationOf(botId, input.destination, input.target, owner, restart, scope.runs.get(input.destination))
+          // A restart the owner tapped carries on that work and nothing else: its frozen message is fixed, whatever was written.
+          const payload = restart ? { ...(input.payload as Record<string, unknown>), content: RESTART_CHOICE_MESSAGE } as typeof input.payload : input.payload
+          return this.ownerAsks.reserve({ ...input, payload, ask, ...step, mayStart: false, botId, from, caller, limit, workEnded })
         }
         const other = this.ownerAsks.forThread(botId, input.destination)
         if (other !== ask && ((other && this.ownerAsks.currentThread(botId, other) === input.destination) || this.store.openJobOn(botId, input.destination)))
@@ -11118,9 +11124,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const approved = owner ? undefined : this.approvedFirstWork(botId, from, ask, scope)
       if (approved !== undefined && !this.ownerAsks.currentAttempt(ask)) {
         const payload = input.payload as { firstMessage?: unknown; content?: unknown; brief?: unknown }
+        // Exactly, character for character: what is frozen and sent is the caller's text, and a file, branch or name may
+        // differ by case or a dot alone.
         const given = [payload.firstMessage, payload.content, payload.brief].find((text): text is string => typeof text === 'string')
-        const plain = (text: string) => text.replace(/\s+/g, ' ').trim().replace(/[.!]+$/, '').toLowerCase()
-        if (given === undefined || plain(given) !== plain(approved))
+        if (given !== approved)
           throw new Error(`Your owner's tap approved exactly this work: "${approved}". Start it with exactly those words as its first message (thread_create message, thread_send content or work_start brief) and nothing else; add details in later messages to that work. Nothing was started.`)
       }
       return this.ownerAsks.reserve({ ...input, ask, mayStart, botId, from, caller, limit, workEnded })

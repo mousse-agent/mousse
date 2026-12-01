@@ -20,6 +20,7 @@ import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
 import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
+import { RESTART_CHOICE_MESSAGE } from '../../../../shared/bots/personal/questions'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
 import { isQualifiedId, parseQualifiedId } from '../../../../shared/threadRef'
 import { archivedAtOf } from '../../../../shared/archivedAt'
@@ -2577,7 +2578,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
         // Work with no saved ask goes only where the turn may act; a saved ask's (or the ask the thread works for) is
         // decided with the ask (`reserveOwnerAsk`).
-        if (args.ask === undefined && args.intent !== 'note' && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, true)
+        // A restart this same turn already admitted there replays below (`restarted`), whatever has opened on the thread since.
+        const ownRestart = ctx.turn.bot && engine.store.getReceipt(`${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}restart:${threadId}`) !== null
+        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, true)
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') {
           // A note is information that grants nothing: it may reach a related thread this turn was not given, or one that
@@ -2615,7 +2618,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         }
         assertNotBotThread(host, threadId, 'thread_send')
         const target = ctx.turn.bot ? ownerAskTarget(threadId) : undefined
-        const saved = reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
+        // This turn's own restart of a thread with no saved ask, asked again: nothing new to reserve, it replays below.
+        const saved = ownRestart && args.ask === undefined && !trackedOwnerThread(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
         if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true })
         // The run a restart cut off there, carried on by this message (`OwnerAskTarget`, `unsavedSend`): admitted once.
         let recover = saved?.launch.operation === 'recover' ? saved.launch.after : undefined
@@ -2658,7 +2662,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         let sent
         try {
           // A message held for the person keeps its notify watch: Continue makes it when it sends the message.
-          sent = await host.sendToThread(threadId, { content: saved?.launch.payload.content ?? args.content }, {
+          // A restart the owner tapped (`restartKey`) carries on that work only: its message is fixed, never the bot's text.
+          sent = await host.sendToThread(threadId, { content: saved?.launch.payload.content ?? (restartKey ? RESTART_CHOICE_MESSAGE : args.content) }, {
             clientRequestId: sendKey, actor, ...(notify && !ctx.turn.bot ? { notify: { messageKey: requestKey } } : {}),
             ...(recover ? { continuation: { runId: recover, restartRecovery: true as const } } : {}),
             ...(fence && !recover ? { predecessor: fence } : {})

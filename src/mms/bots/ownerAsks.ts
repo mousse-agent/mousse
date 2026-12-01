@@ -189,6 +189,16 @@ export class OwnerAsks {
     return row
   }
 
+  /**
+   * The continuation turn `from` already made for the ask in thread `destination`, while it is the ask's newest row and
+   * was not refused: asking again replays it, before anything is checked anew (it makes no new effect).
+   */
+  ownContinuation<T>(ask: string, from: string, destination: string): OwnerAskLaunch<T> | undefined {
+    const latest = this.store.get('SELECT * FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask)
+    if (!latest || latest.activation_id !== from || latest.kind !== 'send' || latest.destination !== destination || latest.state === 'refused') return undefined
+    return frozenOf(latest.payload_json).operation ? launchOf<T>(ask, latest) : undefined
+  }
+
   /** The words of the ask the owner's tap handed on under handoff key `key`, as the choice showed them. */
   handoffText(key: string): string | undefined {
     const row = this.store.get(`SELECT payload_json FROM bot_owner_ask_launches WHERE request_key = ? AND json_extract(payload_json, '$."$op"') = 'handoff'`, key)

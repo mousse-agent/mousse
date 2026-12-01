@@ -33,6 +33,12 @@ export interface BotQuestionChoice {
 /** How many jobs one restart choice may name. */
 export const MAX_RESTART_CHOICE_JOBS = 10
 
+/**
+ * What a restart the owner tapped sends the job's thread, whatever the bot wrote: the tap approved carrying on that
+ * work, never new work, so the message is fixed (and so is its receipt).
+ */
+export const RESTART_CHOICE_MESSAGE = 'Your owner chose to restart this work. Carry on with it from where it stopped.'
+
 /** What a question asks, as the bot wrote it. */
 export interface BotQuestionSpec {
   question: string
