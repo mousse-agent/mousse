@@ -136,7 +136,7 @@ The chat makes quick calls itself (#1361) and still hands long jobs to work. `we
 
 ## Commands in the chat
 
-The owner's `/` commands are run by Mousse and never reach the bot, so they cost no tokens. A `/` at the start of the composer opens the list (each row the command and what it does), narrowed as the owner types; arrows move, Enter and Tab pick (Enter on a command typed in full runs it), Escape closes, and the mouse works too. A message whose first word is `/` and a letter is a command; an unknown one gets a short error line and is not sent; a path such as `/Users/me/notes.txt` is an ordinary message. Each result is a quiet line in the chat for the owner alone, kept in that window only (`BotLocalNote`): never stored, never in a pack. Parsing and the list are `botCommands.ts`, running them `runBotCommand.ts`, and the list is the composer's own (`ChatComposer`'s `commandSuggestions`).
+The owner's `/` commands are run by Mousse and never reach the bot, so they cost no tokens. A `/` at the start of the composer opens the list (each row the command and what it does), narrowed as the owner types; arrows move, Enter and Tab pick (Enter on a command typed in full runs it), Escape closes, and the mouse works too. A message whose first word is one of these commands runs it; any other `/word` (`/secform`) or a path such as `/Users/me/notes.txt` is an ordinary message, sent to the bot as typed. Each result is a quiet line in the chat for the owner alone, kept in that window only (`BotLocalNote`): never stored, never in a pack. Parsing and the list are `botCommands.ts`, running them `runBotCommand.ts`, and the list is the composer's own (`ChatComposer`'s `commandSuggestions`).
 
 | Command | What it does | Through |
 |---|---|---|
