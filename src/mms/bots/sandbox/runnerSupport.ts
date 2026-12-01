@@ -1,6 +1,7 @@
 import type { BotSandboxGivenNetwork, BotSandboxNetworkKind, BotSandboxRuntime } from '../../../shared/bots/personal/sandbox'
 import { botSandboxOsName } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxSupport } from './BotSandboxResolver'
+import type { BotConnectProxy } from './connectProxy'
 import { linuxSandboxHelpers, type LinuxSandboxHelpers } from './linuxHelpers'
 import { probeMousseRunner } from './mousseRunner'
 import type { runProbe } from './probe'
@@ -12,7 +13,7 @@ import type { runProbe } from './probe'
  * probe reads. The public web is given by Mousse's runner on macOS, and on Linux when Mousse ships its relay (`linuxHelpers.ts`);
  * Pi's commands have the network blocked or this computer's.
  */
-export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; runtime?: Extract<BotSandboxRuntime, 'mousse' | 'pi'>; run?: typeof runProbe; helpers?: LinuxSandboxHelpers }): BotSandboxSupport {
+export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; runtime?: Extract<BotSandboxRuntime, 'mousse' | 'pi'>; run?: typeof runProbe; helpers?: LinuxSandboxHelpers; proxy?: () => Promise<BotConnectProxy> }): BotSandboxSupport {
   const { platform, env } = input
   const runtime = input.runtime ?? 'mousse'
   const provider = runtime === 'pi' ? 'Pi' : 'Mousse'
@@ -26,7 +27,7 @@ export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: Nod
     key: `${platform}\u0000${env.PATH ?? env.Path ?? ''}\u0000${helpers.bwrap ?? ''}\u0000${helpers.relay ?? ''}`,
     unsupported: () => (platform === 'linux' || platform === 'darwin' ? undefined : { reason: 'unsupported_os', provider, os: botSandboxOsName(platform), repair: 'none' }),
     probe: async (network: BotSandboxGivenNetwork) => {
-      const failed = await probeMousseRunner({ platform, env, network, helpers, ...(input.run ? { run: input.run } : {}) })
+      const failed = await probeMousseRunner({ platform, env, network, helpers, ...(input.run ? { run: input.run } : {}), ...(input.proxy ? { proxy: input.proxy } : {}) })
       return failed ? { ...failed, provider } : undefined
     },
     // Linux: the system's folders and the bot's only; macOS: everything but the home folder, as Claude Code's Seatbelt.

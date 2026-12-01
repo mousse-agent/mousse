@@ -805,6 +805,21 @@ describe('the command sandbox in About', () => {
     expect(dialog()!.querySelector('[data-testid="bot-sandbox-servers"] .bot-sandbox-value')!.textContent).toBe('Claude Code: Inside only\nBackground commands: Reachable on this computer')
   })
 
+  it('lists what the owner kept allowing from a card, each with what it lets through, and removes one under the revision it shows', async () => {
+    const outside = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: AT } as const
+    const direct = { id: 'sa-2', access: 'direct', reason: 'network_mode', network: 'public', at: AT } as const
+    fake.sandboxes.b1 = held('public', 4, { setting: { sandbox: 'on', network: { kind: 'public' }, revision: 4, allowances: [outside, direct] } })
+    await show()
+    // The sandbox stays on: the row says so, not Off.
+    expect(state()).toBe('On · Public web')
+    await open()
+    const allowed = () => [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-allowance"]')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
+    expect(allowed()).toEqual(['Background commands: Outside the sandbox', "Background commands: This computer's network"])
+    await click(inDialog('Stop allowing: Outside the sandbox')!)
+    expect(sets().at(-1)).toEqual(['setSandbox', 'b1', { removeAllowance: 'sa-1', expectedRevision: 4 }])
+    expect(allowed()).toEqual(["Background commands: This computer's network"])
+  })
+
   it("can't start: the summary says so, with Repair and Turn off this limit; without a fix, Turn off this limit alone", async () => {
     fake.sandboxes.b1 = unavailable({})
     await show()

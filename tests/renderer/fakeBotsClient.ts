@@ -315,7 +315,9 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const before = sandboxOf(botId)
       if (change.expectedRevision !== undefined && change.expectedRevision !== before.setting.revision)
         throw Object.assign(new Error('This setting changed. Showing it as it is now.'), { code: 'stale' })
-      const setting = { ...before.setting, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), revision: before.setting.revision + 1 }
+      const allowances = change.removeAllowance ? (before.setting.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance) : before.setting.allowances
+      const { allowances: _was, ...kept } = before.setting
+      const setting = { ...kept, ...(change.sandbox ? { sandbox: change.sandbox } : {}), ...(change.network ? { network: change.network } : {}), ...(allowances?.length ? { allowances } : {}), revision: before.setting.revision + 1 }
       const policy: BotSandboxView['policy'] = setting.sandbox === 'off' ? { kind: 'open', revision: setting.revision }
         : before.policy.kind === 'unavailable' ? { ...before.policy, revision: setting.revision }
           : { kind: 'held', revision: setting.revision, network: setting.network }
@@ -340,12 +342,13 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       }
       return structuredClone(fake.fileAccess[botId]!)
     })),
-    // A kept background command let through: no longer kept; Keep allowing turns the sandbox off first.
+    // A kept background command let through: no longer kept; Keep allowing saves what the card stated first.
     sandboxLaunch: vi.fn((botId, launchId, answer, expectedRevision) => record('sandboxLaunch', [botId, launchId, answer, expectedRevision], () => {
       const before = sandboxOf(botId)
       if (!before.launches?.includes(launchId)) throw Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
       const { launches: _kept, ...rest } = before
-      const after: BotSandboxView = answer === 'keep_allowing' ? { ...rest, setting: { ...rest.setting, sandbox: 'off', revision: rest.setting.revision + 1 }, policy: { kind: 'open', revision: rest.setting.revision + 1 } } : rest
+      const allowance = { id: `sa-${launchId}`, access: 'outside' as const, reason: 'unsupported_os' as const, at: '2026-12-01T00:00:00.000Z' }
+      const after: BotSandboxView = answer === 'keep_allowing' ? { ...rest, setting: { ...rest.setting, allowances: [...rest.setting.allowances ?? [], allowance], revision: rest.setting.revision + 1 } } : rest
       fake.sandboxes[botId] = after
       return structuredClone(after)
     })),

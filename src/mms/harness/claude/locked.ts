@@ -462,7 +462,7 @@ export const MAC_BOT_TEMP_ROOT = '/Users/Shared'
  * folders are closed to its commands, read and write. Undefined when the folder can't be this user's alone (made by
  * another account, or a link): the turn keeps the shared one, and the service log says so once.
  */
-function claudeMacBotTemp(env: NodeJS.ProcessEnv, cwd: string, root: string = MAC_BOT_TEMP_ROOT, uid: number | undefined = process.getuid?.()): { dir: string; shared: string[] } | undefined {
+export function claudeMacBotTemp(env: NodeJS.ProcessEnv, cwd: string, root: string = MAC_BOT_TEMP_ROOT, uid: number | undefined = process.getuid?.()): { dir: string; shared: string[] } | undefined {
   const dir = claudeMacBotTempDir(cwd, root)
   if (uid === undefined || Buffer.byteLength(dir) > CLAUDE_TMPDIR_MAX_BYTES) return undefined
   try {

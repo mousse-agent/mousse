@@ -12524,21 +12524,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }> = { kind: 'open', revision: expectedRevision }
     if (answer === 'keep_allowing') {
       const allowance = botSandboxAllowanceFor(held.unavailable ?? { reason: 'start_failed' }, `sa_${randomUUID()}`, new Date(this.now()).toISOString())
-      let revision: number
+      // Saved under the card's revision, it is the next one: the view setSandbox answers with may already show a later change.
+      const revision = expectedRevision + 1
       try {
-        revision = (await this.setSandbox(botId, { addAllowance: allowance, expectedRevision })).setting.revision
+        await this.setSandbox(botId, { addAllowance: allowance, expectedRevision })
       } catch (error) {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw error
       }
-      const allowed = await this.sandboxes.resolve(botId, { runner: 'mousse' }, 'watcher')
-      // Another change while this one was saved, or the runner can't start for another reason now: nothing starts.
+      // Another change while this one was saved (the owner turned the sandbox off, or removed it): that one stands.
       const now = this.sandboxSetting(botId)
-      if (now.revision !== revision || allowed.revision !== revision || allowed.kind === 'unavailable') {
+      if (now.revision !== revision || now.sandbox !== 'on' || !now.allowances?.some((kept) => kept.id === allowance.id)) {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now })
       }
-      policy = allowed
+      // This command was kept for the card's reason: it starts as the allowance lets background commands start for it.
+      policy = allowance.access === 'direct'
+        ? { kind: 'held', revision, network: { kind: 'direct' }, allowance: allowance.id }
+        : { kind: 'open', revision, allowance: allowance.id }
     }
     const event = this.store.reminder(launchId)?.event
     const { held: _kept, ...waiting } = event?.kind === 'watcher' ? event : { kind: 'watcher' as const, title: held.start.title, command: held.start.command, minutes: held.start.minutes, held: true as const }

@@ -23,7 +23,7 @@ const program: CodexSandboxProgram = { launch: { path: '/opt/codex/bin/codex', c
 const LAUNCHERS: Record<string, BotSandboxSupport> = {
   claude: claudeSandboxSupport({ platform: 'darwin', env: { PATH: '/usr/bin' }, run: ok, proxy: async () => ({ port: 1 }) }),
   codex: codexBotSandboxSupport({ platform: 'darwin', program, run: ok }),
-  runner: mousseRunnerSupport({ platform: 'darwin', env: { PATH: '/usr/bin' }, run: ok })
+  runner: mousseRunnerSupport({ platform: 'darwin', env: { PATH: '/usr/bin' }, run: ok, proxy: async () => ({ port: 1, close: async () => {} }) })
 }
 
 async function resolve(launcher: string, network: BotSandboxNetwork): Promise<BotSandboxPolicy> {
@@ -48,7 +48,8 @@ describe('what each launcher gives for the network chosen', () => {
     ['codex', 'direct', held('direct')],
     ['codex', 'open', held('direct')],
     ['runner', 'blocked', held('blocked')],
-    ['runner', 'public', cannot('Mousse', 'public')],
+    // macOS: Seatbelt lets its commands reach Mousse's proxy on this computer's loopback, and nothing else.
+    ['runner', 'public', held('public')],
     ['runner', 'direct', held('direct')],
     ['runner', 'open', held('direct')]
   ])('%s, %s', async (launcher, kind, expected) => {
@@ -68,7 +69,7 @@ describe('what each launcher gives for the network chosen', () => {
     expect(runner.reach(kind === 'open' ? { kind: 'direct' } : { kind })).toMatchObject({ network: kind !== 'blocked', ...(kind === 'public' ? { publicOnly: true } : {}) })
   })
 
-  it("Pi's commands, and the runner without the relay, can't give the public web", () => {
+  it("Pi's commands, and the runner on Linux without the relay, can't give the public web", () => {
     expect(mousseRunnerSupport({ platform: 'linux', env: {}, runtime: 'pi', helpers: { relay: '/m/relay/mousse-sandbox-relay' } }).networks.gives).not.toContain('public')
     expect(mousseRunnerSupport({ platform: 'linux', env: {}, helpers: {} }).networks.gives).not.toContain('public')
   })
@@ -86,6 +87,48 @@ describe('what each launcher gives for the network chosen', () => {
     const direct = LAUNCHERS.codex!.reach({ kind: 'direct' })
     expect(commandsWithin({ ...direct, reads: 0 }, { ...publicWeb, reads: 1 })).toBe(false)
     expect(commandsWithin({ ...publicWeb, reads: 0 }, { ...direct, reads: 1 })).toBe(true)
+  })
+})
+
+/**
+ * What the owner keeps allowing from a card (`BotSandboxAllowance`) covers only what the card stated. The inputs: the
+ * launch (a background command, a secret command, the work), the reason the runner can't start now (the allowance's,
+ * another), the network that can't be given (the allowance's, another), and the sandbox off.
+ */
+describe('what Keep allowing lets through', () => {
+  const outside = { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } as const
+  const direct = { id: 'sa-2', access: 'direct', reason: 'network_mode', network: 'public', at: '2026-12-01T00:00:00.000Z' } as const
+  /** A runner that can't start for `reason`, or gives only `gives`. */
+  const runner = (unsupported?: 'unsupported_os' | 'missing_packages', gives: Array<'blocked' | 'public' | 'direct'> = ['blocked', 'direct']): BotSandboxSupport => ({
+    runtime: 'mousse', key: 'r', networks: { gives, open: 'direct' }, probe: async () => undefined,
+    unsupported: () => (unsupported ? { reason: unsupported, provider: 'Mousse', repair: 'none' } : undefined),
+    reach: (network) => ({ reads: 0, writes: 0, network: network.kind !== 'blocked' })
+  })
+  async function resolveWith(support: BotSandboxSupport, allowance: typeof outside | typeof direct, launch: 'watcher' | 'secret' | 'work', network: BotSandboxNetwork['kind'] = 'public', sandbox: 'on' | 'off' = 'on') {
+    const resolver = new BotSandboxResolver({ setting: () => ({ sandbox, network: { kind: network }, revision: 4, allowances: [allowance] }), support: () => support })
+    const now = resolver.resolveNow('bot-1', { runner: 'mousse' }, launch)
+    const probed = await resolver.resolve('bot-1', { runner: 'mousse' }, launch)
+    expect(now).toEqual(probed)
+    return probed
+  }
+
+  it.each<[string, BotSandboxSupport, typeof outside | typeof direct, 'watcher' | 'secret' | 'work', BotSandboxNetwork['kind'], object]>([
+    ['a background command, for its reason: outside the sandbox', runner('unsupported_os'), outside, 'watcher', 'public', { kind: 'open', allowance: 'sa-1' }],
+    ['a secret command: still unavailable', runner('unsupported_os'), outside, 'secret', 'public', { kind: 'unavailable', reason: 'unsupported_os' }],
+    ['the work: still unavailable', runner('unsupported_os'), outside, 'work', 'public', { kind: 'unavailable', reason: 'unsupported_os' }],
+    ['another reason: still unavailable, for a card of its own', runner('missing_packages'), outside, 'watcher', 'public', { kind: 'unavailable', reason: 'missing_packages' }],
+    ['the sandbox starts again: held again', runner(), outside, 'watcher', 'direct', { kind: 'held', network: { kind: 'direct' } }],
+    ["a network the runner can't give: Direct in its place, still held", runner(), direct, 'watcher', 'public', { kind: 'held', network: { kind: 'direct' }, allowance: 'sa-2' }],
+    ['a network it can give now: as chosen', runner(undefined, ['blocked', 'public', 'direct']), direct, 'watcher', 'public', { kind: 'held', network: { kind: 'public' } }],
+    ['the network allowance does not cover Blocked', runner(undefined, ['direct']), direct, 'watcher', 'blocked', { kind: 'unavailable', reason: 'network_mode', network: 'blocked' }]
+  ])('%s', async (_name, support, allowance, launch, network, expected) => {
+    const policy = await resolveWith(support, allowance, launch, network)
+    expect(policy).toMatchObject({ revision: 4, ...expected })
+    if (!('allowance' in expected)) expect(policy).not.toHaveProperty('allowance')
+  })
+
+  it('with the sandbox off, every launch is open and no allowance is named', async () => {
+    expect(await resolveWith(runner('unsupported_os'), outside, 'watcher', 'public', 'off')).toEqual({ kind: 'open', revision: 4 })
   })
 })
 

@@ -266,7 +266,9 @@ describe("the chat's sandbox card", () => {
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await settle()
     expect(button('Allow once', card()!)?.title).toBe('Runs it once outside the sandbox: npm run build')
-    expect(button('Keep allowing', card()!)).toBeDefined()
+    // Keep allowing keeps only what the card states, for background commands: it never turns the sandbox off.
+    expect(button('Keep allowing', card()!)?.title).toMatch(/^Background commands run outside the sandbox while it can't start here/)
+    expect(button('Keep allowing', card()!)?.title).not.toMatch(/turns? off/i)
     await click(button('Allow once', card()!))
     expect(fake.calls.filter(([name]) => name === 'sandboxLaunch')).toEqual([['sandboxLaunch', 'inbox', 'rem_kept', 'allow_once', 3]])
     // No longer kept: the buttons go; what any card of the runner offers stays.
