@@ -683,7 +683,7 @@ describe("a background command the sandbox can't start waits on the owner's card
     const { launch, pidFile } = await kept()
     expect(f.bots.tools.reminders!.cancel(botId, launch.id)).toBe(true)
     await expect(answer(launch.id, 'keep_allowing')).rejects.toMatchObject({ code: 'launch_gone' })
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 1 })
+    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 1 })
     expect(existsSync(pidFile)).toBe(false)
   })
 

@@ -618,14 +618,14 @@ describe('background commands', () => {
   it("held, it joins the bot's own sandbox network; one that can't start leaves it a network of its own", async () => {
     const bots = fakeBots()
     const held = { kind: 'held' as const, revision: 2, network: { kind: 'blocked' as const } }
-    const withNetwork = (localNetwork: () => Promise<{ enter: string[] } | undefined>) => {
+    const withNetwork = (localNetwork: () => Promise<{ enter: string[] } | undefined>, toolCallId: string) => {
       const context = bots.ctx()
       const bot = context.turn!.bot!
-      return { ...context, turn: { ...context.turn!, bot: { ...bot, sandbox: { ...bot.sandbox, runner: async () => held, localNetwork } } as unknown as BotAuthority } }
+      return { ...context, toolCallId, turn: { ...context.turn!, bot: { ...bot, sandbox: { ...bot.sandbox, runner: async () => held, localNetwork } } as unknown as BotAuthority } }
     }
-    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => ({ enter: ['/usr/bin/nsenter', '--'] })))
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => ({ enter: ['/usr/bin/nsenter', '--'] }), 'call-joined'))
     expect(bots.watched.at(-1)!.input).toMatchObject({ sandbox: held, local: { enter: ['/usr/bin/nsenter', '--'] } })
-    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => { throw new Error('no relay') }))
+    await bots.call('watch_start', { command: 'npm run dev', brief: 'x' }, withNetwork(async () => { throw new Error('no relay') }, 'call-own'))
     expect(bots.watched.at(-1)!.input).not.toHaveProperty('local')
   })
 })

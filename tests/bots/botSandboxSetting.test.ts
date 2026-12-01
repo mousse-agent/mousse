@@ -248,7 +248,7 @@ describe("a bot's command sandbox setting", () => {
     // Kept allowing from a card (the engine's own change): the revision goes up; another of the same reason replaces it.
     await f.bots.setSandbox(botId, { addAllowance: allowance })
     await f.bots.setSandbox(botId, { addAllowance: { ...allowance, id: 'sa-2' } })
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 3, allowances: [{ ...allowance, id: 'sa-2' }] })
+    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 3, allowances: [{ ...allowance, id: 'sa-2' }] })
     // A list this build can't read reads as none, never as more.
     f.store.run("UPDATE bot_sandbox SET allowances_json = '[{\"id\":\"x\",\"access\":\"everything\"}]' WHERE bot_id = ?", botId)
     expect(f.store.sandboxSetting(botId)).not.toHaveProperty('allowances')
@@ -263,7 +263,7 @@ describe("a bot's command sandbox setting", () => {
     await expect(domains.dispatch(window, 'bots.sandbox.set', { botId, addAllowance: { ...allowance, id: 'sa-9' } })).rejects.toBeDefined()
     expect(f.store.sandboxSetting(botId)!.allowances).toEqual([allowance])
     const removed = await domains.dispatch(window, 'bots.sandbox.set', { botId, removeAllowance: 'sa-1', expectedRevision: 4 }) as { setting: object }
-    expect(removed.setting).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 5 })
+    expect(removed.setting).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 5 })
 
     // Another device's window: with the router's person mark only.
     await f.bots.setSandbox(botId, { addAllowance: allowance })
