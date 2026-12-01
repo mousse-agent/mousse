@@ -66,6 +66,23 @@
       "expiresAt": "2026-12-01T05:35:52.027Z"
     },
     {
+      "task": "bot-thread-permissions-inline-approval",
+      "session": "Animatrix-d2a687",
+      "machine": "Animatrix",
+      "branch": "bot-thread-permissions-inline-approval",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/bots/instructions.ts",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/components/bots/BotThreadApprovals.tsx",
+        "src/renderer/chat/components/agent-elements/tools/permission-request.tsx",
+        "src/mms/harness/vendors/codex/CodexProviderService.ts"
+      ],
+      "claimedAt": "2026-12-01T19:21:26.331Z",
+      "expiresAt": "2026-12-01T21:21:26.331Z"
+    },
+    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
