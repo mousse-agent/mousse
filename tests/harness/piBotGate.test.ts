@@ -92,9 +92,9 @@ describe('a bot’s authority over Pi’s built-in tools (Pi RPC engine, real ch
     expect(results.map(refused)).toEqual([false, true, true, false, true])
     expect(String(results[0].response)).toContain('inside-content')
     for (const event of results) expect(String(event.response)).not.toContain('outside-secret')
-    // Outside the folders allowed: refused, and told which folder to ask for.
+    // Outside the folders allowed: refused, and told which folder to ask for. A write in the read-only root is no folder ask.
     expect(String(results[1].response)).toContain("is outside the folders you're allowed. Ask with permission_ask, folder")
-    expect(String(results[2].response)).toContain("is outside the folders you're allowed. Ask with permission_ask, folder")
+    expect(String(results[2].response)).toContain('This bot is not allowed to change')
     // `edit` was never granted, so the turn never offered it: it does not exist for the model.
     expect(String(results[4].response)).toBe('Tool edit not found')
     expect(existsSync(join(root, 'blocked.txt'))).toBe(false)
