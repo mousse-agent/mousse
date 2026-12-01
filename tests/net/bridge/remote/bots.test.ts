@@ -913,8 +913,8 @@ describe('files and About from another device', () => {
     // By its place in the bot's folder only: the owner's file elsewhere is no key another device can read.
     expect(row.pictures).toEqual({ [place]: { width: 640, height: 480, hash } })
     expect(JSON.stringify(page)).not.toContain(dir)
-    // The first page says it too, for a message that did not.
-    const first = (await call(methods, 'bots.chat.file', { botId, path: place })) as { info?: unknown }
+    // The first page says it too when asked (version 2), for a message that did not.
+    const first = (await call(methods, 'bots.chat.file', { botId, path: place, describe: true })) as { info?: unknown }
     expect(first.info).toEqual({ width: 640, height: 480, hash })
     // The bot writes a new picture at the same place: the next page describes the new bytes.
     const copy = join(f.bots.service.filesFolderOf(botId), ...place.split('/'))

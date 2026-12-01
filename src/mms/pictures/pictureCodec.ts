@@ -48,7 +48,7 @@ export function setSharpModule(sharp: SharpModule | null | undefined): void {
   loaded = sharp
 }
 
-const input = { limitInputPixels: PICTURE_MAX_PIXELS, failOn: 'none', sequentialRead: true }
+const input = { limitInputPixels: PICTURE_MAX_PIXELS, failOn: 'error', sequentialRead: true }
 
 /**
  * The picture's colour, as `#rrggbb`: all its pixels averaged (a transparent one counts as mid grey). Undefined when

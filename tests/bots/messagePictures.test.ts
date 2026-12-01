@@ -43,10 +43,11 @@ describe('the pictures a message shows', () => {
     const path = join(dir, 'chart.png')
     const first = png(640, 480, 300, 1)
     writeFileSync(path, first)
-    const infos = new PictureInfos()
+    // Its colour as Sharp reads it from the same bytes (`pictureThumbs.test.ts` reads a real one).
+    const infos = new PictureInfos({ colour: async (bytes) => (bytes.at(-1) === 1 ? '#000001' : '#000002') })
     const list = [message('m1', { text: `![chart](${path})` }), message('m2', { text: 'No picture.' })]
     const described = await withMessagePictures(list, { infos })
-    expect(described[0]!.pictures).toEqual({ [path]: { width: 640, height: 480, hash: sha(first) } })
+    expect(described[0]!.pictures).toEqual({ [path]: { width: 640, height: 480, hash: sha(first), color: '#000001' } })
     // A message that shows none is the same object.
     expect(described[1]).toBe(list[1])
     await withMessagePictures(list, { infos })
@@ -55,7 +56,7 @@ describe('the pictures a message shows', () => {
     const second = png(800, 600, 300, 2)
     writeFileSync(path, second)
     utimesSync(path, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
-    expect((await withMessagePictures(list, { infos }))[0]!.pictures).toEqual({ [path]: { width: 800, height: 600, hash: sha(second) } })
+    expect((await withMessagePictures(list, { infos }))[0]!.pictures).toEqual({ [path]: { width: 800, height: 600, hash: sha(second), color: '#000002' } })
     expect(infos.hashed).toBe(2)
   })
 
