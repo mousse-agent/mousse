@@ -83,10 +83,11 @@
       "machine": "Animatrix",
       "branch": "fix-nightly-205-remote-bot-picture-test",
       "paths": [
-        "tests/net/bridge/remote/bots.test.ts"
+        "tests/net/bridge/remote/bots.test.ts",
+        "tests/renderer/remoteThreadComposer.test.ts"
       ],
       "claimedAt": "2026-12-01T04:56:41.167Z",
-      "expiresAt": "2026-12-01T06:56:41.167Z"
+      "expiresAt": "2026-12-01T07:07:58.236Z"
     },
     {
       "task": "fix-remote-transcript-refresh",
