@@ -71,4 +71,6 @@ export interface OtherComputerThreadMessage {
   title: string
   message: string
   messageId: string
+  /** The other computers whose person wrote the turn that tagged the bot: that computer checks each (`from`). */
+  from?: readonly string[]
 }

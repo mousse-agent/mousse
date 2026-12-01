@@ -30,6 +30,7 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botMessageFrom } from '../../src/shared/bots/personal/botMessages'
 import type { BotLevel } from '../../src/shared/net/local'
+import type { PermissionMode } from '../../src/shared/permissionMode'
 import { qualifyId } from '../../src/shared/threadRef'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -47,6 +48,8 @@ interface Computer {
   feed: FeedState
   /** The other computer's methods it is missing, as an older build would be. */
   missing: Set<string>
+  /** A third computer's bot level here, the bots its Devices leave out and its limit (a thread's `from`). */
+  third: Map<string, { level: BotLevel; hidden: Set<string>; limit: PermissionMode }>
   port?: OtherComputersBotsPort
 }
 
@@ -62,12 +65,18 @@ function statusOf(kind: ComputerStatus['kind'], side: 'there' | 'here' = 'there'
 }
 
 function computer(name: string): Computer {
-  const c = { node: newId('node') as NodeId, name, level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>() } as Computer
+  const c = { node: newId('node') as NodeId, name, level: 'full' as BotLevel, hidden: new Set<string>(), feed: { kind: 'live' } as FeedState, missing: new Set<string>(), third: new Map() } as Computer
   c.f = botFixture({ otherComputersBots: () => c.port })
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => c.level, canReach: (botId) => c.level !== 'off' && !c.hidden.has(botId) }
+    deviceLimit: (node) => c.third.get(node)?.limit ?? 'accept_edits',
+    reach: {
+      level: (node) => c.third.get(node)?.level ?? c.level,
+      canReach: (botId, node) => {
+        const third = c.third.get(node)
+        return third ? third.level !== 'off' && !third.hidden.has(botId) : c.level !== 'off' && !c.hidden.has(botId)
+      }
+    }
   })
   return c
 }
@@ -355,6 +364,31 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
     if (code === 'bot_not_shared') laptop.port = { ...join(laptop, pc), list: () => ({ ...join(laptop, pc).list(), bots: listed }) }
     await expect(tell()).rejects.toMatchObject({ code })
     expect(threadTurns()).toEqual([])
+  })
+
+  describe('a turn a person on a third computer wrote (from)', () => {
+    const STUDIO = 'nod_00000000000000000000000002'
+    const tellFrom = (requestKey: string) =>
+      laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', { message: 'Please review PR 12.', title: 'Desk', requestKey, from: [STUDIO] })
+
+    it('goes when the bot\'s computer lets that computer reach the bot too, held to the narrower limit', async () => {
+      pc.third.set(STUDIO, { level: 'use', hidden: new Set(), limit: 'ask' })
+      expect(await tellFrom('k1')).toEqual({ bot: 'Alpha on ANIMATRIX', replayed: false })
+      await flush()
+      const [turn] = threadTurns()
+      // Still the calling computer's message, named by its node; held to the third computer's narrower limit.
+      expect(turn!.idempotencyKey.startsWith(`threadmsg:${qualifyId(laptop.node, 'desk')}:`)).toBe(true)
+      expect(turn!.trigger).toMatchObject({ owner: { limit: 'ask', node: laptop.node } })
+    })
+
+    it.each([
+      ['bots_off_there', { level: 'off' as BotLevel, hidden: new Set<string>(), limit: 'accept_edits' as PermissionMode }],
+      ['bot_not_shared', { level: 'use' as BotLevel, hidden: new Set<string>(['ALPHA']), limit: 'accept_edits' as PermissionMode }]
+    ] as const)('%s for that computer there is refused with its code, and nothing reaches the bot', async (code, third) => {
+      pc.third.set(STUDIO, { ...third, hidden: new Set([...third.hidden].map((id) => (id === 'ALPHA' ? alpha : id))) })
+      await expect(tellFrom('k2')).rejects.toMatchObject({ code })
+      expect(threadTurns()).toEqual([])
+    })
   })
 
   it('a bot this computer does not list is refused here, by its exact id: nothing is asked there', async () => {

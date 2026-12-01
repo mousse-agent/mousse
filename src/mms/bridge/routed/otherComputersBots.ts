@@ -100,7 +100,7 @@ export function otherComputersBots(options: {
 }
 
 function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Record<string, unknown> {
-  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId }
+  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}) }
 }
 
 function paramsOf(botId: string, message: OtherComputerBotMessage): Record<string, unknown> {

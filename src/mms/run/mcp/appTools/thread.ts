@@ -349,6 +349,21 @@ export function taggedBotsOf(host: AppToolHost, engine: RunEngine, threadId: str
 }
 
 /**
+ * The other computers whose person wrote run `runId` on `threadId` (the turn running there now when no run is named),
+ * as the run's own log recorded them from the authenticated routed send (`AppToolHost.runSentFrom`), never from the
+ * thread's metadata; this computer is none of them. Undefined, so nothing is sent, when that can't be told: the log
+ * can't be read, or the run came from a remote device (`source` `remote`) and names no computer.
+ */
+function turnWriters(host: AppToolHost, engine: RunEngine, threadId: string, runId: string | undefined, self: string | undefined): string[] | undefined {
+  const run = runId ? engine.getRun(runId) : engine.getActiveRun(threadId)
+  if (!run || run.threadId !== threadId || !host.runSentFrom) return undefined
+  const nodes = host.runSentFrom(threadId, run.runId)
+  if (!nodes) return undefined
+  if (run.source === 'remote' && nodes.length === 0) return undefined
+  return nodes.filter((node) => node !== self)
+}
+
+/**
  * Why a message to a tagged bot of another computer did not go, in words for the thread's agent, with the typed code
  * the refusal named (`OtherComputerBotRefusal`) in `data.reason`. Nothing goes to another bot in its place.
  */
@@ -1316,6 +1331,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * `message_parent` to the bot that started a thread (`BotToolHost.jobs.message`, `tagged`), with its replay key and its
    * flood guard. No other bot: not one the person named without a tag, one tagged in an earlier turn, one an agent's
    * message tagged, nor one matched by its name alone. A bot of another computer gets it there (`jobs.messageElsewhere`).
+   * A turn a person on another computer wrote reaches a bot only as that computer may (`turnWriters`).
    */
   const sendTaggedBot = async (args: Record<string, unknown>, ctx: ToolCallContext): Promise<ToolOutcome> => {
     if (ctx.turn.bot) throw new McpToolError('mousse_scope_denied', 'Message another bot with bot_send.')
@@ -1333,7 +1349,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const content = args.content.trim()
     if (content.length > PARENT_MESSAGE_MAX_CHARS)
       return refused('invalid_arguments', `A message to a bot is at most ${PARENT_MESSAGE_MAX_CHARS.toLocaleString('en-US')} characters; nothing was sent.`)
-    const place = taggedBotPlace(tagged.botId, host.selfNode?.())
+    const self = host.selfNode?.()
+    const place = taggedBotPlace(tagged.botId, self)
+    // Who wrote the turn that tagged it: a person on another computer reaches the bot only as that computer may.
+    const writers = turnWriters(host, engine, ctx.caller.threadId, ctx.turn.runId, self)
+    if (!writers)
+      return refused('scope_denied', `This turn's message came from another computer, and which one can't be read, so ${tagged.name} gets nothing. Nothing was sent: tell the person.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
     const deps = bots?.()
     const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     const title = titleOf(ctx.caller.threadId) || 'Untitled thread'
@@ -1341,7 +1362,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // A bot of another computer: by its exact id there, through that computer's checks (`bots.threadMessage.send`).
       if (!deps?.host.jobs?.messageElsewhere) return refused('unavailable', `${tagged.name} lives on another computer, which this one can't reach bots on now. Nothing was sent: tell the person.`, { data: { reason: 'bot_not_shared', bot: tagged.botId } })
       try {
-        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, { message: content, title, requestKey })
+        // The bot's own computer checks this one as it always does, and each other writer too; its own person is not one.
+        const from = writers.filter((node) => node !== place.elsewhere.node)
+        const sent = await deps.host.jobs.messageElsewhere(place.elsewhere.node, place.elsewhere.botId, ctx.caller.threadId, { message: content, title, requestKey, ...(from.length ? { from } : {}) })
         return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat on its own computer. Carry on unless you need its answer.` })
       } catch (error) {
         return elsewhereRefusal(error, tagged)
@@ -1349,11 +1372,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     }
     if (!deps?.host.jobs?.message) return notAvailable('thread_send to a bot')
     try {
-      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true })
+      const sent = await deps.host.jobs.message(place.here, ctx.caller.threadId, { message: content, title, requestKey, tagged: true, ...(writers.length ? { from: writers } : {}) })
       return json({ to: 'bot', bot: sent.bot, botId: tagged.botId, replayed: sent.replayed, note: `${sent.bot} reads it in its chat now, or after the turn it is running. Carry on unless you need its answer: it may reply in this thread.` })
     } catch (error) {
       // As message_parent says it: a paused or deleted bot, or one past its flood guard (`data.conflict` names which).
       const code = (error as { code?: unknown } | null)?.code
+      // A writer on another computer the bot here does not let in: refused as a bot of theirs would be.
+      if (code === 'bots_off_there' || code === 'bot_not_shared')
+        return refused('scope_denied', error instanceof Error ? error.message : String(error), { data: { reason: code, bot: tagged.botId } })
       throw new McpToolError('mousse_conflict', error instanceof Error ? error.message : String(error), { conflict: typeof code === 'string' ? code : 'not_sent' })
     }
   }

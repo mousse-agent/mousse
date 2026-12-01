@@ -495,6 +495,12 @@ export interface AppToolHost extends DelegationToolsHost {
   threadMessages?(threadId: string): ChatMessage[]
   /** This computer's node, once it has one: an id qualified with it names something of this computer. */
   selfNode?(): string | undefined
+  /**
+   * The other computers whose person wrote into run `runId` of `threadId`, as the run's own log recorded them when an
+   * authenticated routed call sent it (`run.sent_from`): the computer that started it first. Empty for a run no other
+   * computer sent to; undefined when the log can't be read.
+   */
+  runSentFrom?(threadId: string, runId: string): string[] | undefined
   /** The questions and approvals the thread's run waits on now (not the open questions it asked without waiting). */
   pendingRequests?(threadId: string): PendingUserQuestions[]
   /** Calls `listener` with the thread each time a question or approval is asked; returns the function that stops it. */

@@ -5365,6 +5365,7 @@ export class OrchestratorService extends EventEmitter {
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
       threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
       selfNode: () => this.remoteComputers?.self?.(),
+      runSentFrom: (threadId, runId) => this.runSentFromNodes(threadId, runId),
       threadActivity: (threadId) => this.threadActivity(threadId),
       pendingRequests: (threadId) => this.questions.listPendingForThread(threadId).map(withoutStandingRules),
       onRequestPending: (listener) => {
@@ -15425,6 +15426,22 @@ export class OrchestratorService extends EventEmitter {
       logDebug('OrchestratorService', 'sender of a message could not be recorded on the thread', error, { threadId })
     }
     this.recordRunSentFrom(threadId, runId, node)
+  }
+
+  /**
+   * The computers run `runId` of `threadId` records a person's message from (`run.sent_from`, written by the
+   * authenticated routed send, never from the thread's own metadata), in the order recorded, each once; undefined when
+   * the log can't be read.
+   */
+  private runSentFromNodes(threadId: string, runId: string): string[] | undefined {
+    try {
+      const rows = this.requireRunEngine().store.db
+        .statement("SELECT json_extract(payload, '$.node') AS node FROM thread_events WHERE thread_id = ? AND run_id = ? AND type = 'run.sent_from' ORDER BY seq")
+        .all(threadId, runId) as Array<{ node: unknown }>
+      return [...new Set(rows.map((row) => row.node).filter((node): node is string => typeof node === 'string' && node.length > 0))]
+    } catch {
+      return undefined
+    }
   }
 
   /** The run's event log says which computer its turn is for, so blocking that computer finds it. */

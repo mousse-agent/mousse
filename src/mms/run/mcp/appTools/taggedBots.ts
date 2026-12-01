@@ -1,3 +1,6 @@
+import { unified } from 'unified'
+import remarkParse from 'remark-parse'
+import type { Nodes, Root } from 'mdast'
 import { BOT_TAG } from '../../../../shared/botLink'
 import { parseQualifiedId } from '../../../../shared/threadRef'
 import type { ChatMessage } from '../../../../shared/types'
@@ -17,21 +20,29 @@ export interface TaggedBot {
   name: string
 }
 
-/** Inline code on one line: a tag in it is text the person quoted, not a tag (`composerBotChips.ts` reads it so). */
-const INLINE_CODE = /`[^`\n]*`/g
+/** One whole tag, as `BOT_TAG` reads it, and nothing else. */
+const WHOLE_TAG = new RegExp(`^${BOT_TAG.source}$`)
 
-/** Every bot tag in `text`, once each, in order; none inside inline code. */
+/**
+ * Every bot tag in `text`, once each, in order, read as the chat draws the message: the same Markdown parser
+ * (`remark-parse`, as `webPictures/replyWebImage.ts` reads a reply), so only an inline link whose whole source is a tag
+ * counts. A tag in code (inline, fenced or indented), an escaped `\[@Name\](…)`, one in HTML or a reference-style link
+ * is text, not a tag.
+ */
 export function botTagsIn(text: string): TaggedBot[] {
   if (!text.toLowerCase().includes('mousse://bot/')) return []
-  const code = [...text.matchAll(INLINE_CODE)].map((match) => ({ start: match.index, end: match.index + match[0].length }))
   const seen = new Map<string, TaggedBot>()
-  for (const match of text.matchAll(BOT_TAG)) {
-    const start = match.index
-    const end = start + match[0].length
-    if (code.some((span) => start >= span.start && end <= span.end)) continue
-    const botId = match[2]!
-    if (!seen.has(botId)) seen.set(botId, { botId, name: match[1]!.trim() })
+  const walk = (node: Nodes): void => {
+    if (node.type === 'link') {
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      const match = start !== undefined && end !== undefined ? WHOLE_TAG.exec(text.slice(start, end)) : null
+      if (match && !seen.has(match[2]!)) seen.set(match[2]!, { botId: match[2]!, name: match[1]!.trim() })
+      return
+    }
+    if ('children' in node) for (const child of node.children) walk(child as Nodes)
   }
+  walk(unified().use(remarkParse).parse(text) as Root)
   return [...seen.values()]
 }
 
