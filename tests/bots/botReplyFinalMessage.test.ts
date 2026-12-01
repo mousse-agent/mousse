@@ -62,7 +62,7 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
       prompt: 'Report on this computer',
       selection: { instanceId: 'claude', model: 'opus' },
       policy: { approvals: 'grants', approve: 'host', tools: { allow: ['read', 'shell'] }, authority: { kind: 'bot', digest: 'd' } },
-      authority: { time: { signal: time.signal }, appTools: new Set<string>(), check: () => ({ ok: true }) } as never,
+      authority: { time: { signal: time.signal }, appTools: new Set<string>(), check: () => ({ ok: true }), sandbox: { policy: { kind: 'open', revision: 1 }, computer: 'Laptop', runner: async () => ({ kind: 'open', revision: 1 }) } } as never,
       scratch,
       skills: [],
       history: 'none',

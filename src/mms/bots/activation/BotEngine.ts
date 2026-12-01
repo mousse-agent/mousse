@@ -7236,10 +7236,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // Its question forgotten while this turn was still ending: the work has nothing to go on with, and ends saying so.
         const forgotten = !reload && run.status === 'completed' && row.lane === 'run' && !question && this.store.forgottenWorkQuestion(row.id) !== undefined
         // Its commands met a sandbox that can't start (`sandboxUnavailable`): it waits for the sandbox, once.
+        const sandboxNeeds = this.sandboxNeeds.get(row.id)
         const sandboxWait = this.sandboxWaits.delete(row.id) && !reload && run.status === 'completed' && WORK_WAIT_RULES.sandbox.allows(row) &&
-          // The launcher that refused (its provider's, or Mousse's runner for a background or secret command) still can't start.
+          // Any launcher that refused (its provider's, a subagent's, or Mousse's runner) still can't start.
           (this.sandboxes.resolveNow(row.botId, row.selection ? { instanceId: row.selection.instanceId } : { runner: 'mousse' }, 'work').kind === 'unavailable' ||
-            this.sandboxes.resolveNow(row.botId, { runner: 'mousse' }, 'watcher').kind === 'unavailable')
+            this.sandboxes.resolveNow(row.botId, { runner: 'mousse' }, 'watcher').kind === 'unavailable' ||
+            [...(sandboxNeeds ?? [])].some((need) => this.sandboxes.resolveNow(row.botId, sandboxTargetOf(need), need === RUNNER_ENTRY ? 'watcher' : 'work').kind === 'unavailable'))
+        if (!sandboxWait) this.sandboxNeeds.delete(row.id)
         if (unknown || run.status === 'uncertain') {
           this.store.moveActivation(row.id, ['running'], 'paused', { endReason: run.status === 'uncertain' && !unknown ? 'uncertain' : 'unknown_calls', ...(text !== undefined ? { result: text } : {}) })
         } else if (openWalls.length) {
