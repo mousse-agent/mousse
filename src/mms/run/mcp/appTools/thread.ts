@@ -17,7 +17,7 @@ import { isAgentMessageHeld } from '../../AgentChains'
 import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
 import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
 import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
-import { threadLink } from '../../../../shared/threadLink'
+import { THREAD_TAG_GUIDANCE, threadLink } from '../../../../shared/threadLink'
 import { jobStopCauseOf, PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { ROUTED_AGENT_BODY_MAX } from '../../../../shared/bridge/routed'
@@ -991,7 +991,7 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
 }
 
 /** What the descriptions of the five tools say about a thread on another computer. */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable, remote_thread_not_found (that computer shares no thread by that id: it may be private or deleted there, or on another computer) or remote_thread_gone (a thread it launched there that is no longer shared: deleted there, or made private).'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from a mousse://thread link in a message, or thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable, remote_thread_not_found (that computer shares no thread by that id: it may be private or deleted there, or on another computer) or remote_thread_gone (a thread it launched there that is no longer shared: deleted there, or made private).'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -2176,7 +2176,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       inputSchema: {
         type: 'object',
         properties: {
-          threadId: { type: 'string', description: 'Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it.' },
+          threadId: { type: 'string', description: `Defaults to your thread. Its id or its link (mousse://thread/…). A plain id pasted from another of your computers is read on the computer that lists it. ${THREAD_TAG_GUIDANCE}` },
           view: { type: 'string', enum: ['summary', 'recent', 'messages', 'events', 'delegations'], description: 'Defaults to events (summary for a personal bot). delegations: the work your thread delegated, with its status; no threadId.' },
           turns: { type: 'integer', minimum: 1, maximum: RECENT_TURNS_MAX, description: `recent: how many of the last turns (default ${RECENT_TURNS_DEFAULT}).` },
           afterSeq: { type: 'integer', minimum: 0, description: 'events: return events after this sequence number.' },

@@ -1242,9 +1242,10 @@ const api = {
       invoke('threads:reorder', projectId, threadIds),
     /**
      * `perThread`: which threads match, one message hit each, from this computer only (the sidebar's filter); with
-     * `others`, from the user's other computers only.
+     * `others`, from the user's other computers only. `titlesOnly`: thread titles only, archived ones too (the
+     * composer's `#` list); with `others`, those of the user's other computers only, each within its short deadline.
      */
-    search: (query: string, limit?: number, options?: { perThread?: boolean; others?: boolean }): Promise<ThreadSearchResponse> =>
+    search: (query: string, limit?: number, options?: { perThread?: boolean; titlesOnly?: boolean; others?: boolean }): Promise<ThreadSearchResponse> =>
       invoke('threads:search', query, limit, options),
     /** Saves that moved only these threads' `updatedAt` (`threads.touched`), throttled by the service. */
     onTouched: (cb: (touches: Array<{ id: string; updatedAt: string }>) => void): (() => void) => {

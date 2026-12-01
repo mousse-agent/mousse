@@ -508,6 +508,8 @@ export interface ThreadSearchResult {
   messageId?: string
   /** On a result from another of the user's computers: the computer that runs the thread. */
   node?: string
+  /** The thread is archived. */
+  archived?: true
 }
 
 /** A computer that a search did not cover, and why. */

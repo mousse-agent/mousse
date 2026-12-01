@@ -1105,8 +1105,8 @@
     "security": "ceacd93869361a7a"
   },
   "threads.search": {
-    "version": 2,
-    "digest": "2ff441b514231e56",
+    "version": 3,
+    "digest": "560aa311996d068d",
     "security": "2455464eaace895f"
   },
   "threads.setExpiry": {

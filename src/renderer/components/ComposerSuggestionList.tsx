@@ -9,6 +9,8 @@ export interface SuggestionRow {
   content: ReactNode
   /** Why the row can't be picked here: it shows greyed with this as its title, and a pick does nothing. */
   disabled?: string
+  /** Shown a little faded but still picked: a thread on a computer that is away. */
+  muted?: boolean
 }
 
 interface ComposerSuggestionListProps {
@@ -25,7 +27,7 @@ interface ComposerSuggestionListProps {
   registerRow?: (index: number, element: HTMLButtonElement | null) => void
 }
 
-/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, a bot's own commands) renders. */
+/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, `#` thread tags, a bot's own commands) renders. */
 export function ComposerSuggestionList({
   rows,
   selected,
@@ -56,6 +58,7 @@ export function ComposerSuggestionList({
           role="option"
           aria-selected={index === selected}
           aria-disabled={row.disabled ? true : undefined}
+          data-muted={row.muted ? '' : undefined}
           title={row.disabled}
           onMouseEnter={() => onHover(index)}
           onClick={() => { if (!row.disabled) onPick(index) }}

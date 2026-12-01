@@ -9,7 +9,7 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
@@ -44,7 +44,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
+vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 // Voice chat's session, without a microphone or speech models: only the target the chat gave it.
@@ -1940,6 +1940,37 @@ describe('the composer', () => {
     await click(button('Send message'))
     await settle()
     expect(fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]).toBe('mousse://thread/thread-b mousse://thread/thread-s')
+  })
+
+  it('# lists the owner\u2019s threads to tag: a private one is greyed as one bots can\u2019t read, and a pick goes as its link', async () => {
+    // jsdom has no scrolling: the list's highlighted row is scrolled into view, so stub it for this test only.
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Element.prototype.scrollIntoView = () => undefined
+    onTestFinished(() => {
+      if (scroll) Object.defineProperty(Element.prototype, 'scrollIntoView', scroll)
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+    const at = AT
+    useAppStore.setState({ threads: [
+      { id: 'thread-b', name: 'Design notes', createdAt: at, updatedAt: at, startedAt: at, order: 0 },
+      { id: 'thread-p', name: 'Secret plans', localOnly: true, createdAt: at, updatedAt: at, startedAt: at, order: 1 },
+      { id: 'thread-s', name: 'Reviewer', lineage: { relationship: 'subagent', parentThreadId: 'thread-b', rootThreadId: 'thread-b' }, createdAt: at, updatedAt: at, startedAt: at, order: 2 }
+    ] as never })
+    await open()
+    await type(box(), 'Ask about #')
+    await settle()
+    const rows = [...composer().querySelectorAll('[aria-label="Threads to tag"] [role="option"]')]
+    expect(rows.map((row) => [row.querySelector('.composer-command-suggestion-name')?.textContent, row.getAttribute('aria-disabled')])).toEqual([
+      ['Design notes', null],
+      ['Secret plans', 'true']
+    ])
+    expect(rows[1]!.textContent).toContain('Private \u00b7 bots can\u2019t read it')
+    await press('Enter')
+    await settle()
+    expect(composer().querySelectorAll('.composer-thread-chip')).toHaveLength(1)
+    await click(button('Send message'))
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]).toBe('Ask about mousse://thread/thread-b')
   })
 
   it('a send that fails gives its thread pills back, beside one dropped while it was sending', async () => {

@@ -169,6 +169,41 @@ export function findMentionQueryAtCaret(text: string, caret: number): MentionQue
 }
 
 // ---------------------------------------------------------------------------
+// `#` thread tags: the owner's threads, on every computer
+// ---------------------------------------------------------------------------
+
+/** Characters a `#` query may contain: a space or another `#` ends it, so `# Heading` and `## Title` never open it. */
+const THREAD_TAG_CHAR = /[^\s#()[\]{}<>"'`;:,@]/
+/** What `#` stands for when it is not a thread: an issue or PR number, or a colour. */
+const THREAD_TAG_LITERAL = /^(?:\d+|(?=\S*\d)[0-9a-f]{3,4}|([0-9a-f])\1\1|[0-9a-f]{6}|[0-9a-f]{8})$/i
+
+/**
+ * The `#query` the caret is at the end of, or null: the thread tag being typed. The `#` must start the text or follow
+ * whitespace or an opening bracket or quote, so `C#`, `page#top` and `file.ts#L42` are ordinary text. An issue number
+ * (`#123`), a colour (`#fff`, `#1a2b3c`), a heading (`# Title`) and anything in code (an unclosed ``` fence, or inline
+ * code on the same line) never open the list. Nor does a `/` command's text: its arguments may be secrets, and what the
+ * list is given is searched on every computer.
+ */
+export function findThreadTagQueryAtCaret(text: string, caret: number): MentionQuery | null {
+  if (!Number.isInteger(caret) || caret < 0) return null
+  if (/^\s*\//.test(text)) return null
+  const end = Math.min(caret, text.length)
+  let start = end
+  while (start > 0 && THREAD_TAG_CHAR.test(text[start - 1])) start--
+  if (start === 0 || text[start - 1] !== '#') return null
+  const index = start - 1
+  const before = index === 0 ? ' ' : text[index - 1]
+  if (!MENTION_BEFORE_OK.test(before)) return null
+  const query = text.slice(index + 1, end)
+  if (THREAD_TAG_LITERAL.test(query)) return null
+  const head = text.slice(0, index)
+  if ((head.split('```').length - 1) % 2 === 1) return null
+  const line = head.slice(head.lastIndexOf('\n') + 1)
+  if ((line.split('`').length - 1) % 2 === 1) return null
+  return { index, query }
+}
+
+// ---------------------------------------------------------------------------
 // `/` for skills: at the start with the commands, mid-message skills only
 // ---------------------------------------------------------------------------
 
