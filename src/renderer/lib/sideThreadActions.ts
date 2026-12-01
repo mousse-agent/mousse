@@ -28,9 +28,9 @@ export function isBotStartedThread(botId: string, threadId: string, thread?: Thr
     const self = useComputersStore.getState().devices.find((device) => device.self)?.node
     return botIdHere(started.node ?? row?.node, started.botId, self) === botId
   }
-  return useBotsStore.getState().bots.find((bot) => bot.id === botId)?.threads?.some(
-    (entry) => threadIdOfHere(entry.threadId) === local
-  ) ?? false
+  const bot = useBotsStore.getState().bots.find((entry) => entry.id === botId)
+  if (row?.createdByThreadId && row.createdByThreadId === bot?.homeThreadId) return true
+  return bot?.threads?.some((entry) => threadIdOfHere(entry.threadId) === local) ?? false
 }
 
 /** Whether `threadId` is a subagent of the currently selected agent thread. */
