@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { NodeCapability, NodeDelegation, NodeId, Roster, RpcId } from '../../../shared/net'
-import { NetError, isNetErrorCode } from '../../../shared/net/errors'
+import { NetError, isNetErrorCode, type NetErrorCode } from '../../../shared/net/errors'
 import {
   isEngineCaller,
   type Clock,
@@ -36,6 +36,13 @@ const isOmittedResult = (value: unknown): value is OmittedResult =>
   typeof value === 'object' &&
   value !== null &&
   (value as { $ledger?: unknown }).$ledger === 'omitted'
+
+/** A handler's explicit refusal before any effects, with a fixed reason safe to keep for retries. */
+export class RpcRefusal extends NetError {
+  constructor(code: NetErrorCode, readonly reason: string) {
+    super(code, undefined, { details: { reason } })
+  }
+}
 
 /** Durable request aliases share the execution ledger's database/transaction manager. */
 export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
@@ -306,7 +313,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
             message: 'Handler did not start.'
           }
         })
-      else if (record.state === 'running' && !method.mutating) {
+      else if (record.state === 'running' && error instanceof RpcRefusal) {
+        this.options.executions.transition(id, 'failed', this.options.clock.now(), {
+          error: { code: error.code, message: error.message, reason: error.reason }
+        })
+        throw error
+      } else if (record.state === 'running' && !method.mutating) {
         // A read changed nothing, so its failure is certain: the caller gets the real reason.
         const failure =
           error instanceof NetError ? error : new NetError('internal', undefined, { cause: error })
@@ -452,7 +464,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     }
     if (record.state === 'failed' || record.state === 'cancelled' || record.state === 'expired')
       throw new NetError(
-        isNetErrorCode(record.error?.code) ? record.error.code : 'outcome_uncertain'
+        isNetErrorCode(record.error?.code) ? record.error.code : 'outcome_uncertain',
+        undefined,
+        record.error?.reason ? { details: { reason: record.error.reason } } : undefined
       )
     throw new NetError('outcome_uncertain')
   }

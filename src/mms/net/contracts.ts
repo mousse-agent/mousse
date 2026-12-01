@@ -407,7 +407,7 @@ export interface ExecutionRecord extends ExecutionKey {
   startedAt: number
   updatedAt: number
   result?: unknown
-  error?: { code: string; message: string }
+  error?: { code: string; message: string; reason?: string }
   binding?: BotExecutionBinding
 }
 

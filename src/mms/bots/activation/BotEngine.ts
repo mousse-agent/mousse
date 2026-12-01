@@ -135,7 +135,7 @@ import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WA
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
 import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
-import { botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
+import { type BOT_FILE_ACCESS_REFUSALS, botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn, publicWebRoute, type LocalNetworkEntry } from '../sandbox/mousseRunner'
 import { BotLocalNetworks, LocalNetworkError } from '../sandbox/localNetwork'
@@ -334,6 +334,15 @@ export class BotEngineError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = 'BotEngineError'
+  }
+}
+
+/** A file access change refused before its setting and ask were committed. */
+export class BotFileAccessRefusal extends BotEngineError {
+  declare readonly code: keyof typeof BOT_FILE_ACCESS_REFUSALS
+
+  constructor(code: keyof typeof BOT_FILE_ACCESS_REFUSALS, message: string, details?: Record<string, unknown>) {
+    super(code, message, details)
   }
 }
 
@@ -5024,33 +5033,33 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * closes so it starts again with the new access.
    */
   async setFileAccess(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
-    if (!this.store.registry(botId)) throw new BotEngineError('bot_not_found', 'No bot with that id.')
+    if (!this.store.registry(botId)) throw new BotFileAccessRefusal('bot_not_found', 'No bot with that id.')
     if (this.transfer.isTransferring(botId))
-      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
+      throw new BotFileAccessRefusal('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     let ask: BotEscalationRow | undefined
     if (askId !== undefined) {
       ask = this.store.escalation(askId)
-      if (!ask || ask.botId !== botId || !('files' in ask.permission)) throw new BotEngineError('ask_not_found', 'No such ask.')
-      if (ask.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+      if (!ask || ask.botId !== botId || !('files' in ask.permission)) throw new BotFileAccessRefusal('ask_not_found', 'No such ask.')
+      if (ask.status !== 'open') throw new BotFileAccessRefusal('ask_answered', 'This was already answered.')
       if (ask.mode === 'wall' && this.store.activation(ask.activationId)?.status === 'running')
-        throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
-      if (!('add' in change) || change.add.path !== ask.permission.files.folder) throw new BotEngineError('invalid_answer', 'Answer with the folder the bot asked for.')
+        throw new BotFileAccessRefusal('ask_not_ready', 'Wait until the bot finishes its message.')
+      if (!('add' in change) || change.add.path !== ask.permission.files.folder) throw new BotFileAccessRefusal('invalid_answer', 'Answer with the folder the bot asked for.')
       // A link or junction that leads to another folder since the bot asked: the card no longer shows what Allow gives.
       const asked = ask.permission.files
       const now = realPathOf(asked.folder)
       if (asked.real !== undefined && !(insideFolder(asked.real, now) && insideFolder(now, asked.real)))
-        throw new BotEngineError('ask_changed', `${asked.folder} leads to another folder since the bot asked. Choose Don't allow, then let it ask again.`)
+        throw new BotFileAccessRefusal('ask_changed', `${asked.folder} leads to another folder since the bot asked. Choose Don't allow, then let it ask again.`)
     }
     let result: ReturnType<BotFileAccess['change']>
     try {
       result = this.fileAccess.change(botId, change, expectedRevision, () => {
         if (!ask) return
-        if (!this.store.answerEscalation(ask.id, 'allowed_bot')) throw new BotEngineError('ask_answered', 'This was already answered.')
+        if (!this.store.answerEscalation(ask.id, 'allowed_bot')) throw new BotFileAccessRefusal('ask_answered', 'This was already answered.')
         this.journalAnswer(ask, 'allow')
       })
     } catch (error) {
       if (error instanceof BotFileAccessError)
-        throw new BotEngineError(error.code === 'stale' ? 'stale' : 'invalid_file_access', error.message, error.code === 'stale' ? { revision: this.fileAccess.setting(botId).revision } : undefined)
+        throw new BotFileAccessRefusal(error.code === 'stale' ? 'stale' : 'invalid_file_access', error.message, error.code === 'stale' ? { revision: this.fileAccess.setting(botId).revision } : undefined)
       throw error
     }
     const walls = new Set<string>()
