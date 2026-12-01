@@ -20,6 +20,8 @@ import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
 import type { RpcContext, RpcMethod } from '../../net/contracts'
+import { RpcRefusal } from '../../net/sync/rpcDispatcher'
+import { BotFileAccessRefusal } from '../../bots/activation/BotEngine'
 import { isStricter, type PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
@@ -1589,7 +1591,8 @@ export function remoteBotMethods(options: {
       try {
         return await port.fileAccessSet(botId(p), p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
       } catch (error) {
-        refusal(error)
+        if (error instanceof BotFileAccessRefusal) throw new RpcRefusal('conflict', error.code)
+        throw error
       }
     }),
     // The owner's answer to a kept command: one no longer kept (answered elsewhere, dropped) or from an older view is refused,

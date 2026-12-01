@@ -109,6 +109,23 @@ export interface BotFileAsk {
   real?: string
 }
 
+/** The fixed messages for refusals of a routed file access change. Only the reason crosses the link. */
+export const BOT_FILE_ACCESS_REFUSALS = {
+  bot_not_found: 'This bot is gone.',
+  transfer_in_progress: 'This bot is moving to another computer. Change this once the move finishes.',
+  ask_not_found: 'This folder request is gone.',
+  ask_answered: 'This was already answered.',
+  ask_not_ready: 'Wait until the bot finishes its message.',
+  invalid_answer: 'Answer with the folder the bot asked for.',
+  ask_changed: "The folder leads somewhere else now. Choose Don't allow, then let the bot ask again.",
+  stale: 'File access changed on another device.',
+  invalid_file_access: "The bot's computer refused this file access change. Check that the folder is available and can be shared."
+} as const
+
+export function isBotFileAccessRefusalReason(value: unknown): value is keyof typeof BOT_FILE_ACCESS_REFUSALS {
+  return typeof value === 'string' && Object.hasOwn(BOT_FILE_ACCESS_REFUSALS, value)
+}
+
 /** Why `value` is not a `BotFileAccessChange`, or undefined when it is one. */
 export function fileAccessChangeProblem(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Give the change.'

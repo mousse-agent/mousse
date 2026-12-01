@@ -1,4 +1,5 @@
 import { isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
+import { isBotFileAccessRefusalReason } from '../../../shared/bots/personal/fileAccess'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type {
   BlobId,
@@ -200,11 +201,11 @@ function wireError(error: unknown): WireError {
   const reason =
     error instanceof NetError && code === 'forbidden' ? forbiddenReason(error.details) : undefined
   // Like forbidden reasons: only a known application code crosses, never names or error text.
-  const actionReason = code === 'conflict' && error instanceof NetError
+  const applicationReason = code === 'conflict' && error instanceof NetError
     ? (error.details as { reason?: unknown } | undefined)?.reason : undefined
-  if (isBotActionRefusalCode(actionReason)) return {
+  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason)) return {
     code, message: NET_ERRORS[code].message, retryable: NET_ERRORS[code].retryable,
-    cause: [{ code: APPLICATION_REASON_PREFIX + actionReason, message: NET_ERRORS[code].message }]
+    cause: [{ code: APPLICATION_REASON_PREFIX + applicationReason, message: NET_ERRORS[code].message }]
   }
   return {
     code,
@@ -218,11 +219,11 @@ function wireError(error: unknown): WireError {
   }
 }
 const remoteError = (error: WireError): NetError => {
-  const actionReason = error.code === 'conflict'
+  const applicationReason = error.code === 'conflict'
     ? error.cause?.find(entry => entry.code?.startsWith(APPLICATION_REASON_PREFIX))?.code?.slice(APPLICATION_REASON_PREFIX.length)
     : undefined
-  if (isBotActionRefusalCode(actionReason))
-    return new NetError('conflict', undefined, { details: { reason: actionReason } })
+  if (isBotActionRefusalCode(applicationReason) || isBotFileAccessRefusalReason(applicationReason))
+    return new NetError('conflict', undefined, { details: { reason: applicationReason } })
   const reason =
     error.code === 'forbidden'
       ? error.cause

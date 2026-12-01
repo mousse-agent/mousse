@@ -35,6 +35,7 @@ import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors
 import { keepUsage } from '../../../src/mms/protocol/usageReads'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
 import { Fabric, codeOf, type Computer } from './harness'
+import { ownedTemp } from '../../support/tmp'
 import { WebPictures } from '../../../src/mms/webPictures/WebPictures'
 import { WebPictureError } from '../../../src/mms/net-public/publicImageFetch'
 
@@ -269,6 +270,72 @@ describe('a window’s calls about a bot of another computer', () => {
       expect(ownerChat().filter((text) => text === 'once only')).toHaveLength(1)
     } finally {
       send.mockRestore()
+    }
+  }, 120_000)
+
+  it('replays a stale folder approval refusal and grants only the requested read on a fresh answer', async ({ onTestFinished }) => {
+    const service = owner.mms.personalBots!.service
+    const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
+    const fixture = ownedTemp('routed-folder-approval-')
+    onTestFinished(() => fixture.close())
+    const folder = fixture.path
+    writeFileSync(fixture.child('dummy.txt'), 'approval fixture')
+    const askId = 'esc_00000000-0000-0000-0000-000000000158'
+    expect(store.insertEscalation({
+      id: askId, botId: keeper, activationId: 'fixture', dispatchN: 1, toolCallId: null, kind: 'escalate',
+      permission: { files: { folder, access: 'read' } }, reason: 'Read the fixture.', createdAt: store.now(),
+      expiresAt: null, mode: 'ask', fingerprint: askId, title: null, note: null, messageId: null
+    })).toBe(true)
+    const params = { botId: q, change: { add: { path: folder, scope: 'folder', access: 'read' } }, askId }
+    const method = 'bots.fileAccess.set'
+    expect(await refused(viewer.dispatch(method, { ...params, expectedRevision: 0 }))).toMatchObject({
+      code: 'computer_forbidden', details: { reason: 'bots_full_needed' }
+    })
+    await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'full' }, true)
+    const apply = vi.spyOn(service, 'fileAccessSet')
+    try {
+      const revision = (await viewer.dispatch('bots.fileAccess.get', { botId: q })).setting.revision
+      const stale = { ...params, expectedRevision: revision + 1 }
+      expect(await refused(viewer.dispatch(method, stale))).toMatchObject({ code: 'conflict', details: { reason: 'stale' } })
+      const dropped = new Promise<void>((resolve) => {
+        fabric.decide = (row) => {
+          if (row.from !== owner.endpoint || row.method !== method || row.header.t !== 'error') return
+          fabric.decide = undefined
+          viewer.kill()
+          resolve()
+          return 'drop'
+        }
+      })
+      const from = fabric.crossed.length
+      const reply = refused(viewer.dispatch(method, stale))
+      await dropped
+      await fabric.restartHelper(viewer)
+      await fabric.connect(viewer, ownerOnViewer)
+      expect(await reply).toMatchObject({ code: 'conflict', details: { reason: 'stale' } })
+      const wire = fabric.crossed.slice(from).filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc')
+      const requests = wire.filter((row) => row.header.t === 'call' && row.method === method)
+      expect(requests).toHaveLength(1)
+      expect(wire.some((row) => row.header.t === 'result.get' && row.header.id === requests[0]!.header.id)).toBe(true)
+      expect(apply).toHaveBeenCalledTimes(2)
+      expect(store.escalation(askId)?.status).toBe('open')
+      expect(service.fileAccessGet(keeper).setting.revision).toBe(revision)
+
+      const wrongFolder = { add: { path: fixture.child('other'), scope: 'folder', access: 'read' } }
+      expect(await refused(viewer.dispatch(method, { ...params, change: wrongFolder, expectedRevision: revision }))).toMatchObject({
+        code: 'conflict', details: { reason: 'invalid_answer' }
+      })
+      expect(store.escalation(askId)?.status).toBe('open')
+      const view = await viewer.dispatch(method, { ...params, expectedRevision: revision })
+      expect(view.entries.filter((entry: { kind: string }) => entry.kind === 'folder')).toMatchObject([{ access: 'read' }])
+      expect(store.escalation(askId)?.status).toBe('allowed_bot')
+      expect(await refused(viewer.dispatch(method, { ...params, expectedRevision: view.setting.revision }))).toMatchObject({
+        code: 'conflict', details: { reason: 'ask_answered' }
+      })
+      expect(service.fileAccessGet(keeper).setting.revision).toBe(view.setting.revision)
+    } finally {
+      fabric.decide = undefined
+      apply.mockRestore()
+      await owner.dispatch('bridge.policy', { node: viewerOnOwner, bots: 'use' }, true)
     }
   }, 120_000)
 
