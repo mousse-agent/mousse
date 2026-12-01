@@ -145,6 +145,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   }, [setError])
   const queue = useThreadQueue({
     threadId,
+    sidePanel: true,
     replyOpen,
     turnActive: isTurnStoppable(turnState),
     turnSettingUp: turnPhase === 'queued',

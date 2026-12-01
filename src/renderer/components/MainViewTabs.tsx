@@ -9,6 +9,7 @@ import { createPortal } from 'react-dom'
 import type { MainView } from '../../shared/types'
 import { BrowserTab, ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, MessagesSquare, Plus, RowSubagent, Terminal, X } from '../lib/icons'
 import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
 import { closeSubagentSideTab } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
@@ -45,6 +46,7 @@ export function MainViewTabs() {
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
   const openSideChat = useOpenSideChat(activeThreadId)
   const openSubagent = useOpenSubagent(activeThreadId)
+  const subagentOnly = useShownBotThread() !== null
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
   const addRef = useRef<HTMLDivElement>(null)
@@ -84,15 +86,15 @@ export function MainViewTabs() {
       node,
       computerName: node ? byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
     })))
-  })
+  }).filter((item) => !subagentOnly || item.view === 'subagent')
   const visibleViews = items.map((item) => item.view).join(',')
 
   useEffect(() => {
-    if (!visibleViews) return
+    if (!visibleViews || subagentOnly) return
     const views = visibleViews.split(',')
     if (views.includes(mainView)) return
     setMainView(views[0] as SurfaceTabItem['view'])
-  }, [visibleViews, mainView, setMainView])
+  }, [visibleViews, mainView, setMainView, subagentOnly])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -259,7 +261,7 @@ export function MainViewTabs() {
           </div>
         )
       })}
-      <div className="main-view-tab-add-wrap" ref={addRef}>
+      {!subagentOnly && <div className="main-view-tab-add-wrap" ref={addRef}>
         <button
           ref={addButtonRef}
           type="button"
@@ -286,7 +288,7 @@ export function MainViewTabs() {
           </div>,
           document.body
         )}
-      </div>
+      </div>}
     </nav>
     </div>
   )

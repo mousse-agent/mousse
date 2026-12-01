@@ -86,7 +86,7 @@ export function closeSubagentSideTab(parentThreadId: string): void {
     browsers: app.browserTabs.filter((tab) => tab.ownerThreadId === parentThreadId || tab.ownerThreadId === null),
     documents: documentTabsForThread(app.documentTabs, parentThreadId)
   })
-  if (remaining.length === 0) {
+  if (remaining.length === 0 || botThreadShownNow()) {
     app.setMainAreaOpen(false)
     if (app.mainView === 'subagent') useAppStore.setState({ mainView: 'browser' })
   } else if (app.mainView === 'subagent') {
