@@ -5,13 +5,16 @@
  *
  * Set `MOUSSE_CODEX_SANDBOX_BINARY` to a Codex executable (the pinned 0.162.1) to probe its real sandbox here as well.
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { codexBotSandboxSupport, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
-import { CODEX_BOT_PROFILE } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport, codexSandboxProbeArgs, codexSandboxStartFailure, codexWindowsSandboxMode, type CodexSandboxProgram } from '../../src/mms/harness/vendors/codex/botSandbox'
+import { CODEX_BOT_PROFILE, codexBotShellEnvironment } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexConfigArgs } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import type { ProbeRun } from '../../src/mms/bots/sandbox/probe'
+import { lockedEnv } from '../../src/mms/harness/env'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import type { DriverContext } from '../../src/mms/harness/driver'
 import type { InstanceEnv } from '../../src/mms/harness/env'
@@ -158,4 +161,34 @@ describe.skipIf(!LIVE)(`the real Codex sandbox here (${LIVE ?? 'set MOUSSE_CODEX
       rmSync(home, { recursive: true, force: true })
     }
   }, 30_000)
+
+  // What `codexBotShellEnvironment` gives a bot's thread, applied by the real Codex to a command it runs: the owner's
+  // tokens in Codex's own environment and the owner's own `set` (both forms of its filters) never reach it.
+  it.each([
+    ['its own set', 'set = { OWNER_SECRET = "owner-value" }\n'],
+    ['filters', 'set = { OWNER_SECRET = "owner-value" }\nfilters = { GH_TOKEN = "include", OWNER_SECRET = "include" }\n']
+  ])("a bot's command gets only its filtered environment, with the owner's policy using %s", (_form, policy) => {
+    const home = mkdtempSync(join(tmpdir(), 'mousse-codex-home-'))
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-codex-env-'))
+    try {
+      writeFileSync(join(home, 'config.toml'), `[shell_environment_policy]\n${policy}`)
+      const env = { ...process.env, CODEX_HOME: home, GH_TOKEN: 'gh-secret' }
+      const owner = policy.includes('filters') ? { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', OWNER_SECRET: 'include' } } : { set: { OWNER_SECRET: 'owner-value' } }
+      const shell = codexBotShellEnvironment(lockedEnv({ platform: process.platform, base: env, driver: 'codex', credential: 'unknown', scratch: dir }), owner)
+      const probe = codexSandboxProbeArgs({ platform: process.platform, dir, network: { kind: 'open' } })
+      const command = process.platform === 'win32' ? ['cmd.exe', '/d', '/c', 'set'] : ['env']
+      const run = spawnSync(LIVE!, ['sandbox', ...codexConfigArgs(shell), ...probe.slice(1, probe.indexOf('--')), '--', ...command], { env, encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+      const result = { code: run.status, output: `${run.stdout}\n${run.stderr}` }
+      // Read by line starts: Windows' console wraps a long line (`PATH`), never starting a wrapped part with a name and `=`.
+      const has = (name: string): boolean => new RegExp(`^${name}=`, 'mi').test(result.output)
+      expect(result.code).toBe(0)
+      expect(has('PATH')).toBe(true)
+      expect(has('GH_TOKEN')).toBe(false)
+      expect(has('OWNER_SECRET')).toBe(false)
+      expect(has('CODEX_HOME')).toBe(false)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

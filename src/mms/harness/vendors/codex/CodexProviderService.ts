@@ -23,7 +23,7 @@ import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { mousseVersion } from '../../../appVersion'
 import { killTree } from '../../spawn'
-import { cliNames, codexStandalonePaths, findOnPath, withEnforced } from '../../env'
+import { cliNames, codexStandalonePaths, findOnPath, lockedEnv, withEnforced } from '../../env'
 import { atomicWriteJsonSync } from '../../../data/AtomicFs'
 import type { UserQuestionService } from '../../../orchestrator/UserQuestionService'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
@@ -85,7 +85,7 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, codexBotRulesNote, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_FEATURES_REFUSED, codexBotRulesNote, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -3915,6 +3915,7 @@ export class CodexProviderService {
       ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
+    let botEnvironment: Record<string, unknown> | undefined
     let botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
@@ -3939,6 +3940,11 @@ export class CodexProviderService {
       // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: while
       // there are any, the bot has no command tool, and is told why (`codexBotRulesNote`).
       if (botSandbox) botSandbox = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]))
+      // Its commands, sandbox on or off, get the bot's filtered command environment, never the app-server's own.
+      if (botSandbox && botSandbox.commands !== 'off') {
+        const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch: input.bot.workspace?.scratch ?? cwd })
+        botEnvironment = codexBotShellEnvironment(locked, setup.shellEnvironmentPolicy)
+      }
     } else if (input.child?.readOnly) {
       // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
       // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
@@ -3950,6 +3956,7 @@ export class CodexProviderService {
     const overrides = {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
+      ...botEnvironment,
       ...codexMcpConfigOverrides(input.mcp),
       ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
     } as ThreadConfig
@@ -3964,7 +3971,7 @@ export class CodexProviderService {
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
     // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
     // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}`
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
