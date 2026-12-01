@@ -145,14 +145,15 @@ describe('Update everywhere', () => {
     expect(calls.map(([method]) => method)).toContain('updates.rollout.start')
     expect(calls.map(([method]) => method)).not.toContain('updates.rollout.confirm')
     const confirm = dialog()!
-    expect(confirm.textContent).toContain('Update 2 computers to v0.9.4?')
+    expect(confirm.querySelector('h3')?.textContent).toBe('Update 2 computers?')
+    expect(confirm.textContent?.match(/v0\.9\.4/g)).toHaveLength(1)
     const rows = [...confirm.querySelectorAll('li')].map((row) => row.textContent)
     expect(rows).toEqual([
-      'This computerv0.9.2 → v0.9.4Restarts last',
-      'Laptopv0.9.3 → v0.9.410-second countdown there',
-      "Deskv0.9.1Skipped · Mousse isn't open there"
+      'This computerRestarts last',
+      'Laptop10-second countdown there',
+      "DeskSkipped · Mousse isn't open there"
     ])
-    expect(confirm.textContent).toContain('3 running agent turns on these computers are stopped')
+    expect(confirm.textContent).toContain('Updating will interrupt 3 running agent turns.')
 
     await click('Update 2 computers')
     expect(calls.find(([method]) => method === 'updates.rollout.confirm')?.[1]).toEqual({ turns: { self: 1, laptop: 2 } })
@@ -219,7 +220,7 @@ describe('Update everywhere', () => {
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
     await click('Restart to update')
     await click('Update everywhere…')
-    expect(dialog()?.textContent).toContain('Update 1 computer to v0.9.4?')
+    expect(dialog()?.querySelector('h3')?.textContent).toBe('Update 1 computer?')
     expect(dialog()?.textContent).toContain('Skipped · offline')
     expect(button('Update 1 computer')?.disabled).toBe(false)
     await click('Update 1 computer')
@@ -230,7 +231,7 @@ describe('Update everywhere', () => {
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
     await click('Restart to update · 1 computer behind')
     await click('Update everywhere…')
-    await click('Cancel')
+    await click('Close')
     expect(calls.map(([method]) => method)).toContain('updates.rollout.cancel')
     expect(calls.map(([method]) => method)).not.toContain('updates.rollout.confirm')
   })
