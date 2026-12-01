@@ -27,8 +27,10 @@ import {
   entryBaseUrl,
   type ClaudeApiKeyChecker
 } from '../claude/apiKey'
-import { cliNames, findOnPath, lockedEnv, ownedLaunchEnv, ownedUserEnv } from '../env'
-import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOOLS, claudeLockedCaps, claudeLockedHoldsBots, claudeSandboxFact } from '../claude/locked'
+import { cliNames, lockedEnv, ownedLaunchEnv, ownedUserEnv } from '../env'
+import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOOLS, claudeLockedCaps, claudeLockedHoldsBots } from '../claude/locked'
+import { claudeSandboxSupport } from '../../bots/sandbox/claudeSupport'
+import { sharedBotConnectProxy } from '../../bots/sandbox/connectProxy'
 import { readClaudeManagedPolicy, remoteSettingsHoldPolicy, type ManagedPolicyReadInput } from '../claude/managedPolicy'
 import { CLAUDE_LOCKED_TOOLS_ITEMS, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_INSTANCE_ID } from '../../../shared/providerInstances'
@@ -238,8 +240,12 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
   const owned = new Map<string, OwnedService>()
   const platform = options.platform ?? process.platform
   const evidence = options.evidence ?? CONTAINMENT_EVIDENCE
-  /** The locked entries whose runtime is bound: where their policy is read, and whether a program is on their PATH. */
-  const lockedEntries = new Map<string, { home?: string; cwd: () => string; onPath?: (name: string) => boolean }>()
+  /** Whether Claude Code `version` holds a bot's commands in its sandbox on this platform (a locked entry's evidence). */
+  const claudeSandboxEvidence = (version: string | undefined): boolean =>
+    version !== undefined && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: version }, evidence)
+  /** The locked entries whose runtime is bound: where their policy is read, and their sandbox evidence now. */
+
+  const lockedEntries = new Map<string, { home?: string; cwd: () => string; sandboxEvidence?: () => Promise<boolean> }>()
   /**
    * The last policy reading of each locked entry, for the synchronous caps and `botAuthority`. A
    * reading is the entry's own (another entry's home may hold a server-managed policy), and a "no
@@ -331,16 +337,18 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     botAuthority: (config, instanceId) => !claudeLocked(config) || claudeLockedHoldsBots(platform, managedFor(instanceId), evidence),
     // A locked entry holds it only exactly: on a version with no record it holds none.
     botApprovals: (config) => !claudeLocked(config),
-    // A locked entry runs Bash only in a proven sandbox (`admit`, `claudeLockedTools`); the owner's entry runs it either way.
-    botWithheldTools: (config, installedVersion, instanceId) => {
-      if (!claudeLocked(config)) return []
-      const entry = instanceId === undefined ? undefined : lockedEntries.get(instanceId)
-      const contained = entry?.onPath !== undefined && claudeSandboxFact(platform, entry.onPath) === 'available' &&
-        installedVersion !== undefined && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: installedVersion }, evidence)
-      return contained ? [] : ['shell']
+    // A bot's commands in Claude Code's own sandbox, probed with the entry's own PATH and launch variables. A locked entry
+    // holds them there only with sandbox evidence for the Claude Code version it runs here.
+    botSandbox: (config, env, instanceId) => {
+      const entry = claudeLocked(config) ? (instanceId === undefined ? undefined : lockedEntries.get(instanceId)) : undefined
+      return claudeSandboxSupport({
+        platform,
+        // The environment the entry's Claude Code starts with (`environmentOf`), whose PATH its sandbox searches.
+        env: env.home ? ownedLaunchEnv('claude', env, config.env) : env.env,
+        ...(config.binaryPath ? { cliPath: config.binaryPath } : {}),
+        ...(claudeLocked(config) ? { lockedEvidence: entry?.sandboxEvidence ?? (async () => false) } : {})
+      })
     },
-    // A bot's Bash runs in Claude Code's sandbox where it can run here, read with the entry's own PATH, as each turn does.
-    botHold: (_config, env) => ({ runtime: 'claude', sandbox: claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], env))) }),
     readPolicyFacts: async (config, instanceId) => {
       if (claudeLocked(config)) await readManaged(instanceId)
     },
@@ -594,13 +602,13 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
       const lockedEntry = !shared && claudeLocked(context.config)
       if (lockedEntry) {
         // Its policy is read as soon as the runtime is bound, so the entry's caps can say what it holds.
-        lockedEntries.set(context.instanceId, { ...(context.env.home ? { home: context.env.home } : {}), cwd: () => service.standaloneWorkspace('locked-policy'), onPath: (name) => Boolean(findOnPath([name], context.env)) })
+        lockedEntries.set(context.instanceId, { ...(context.env.home ? { home: context.env.home } : {}), cwd: () => service.standaloneWorkspace('locked-policy'), sandboxEvidence: async () => claudeSandboxEvidence((await service.cliConfig()).version) })
         void readManaged(context.instanceId).then(() => context.changed(), () => undefined)
       }
       const adapter = new ClaudeSubscriptionAdapter(() => service, () => integrations, lockedEntry
         ? {
             // Read again as each turn starts: the policy, the CLI version's gate-and-ledger evidence, and
-            // for shell the sandbox and its evidence for this version here.
+            // the sandbox's evidence for this version here (a held turn's commands need it).
             admit: async () => {
               // Every process of a bot turn is supervised (Bot Phase 1 §5.9): without the profile's
               // registry, nothing would end it at its deadline outside the daemon's loop.
@@ -609,8 +617,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
               const version = (await service.cliConfig()).version
               if (version === undefined || !hasContainmentEvidence({ driver: 'claude', kind: 'tools', platform, cliVersion: version, items: CLAUDE_LOCKED_TOOLS_ITEMS }, evidence))
                 return { ok: false, reason: `Mousse has no evidence that Claude Code ${version ?? '(unknown version)'} holds a bot to its permissions here.` }
-              const sandbox = claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], context.env))) === 'available'
-              return { ok: true, shellContained: sandbox && hasContainmentEvidence({ driver: 'claude', kind: 'sandbox', platform, cliVersion: version }, evidence) }
+              return { ok: true, sandboxEvidence: claudeSandboxEvidence(version) }
             },
             // A server-managed policy Claude Code fetched at its own start (the first turn of a new
             // home) lands in the home's cache: from then on every call of the turn is denied.
@@ -619,9 +626,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
             ...(options.onLockedProcess ? { onProcess: options.onLockedProcess } : {})
           }
         : undefined,
-      // The owner's entry: a bot's Bash runs in Claude Code's sandbox when bubblewrap and socat (Linux)
-      // or Seatbelt (macOS) are here, read as each bot turn starts.
-      lockedEntry ? undefined : () => claudeSandboxFact(platform, (name) => Boolean(findOnPath([name], context.env))) === 'available',
+      // Mousse's proxy for held commands with the network open.
+      () => sharedBotConnectProxy(),
       // The user's choice for this entry (Settings → Providers), read as each turn starts.
       () => context.config.promptCacheHour)
       const runtime: DriverRuntime = {

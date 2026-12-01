@@ -322,7 +322,7 @@ export interface ConfigReadResponse {
   /** The effective config, including the auth store mode and MCP servers. */
   config: { mcp_servers?: Record<string, McpServerEntry> | null } & Record<string, unknown>
   /** Each layer (user, system, project) with why it is switched off, when it is; requires `includeLayers`. */
-  layers?: Array<{ name?: { type: string; dotCodexFolder?: string }; disabledReason: string | null; config?: { mcp_servers?: Record<string, McpServerEntry> | null } | null }> | null
+  layers?: Array<{ name?: { type: string; file?: string; dotCodexFolder?: string }; disabledReason: string | null; config?: { mcp_servers?: Record<string, McpServerEntry> | null } | null }> | null
 }
 
 /** Request methods Mousse calls, with their params and results. `account/logout` is deliberately absent. */
@@ -482,6 +482,8 @@ export interface CommandExecutionApprovalParams {
   reason?: string | null
   command?: string | null
   cwd?: string | null
+  /** Sandbox permissions the command asks for beyond its thread's (experimental). */
+  additionalPermissions?: unknown
 }
 export type FileChangeApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel'
 export interface FileChangeApprovalParams {

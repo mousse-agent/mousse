@@ -15,6 +15,7 @@ import type {
   PiReadyRequest,
   PiRequestRequest,
   PiRequestResponse,
+  PiSandboxRequest,
   PiSettleRequest,
   PiTurnResponse
 } from './extension/protocol'
@@ -40,6 +41,8 @@ export interface PiBridgeHandlers {
   fatal(request: PiFatalRequest): void
   /** Records a shell's group; resolves once recorded (the command runs only then). */
   group?(request: PiGroupRequest): Promise<void>
+  /** A bot's held command whose sandbox failed to start: the turn's sandbox is told (`BotCommandSandbox.startFailed`). */
+  sandbox?(request: PiSandboxRequest): void
   /** An OAuth provider's refresh; a throw is answered with no detail (the extension raises a fixed text). */
   credential?(request: PiCredentialRequest): Promise<PiCredentialResponse>
 }
@@ -174,6 +177,10 @@ export class PiBridge {
       case 'group':
         if (!handlers.group) return this.reply(res, 404, { error: 'not found' })
         await handlers.group(body as unknown as PiGroupRequest)
+        return this.reply(res, 200, {})
+      case 'sandbox':
+        if (!handlers.sandbox) return this.reply(res, 404, { error: 'not found' })
+        handlers.sandbox(body as unknown as PiSandboxRequest)
         return this.reply(res, 200, {})
       case 'credential': {
         if (!handlers.credential) return this.reply(res, 404, { error: 'not found' })

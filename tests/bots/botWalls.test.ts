@@ -4,6 +4,7 @@
  * never expire; consults run one at a time per context thread; the startup pass settles what a crash
  * left; trashing a bot's thread ends its activation; a deleted bot is archived, then purged.
  */
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_PROFILE_TOOL } from '../../src/shared/bots/personal/manifest'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -124,7 +125,8 @@ beforeEach(() => {
     runs: () => runs,
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     stopThread: (threadId) => { stopped.push(threadId) },

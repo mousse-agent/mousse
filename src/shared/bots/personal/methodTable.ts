@@ -87,6 +87,8 @@ const acts = (required: readonly string[], optional?: readonly string[]): BotMet
 export const BOT_PERSON_KEY = 'window'
 /** A bot's system instructions are read and edited in a Mousse window only. */
 const SYSTEM_TEXT_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's system instructions in the Mousse window." }
+/** A bot's command sandbox is changed in a Mousse window only. */
+const SANDBOX_CALLERS: BotMethodCallers = { callers: 'window', refusal: "Change a bot's command sandbox in the Mousse window." }
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
 /**
@@ -202,6 +204,12 @@ export const BOT_METHODS = {
   // `bots.chainHold.answer`): no bot, thread it started or command line reads or rewrites a bot's instructions.
   'bots.systemInstructions.get': { level: 'full', local: chat(['botId'], SYSTEM_TEXT_CALLERS), remote: reads(['botId', BOT_PERSON_KEY]) },
   'bots.systemInstructions.set': { level: 'full', local: chat(['botId', 'text'], SYSTEM_TEXT_CALLERS), remote: writes(['botId', 'text', BOT_PERSON_KEY]) },
+  // About → Can use → Sandbox commands (docs/plans/bot-sandbox-setting.md): the owner's setting, changed and installed
+  // for by a person at a Mousse window alone, here or on another device (its router marks a window's call with
+  // `window: person`, as for the system instructions). No bot, thread it started or command line changes it.
+  'bots.sandbox.get': { level: 'full', local: chat(['botId', 'recheck']), remote: reads(['botId'], ['recheck']) },
+  'bots.sandbox.set': { level: 'full', local: chat(['botId', 'sandbox', 'network', 'expectedRevision'], SANDBOX_CALLERS), remote: writes(['botId', BOT_PERSON_KEY], ['sandbox', 'network', 'expectedRevision']) },
+  'bots.sandbox.install': { level: 'full', local: chat(['botId', 'entry'], SANDBOX_CALLERS), remote: acts(['botId', BOT_PERSON_KEY], ['entry']) },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },
 

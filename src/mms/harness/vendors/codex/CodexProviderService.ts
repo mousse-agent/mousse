@@ -2,9 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join, posix, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
 import { CODEX_INSTANCE_ID } from '../../../../shared/providerInstances'
 import { parseThinkingSuffixFromModelId, REASONING_LEVELS, supportedEffortOf } from '../../../../shared/modelVariants'
@@ -23,7 +23,7 @@ import type { ChatImageAttachment } from '../../../../shared/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { mousseVersion } from '../../../appVersion'
 import { killTree } from '../../spawn'
-import { cliNames, codexStandalonePaths, findOnPath, withEnforced } from '../../env'
+import { cliNames, codexStandalonePaths, findOnPath, lockedEnv, withEnforced } from '../../env'
 import { atomicWriteJsonSync } from '../../../data/AtomicFs'
 import type { UserQuestionService } from '../../../orchestrator/UserQuestionService'
 import { MOUSSE_MCP_SERVER_NAME, MOUSSE_RELAY_SERVER_NAME, chatgptTokenCommand, codexMcpConfigOverrides, type CliCommand } from '../../../run/mcp/attachment'
@@ -85,7 +85,7 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexBotSandboxUnderRules, codexBotShellEnvironment, codexBotWebOff, type CodexProgram, codexProgram, codexTurnPolicy } from './childPolicy'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
@@ -102,13 +102,14 @@ import {
   type HelperEnd
 } from './codexActivity'
 import { NativeHelpers, type StrayThread } from './nativeHelpers'
-import { readCodexUserSetup, type CodexUserSetup } from './userSetup'
+import { codexRulesFiles, readCodexUserSetup, type CodexUserSetup } from './userSetup'
 import { isMousseTempEntry } from '../../../data/closedPlaces'
 import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './oneShot'
 import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
-import type { BotAuthority } from '../../../../shared/bots/personal/authority'
+import type { BotAuthority, BotCommandSandbox } from '../../../../shared/bots/personal/authority'
 import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
+import { type CodexSandboxProgram, codexSandboxStartFailure } from './botSandbox'
 import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
@@ -131,6 +132,18 @@ export const CODEX_DEFAULT_MODEL_ID = 'default'
  */
 export const CODEX_MODEL_PROVIDER = 'openai'
 /** A model route's key check is trusted this long when it passed, and tried again after this when it didn't. */
+/** How many bot working folders' Codex rule folders a service keeps (`botRuleFolders`). */
+const CODEX_BOT_RULE_FOLDERS_KEPT = 64
+
+/** A working folder as the rule folders are kept by: its real path, else the path resolved. */
+function codexFolderKey(folder: string): string {
+  try {
+    return realpathSync.native(folder)
+  } catch {
+    return resolve(folder)
+  }
+}
+
 const KEY_CHECK_OK_MS = 10 * 60_000
 const KEY_CHECK_RETRY_MS = 30_000
 /** A token refusal the broker passes on as it is (its `failure` marks it as Mousse's own, key-free words). */
@@ -606,9 +619,12 @@ export type CodexChatInput = {
    * A bot's turn: it runs in Codex's asking mode (`codexTurnPolicy` for Ask, whatever
    * `permissionMode` says), with the user's own MCP servers switched off, and every approval Codex
    * raises is answered by this authority (`botApprovals.ts`). Questions to the user are refused.
-   * Its `tools` and `workspace` set the sandbox: a bot with "run commands" writes in its own folders.
+   * Its `tools`, `workspace` and `sandbox` set what its commands run with (`codexBotSandbox`): with "run commands", in
+   * the sandbox over its own folders while it holds the bot, without one while the owner turned it off, and no command
+   * tool at all while it can't start (or no sandbox is given). A sandbox that fails to start for real is reported to
+   * `sandbox.startFailed`.
    */
-  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools'>>
+  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
   onText: (text: string) => void
   onThinking?: (text: string) => void
   /** The run put `sep` into the cumulative text at `atOffset` (between two messages): not the model's words. */
@@ -887,6 +903,14 @@ class TurnRun {
   get cwd(): string {
     return resolve(this.input.cwd)
   }
+
+  /** A bot's turn's command sandbox (`BotAuthority.sandbox`), when it has one. */
+  get botSandbox(): BotCommandSandbox | undefined {
+    return this.input.bot?.sandbox
+  }
+
+  /** The bot's sandbox was reported failing to start in this run (`noteSandboxStart`): once is enough. */
+  sandboxStartFailed = false
 
   /** A read-only (`shared`) delegated child: every command and file change is declined, never asked. */
   get readOnlyChild(): boolean {
@@ -1397,6 +1421,14 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
+  /**
+   * The rule folders of Codex's config layers as bot threads' setup read them (`readCodexUserSetup`), by the thread's
+   * working folder (`codexFolderKey`): the system and user configs' folders and that folder's own trusted projects'
+   * `.codex`. The newest `CODEX_BOT_RULE_FOLDERS_KEPT`.
+   */
+  private readonly botRuleFolders = new Map<string, string[]>()
+  /** The system and user configs' rule folders, as the last bot thread's setup read them: the same for every bot. */
+  private botSharedRuleFolders: string[] = []
   /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
   private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
@@ -1616,6 +1648,45 @@ export class CodexProviderService {
   /** The Codex program this service would start (the chosen one, else the one found on PATH). */
   programPath(): string | undefined {
     return this.binary()
+  }
+
+  /**
+   * The Codex a bot's sandbox probe starts (`codexBotSandboxSupport`): the program this service would run, started as
+   * its app-server is (`codexProgram`), with the app-server's environment and `CODEX_HOME` resolved as it is there.
+   * Undefined when there is no Codex to start.
+   */
+  botSandboxProgram(): CodexSandboxProgram | undefined {
+    const target = this.launchTarget()
+    if (!target) return undefined
+    const { launch, codexPackage } = codexProgram(target, this.dependencies.platform)
+    const env = this.environment()
+    if (env.CODEX_HOME) env.CODEX_HOME = resolve(this.dir, env.CODEX_HOME)
+    // The owner's Codex command rules for a bot working in `folder`: the rule folders its own last thread's setup read
+    // (its projects' with the system and user configs'), else the system and user configs' alone; and the Codex home.
+    const rules = (folder?: string) => codexRulesFiles([...(folder !== undefined ? this.botRuleFolders.get(codexFolderKey(folder)) : undefined) ?? this.botSharedRuleFolders, env.CODEX_HOME ?? this.codexHome()])
+    return { launch, env, args: this.appServerArgs(), rules, ...(codexPackage ? { codexPackage } : {}) }
+  }
+
+  /** Keeps the rule folders a bot thread's setup read for its working folder `cwd` (`botRuleFolders`). */
+  private rememberBotRuleFolders(cwd: string, setup: CodexUserSetup): void {
+    const key = codexFolderKey(cwd)
+    this.botRuleFolders.delete(key)
+    this.botRuleFolders.set(key, setup.ruleFolders ?? [])
+    for (const old of this.botRuleFolders.keys()) {
+      if (this.botRuleFolders.size <= CODEX_BOT_RULE_FOLDERS_KEPT) break
+      this.botRuleFolders.delete(old)
+    }
+    this.botSharedRuleFolders = setup.sharedRuleFolders ?? []
+  }
+
+  /**
+   * What every app-server process of this service is started with after `app-server`: the entry's own arguments, a
+   * launch's `extras` (the route's provider table and sign-in helper, which never name the sandbox), then the telemetry
+   * switch last, since a later `-c` wins. The bot sandbox probe reads the same list (`botSandboxProgram`), so the
+   * sandbox it checks, Windows' elevated one included, is the one a bot's commands run in.
+   */
+  private appServerArgs(extras: readonly string[] = []): string[] {
+    return [...storedCliArgs(this.launchSettings()), ...extras, ...(this.options.telemetry?.()?.args ?? [])]
   }
 
   standaloneWorkspace(threadId: string): string {
@@ -2027,7 +2098,7 @@ export class CodexProviderService {
     const process = (this.dependencies.launch ?? spawnCodexAppServer)({
       binary: target.command,
       ...(target.args.length ? { entryArgs: target.args } : {}),
-      args: [...storedCliArgs(this.launchSettings()), ...(this.options.telemetry?.()?.args ?? [])],
+      args: this.appServerArgs(),
       env: withEnforced(this.environment(), this.options.telemetry?.()?.env),
       cwd: this.dir
     })
@@ -2902,7 +2973,6 @@ export class CodexProviderService {
     let program: CodexProgram
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
-      const userArgs = storedCliArgs(this.launchSettings())
       const env = withEnforced({ ...this.environment(), ...extras?.env }, this.options.telemetry?.()?.env)
       if (!this.options.account) {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
@@ -2916,7 +2986,7 @@ export class CodexProviderService {
         binary: launch.command,
         ...(launch.args.length ? { entryArgs: launch.args } : {}),
         // The telemetry switch last: a later -c wins over the entry's own and Mousse's.
-        args: [...userArgs, ...(extras?.args ?? []), ...(this.options.telemetry?.()?.args ?? [])],
+        args: this.appServerArgs(extras?.args),
         env,
         cwd: this.dir
       })
@@ -3096,6 +3166,7 @@ export class CodexProviderService {
     // Recorded here, in the order the process sent them and before any response resolves.
     statuses.note(notification)
     this.noteCommand(notification)
+    this.noteSandboxStart(notification)
     if (isWakeUp(notification))
       for (const held of this.turns.values()) {
         held.tree?.noteWake(notification)
@@ -3169,7 +3240,7 @@ export class CodexProviderService {
         // A bot's turn: its authority answers, never a person.
         if (run.bot) {
           const asked = approval.command ?? (itemOf(approval.itemId) as { command?: string } | undefined)?.command
-          const answer = codexBotCommand(run.bot, { command: typeof asked === 'string' ? asked : undefined, cwd: approval.cwd ? resolve(run.cwd, approval.cwd) : run.cwd, reason: approval.reason ?? null })
+          const answer = codexBotCommand(run.bot, { command: typeof asked === 'string' ? asked : undefined, cwd: approval.cwd ? resolve(run.cwd, approval.cwd) : run.cwd, reason: approval.reason ?? null, additionalPermissions: approval.additionalPermissions })
           return { decision: run.questionSignal.aborted ? 'cancel' : answer.decision } satisfies Result<'item/commandExecution/requestApproval'>
         }
         if (run.readOnlyChild || run.refusesApprovals) return { decision: 'decline' } satisfies Result<'item/commandExecution/requestApproval'>
@@ -3438,6 +3509,26 @@ export class CodexProviderService {
     const codexThreadId = params.threadId
     const run = this.turns.get(codexThreadId) ?? [...this.turns.values()].find((candidate) => candidate.helpers.has(codexThreadId))
     if (run) this.runningCommands.set(key, { command: item.command, owner: run.mousseThreadId })
+  }
+
+  /**
+   * A bot's command whose sandbox failed to start (Codex's own words for it, never the command's own failure,
+   * `codexSandboxStartFailure`) while its sandbox held the bot: reported once per run to the bot's sandbox, which makes
+   * it unavailable and tells the owner, rather than counted as the command's failure.
+   */
+  private noteSandboxStart(notification: CodexNotification): void {
+    if (notification.method !== 'item/completed') return
+    const params = notification.params as { threadId?: unknown; item?: { type?: unknown; exitCode?: unknown; aggregatedOutput?: unknown } } | undefined
+    const item = params?.item
+    const threadId = params?.threadId
+    if (typeof threadId !== 'string' || item?.type !== 'commandExecution' || item.exitCode === 0 || typeof item.aggregatedOutput !== 'string') return
+    const run = this.turns.get(threadId) ?? [...this.turns.values()].find((candidate) => candidate.helpers.has(threadId))
+    const sandbox = run?.botSandbox
+    if (!run || !sandbox?.startFailed || sandbox.policy.kind !== 'held' || run.sandboxStartFailed) return
+    const failure = codexSandboxStartFailure(item.aggregatedOutput, this.dependencies.platform ?? process.platform)
+    if (!failure) return
+    run.sandboxStartFailed = true
+    sandbox.startFailed(failure)
   }
 
   private forgetCommands(): void {
@@ -3868,7 +3959,8 @@ export class CodexProviderService {
       ? Math.round(input.autoCompactTokens) : undefined
     // A bot's turn gets none of the user's own MCP servers: Codex would run their tools without asking.
     let botOverrides: Record<string, boolean> | undefined
-    const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
+    let botEnvironment: Record<string, unknown> | undefined
+    let botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn), platform: this.dependencies.platform }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
       const setup = await readCodexUserSetup(conn, cwd)
@@ -3889,6 +3981,25 @@ export class CodexProviderService {
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+      // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: with
+      // the sandbox on, a rule could run a command outside it, so the sandbox is unavailable and the owner gets the card
+      // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. About and the probe read the
+      // same folders for this bot's folder (`botSandboxProgram`).
+      this.rememberBotRuleFolders(cwd, setup)
+      if (botSandbox) {
+        const ruled = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]), input.bot.sandbox?.computer ?? 'this computer')
+        botSandbox = ruled.sandbox
+        if (ruled.unavailable) input.bot.sandbox?.startFailed?.(ruled.unavailable)
+      }
+      // Its commands, sandbox on or off, get the bot's filtered command environment, never the app-server's own.
+      if (botSandbox && botSandbox.commands !== 'off') {
+        const scratch = input.bot.workspace?.scratch ?? cwd
+        const locked = lockedEnv({ platform: this.dependencies.platform ?? process.platform, base: this.environment(), driver: 'codex', credential: 'unknown', scratch })
+        // Under its profile the owner's `~/.config/gh` isn't readable, and gh stops at reading it before anything else:
+        // gh gets a config folder of its own in the bot's scratch (no sign-in there; the owner's tokens never reach it).
+        if (botSandbox.commands === 'held' && botSandbox.profile) locked.GH_CONFIG_DIR = posix.join(scratch, 'gh')
+        botEnvironment = codexBotShellEnvironment(locked, setup.shellEnvironmentPolicy)
+      }
     } else if (input.child?.readOnly) {
       // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
       // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
@@ -3900,6 +4011,7 @@ export class CodexProviderService {
     const overrides = {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
+      ...botEnvironment,
       ...codexMcpConfigOverrides(input.mcp),
       ...(compactLimit !== undefined ? { model_auto_compact_token_limit: compactLimit } : {})
     } as ThreadConfig
@@ -3912,9 +4024,9 @@ export class CodexProviderService {
     // Mousse's short-lived folders in the temporary folder are left out of it: one that comes and goes doesn't reopen the
     // thread, and one made after the thread opened stays open to its commands until it reopens (docs/bots.md).
     // The policy a loaded thread was opened with: a change of child policy, permission mode, compaction
-    // threshold or a bot's writable folders reopens it (Codex applies thread overrides when it loads a thread
-    // and ignores them on a loaded one).
-    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox?.shell ? `|write:${botSandbox.writableRoots.join('\u0000')}` : ''}${botSandbox?.profile ? `|${botSandbox.profile.base}|read:${botSandbox.profile.readable.join('\u0000')}|deny:${botSandbox.profile.closed.filter((place) => !isMousseTempEntry(place)).join('\u0000')}` : ''}${webOff ? '|web:off' : ''}`
+    // threshold, a bot's sandbox (held, open or no commands, its network, the owner's setting revision) or its writable
+    // folders reopens it (Codex applies thread overrides when it loads a thread and ignores them on a loaded one).
+    const childKey = `${input.child ? (input.child.readOnly ? 'read-only' : 'child') : ''}|${policy.approvalPolicy}|${policy.permissions ?? policy.sandbox}|${compactLimit ?? ''}${botOverrides ? `|bot:${Object.keys(botOverrides).sort().join(',')}` : ''}${botSandbox ? codexBotSandboxKey(botSandbox, (place) => !isMousseTempEntry(place)) : ''}${webOff ? '|web:off' : ''}${botEnvironment ? `|env:${historyKey(JSON.stringify(botEnvironment)).slice(0, 16)}` : ''}`
     const params = {
       cwd,
       approvalPolicy: policy.approvalPolicy,
@@ -4248,6 +4360,7 @@ export class CodexProviderService {
         (thread.instructionsStale && input.developerInstructions
           ? `<mousse_session_instructions>\n${input.developerInstructions}\n</mousse_session_instructions>\n\n`
           : '') +
+        (thread.botSandbox?.commands === 'off' && thread.botSandbox.note ? `<mousse_note>${thread.botSandbox.note}</mousse_note>\n\n` : '') +
         (input.turnPreamble ? input.turnPreamble + '\n\nCurrent request:\n' : '') +
         (!thread.continued && input.history
           ? `Previous conversation (context only; do not repeat earlier actions):\n${input.history}\n\nCurrent request:\n`

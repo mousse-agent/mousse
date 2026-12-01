@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import type { RequestPermissionRequest, RequestPermissionResponse } from '@agentclientprotocol/sdk'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { checkMessage } from '../../../shared/bots/personal/walls'
+import { botSandboxOsName, botSandboxRefusal } from '../../../shared/bots/personal/sandbox'
 import type { NativeToolTable, NeutralTool } from '../../../shared/harness/tools'
 import { PATH_ARGUMENTS } from '../../bots/authority/botAuthority'
 import { mousseServerToolOf } from '../../run/mcp/attachment'
@@ -38,9 +39,13 @@ function neutralOf(kind: string | null | undefined): NeutralTool | undefined {
 /** The file arguments Antigravity sends when it doesn't include ACP locations. */
 const AGY_PATH_ARGUMENTS = [...PATH_ARGUMENTS, 'TargetFile', 'AbsolutePath', 'FilePath', 'SearchPath', 'DirectoryPath', 'SourcePath', 'DestinationPath']
 
-/** Answer only once, and route calls on the attached Mousse servers to their own grant checks. */
+/**
+ * Answer only once, and route calls on the attached Mousse servers to their own grant checks. A command (`execute`) runs
+ * only with the bot's sandbox off: Antigravity has no command sandbox, so with it on the command is refused with the
+ * words the owner's card has.
+ */
 export function answerBotPermission(
-  bot: Pick<BotAuthority, 'check'>,
+  bot: Pick<BotAuthority, 'check' | 'sandbox'>,
   request: RequestPermissionRequest,
   classify: ClassifyOption,
   context: { cwd: string; mcp?: McpAttachment | null; toolName?: string; onRefused(reason: string): void }
@@ -81,6 +86,10 @@ export function answerBotPermission(
       args: path ? { ...args, path } : args
     })
     if (!check.ok) return refuse(checkMessage(check))
+  }
+  if (kind === 'execute' && bot.sandbox.policy.kind !== 'open') {
+    const { policy, computer } = bot.sandbox
+    return refuse(botSandboxRefusal(policy.kind === 'unavailable' ? policy : { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(process.platform), repair: 'none' }, computer))
   }
   return pick('allow_once')
 }

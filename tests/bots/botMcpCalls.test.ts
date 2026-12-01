@@ -472,7 +472,7 @@ describe('what the owner sees of a call', () => {
 
 describe('Claude Code\'s grant gate on a bot turn with MCP tools', () => {
   function gate(authority: BotAuthority) {
-    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', shellContained: false, temps: [], systemPrompt: '' }
+    const turn: ClaudeLockedTurn = { authority, ownerEntry: true, cwd: '/tmp', commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '' }
     return new ClaudeLockedGate(turn, true)
   }
   it('an offered relay tool is checked as an MCP call; any other relay name is no call of the bot\'s', () => {

@@ -4,6 +4,7 @@ import type { NeutralTool } from '../../harness/tools'
 import type { PermissionMode } from '../../permissionMode'
 import type { BotLane, BotModelPick, BotWorkModelName } from './definition'
 import type { BotLook } from './look'
+import type { BotSandboxPolicy, BotSandboxUnavailable } from './sandbox'
 
 /**
  * The contracts of a personal bot's authority (PR 6 §2 and §4). A bot activation's runs are held to
@@ -249,6 +250,12 @@ export interface BotAuthority {
    * is still checked against this turn's authority. Absent: the turn runs on a process of its own.
    */
   warm?: string
+  /**
+   * What this turn's commands run with, read on the bot's computer for the turn's entry and kind of launch
+   * (`BotSandboxResolver`): open (the owner's ordinary launch), held (in the sandbox, with the network the owner set) or
+   * unavailable (no command runs; the owner is shown why). Required, so no launch is built without it.
+   */
+  sandbox: BotCommandSandbox
   /** Granted built-ins (neutral names). */
   tools: ReadonlySet<NeutralTool>
   /** Granted Mousse app tools, by their app-tool name. */
@@ -411,4 +418,26 @@ export interface ActiveTimeScope {
   deadline(): number
   /** Aborts when the main dispatch ends, for any reason. */
   signal: AbortSignal
+}
+
+/** A turn's command sandbox (`BotAuthority.sandbox`). */
+export interface BotCommandSandbox {
+  policy: BotSandboxPolicy
+  /** The bot's computer, by name, for what the bot and its owner are told. */
+  computer: string
+  /**
+   * The launcher's sandbox failed to start for real (not a command's own failure): the engine marks it unavailable,
+   * posts the owner's card and parks the work. Never throws.
+   */
+  startFailed?(unavailable: BotSandboxUnavailable): void
+  /**
+   * A command of Mousse's own runner (a secret command) whose sandbox failed to start for real: recorded against the
+   * runner, not the turn's provider entry, with the owner's card and the work waiting for the runner.
+   */
+  runnerFailed?(unavailable: BotSandboxUnavailable): void
+  /**
+   * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
+   * now, not the turn's provider's. One that can't start posts the owner's card too.
+   */
+  runner(launch: 'watcher' | 'secret'): Promise<BotSandboxPolicy>
 }

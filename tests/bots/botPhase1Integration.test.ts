@@ -5,6 +5,7 @@
  * runtimes and the model resolver are fakes: a dispatch "runs" by the test calling the bot's tools
  * through its authority, writing the assistant's message into the thread, and ending the run.
  */
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -124,7 +125,8 @@ function world(): World {
     runs: () => runs,
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     clock: () => clock.now,

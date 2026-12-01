@@ -97,7 +97,7 @@ function botTurn(scripts: Script[]) {
     authority,
     ownerEntry: true,
     cwd: root,
-    shellContained: false,
+    commands: { kind: 'unavailable', refusal: 'No commands here.' },
     temps: [],
     systemPrompt: 'Your name is Pip. You keep my day in order.',
     ledger: { start: () => 'row', commit: () => undefined, failed: () => undefined }

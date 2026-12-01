@@ -124,13 +124,15 @@ describe("the chat's own quick calls", () => {
     expect(['web_search', 'web_fetch', 'secret_fetch'].filter((name) => authority.appTools.has(name))).toEqual(['web_search', 'web_fetch', 'secret_fetch'])
     expect(authority.tools.has('web_search') || authority.tools.has('web_fetch')).toBe(false)
     // Claude Code's WebSearch and WebFetch are not offered to the chat's turn, and Codex's own web search is off.
-    expect(claudeLockedTools({ authority }, true).tools.filter((name) => name.startsWith('Web'))).toEqual([])
+    // Its commands held, as a turn whose sandbox starts reads them: only the web tools are this claim's.
+    const commands = { kind: 'held', network: 'blocked' } as const
+    expect(claudeLockedTools({ authority, commands }, true).tools.filter((name) => name.startsWith('Web'))).toEqual([])
     expect(codexBotWebOff(authority)).toBe(true)
     const { workId } = await f.bots.tools.work.start(botId, talk.activation.id, { title: 'Weather', brief: 'Look up the weather.', key: 'k1' })
     await finish(f, talk.payload, 'completed', { text: 'On it.' })
     const work = await start(f, workId)
     expect(codexBotWebOff(work.prepared.authority)).toBe(false)
-    expect(claudeLockedTools({ authority: work.prepared.authority }, true).tools.filter((name) => name.startsWith('Web'))).toEqual(['WebFetch', 'WebSearch'])
+    expect(claudeLockedTools({ authority: work.prepared.authority, commands }, true).tools.filter((name) => name.startsWith('Web'))).toEqual(['WebFetch', 'WebSearch'])
     // Commands, the browser and the computer stay work's.
     for (const name of ['shell', 'browser', 'computer']) expect(authority.appTools.has(name) || authority.tools.has(name as never)).toBe(false)
   })

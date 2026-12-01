@@ -42,8 +42,16 @@ export interface BotTerminal {
 
 interface BotTerminalsState {
   terminals: Readonly<Record<string, BotTerminal>>
-  /** Starts a terminal of `botId` on `node` (null: this computer) and answers its id. */
-  open(botId: string, node: string | null): string
+  /**
+   * A terminal opened from elsewhere (Install what's missing) for its bot's side panel to bring to the front as a tab;
+   * the panel clears it once it has.
+   */
+  front: string | null
+  /**
+   * Starts a terminal of `botId` on `node` (null: this computer) and answers its id. `type`: words typed into its shell
+   * once it shows something, without Enter, for the owner to read and run. `front`: the bot's side panel shows it.
+   */
+  open(botId: string, node: string | null, options?: { type?: string; front?: boolean }): string
   /**
    * Moves a terminal with no running shell to `node`, in place. A running shell is never moved: the caller opens a new
    * terminal on the other computer instead, and this one goes on.
@@ -82,6 +90,10 @@ interface View {
 const views = new Map<string, View>()
 /** Which terminal a shell is, by its id: output and the end arrive by shell id. */
 const byPty = new Map<string, string>()
+/** Words to type into a terminal's shell once, by terminal id (`open`'s `type`). */
+const typing = new Map<string, string>()
+/** How long a new shell may stay silent before its words are typed anyway. */
+const TYPE_AFTER_MS = 1500
 /** Each start's number: an answer for an older one (cancelled, restarted, closed) is let go of. */
 const attempts = new Map<string, number>()
 let nextId = 1
@@ -150,7 +162,9 @@ function listen(): void {
   if (unlisten) return
   const offData = window.mousse.pty.onData(({ ptyId, data }) => {
     const id = byPty.get(ptyId)
-    if (id) views.get(id)?.terminal.write(data)
+    if (!id) return
+    views.get(id)?.terminal.write(data)
+    typeOnce(id)
   })
   const offExit = window.mousse.pty.onExit(({ ptyId }) => {
     const id = byPty.get(ptyId)
@@ -170,6 +184,18 @@ function patch(id: string, change: Partial<BotTerminal>): void {
     const current = state.terminals[id]
     return current ? { terminals: { ...state.terminals, [id]: { ...current, ...change } } } : state
   })
+}
+
+/**
+ * Types a terminal's waiting words into its live shell, once, without Enter: the shell has shown its prompt (or stayed
+ * silent for `TYPE_AFTER_MS`), so they land on its command line.
+ */
+function typeOnce(id: string): void {
+  const text = typing.get(id)
+  const current = useBotTerminals.getState().terminals[id]
+  if (text === undefined || current?.state !== 'live' || !current.ptyId) return
+  typing.delete(id)
+  void window.mousse.pty.bot.write(refOf(current), current.ptyId, text).catch(() => {})
 }
 
 /** Stops the shell a terminal runs, if it runs one; the terminal stays. */
@@ -199,6 +225,7 @@ async function start(id: string): Promise<void> {
     byPty.set(created.ptyId, id)
     patch(id, { state: 'live', ptyId: created.ptyId, folder: created.folder })
     refit(id)
+    if (typing.has(id)) window.setTimeout(() => { if (attempts.get(id) === attempt) typeOnce(id) }, TYPE_AFTER_MS)
   } catch (error) {
     if (!stale()) patch(id, failedState(error))
   }
@@ -208,9 +235,11 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
   const run = (id: string) => void start(id)
   return {
     terminals: {},
-    open(botId, node) {
+    front: null,
+    open(botId, node, options = {}) {
       const id = `bot-terminal-${nextId++}`
-      set((state) => ({ terminals: { ...state.terminals, [id]: { id, botId, node, state: 'starting' } } }))
+      if (options.type) typing.set(id, options.type)
+      set((state) => ({ terminals: { ...state.terminals, [id]: { id, botId, node, state: 'starting' } }, ...(options.front ? { front: id } : {}) }))
       run(id)
       return id
     },
@@ -237,13 +266,14 @@ export const useBotTerminals = create<BotTerminalsState>((set, get) => {
       const terminal = get().terminals[id]
       if (!terminal) return
       attempts.delete(id)
+      typing.delete(id)
       stopShell(terminal)
       views.get(id)?.terminal.dispose()
       views.get(id)?.wrapper.remove()
       views.delete(id)
       set((state) => {
         const { [id]: _closed, ...rest } = state.terminals
-        return { terminals: rest }
+        return { terminals: rest, ...(state.front === id ? { front: null } : {}) }
       })
       if (!Object.keys(get().terminals).length) unlisten?.()
     }

@@ -1,3 +1,4 @@
+import { STARTING_SANDBOX } from './sandboxSupport'
 import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
 /**
  * A bot engine over a real `bots.db` and run database, with fakes for the Bot Phase 1 seams
@@ -94,7 +95,7 @@ export interface BotFixture {
   close(): void
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -127,7 +128,8 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'device
     launchedThreads: (creators) => fixture.launched?.(creators) ?? [],
     harness: {
       checkPolicy: () => ({ ok: true }),
-      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) })
+      nativeToolNames: (_instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])]) }),
+      botSandbox: () => STARTING_SANDBOX
     },
     notifyEffects: () => {},
     stopThread: (threadId) => { fixture.stopped.push(threadId) },

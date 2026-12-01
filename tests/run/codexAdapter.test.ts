@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
+import { dirname, join, posix, sep } from 'node:path'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { usageLimitError } from '../../src/mms/orchestrator/providerErrors'
@@ -15,13 +15,17 @@ import { CodexAppServerExitedError } from '../../src/mms/harness/vendors/codex/C
 import { CodexTurnFailure, createCodexProviderService, type CodexChatInput, type CodexProviderService, type CodexServiceDependencies } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { STOP_GRACE_MS } from '../../src/mms/harness/stopProcesses'
 import { decideUsageLimit } from '../../src/mms/run/pausePolicy'
+import { codexRulesUnavailable } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { codexBotSandboxSupport } from '../../src/mms/harness/vendors/codex/botSandbox'
+import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
-import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import type { BotSandboxPolicy, BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { mousseOrchestrationInstructions } from '../../src/mms/run/mcp/instructions'
 import { CODEX_APP_SERVER_BOUNDARY, replayCodexAppServer, replayCodexEnv } from '../../src/mms/run/testkit/codexAppServerReplay'
@@ -2235,6 +2239,18 @@ describe('a bot turn on Codex', () => {
    */
   const BOT_FEATURES = { ...Object.fromEntries(CODEX_BOT_FEATURES_OFF.map((feature) => [`features.${feature}`, false])), web_search: 'disabled' }
   const NO_COMMANDS = { ...BOT_FEATURES, 'features.shell_tool': false, 'features.unified_exec': false }
+  /**
+   * The command environment of a bot with commands, from the replay's own environment (`CODEX_HOME` only): Codex's core
+   * variables kept only by the bot's names, which here are its temporary folder on Linux and macOS and none on Windows.
+   */
+  const botEnv = (scratch: string, platform: NodeJS.Platform = process.platform, profile = false) => ({
+    'shell_environment_policy.inherit': 'core',
+    'shell_environment_policy.experimental_use_profile': false,
+    // Under the bot profile, gh's config folder is its own, in the scratch folder.
+    'shell_environment_policy.set': platform === 'win32' ? {} : { TMPDIR: posix.join(scratch, 'tmp'), ...(profile ? { GH_CONFIG_DIR: posix.join(scratch, 'gh') } : {}) },
+    'shell_environment_policy.include_only': platform === 'win32' ? ['MOUSSE_BOT_NO_VARIABLES'] : ['TMPDIR', ...(profile ? ['GH_CONFIG_DIR'] : [])],
+    allow_login_shell: false
+  })
   /** A bot whose authority allows changes in its files folder, refuses (with an ask) a command, and walls anything else. */
   function botIn(files: string) {
     const calls: Array<{ tool: string; args: Record<string, unknown> }> = []
@@ -2489,6 +2505,46 @@ describe('a bot turn on Codex', () => {
     replay.assertDone()
   })
 
+  it("a change of the owner's sandbox setting never reuses the loaded thread: the next turn opens it again under the new policy", async () => {
+    const files = join(home, 'files')
+    mkdirSync(files)
+    const { bot } = botIn(files)
+    const at = (revision: number) => ({ ...bot, sandbox: { policy: { kind: 'open' as const, revision }, computer: 'this computer', runner: async () => ({ kind: 'open' as const, revision }) } })
+    const setup = (id: number) => [
+      out({ id, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id, result: { config: { mcp_servers: {} }, layers: [] } })
+    ]
+    const replay = transport([
+      ...handshake(),
+      ...setup(4),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, 'one'),
+      ...message('msg-1', ['one']),
+      completed('completed'),
+      // The same setting: the loaded thread goes on.
+      ...setup(7),
+      ...turnStart(8, 'two', 'turn-2'),
+      ...message('msg-2', ['two'], 'turn-2'),
+      completed('completed', 'turn-2'),
+      // The owner changed the setting: the thread opens again, as a fork under the new policy.
+      ...setup(9),
+      out({ id: 10, method: 'thread/fork', params: { threadId: T, excludeTurns: true, ...threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } }) } }),
+      inn({ id: 10, result: threadResult('thr-2') }),
+      out({ id: 11, method: 'thread/unsubscribe', params: { threadId: T } }),
+      out({ id: 12, method: 'turn/start', params: { summary: 'auto', threadId: 'thr-2', input: text('three'), approvalPolicy: 'untrusted', sandboxPolicy: SUPERVISED, model: 'gpt-x' } }),
+      inn({ id: 11, result: { status: 'unsubscribed' } }),
+      inn({ id: 12, result: { turn: { id: 'turn-3', status: 'inProgress', error: null, items: [] } } }),
+      note('item/completed', { threadId: 'thr-2', turnId: 'turn-3', item: { type: 'agentMessage', id: 'msg-3', text: 'three' } }),
+      note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-3', status: 'completed', error: null } })
+    ])
+    const codex = service(replay)
+    const adapter = new CodexAdapter(() => codex)
+    await adapter.startTurn(input({ prompt: 'one', nativeHistory: '' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
+    await adapter.startTurn(input({ prompt: 'two', nativeHistory: 'history+one' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
+    await adapter.startTurn(input({ prompt: 'three', nativeHistory: 'history+two' }), recordingSink(), control(), { ...host(), bot: at(2) as never })
+    replay.assertDone()
+  })
+
   it("a bot's dispatch whose system text changed (an Allow) starts a new Codex thread under the new text, with the history in its prompt", async () => {
     const files = join(home, 'files')
     mkdirSync(files)
@@ -2535,9 +2591,9 @@ describe('a bot turn on Codex', () => {
     expect(saved.threads['thread-1']).toMatchObject({ codexThreadId: 'thr-2', instructionsHash: expect.any(String) })
   })
 
-  /** A real bot authority over its files folder, a folder it may change and one it may read. */
-  function realBot(tools: NeutralTool[]) {
-    const files = join(home, 'files')
+  /** A real bot authority over its files folder (`filesName` in the test home), a folder it may change and one it may read. */
+  function realBot(tools: NeutralTool[], policy: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }, startFailed?: (unavailable: BotSandboxUnavailable) => void, filesName = 'files') {
+    const files = join(home, filesName)
     const docs = join(home, 'docs')
     const ref = join(home, 'ref')
     const scratch = join(home, 'scratch')
@@ -2546,7 +2602,8 @@ describe('a bot turn on Codex', () => {
       activationId: 'act-1', role: 'activation',
       permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [docs, ref], access: 'read', writeRoots: [docs], scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
-      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+      time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null,
+      sandbox: { policy, computer: 'this computer', runner: async () => policy, ...(startFailed ? { startFailed } : {}) }
     })
     return { bot, files, docs, scratch }
   }
@@ -2557,45 +2614,62 @@ describe('a bot turn on Codex', () => {
   const command = (id: string, text: string, cwd: string, reason: string | null = null) =>
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
-  it('with "run commands": every command allowed by the grant with no question, never a retry outside the sandbox; its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders', async () => {
-    const { bot, files, docs, scratch } = realBot(['read', 'shell'])
-    const writable = [docs, files, scratch]
-    // Linux and macOS: Mousse's permission profile, reading Codex's `:minimal`, the folder granted for reading and the
-    // Codex package (the replay's `codex` is in the test home, so its package is the folder above), writing the bot's folders; Windows keeps workspace-write.
-    const confined = process.platform !== 'win32'
-    const ref = join(home, 'ref')
+  /** The Homebrew folders a held bot reads on macOS, where they are on the machine running the test. */
+  /** macOS's shared temporary folders, which the bot profile denies there. */
+  const macDenied = (platform: NodeJS.Platform) => (platform === 'darwin' ? { '/private/tmp': 'deny', '/private/var/tmp': 'deny' } : {})
+  const homebrew = (platform: NodeJS.Platform) => Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => existsSync(folder)) : []).map((folder) => [folder, 'read']))
+
+  /**
+   * The thread and turn a held bot starts with, over its own folders and with `network`: Linux and macOS, Mousse's
+   * permission profile, reading Codex's `:minimal`, the folder granted for reading and the Codex package (the replay's
+   * `codex` is in the test home, so its package is the folder above), writing the bot's folders; Windows keeps
+   * workspace-write.
+   */
+  function heldStart(network: 'blocked' | 'open', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
+    const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', [ref]: 'read', [codexPackage]: 'read', ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: false } }
+    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'open' } }
+    if (process.platform !== 'win32')
+      return [
+        out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' } } }),
+        inn({ id: 5, result: threadResult() }),
+        out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
+        inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
+      ]
+    return [
+      ...threadStart(5, threadParams({
+        sandbox: 'workspace-write',
+        config: {
+          ...BOT_FEATURES,
+          'sandbox_workspace_write.writable_roots': writable,
+          'sandbox_workspace_write.network_access': network === 'open',
+          'sandbox_workspace_write.exclude_tmpdir_env_var': true,
+          'sandbox_workspace_write.exclude_slash_tmp': true,
+          ...botEnv(folders.scratch),
+          model_provider: 'openai'
+        }
+      })),
+      ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'workspaceWrite', writableRoots: writable, networkAccess: network === 'open', excludeTmpdirEnvVar: true, excludeSlashTmp: true } })
+    ]
+  }
+
+  it.each(['blocked', 'open'] as const)('with "run commands" and the network %s: every command allowed by the grant with no question, never one outside the sandbox (a retry, an escalation with its justification, one asking for more permissions); its own profile (Linux, macOS) or workspace-write (Windows) over exactly its own folders, with that network', async (network) => {
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: network } })
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      ...(confined
-        ? [
-            out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, model_provider: 'openai' } } }),
-            inn({ id: 5, result: threadResult() }),
-            out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
-            inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } })
-          ]
-        : [
-            ...threadStart(5, threadParams({
-              sandbox: 'workspace-write',
-              config: {
-                ...BOT_FEATURES,
-                'sandbox_workspace_write.writable_roots': writable,
-                'sandbox_workspace_write.network_access': false,
-                'sandbox_workspace_write.exclude_tmpdir_env_var': true,
-                'sandbox_workspace_write.exclude_slash_tmp': true,
-                model_provider: 'openai'
-              }
-            })),
-            ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'workspaceWrite', writableRoots: writable, networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true } })
-          ]),
+      ...heldStart(network, { files, docs, scratch }),
       command('srv-1', 'rm -rf build', files),
       out({ id: 'srv-1', result: { decision: 'accept' } }),
       command('srv-2', 'make test', '/somewhere/else'),
       out({ id: 'srv-2', result: { decision: 'accept' } }),
       command('srv-3', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
       out({ id: 'srv-3', result: { decision: 'decline' } }),
+      // The model's `require_escalated`, whose approval carries its justification.
+      command('srv-4', 'touch ~/outside-test || exit 1', files, 'Needs to write to the home folder.'),
+      out({ id: 'srv-4', result: { decision: 'decline' } }),
+      inn({ id: 'srv-5', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-srv-5', startedAtMs: 0, environmentId: null, command: 'touch ~/outside-test', cwd: files, reason: null, additionalPermissions: { fileSystem: { write: ['/'] } } } }),
+      out({ id: 'srv-5', result: { decision: 'decline' } }),
       ...message('msg-1', ['Done']),
       completed('completed')
     ])
@@ -2625,13 +2699,13 @@ describe('a bot turn on Codex', () => {
     symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
     const realRelease = realpathSync.native(release)
     const profile = {
-      filesystem: { ':minimal': 'read', [join(home, 'ref')]: 'read', [realRelease]: 'read', ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
       network: { enabled: false }
     }
     const replay = transport([
       ...handshake(),
       ...setupRead(4),
-      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, model_provider: 'openai' } } }),
+      out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(scratch, platform, true), model_provider: 'openai' } } }),
       inn({ id: 5, result: threadResult() }),
       out({ id: 6, method: 'turn/start', params: { summary: 'auto', threadId: T, input: text('go'), approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x' } }),
       inn({ id: 6, result: { turn: { id: 'turn-1', status: 'inProgress', error: null, items: [] } } }),
@@ -2648,6 +2722,192 @@ describe('a bot turn on Codex', () => {
     replay.assertDone()
     expect(spawned).toEqual([platform === 'darwin' ? join(realRelease, 'bin', 'codex') : link])
     expect(JSON.parse(readFileSync(settingsPath(), 'utf8'))).toMatchObject({ binaryPath: link })
+  })
+
+  it('with the sandbox off: no sandbox, still asking, so every command reaches the grant, and a retry outside the sandbox is allowed', async () => {
+    const { bot, files, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 })
+    const replay = transport([
+      ...handshake(),
+      ...setupRead(4),
+      ...threadStart(5, threadParams({ sandbox: 'danger-full-access', config: { ...BOT_FEATURES, ...botEnv(scratch), model_provider: 'openai' } })),
+      ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'dangerFullAccess' } }),
+      command('srv-1', 'gh api /zen', files),
+      out({ id: 'srv-1', result: { decision: 'accept' } }),
+      command('srv-2', 'curl https://example.com', files, 'command failed; retry without sandbox?'),
+      out({ id: 'srv-2', result: { decision: 'accept' } }),
+      command('srv-3', 'touch ~/outside-test || exit 1', files, 'Needs to write to the home folder.'),
+      out({ id: 'srv-3', result: { decision: 'accept' } }),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    const codex = service(replay)
+    const asked = answerQuestions(() => ({ permission: 'allow' }))
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(asked).toEqual([])
+  })
+
+  // Codex 0.162.1 checks a command against every rules file of its active layers before any approval
+  // (core/src/exec_policy.rs `load_exec_policy`): an `allow` rule skips the approval and, with the sandbox on, the
+  // sandbox too (core/src/tools/sandboxing.rs). Its app-server can't leave them out of one thread. With the sandbox on,
+  // a bot whose thread would load one has its sandbox unavailable: the owner's card (`startFailed`), no command tool,
+  // and the bot's unavailable line at each turn. With the sandbox off they apply as in the owner's own threads.
+  const RULE = 'prefix_rule(pattern = ["git"], decision = "allow")\n'
+  const rulesRows = [
+    { name: 'a rules file in the Codex home', place: 'home', layer: 'none', text: RULE, held: false },
+    { name: "a rules file of a project the owner trusts (an active layer)", place: 'project', layer: 'active', text: RULE, held: false },
+    { name: "a rules file of a project the owner doesn't trust (a disabled layer)", place: 'project', layer: 'disabled', text: RULE, held: true },
+    { name: 'a rules file with only comments', place: 'home', layer: 'none', text: '# prefix_rule(pattern = ["git"])\n\n', held: true }
+  ] as const
+  it.each(rulesRows)("the owner's Codex rules, with the sandbox on: $name", async ({ place, layer, text: rules, held }) => {
+    const failed: BotSandboxUnavailable[] = []
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, (unavailable) => failed.push(unavailable))
+    const dotCodex = join(home, 'project', '.codex')
+    const folder = place === 'home' ? home : dotCodex
+    mkdirSync(join(folder, 'rules'), { recursive: true })
+    const file = join(folder, 'rules', 'default.rules')
+    writeFileSync(file, rules)
+    const layers = layer === 'none' ? [] : [{ name: { type: 'project', dotCodexFolder: dotCodex }, disabledReason: layer === 'disabled' ? 'untrusted' : null, config: {} }]
+    const unavailable = codexRulesUnavailable([file])
+    const line = botSandboxSystemLine({ kind: 'unavailable', revision: 1, ...unavailable }, 'this computer').replace(/^- /, '')
+    const replay = transport([
+      ...handshake(),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {} }, layers } }),
+      ...(held ? heldStart('open', { files, docs, scratch }) : [...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })), ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`)]),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(failed).toEqual(held ? [] : [unavailable])
+    if (!held) expect(line).toContain("Codex can't keep commands in the sandbox while you have Codex command rules")
+  })
+
+  // About and the probe read the rules a thread of that bot would load: on one Codex entry, a project the owner trusts
+  // that one bot works in marks only that bot's sandbox unavailable, whichever bot's thread started last.
+  it("About reads each bot's own Codex rules: one bot's project rules don't reach another bot on the same entry", async () => {
+    const a = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, () => {}, 'files-a')
+    const b = realBot(['read'], { kind: 'held', revision: 1, network: { kind: 'open' } }, undefined, 'files-b')
+    const dotCodex = join(home, 'project', '.codex')
+    mkdirSync(join(dotCodex, 'rules'), { recursive: true })
+    const file = join(dotCodex, 'rules', 'default.rules')
+    writeFileSync(file, RULE)
+    const line = botSandboxSystemLine({ kind: 'unavailable', revision: 1, ...codexRulesUnavailable([file]) }, 'this computer').replace(/^- /, '')
+    const replay = transport([
+      ...handshake(),
+      // Bot A's thread: its folder's layers include the trusted project with a rule.
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [{ name: { type: 'project', dotCodexFolder: dotCodex }, disabledReason: null, config: {} }] } }),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, `<mousse_note>${line}</mousse_note>\n\ngo`),
+      ...message('msg-1', ['Done']),
+      completed('completed'),
+      // Bot B's thread, last: its folder has no project.
+      ...setupRead(7),
+      ...threadStart(8, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(9, 'go', 'turn-2'),
+      ...message('msg-2', ['Done'], 'turn-2'),
+      completed('completed', 'turn-2')
+    ])
+    const codex = service(replay)
+    const adapter = new CodexAdapter(() => codex)
+    await adapter.startTurn(input({ prompt: 'go', cwd: a.scratch }), recordingSink(), control(), { ...host(), bot: a.bot })
+    await adapter.startTurn(input({ prompt: 'go', threadId: 'thread-2', runId: 'run-2', attemptId: 'attempt-2', cwd: b.scratch }), recordingSink(), control(), { ...host(), bot: b.bot })
+    replay.assertDone()
+    const support = codexBotSandboxSupport({ platform: 'linux', program: codex.botSandboxProgram() })
+    expect(support.unsupported!({ kind: 'open' }, { folder: a.files })).toMatchObject({ reason: 'command_rules', detail: expect.stringContaining(file) })
+    expect(support.unsupported!({ kind: 'open' }, { folder: b.files })).toBeUndefined()
+    // A bot no thread has read yet: the system and user configs' rules only.
+    expect(support.unsupported!({ kind: 'open' }, { folder: join(home, 'files-c') })).toBeUndefined()
+  })
+
+  // Codex gives a command every variable of its own process unless the thread's `shell_environment_policy` says
+  // otherwise, and the owner's own `set` and `filters` merge under the thread's key by key. A bot's commands, sandbox on
+  // or off, get only the bot's command environment: the owner's tokens and the owner's own `set` never reach them.
+  // Codex's handling of this config is checked on the real binary in tests/harness/codexBotSandbox.test.ts.
+  it.each([
+    { form: 'its own set', owner: { set: { OWNER_SECRET: 'owner-value' } }, keep: { 'shell_environment_policy.include_only': ['PATH', 'HOME', 'TMPDIR'] } },
+    {
+      form: 'filters (the keyed form: with it Codex ignores an include_only list)',
+      owner: { set: { OWNER_SECRET: 'owner-value' }, filters: { GH_TOKEN: 'include', path: 'include' } },
+      keep: { 'shell_environment_policy.filters': { GH_TOKEN: 'exclude', path: 'include', HOME: 'include', TMPDIR: 'include' } }
+    },
+    // Codex merges `set` last, so the owner's own PATH would win over Codex's: the bot's PATH is set over it.
+    {
+      form: 'its own PATH',
+      owner: { set: { PATH: '/home/me/owner-bin' } },
+      keep: { 'shell_environment_policy.include_only': ['PATH', 'HOME', 'TMPDIR'] },
+      path: { PATH: '/usr/bin' }
+    }
+  ] as Array<{ form: string; owner: Record<string, unknown>; keep: Record<string, unknown>; path?: Record<string, string> }>)("with the sandbox off, a bot's commands get its filtered environment, never the app-server's tokens; the owner's policy uses $form", async ({ owner, keep, path }) => {
+    const failed: BotSandboxUnavailable[] = []
+    const { bot, scratch } = realBot(['read', 'shell'], { kind: 'open', revision: 2 }, (unavailable) => failed.push(unavailable))
+    // The owner's own Codex rules: with the sandbox off they apply as in the owner's own threads, and commands still run.
+    mkdirSync(join(home, 'rules'), { recursive: true })
+    writeFileSync(join(home, 'rules', 'default.rules'), RULE)
+    const replay = transport([
+      ...handshake(),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {}, shell_environment_policy: owner }, layers: [] } }),
+      ...threadStart(5, threadParams({
+        sandbox: 'danger-full-access',
+        config: {
+          ...BOT_FEATURES,
+          'shell_environment_policy.inherit': 'core',
+          'shell_environment_policy.experimental_use_profile': false,
+          'shell_environment_policy.set': { HOME: '/home/me', TMPDIR: posix.join(scratch, 'tmp'), ...path },
+          ...keep,
+          allow_login_shell: false,
+          model_provider: 'openai'
+        }
+      })),
+      ...turnStart(6, 'go', 'turn-1', { sandboxPolicy: { type: 'dangerFullAccess' } }),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    const binary = join(home, 'codex')
+    writeFileSync(binary, '#!/bin/sh\nexit 0\n')
+    mkdirSync(join(home, 'providers', 'codex'), { recursive: true })
+    writeFileSync(settingsPath(), JSON.stringify({ binaryPath: binary, models: [{ id: 'gpt-x', label: 'GPT X' }] }))
+    replayCodexEnv(home)
+    const ambient = () => ({ CODEX_HOME: home, PATH: '/usr/bin', HOME: '/home/me', GH_TOKEN: 'gh-secret', AWS_SECRET_ACCESS_KEY: 'aws-secret' })
+    const codex = createCodexProviderService(home, questions, { launch: replayCodexAppServer(replay), platform: 'linux' }, { env: ambient, launch: () => ({ binaryPath: binary }) })
+    services.push(codex)
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(failed).toEqual([])
+  })
+
+  it('a command whose sandbox failed to start is reported once as the sandbox failing, never a command that only failed on its own', async () => {
+    const failures: BotSandboxUnavailable[] = []
+    const { bot, files, docs, scratch } = realBot(['read', 'shell'], { kind: 'held', revision: 1, network: { kind: 'open' } }, (unavailable) => failures.push(unavailable))
+    // What the sandbox prints when it can't start, on this platform (Codex 0.162.1's helper and the sandboxes it runs).
+    const failedStart = process.platform === 'linux'
+      ? 'bwrap: setting up uid map: Permission denied'
+      : process.platform === 'darwin'
+        ? 'sandbox-exec: sandbox_apply: Operation not permitted'
+        : 'windows sandbox failed: runner failed during SpawnChild: CreateProcessAsUserW failed: 5'
+    const ran = (id: string, output: string, exitCode: number) => [
+      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'commandExecution', id, command: id, status: 'inProgress' } }),
+      note('item/completed', { threadId: T, turnId: 'turn-1', item: { type: 'commandExecution', id, command: id, status: 'failed', exitCode, aggregatedOutput: output } })
+    ]
+    const replay = transport([
+      ...handshake(),
+      ...setupRead(4),
+      ...heldStart('open', { files, docs, scratch }),
+      // A command's own failures: a sign-in GitHub refused, a name that did not resolve.
+      ...ran('gh-1', 'gh: Bad credentials (HTTP 401)', 1),
+      ...ran('curl-1', 'curl: (6) Could not resolve host: api.github.com', 6),
+      ...ran('make-1', failedStart, 1),
+      ...ran('make-2', failedStart, 1),
+      ...message('msg-1', ['Done']),
+      completed('completed')
+    ])
+    const codex = service(replay)
+    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    replay.assertDone()
+    expect(failures).toEqual([expect.objectContaining({ provider: 'Codex', detail: expect.stringContaining(failedStart) })])
   })
 
   it('without "run commands": no command tool at all (read-only, every command feature off), and a command that still came is declined by the authority', async () => {

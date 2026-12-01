@@ -11,6 +11,8 @@ import { LAUNCH_MIRROR_FIELDS } from '../vendorMirror'
 import { ACP_NATIVE_TOOLS } from '../acp/botApprovals'
 import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
+import type { BotSandboxSupport } from '../../bots/sandbox/BotSandboxResolver'
+import { botSandboxOsName, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 
 const ANTIGRAVITY_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'acp:antigravity' as const, facts: ANTIGRAVITY_FACTS }) })
 
@@ -31,6 +33,22 @@ export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   budgets: 'unsupported',
   spendLimits: 'unsupported'
 })
+
+/**
+ * How Antigravity sandboxes a bot's commands: it can't. It has no command sandbox, so with a bot's sandbox on its
+ * commands are unavailable (never faked, `answerBotPermission`); its chat, reads, edits and MCP tools keep working.
+ */
+export function antigravityBotSandbox(platform: NodeJS.Platform = process.platform): BotSandboxSupport {
+  const none: BotSandboxUnavailable = { reason: 'unsupported_os', provider: 'Antigravity', os: botSandboxOsName(platform), repair: 'none' }
+  return {
+    runtime: 'antigravity',
+    key: platform,
+    unsupported: () => none,
+    probe: async () => none,
+    // Nothing holds its commands: they reach what the owner's account can.
+    reach: () => ({ reads: 3, writes: 2, network: true })
+  }
+}
 
 /** The turn runtime of Antigravity: the ACP adapter with the preset's name and capabilities. */
 export function antigravityAdapter(client: () => AcpTurnClient | null): AcpAdapter {
@@ -98,6 +116,7 @@ export function antigravityDriver(options: {
     // (`service.oneShotTransport`), best-effort as any ACP agent (`ANTIGRAVITY_FACTS`).
     oneShotRoute: () => ANTIGRAVITY_ROUTE,
     botApprovals: () => true,
+    botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
     caps: () => ANTIGRAVITY_CAPS,

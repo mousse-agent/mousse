@@ -70,7 +70,7 @@ describe('thread addresses over the real thread store', () => {
         waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
       }),
       resolveAppCall: (name, args) => registry.resolveCall(name, args, { threadId: 'botchat', runId: botRun.runId }),
-      cwd: process.cwd(), shellContained: false, temps: [], systemPrompt: ''
+      cwd: process.cwd(), commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: ''
     }, true)
     return { send, sentTo, gate, resolve: (name: string, args: Record<string, unknown>) => registry.resolveCall(name, args, { threadId: 'botchat', runId: botRun.runId }), activationOf, list, adder: adder.childThreadId, reviewer: reviewer.childThreadId }
   }

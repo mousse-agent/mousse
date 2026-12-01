@@ -45,7 +45,7 @@ import { canonicalizeBuiltinToolName } from '../../agentDefinitions/runtimePolic
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { AgentExecutionLimit } from '../../../shared/agents/execution'
 import { ANTHROPIC_OAUTH_REFUSED, BUDGET_EXHAUSTED, CREDENTIAL_UNAVAILABLE, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED, SPEND_CAP_MISMATCH } from './extension/messages'
-import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiGateRequest, type PiGateResponse, type PiReadyRequest, type PiRequestRequest, type PiRequestResponse, type PiSettleRequest, type PiTurnResponse, type PiTurnTool } from './extension/protocol'
+import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiGateRequest, type PiGateResponse, type PiReadyRequest, type PiRequestRequest, type PiRequestResponse, type PiSettleRequest, type PiTurnResponse, type PiTurnTool, type PiCommandSandbox } from './extension/protocol'
 import { addsThinkingBudget, capHonouring, fallbackModels, grantFloor, multipleCandidates, reservationRates, thinkingBudgetFor, type PiReasoning } from './reservation'
 import type { SpendModelFacts } from '../policy'
 import type { TurnBudget } from '../budget'
@@ -55,7 +55,9 @@ import { piCredentialHandler, piOAuthCredential, piOAuthHandle, writePiAuth, typ
 import type { PiRpcEvent, PiRpcExit, PiRpcRequest } from './rpcClient'
 import { preparePiHome, type PiSettingsInput } from './settings'
 import { PI_NATIVE_TOOLS } from './nativeTools'
-import type { BotFileReadResult } from '../../../shared/bots/personal/authority'
+import type { BotAuthority, BotFileReadResult } from '../../../shared/bots/personal/authority'
+import { botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { botRunnerFolders } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shared/bots/personal/walls'
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
 import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/tools'
@@ -109,6 +111,37 @@ const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhi
 /** Pi's thinking level for a Mousse effort (`max` is Pi's `xhigh`; none or unknown is `off`). */
 function piThinkingLevel(effort: string | undefined): PiThinkingLevel {
   return (effort && THINKING_LEVELS.has(effort) ? effort : effort === 'max' ? 'xhigh' : 'off') as PiThinkingLevel
+}
+
+/**
+ * How a bot's `bash` runs this turn, from its command sandbox (`BotAuthority.sandbox`, read for the turn's entry): open,
+ * held with the bot's folders (`botRunnerFolders`) and network, or refused with the words its owner's card has.
+ */
+export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'>): PiCommandSandbox {
+  const { policy, computer } = bot.sandbox
+  if (policy.kind === 'open') return { kind: 'open' }
+  if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
+  // A bot with no folders runs no command (it has nowhere to run one from).
+  if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
+  const folders = botRunnerFolders(bot.workspace)
+  return { kind: 'held', network: policy.network.kind, writable: [...folders.writable], readOnly: [...folders.readOnly], computer }
+}
+
+const START_FAILURE_REASONS: ReadonlySet<BotSandboxReason> = new Set(['missing_packages', 'wsl1', 'userns_blocked', 'start_failed'])
+
+/** The start failure the extension reported (`/pi/sandbox`), read field by field; undefined when it is not one. */
+function startFailureOf(value: unknown): BotSandboxUnavailable | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const failed = value as Record<string, unknown>
+  if (typeof failed.reason !== 'string' || !START_FAILURE_REASONS.has(failed.reason as BotSandboxReason)) return undefined
+  const missing = Array.isArray(failed.missing) ? failed.missing.filter((name): name is 'socat' | 'bubblewrap' => name === 'socat' || name === 'bubblewrap') : []
+  return {
+    reason: failed.reason as BotSandboxReason,
+    provider: 'Pi',
+    repair: failed.reason === 'missing_packages' ? 'install' : 'none',
+    ...(failed.reason === 'missing_packages' ? { missing: missing.length ? missing : ['bubblewrap'] } : {}),
+    ...(typeof failed.detail === 'string' && failed.detail ? { detail: failed.detail.slice(-600) } : {})
+  }
 }
 
 export interface PiEngineCatalog {
@@ -1115,6 +1148,12 @@ export class PiRpcEngine implements ProviderAdapter {
           return { ok: false, reason: error instanceof Error ? error.message : GATE_REFUSALS.denied }
         }
       },
+      sandbox: ({ failed }) => {
+        // Only a bot's turn has a sandbox to tell; the reason is read back field by field, never taken whole.
+        const sandbox = thread.turn && !thread.turn.host.definition ? thread.turn.host.bot?.sandbox : undefined
+        const reason = startFailureOf(failed)
+        if (sandbox && reason) sandbox.startFailed?.(reason)
+      },
       group: async ({ pgid, ended }) => {
         if (!Number.isInteger(pgid) || pgid <= 1) throw new Error('bad group')
         // A group that cannot be verified is refused: the shell then runs nothing.
@@ -1297,7 +1336,9 @@ export class PiRpcEngine implements ProviderAdapter {
       tools,
       activeBuiltins: chatOnly ? [] : [...turn.active].filter((name) => Object.hasOwn(BUILTIN_CLASSES, name)),
       mcp: turn.host.bridge?.mcp ?? null,
-      catalogRevision
+      catalogRevision,
+      // A bot's turn: how its `bash` runs. Without its sandbox (never so on a real turn) the extension runs no command.
+      ...(turn.host.bot?.sandbox && !turn.host.definition ? { commandSandbox: piCommandSandbox(turn.host.bot) } : {})
     }
   }
 

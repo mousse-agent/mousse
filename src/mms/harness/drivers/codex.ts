@@ -23,6 +23,7 @@ import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, ty
 import { recordHarnessSpawn, runHarness } from '../spawn'
 import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
+import { codexBotSandboxSupport } from '../vendors/codex/botSandbox'
 import { CODEX_APP_SERVER_FACTS, CODEX_DIRECT_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import { codexSettingsFile } from '../vendors/codex/codexConfigFile'
@@ -363,6 +364,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
    * the last runtime using it stops. A new home gets a new service; the old one stops writing.
    */
   const owned = new Map<string, OwnedService>()
+  /** The newest runtime's adapter of each entry: the Codex a bot's sandbox probe starts (`botSandbox`). */
+  const adapters = new Map<string, CodexAdapter>()
   const platform = options.platform ?? process.platform
   return {
     kind: 'codex',
@@ -400,33 +403,40 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).
     botAuthority: () => true,
     botApprovals: () => true,
-    // Its sandbox holds a bot's commands (`codexBotSandbox`), and a bot's turn without the web has its hosted web search
-    // switched off (`codexBotSandboxConfig`, checked on the real binaries in `codexBotTools.test.ts`).
-    botHold: () => ({ runtime: 'codex', hostedSearch: 'off_without_web' }),
+    // Its sandbox holds a bot's commands as the owner set it (`codexBotSandbox`): probed through the entry's own Codex
+    // and environment, as its runtime would start it now.
+    botSandbox: (_config, _env, instanceId) => codexBotSandboxSupport({ platform, program: instanceId ? adapters.get(instanceId)?.botSandboxProgram() : undefined }),
     nativeToolNames: (neutral) => CODEX_NATIVE_TOOLS[neutral] ?? [],
     updateCommand: codexUpdateCommand,
     installVersionCommand: codexInstallVersionCommand,
     updateEnv: codexUpdateEnv,
     create(context: DriverContext): DriverRuntime {
-      // A managed entry keeps its own runtime and ChatGPT sign-in.
-      if (context.config.setup === 'managed') return options.managed ? options.managed(context) : managedRuntime(context)
-      if (context.builtIn) {
-        const service = options.builtIn()
-        return {
-          ...serviceRuntime(service),
-          // The user's own Codex mirrors its launch settings and sign-out to its settings.json for an older Mousse.
-          vendorMirror: service.vendorMirror(ALL_MIRROR_FIELDS),
-          validateLaunch: (patch) => service.validateLaunch(patch),
-          launchChanged: () => service.launchChanged(),
-          auth: async ({ force }) => readAuth(service, await service.status({ force })),
-          signIn: (session, cwd) => service.login(session, cwd),
-          signOut: () => service.logout(),
-          // The profile owns the built-in service and stops it.
-          stop: () => {}
-        }
-      }
-      return ownedRuntime(context)
+      const runtime = createRuntime(context)
+      if (runtime.adapter instanceof CodexAdapter) adapters.set(context.instanceId, runtime.adapter)
+      return runtime
     }
+  }
+
+  /** A runtime of the entry `context` describes: managed, the built-in one, or another entry on the user's own Codex. */
+  function createRuntime(context: DriverContext): DriverRuntime {
+    // A managed entry keeps its own runtime and ChatGPT sign-in.
+    if (context.config.setup === 'managed') return options.managed ? options.managed(context) : managedRuntime(context)
+    if (context.builtIn) {
+      const service = options.builtIn()
+      return {
+        ...serviceRuntime(service),
+        // The user's own Codex mirrors its launch settings and sign-out to its settings.json for an older Mousse.
+        vendorMirror: service.vendorMirror(ALL_MIRROR_FIELDS),
+        validateLaunch: (patch) => service.validateLaunch(patch),
+        launchChanged: () => service.launchChanged(),
+        auth: async ({ force }) => readAuth(service, await service.status({ force })),
+        signIn: (session, cwd) => service.login(session, cwd),
+        signOut: () => service.logout(),
+        // The profile owns the built-in service and stops it.
+        stop: () => {}
+      }
+    }
+    return ownedRuntime(context)
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */

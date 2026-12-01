@@ -5,10 +5,12 @@ import { resolveSecretBinding } from '../../src/mms/secrets/secretBinding'
  * A personal bot's secrets, through the real path (bot/thread parity, "use secrets you give it").
  *
  * 1. A bot's `secret_run` goes through the real tool, the profile's real secret host and `runWithSecrets`. It never gets
- *    the service's environment: only the bot's locked command environment plus the secrets it names. On Linux with
- *    bubblewrap it runs in Mousse's sandbox with only its folders and no network; elsewhere it runs as the bot's other
- *    commands do, from its files folder. A thread's agent (the control row) runs as before, with the service's
- *    environment and every folder.
+ *    the service's environment: only the bot's locked command environment plus the secrets it names. It runs as its
+ *    sandbox for Mousse's runner says (`BotCommandSandbox.runner('secret')`): open, in a shell from its files folder
+ *    like the owner's own commands; held, in Mousse's sandbox with only its folders (Linux and macOS, where it runs);
+ *    unavailable, not at all, with the words of the owner's card. A sandbox that fails to start is the sandbox's
+ *    failure (`startFailed`), never the command's. A thread's agent (the control row) runs as before, with the
+ *    service's environment and every folder.
  * 2. A secret the owner gave the bot (filed under its chat thread) is masked in what a turn of its work thread keeps:
  *    the stored messages, the run's recorded result, the native history, the reply to the caller and every file of the
  *    profile. Without the bot's chat thread (the control row), the same turn keeps it in the clear.
@@ -18,22 +20,28 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TurnInput, TurnResult } from '../../src/mms/harness/adapter'
-import { secretTools } from '../../src/mms/run/mcp/appTools/secrets'
+import { secretTools, type SecretToolHost } from '../../src/mms/run/mcp/appTools/secrets'
 import type { AppToolHost } from '../../src/mms/run/mcp/appTools/host'
 import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
-import { botSecretContainment, bubblewrapArgs, findBubblewrap } from '../../src/mms/secrets/botSecretCommand'
+import { onChildPath } from '../../src/mms/bots/sandbox/probe'
+import { runWithSecrets, secretSandboxFailure } from '../../src/mms/secrets/runWithSecrets'
+import { maskCommandOutput, secretMasker } from '../../src/mms/secrets/secretMasking'
 import { SecretRequests } from '../../src/mms/secrets/SecretRequests'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { createSecretToolHost } from '../../src/mms/secrets/secretToolHost'
+import { botSandboxRefusal, type BotSandboxPolicy, type BotSandboxUnavailable } from '../../src/shared/bots/personal/sandbox'
 import { phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from '../run/phase6Fixture'
 
 const VALUE = 'ghp_B0tSecretValue-that-must-never-leak'
 /** An ambient credential of the owner's that no bot was given. */
 const AMBIENT = 'ambient-credential-the-bot-was-never-given'
 const WINDOWS = process.platform === 'win32'
-const BUBBLEWRAP = process.platform === 'linux' ? findBubblewrap() : undefined
+/** Where Mousse's sandbox runs here: Linux with bubblewrap, or macOS. */
+const HELD_HERE = (process.platform === 'linux' && onChildPath('bwrap', process.env) !== undefined) || process.platform === 'darwin'
+const OPEN: BotSandboxPolicy = { kind: 'open', revision: 1 }
+const MISSING: BotSandboxUnavailable = { reason: 'missing_packages', provider: 'Mousse', missing: ['bubblewrap'], repair: 'install' }
 
-describe('a bot\'s secret command is held as its commands are', () => {
+describe('a bot\'s secret command runs as its sandbox says', () => {
   let base: string
   let files: string
   let scratch: string
@@ -62,11 +70,18 @@ describe('a bot\'s secret command is held as its commands are', () => {
     rmSync(base, { recursive: true, force: true })
   })
 
-  /** `secret_run` as the bot's work (thread `work`) or a thread's agent (thread `home`, as its own) calls it. */
-  const tool = (options: { containment?: Parameters<typeof createSecretToolHost>[0]['containment'] } = {}) => {
-    const host = createSecretToolHost({ vault, requests, scratchRoot: join(base, 'profile', 'secrets', 'run'), baseEnv: { ...process.env, MOUSSE_TEST_AMBIENT: AMBIENT }, ...options })
+  /**
+   * `secret_run` as the bot's work (thread `work`) or a thread's agent (thread `home`, as its own) calls it. `policy`:
+   * the bot's sandbox for Mousse's runner, as `BotCommandSandbox.runner` reads it; `host`: the secret host (default the
+   * profile's real one).
+   */
+  const tool = (options: { policy?: BotSandboxPolicy; host?: SecretToolHost } = {}) => {
+    const host = options.host ?? createSecretToolHost({ vault, requests, scratchRoot: join(base, 'profile', 'secrets', 'run'), baseEnv: { ...process.env, MOUSSE_TEST_AMBIENT: AMBIENT } })
     const [, run] = secretTools({ secrets: () => host, botHomeOf: (id: string) => (id === 'work' ? 'home' : undefined) } as unknown as AppToolHost)
-    return (args: Record<string, unknown>, caller: 'bot' | 'thread') => run!.handler(args, {
+    const runner = vi.fn(async () => options.policy ?? OPEN)
+    const startFailed = vi.fn()
+    const runnerFailed = vi.fn()
+    const call = (args: Record<string, unknown>, caller: 'bot' | 'thread') => run!.handler(args, {
       caller: { threadId: caller === 'bot' ? 'work' : 'home', runId: 'r', provider: 'pi', accessLevel: 'manage' },
       turn: {
         threadId: caller === 'bot' ? 'work' : 'home',
@@ -74,13 +89,14 @@ describe('a bot\'s secret command is held as its commands are', () => {
         modeFacts: { readOnly: false, agent: true, build: false },
         ...(caller === 'bot'
           // The bot's check allows the command (an ordinary one, `commandRisk`).
-          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }) } }
+          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }), sandbox: { policy: OPEN, computer: 'Studio', runner, startFailed, runnerFailed } } }
           : { projectPath: files })
       } as never,
       toolCallId: 'c',
       signal: new AbortController().signal,
       transport: 'mcp'
     } as ToolCallContext)
+    return Object.assign(call, { runner, startFailed, runnerFailed })
   }
 
   /** Prints the ambient variable, reads the owner's file, prints the secret (masked), and leaves a mark where it ran. */
@@ -89,66 +105,88 @@ describe('a bot\'s secret command is held as its commands are', () => {
     : `printf "u=%s|" "$MOUSSE_TEST_AMBIENT"; cat "${outside}"; printf "|t=%s|" "$API_TOKEN"; echo ran > ran.txt`
 
   it('a thread\'s agent runs as before: the service\'s environment and every folder (the control row)', async () => {
-    const ran = await tool()({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'thread')
+    const run = tool()
+    const ran = await run({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'thread')
     expect(ran.text).toContain(`u=${AMBIENT}`)
     expect(ran.text).toContain('OWNER-PRIVATE-CONTENT')
     expect(existsSync(join(files, 'ran.txt'))).toBe(true)
+    // A thread's agent has no bot sandbox to read.
+    expect(run.runner).not.toHaveBeenCalled()
   })
 
-  it('where Mousse has no sandbox for it, a bot\'s command runs as its other commands do: from its files folder, with the locked environment and its secret only', async () => {
-    const ran = await tool({ containment: { sandbox: 'none' } })({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'bot')
+  it('open: like the owner\'s own commands, from its files folder, with the locked environment and its secret only', async () => {
+    const run = tool({ policy: OPEN })
+    const ran = await run({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'bot')
+    expect(run.runner).toHaveBeenCalledWith('secret')
     expect(ran.isError).toBeUndefined()
     // The secret it named is there (masked in what it prints); the owner's ambient credential is not.
     expect(ran.text).toContain('[secret API_TOKEN hidden]')
     expect(ran.text).not.toContain(VALUE)
     expect(ran.text).not.toContain(AMBIENT)
+    // Open reaches what the owner's own commands reach.
+    expect(ran.text).toContain('OWNER-PRIVATE-CONTENT')
     expect(existsSync(join(files, 'ran.txt'))).toBe(true)
   })
 
-  it('on this computer, a bot\'s command gets its secret and never the ambient credential; in the Linux sandbox, not the owner\'s file either', async () => {
-    const ran = await tool()({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'bot')
-    expect(ran.isError).toBeUndefined()
-    expect(ran.text).toContain('[secret API_TOKEN hidden]')
-    expect(ran.text).not.toContain(VALUE)
-    expect(ran.text).not.toContain(AMBIENT)
-    expect(existsSync(join(files, 'ran.txt'))).toBe(true)
-    if (BUBBLEWRAP) {
-      expect(ran.text).toContain('u=|')
-      expect(ran.text).not.toContain('OWNER-PRIVATE-CONTENT')
-    }
+  it('unavailable: nothing runs, and the bot gets the words of its owner\'s card', async () => {
+    const run = tool({ policy: { kind: 'unavailable', revision: 2, ...MISSING } })
+    const ran = await run({ command: probe(), secrets: [{ name: 'API_TOKEN' }] }, 'bot')
+    expect(ran).toEqual({ text: botSandboxRefusal(MISSING, 'Studio'), isError: true })
+    expect(existsSync(join(files, 'ran.txt'))).toBe(false)
   })
 
-  it.runIf(BUBBLEWRAP !== undefined)('in the sandbox it has no network, its secret file is there for the command only, and it writes only its folders', async () => {
-    const ran = await tool()({
-      command: `cat "$API_TOKEN_FILE" | wc -c; (echo > /dev/tcp/1.1.1.1/443) 2>&1 | head -1 || true; ls /home 2>&1 | head -1; touch "${join(base, 'owner', 'written.txt')}" 2>&1 | head -1`,
+  it('a sandbox that failed to start is reported as the runner\'s, never as the command\'s failure or the provider\'s', async () => {
+    const failed: BotSandboxUnavailable = { reason: 'userns_blocked', provider: 'Mousse', repair: 'none', detail: 'bwrap: setting up uid map: Permission denied' }
+    const host: SecretToolHost = { usableIn: () => true, masker: () => undefined, request: async () => ({ status: 'cancelled' }) as never, endThread: () => {}, run: async () => ({ exitCode: 1, output: 'bwrap: setting up uid map: Permission denied', timedOut: false, stopped: false, truncated: false, sandboxFailed: failed }) }
+    const run = tool({ policy: { kind: 'held', revision: 3, network: { kind: 'open' } }, host })
+    const ran = await run({ command: 'gh api user', secrets: [{ name: 'API_TOKEN' }] }, 'bot')
+    // Mousse's runner failed to start, not the turn's provider entry.
+    expect(run.runnerFailed).toHaveBeenCalledWith(failed)
+    expect(run.startFailed).not.toHaveBeenCalled()
+    expect(ran).toEqual({ text: botSandboxRefusal(failed, 'Studio'), isError: true })
+  })
+
+  it('held, where the sandbox\'s program is not on this computer: the sandbox\'s start failure, and nothing ran', async () => {
+    // A Linux computer without bubblewrap (bubblewrap looked up on an empty PATH); where `/usr/bin/bwrap` is there after
+    // all, a macOS one without `sandbox-exec`.
+    const platform = existsSync('/usr/bin/bwrap') ? 'darwin' : 'linux'
+    const result = await runWithSecrets({ command: 'echo ran > ran.txt', cwd: files, secrets: [], mask: (text) => text, scratchRoot: join(base, 'run'), baseEnv: { PATH: join(base, 'nothing') }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform })
+    expect(result.sandboxFailed).toMatchObject(platform === 'linux' ? { reason: 'missing_packages', missing: ['bubblewrap'], repair: 'install' } : { reason: 'start_failed' })
+    expect(existsSync(join(files, 'ran.txt'))).toBe(false)
+  })
+
+  it("a sandbox that failed to start keeps what it printed only masked: the owner's card never shows the secret", async () => {
+    const mask = secretMasker([{ name: 'API_TOKEN', value: VALUE }])!
+    // What runWithSecrets reads once the output is masked: the failure is still the sandbox's, its detail masked.
+    const failed = secretSandboxFailure({ platform: 'linux', code: 1, maskedOutput: maskCommandOutput(`bwrap: Can't bind mount ${VALUE}: No such file or directory`, mask) })
+    expect(failed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
+    expect(failed!.detail).toContain('[secret API_TOKEN hidden]')
+    expect(failed!.detail).not.toContain(VALUE)
+  })
+
+  it.skipIf(WINDOWS)('held, where the sandbox prints the secret while failing to start: the failure it reports has it masked', async () => {
+    // A stand-in for bubblewrap on PATH that fails as bubblewrap does, quoting the command's environment.
+    const bin = join(base, 'fake-bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'bwrap'), ['#!/bin/sh', 'echo "bwrap: Can not bind mount $API_TOKEN: No such file or directory" >&2', 'exit 1', ''].join(String.fromCharCode(10)), { mode: 0o755 })
+    const result = await runWithSecrets({ command: 'true', cwd: files, secrets: [{ name: 'API_TOKEN', value: VALUE, as: 'env' }], mask: secretMasker([{ name: 'API_TOKEN', value: VALUE }])!, scratchRoot: join(base, 'run'), baseEnv: { PATH: `${bin}:/usr/bin:/bin` }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform: 'linux' })
+    expect(result.sandboxFailed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
+    expect(JSON.stringify(result)).not.toContain(VALUE)
+  })
+
+  it.runIf(HELD_HERE)('held: its secret and none of the owner\'s files or ambient credentials; it writes only its folders', async () => {
+    const run = tool({ policy: { kind: 'held', revision: 1, network: { kind: 'blocked' } } })
+    const ran = await run({
+      command: `cat "$API_TOKEN_FILE" | wc -c; printf "u=%s|" "$MOUSSE_TEST_AMBIENT"; cat "${outside}" 2>&1 | head -1; touch "${join(base, 'owner', 'written.txt')}" 2>&1 | head -1; echo ran > ran.txt`,
       secrets: [{ name: 'API_TOKEN', as: 'file' }]
     }, 'bot')
+    expect(run.startFailed).not.toHaveBeenCalled()
     expect(ran.text).toContain(String(VALUE.length))
     expect(ran.text).not.toContain(VALUE)
+    expect(ran.text).toContain('u=|')
+    expect(ran.text).not.toContain('OWNER-PRIVATE-CONTENT')
     expect(existsSync(join(base, 'owner', 'written.txt'))).toBe(false)
-  })
-
-  // Where Mousse runs a bot's secret command in its sandbox, by platform: only Linux with bubblewrap. Elsewhere it runs as
-  // the bot's other commands do. (Where bubblewrap is found only matters on Linux.)
-  const where: Array<[string, NodeJS.Platform, string | undefined, 'bubblewrap' | 'none']> = [
-    ['Linux with bubblewrap', 'linux', '/usr/bin/bwrap', 'bubblewrap'],
-    ['Linux without bubblewrap', 'linux', undefined, 'none'],
-    ['macOS, even with a program named bwrap', 'darwin', '/usr/local/bin/bwrap', 'none'],
-    ['Windows', 'win32', undefined, 'none']
-  ]
-  it.each(where)('%s', (_name, platform, bwrap, sandbox) => {
-    expect(botSecretContainment(platform, () => bwrap).sandbox).toBe(sandbox)
-  })
-
-  it('the sandbox has no network and none of the owner\'s folders: only the system\'s, read-only, and the bot\'s own', () => {
-    const args = bubblewrapArgs('true', { cwd: '/bots/files/alpha', writable: ['/bots/files/alpha', '/bots/scratch/act-1'], readOnly: ['/profile/secrets/run/run-x'] }, { exists: (path) => ['/usr', '/etc', '/bin'].includes(path), link: (path) => (path === '/bin' ? 'usr/bin' : undefined) })
-    expect(args).toEqual(expect.arrayContaining(['--unshare-net', '--unshare-pid', '--die-with-parent', '--new-session']))
-    const pairs = (flag: string) => args.flatMap((arg, index) => (arg === flag ? [args[index + 1]!] : []))
-    expect(pairs('--bind')).toEqual(['/bots/files/alpha', '/bots/scratch/act-1'])
-    expect(pairs('--ro-bind')).toEqual(['/usr', '/etc', '/profile/secrets/run/run-x'])
-    // `/bin` stays the system's link into `/usr`; nothing else of this computer (no home folder, `/mnt`, `/var`, `/run`).
-    expect(pairs('--symlink')).toEqual(['usr/bin'])
-    expect(args).not.toContain('--share-net')
+    expect(existsSync(join(files, 'ran.txt'))).toBe(true)
   })
 })
 

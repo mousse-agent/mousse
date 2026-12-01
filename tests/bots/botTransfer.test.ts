@@ -23,7 +23,7 @@ import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClien
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
+import { BOT_TRANSFER_FORMAT_WITH_ASKS, BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -67,8 +67,8 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
   return { fixture, access, memory }
 }
 
-async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask' } = {}) {
-  const prepared = await stageTo(source, target, botId, transferId)
+async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask'; rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
+  const prepared = await stageTo(source, target, botId, transferId, options.rewrite)
   const committed = await target.bots.service.transferImportCommit(transferId, {
     bundleSize: prepared.bundleSize,
     bundleSha256: prepared.bundleSha256,
@@ -79,14 +79,19 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
   return { prepared, committed: importedOf(committed), finalized }
 }
 
-/** Prepares `botId` on the source and streams its bundle and files to the target's staging, in chunks. */
-async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string) {
-  const prepared = await source.bots.service.transferPrepare(botId, transferId)
+/**
+ * Prepares `botId` on the source and streams its bundle and files to the target's staging, in chunks. `rewrite`: the
+ * bundle as another build would have written it (staged whole, with its own size and hash).
+ */
+async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string, rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown>) {
+  let prepared = await source.bots.service.transferPrepare(botId, transferId)
   // Stream bundle in chunks
   let offset = 0
+  const parts: Buffer[] = []
   for (;;) {
     const chunk = source.bots.service.transferRead(botId, transferId, 'bundle', undefined, offset)
-    target.bots.service.transferImportStage(transferId, {
+    if (rewrite) parts.push(Buffer.from(chunk.dataB64, 'base64'))
+    else target.bots.service.transferImportStage(transferId, {
       kind: 'bundle',
       size: prepared.bundleSize,
       offset: chunk.offset,
@@ -94,6 +99,11 @@ async function stageTo(source: BotFixture, target: BotFixture, botId: string, tr
     })
     if (chunk.done) break
     offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
+  }
+  if (rewrite) {
+    const bytes = Buffer.from(JSON.stringify(rewrite(JSON.parse(Buffer.concat(parts).toString('utf8')) as Record<string, unknown>)), 'utf8')
+    target.bots.service.transferImportStage(transferId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
+    prepared = { ...prepared, bundleSize: bytes.length, bundleSha256: createHash('sha256').update(bytes).digest('hex') }
   }
   // Stream every file in chunks
   for (const file of prepared.files) {
@@ -150,6 +160,31 @@ describe('personal bot transfer engine', () => {
     const next = dst.fixture.bots.tools.ownerAsks!.reserve(botId, retry.id, retry.threadId!, { ...input, retryFrom: launch.key })
     expect(next).toMatchObject({ ask: saved!.ask, payload: input.payload })
     expect(next?.key).not.toBe(launch.key)
+  })
+
+  it("carries the owner's command sandbox setting; it starts again at revision 1 on the destination", async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Sandboxed', reply: 'Hello.' })
+    // A new bot starts off, with the network open for when it is on; the owner turns it on and blocks the network.
+    expect(src.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
+    expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, revision: 1 })
+  })
+
+  it('a bot from an older build, whose bundle carries no sandbox setting, arrives with the sandbox off, as every first setting is', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Older', reply: 'Hello.' })
+    // Its source turned the sandbox on, but an older build's bundle (format 2) has no setting to carry.
+    await src.fixture.bots.service.sandboxSet(botId, { sandbox: 'on', network: { kind: 'blocked' } })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_oldbundle0001', { rewrite: ({ sandbox: _sandbox, ...bundle }) => ({ ...bundle, ownerAsks: bundle.ownerAsks ?? [], ownerLaunches: bundle.ownerLaunches ?? [], format: BOT_TRANSFER_FORMAT_WITH_ASKS }) })
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    // The next start finds its row and leaves it.
+    await dst.fixture.bots.reconcileOnStartup()
+    expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
   })
 
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {

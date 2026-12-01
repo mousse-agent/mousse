@@ -7,11 +7,18 @@ import type { BotJournalKind, BotMemoryKind, BotMemoryStatus, BotMemoryWrittenIn
 import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionSpec, BotQuestionStatus } from './questions'
 import type { BotCard } from './cards'
 import type { BotWakeEvent, BotWakeFired } from './wakes'
+import type { BotSandboxSetting } from './sandbox'
 import type { JobSchedule, TellMe } from '../../types'
 
 /** Format version of a personal-bot transfer bundle. */
 export const BOT_TRANSFER_FORMAT = 1
 export const BOT_TRANSFER_FORMAT_WITH_ASKS = 2
+/**
+ * Format 3 carries the owner's command sandbox setting (`sandbox`, docs/plans/bot-sandbox-setting.md). Every bundle is
+ * written in it, so an older Mousse refuses the move at its commit (`transfer_unsupported`) and the bot stays where it
+ * is, rather than arriving there without its setting.
+ */
+export const BOT_TRANSFER_FORMAT_WITH_SANDBOX = 3
 
 /**
  * One chunk of a transfer bundle or file crossing Mousse Net: 32 KiB. A chunk is staged on the target as base64 inside
@@ -313,7 +320,7 @@ export interface BotTransferTurnUsageRow {
 
 /** Complete portable snapshot of a personal bot exported from one computer and imported onto another. */
 export interface BotTransferBundle {
-  format: typeof BOT_TRANSFER_FORMAT | typeof BOT_TRANSFER_FORMAT_WITH_ASKS
+  format: typeof BOT_TRANSFER_FORMAT | typeof BOT_TRANSFER_FORMAT_WITH_ASKS | typeof BOT_TRANSFER_FORMAT_WITH_SANDBOX
   transferId: string
   botId: string
   exportedAt: string
@@ -339,6 +346,8 @@ export interface BotTransferBundle {
   ownerLaunches?: BotTransferOwnerLaunchRow[]
   turnUsage: BotTransferTurnUsageRow[]
   files: BotTransferFileEntry[]
+  /** The owner's command sandbox setting (format 3). Its revision starts again at 1 on the destination. */
+  sandbox?: Pick<BotSandboxSetting, 'sandbox' | 'network'>
 }
 
 /** Result of preparing a bot for export on the source computer. */

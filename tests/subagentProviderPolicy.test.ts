@@ -17,11 +17,13 @@ import type { ClaudeTurnIntegrations } from '../src/mms/harness/vendors/claude/i
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { CLAUDE_TURN_EXTRA_ARGS } from '../src/mms/harness/vendors/claude/turnFrames'
 import type { CodexLaunch, CodexProcess } from '../src/mms/harness/vendors/codex/CodexAppServerClient'
-import { codexBotSandbox, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_PROFILE, codexBotSandbox, codexBotSandboxConfig, codexBotSandboxKey, codexTurnPolicy } from '../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MODEL_PROVIDER, CodexProviderService, type CodexChatInput } from '../src/mms/harness/vendors/codex/CodexProviderService'
 import { CodexAdapter } from '../src/mms/harness/drivers/codex/adapter'
 import { codexFixtureAccessToken } from '../src/mms/run/testkit/codexAppServerReplay'
 import type { ChildTurnPolicy } from '../src/mms/harness/adapter'
+import type { BotSandboxPolicy } from '../src/shared/bots/personal/sandbox'
+import type { NeutralTool } from '../src/shared/harness/tools'
 
 const SHARED: ChildTurnPolicy = { readOnly: true }
 const ISOLATED: ChildTurnPolicy = { readOnly: false }
@@ -69,21 +71,72 @@ describe('policy table: permission decisions', () => {
     expect(codexTurnPolicy(child, permissionMode)).toEqual(expected)
   })
 
-  it('a bot turn asks (untrusted): read-only without "run commands", workspace-write over its own folders with it', () => {
-    expect(codexTurnPolicy(undefined, 'ask', { shell: false, writableRoots: [] })).toEqual(SUPERVISED)
-    expect(codexTurnPolicy(undefined, 'ask', { shell: true, writableRoots: ['/p/files/b1', '/home/me/site'] })).toEqual({
-      approvalPolicy: 'untrusted',
-      sandbox: 'workspace-write',
-      sandboxPolicy: { type: 'workspaceWrite', writableRoots: ['/p/files/b1', '/home/me/site'], networkAccess: false, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+  // A bot's turn always asks (untrusted), so every command Codex doesn't trust and every patch reaches its authority. What
+  // its commands run with: the grant ("run commands") times the sandbox policy read on its computer, times the platform.
+  const workspace = { roots: ['/home/me/site', '/home/me/ref'], access: 'read' as const, writeRoots: ['/home/me/site', '/p/files/b1'], scratch: '/p/scratch/a', files: '/p/files/b1' }
+  const writableRoots = ['/home/me/site', '/p/files/b1', '/p/scratch/a']
+  const SHELL = new Set(['read', 'shell'] as const)
+  const READ = new Set(['read'] as const)
+  const held = (network: 'open' | 'blocked') => ({ policy: { kind: 'held' as const, revision: 3, network: { kind: network } } })
+  const open = { policy: { kind: 'open' as const, revision: 4 } }
+  const unavailable = { policy: { kind: 'unavailable' as const, revision: 5, reason: 'start_failed' as const, provider: 'Codex', repair: 'none' as const } }
+  const workspaceWrite = (networkAccess: boolean) => ({
+    approvalPolicy: 'untrusted',
+    sandbox: 'workspace-write',
+    sandboxPolicy: { type: 'workspaceWrite', writableRoots, networkAccess, excludeTmpdirEnvVar: true, excludeSlashTmp: true }
+  })
+  const PROFILE = { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE }
+  const OPEN = { approvalPolicy: 'untrusted', sandbox: 'danger-full-access', sandboxPolicy: { type: 'dangerFullAccess' } }
+  it.each([
+    ['held, network blocked, Linux', SHELL, held('blocked'), 'linux', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: false } } }],
+    ['held, network open, macOS', SHELL, held('open'), 'darwin', PROFILE, { [`permissions.${CODEX_BOT_PROFILE}`]: { network: { enabled: true } } }],
+    ['held, network blocked, Windows', SHELL, held('blocked'), 'win32', workspaceWrite(false), { 'sandbox_workspace_write.network_access': false, 'sandbox_workspace_write.writable_roots': writableRoots }],
+    ['held, network open, Windows', SHELL, held('open'), 'win32', workspaceWrite(true), { 'sandbox_workspace_write.network_access': true }],
+    ['off (open), Linux', SHELL, open, 'linux', OPEN, {}],
+    ['off (open), Windows', SHELL, open, 'win32', OPEN, {}],
+    ['unavailable', SHELL, unavailable, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['no sandbox given', SHELL, undefined, 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['without "run commands", held', READ, held('open'), 'linux', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }],
+    ['without "run commands", off', READ, open, 'win32', SUPERVISED, { 'features.shell_tool': false, 'features.unified_exec': false }]
+  ] as const)('a bot turn with commands %s', (_name, tools, sandbox, platform, policy, config) => {
+    const codex = codexBotSandbox({ tools, workspace, ...(sandbox ? { sandbox } : {}) }, { platform, codexPackage: '/opt/codex' })
+    expect(codexTurnPolicy(undefined, 'ask', codex)).toEqual(policy)
+    expect(codexBotSandboxConfig(codex)).toMatchObject(config)
+    // Command tools are off exactly when the bot has no commands here.
+    expect('features.shell_tool' in codexBotSandboxConfig(codex)).toBe(policy === SUPERVISED)
+  })
+
+  it("a held bot on Linux and macOS reads the system's programs, its read-only folders and Codex's package, and writes only its own folders", () => {
+    expect(codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform: 'linux', codexPackage: '/opt/codex' }))[`permissions.${CODEX_BOT_PROFILE}`]).toEqual({
+      filesystem: { ':minimal': 'read', ':root': 'deny', '/home/me/ref': 'read', '/opt/codex': 'read', ...Object.fromEntries(writableRoots.map((root) => [root, 'write'])) },
+      network: { enabled: false }
     })
-    // A bot's grant decides it: the folders it may write, its files folder and scratch, only with shell. On Linux and
-    // macOS under Mousse's profile; on Windows in the `workspaceWrite` sandbox, as before.
-    const workspace = { roots: ['/home/me/site', '/home/me/ref'], access: 'read' as const, writeRoots: ['/home/me/site', '/p/files/b1'], scratch: '/p/scratch/a', files: '/p/files/b1' }
-    const writableRoots = ['/home/me/site', '/p/files/b1', '/p/scratch/a']
-    expect(codexBotSandbox({ tools: new Set(['read', 'shell']), workspace }, { platform: 'linux' })).toEqual({ shell: true, writableRoots, profile: { base: ':minimal', readable: ['/home/me/ref'], closed: [] } })
-    expect(codexBotSandbox({ tools: new Set(['read', 'shell']), workspace }, { platform: 'win32' })).toEqual({ shell: true, writableRoots })
-    expect(codexBotSandbox({ tools: new Set(['read']), workspace }, { platform: 'win32' })).toEqual({ shell: false, writableRoots: [] })
-    expect(codexBotSandbox({})).toEqual({ shell: false, writableRoots: [] })
+  })
+
+  it("on macOS a held bot also reads Homebrew's folders where they are, so its programs (gh, git) start, and the shared temporary folders are denied; never elsewhere", () => {
+    const filesystem = (platform: NodeJS.Platform, present: readonly string[]) =>
+      (codexBotSandboxConfig(codexBotSandbox({ tools: SHELL, workspace, sandbox: held('blocked') }, { platform, codexPackage: '/opt/codex', exists: (path) => present.includes(path) }))[`permissions.${CODEX_BOT_PROFILE}`] as { filesystem: Record<string, string> }).filesystem
+    expect(filesystem('darwin', ['/opt/homebrew'])).toMatchObject({ '/opt/homebrew': 'read', ':root': 'deny', '/private/tmp': 'deny', '/private/var/tmp': 'deny' })
+    expect(filesystem('darwin', ['/opt/homebrew'])).not.toHaveProperty(['/usr/local'])
+    expect(filesystem('darwin', ['/opt/homebrew', '/usr/local'])).toMatchObject({ '/opt/homebrew': 'read', '/usr/local': 'read' })
+    expect(filesystem('linux', ['/opt/homebrew', '/usr/local'])).not.toHaveProperty(['/opt/homebrew'])
+    // Linux mounts no /tmp at all; only macOS's profile lets commands write the shared temporary folders unless denied.
+    expect(filesystem('linux', [])).not.toHaveProperty(['/private/tmp'])
+  })
+
+  it("a loaded thread's key changes with what the commands run with, the network and the owner's setting revision", () => {
+    const key = (tools: ReadonlySet<NeutralTool>, policy: BotSandboxPolicy) => codexBotSandboxKey(codexBotSandbox({ tools, workspace, sandbox: { policy } }, { platform: 'win32' }))
+    const keys = [
+      key(SHELL, held('blocked').policy),
+      key(SHELL, held('open').policy),
+      key(SHELL, { ...held('blocked').policy, revision: 9 }),
+      key(SHELL, open.policy),
+      key(SHELL, { ...open.policy, revision: 6 }),
+      key(SHELL, unavailable.policy),
+      key(READ, open.policy)
+    ]
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(key(SHELL, held('blocked').policy)).toBe(keys[0])
   })
 })
 

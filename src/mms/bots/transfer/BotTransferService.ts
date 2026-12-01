@@ -26,6 +26,7 @@ import {
   type BotModelSlots
 } from '../../../shared/bots/personal/definition'
 import type { BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
 import { BOT_THREADS_PERMISSION, botGrantTool, canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
 import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
@@ -33,6 +34,7 @@ import {
   BOT_TRANSFER_CHUNK_BYTES,
   BOT_TRANSFER_FORMAT,
   BOT_TRANSFER_FORMAT_WITH_ASKS,
+  BOT_TRANSFER_FORMAT_WITH_SANDBOX,
   BOT_TRANSFER_MAX_BUNDLE_BYTES,
   BOT_TRANSFER_MAX_FILES,
   BOT_TRANSFER_MAX_FILE_BYTES,
@@ -386,11 +388,14 @@ function assertValidBundle(raw: unknown, expectedTransferId: string): BotTransfe
     throw new BotTransferError('transfer_invalid', 'The transferred bot data is invalid.')
   }
   const b = raw as Partial<BotTransferBundle>
-  if (b.format !== BOT_TRANSFER_FORMAT && b.format !== BOT_TRANSFER_FORMAT_WITH_ASKS) {
+  if (b.format !== BOT_TRANSFER_FORMAT && b.format !== BOT_TRANSFER_FORMAT_WITH_ASKS && b.format !== BOT_TRANSFER_FORMAT_WITH_SANDBOX) {
     throw new BotTransferError('transfer_unsupported', 'This bot transfer format is not supported by this version of Mousse.')
   }
   if (b.format === BOT_TRANSFER_FORMAT_WITH_ASKS && (!Array.isArray(b.ownerAsks) || !Array.isArray(b.ownerLaunches)))
     throw new BotTransferError('transfer_invalid', 'The saved asks are missing from this bot transfer.')
+  if (b.format === BOT_TRANSFER_FORMAT_WITH_SANDBOX && (!b.sandbox || (b.sandbox.sandbox !== 'on' && b.sandbox.sandbox !== 'off') || !isBotSandboxNetwork(b.sandbox.network) ||
+    (b.ownerAsks !== undefined && !Array.isArray(b.ownerAsks)) || (b.ownerLaunches !== undefined && !Array.isArray(b.ownerLaunches))))
+    throw new BotTransferError('transfer_invalid', "The bot's command sandbox setting is missing from this bot transfer.")
   if (b.transferId !== expectedTransferId) {
     throw new BotTransferError('transfer_invalid', 'Transfer id does not match the staged bundle.')
   }
@@ -606,6 +611,12 @@ export class BotTransferService {
       if (oldest) this.retiredTransfers.delete(oldest)
     }
     return { retired: true }
+  }
+
+  /** The owner's command sandbox setting the bundle carries (a bot without its row: the held default). */
+  private sandboxOf(botId: string): NonNullable<BotTransferBundle['sandbox']> {
+    const setting = this.host.store.sandboxSetting(botId) ?? BOT_SANDBOX_DEFAULT
+    return { sandbox: setting.sandbox, network: { kind: setting.network.kind } }
   }
 
   private buildExportBundle(
@@ -919,7 +930,7 @@ export class BotTransferService {
       }))
 
     const bundle: BotTransferBundle = {
-      format: ownerAsks.length ? BOT_TRANSFER_FORMAT_WITH_ASKS : BOT_TRANSFER_FORMAT,
+      format: BOT_TRANSFER_FORMAT_WITH_SANDBOX,
       transferId,
       botId,
       exportedAt: new Date(this.host.now()).toISOString(),
@@ -943,7 +954,8 @@ export class BotTransferService {
       jobs,
       ...(ownerAsks.length ? { ownerAsks, ownerLaunches } : {}),
       turnUsage,
-      files
+      files,
+      sandbox: this.sandboxOf(botId)
     }
     return { bundle, files, byPath }
   }
@@ -1149,6 +1161,12 @@ export class BotTransferService {
           bundle.registry.createdAt,
           bundle.registry.pausedReason
         )
+
+        // The owner's command sandbox setting; one from before it (format 1 or 2) gets the default, off, as every first
+        // setting does (`BOT_SANDBOX_DEFAULT`). Support is checked again here when its first turn starts.
+        const sandbox = bundle.sandbox ?? BOT_SANDBOX_DEFAULT
+        store.run("INSERT INTO bot_sandbox(bot_id, sandbox, network_json, revision, updated_at) VALUES(?, ?, ?, 1, ?) ON CONFLICT(bot_id) DO UPDATE SET sandbox = excluded.sandbox, network_json = excluded.network_json, revision = 1, updated_at = excluded.updated_at",
+          botId, sandbox.sandbox, JSON.stringify({ kind: sandbox.network.kind }), new Date(this.host.now()).toISOString())
 
         // Grants (active + off:*).
         for (const grant of bundle.grants) {

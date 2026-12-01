@@ -145,6 +145,11 @@ export interface BotAllowed {
   /** `make_image` (#1088): the owner picked an image model in Runs on. Absent: no line about pictures. */
   images?: true
   /**
+   * The command sandbox's line (`botSandboxSystemLine`), under "Run commands" when the bot may run them: on, with or
+   * without the network, off, or unable to start here. Absent: no line.
+   */
+  sandboxLine?: string
+  /**
    * Which of commands, the browser, the owner's threads, MCP, skills and the automation tools the owner switched off for
    * this bot (About → Can use): each is named as off, and the power notes (`botPowerNotes`) neither offer to ask for it
    * nor say it has it. Absent: none.
@@ -201,6 +206,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
     'What your owner allows now (current; it replaces anything said earlier in this chat)',
     `- Search the web and read pages: ${yes(allowed.web)}`,
     `- Run commands: ${off('shell') ? BOT_SWITCHED_OFF_ANSWER : !allowed.shell ? 'no' : allowed.fullCommands ? 'yes, any command without asking' : "yes; destructive ones wait for your owner's OK"}`,
+    ...(allowed.sandboxLine && allowed.shell && !off('shell') ? [allowed.sandboxLine] : []),
     `- Use the browser (your own): ${off('browser') ? BOT_SWITCHED_OFF_ANSWER : allowed.browser && browserOffline ? "yes, but it can't open on this run" : yes(allowed.browser)}`,
     `- Use your owner's threads: ${off('threads') ? BOT_SWITCHED_OFF_ANSWER : !allowed.threads ? 'no' : lane === 'chat' ? "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when your owner's message asks for it" : "yes: list, search, read and wait on them, and start, message, steer, stop, fork or archive one, or change its queue, when the work your owner asked for needs it"}`,
     `- Use apps on this computer: ${off('computer') ? BOT_SWITCHED_OFF_ANSWER : !allowed.computer ? 'no' : allowed.mcpNotHere ? 'not in this consult' : lane === 'chat' ? 'yes, in your work' : 'yes'}`,
@@ -302,24 +308,6 @@ export function botMousseTextHash(): string {
  */
 export function botMousseText(systemText?: BotSystemText): string {
   return systemText?.chat?.text ?? BOT_CHAT_MOUSSE_TEXT
-}
-
-/** The heading that starts the generated "what your owner allows" block (`botAllowedText`). */
-const BOT_ALLOWED_HEADING = 'What your owner allows now ('
-
-/** The "Run commands" line when the owner allows them, and what it becomes where they can't run (`botShellWithheld`). */
-const BOT_SHELL_YES = /^- Run commands: yes.*$/m
-export const BOT_SHELL_WITHHELD_LINE = "- Run commands: allowed, but not available on this computer (it has no sandbox for a bot's commands), so asking won't help"
-
-/**
- * A bot's system text for a runtime that withholds commands although the owner allows them (a Claude Code instance
- * locked for bots, with no proven sandbox here): its "Run commands" line says so, instead of "yes". Only inside the
- * generated allowed block, which comes after the owner's words and their edit: a line of theirs is never rewritten.
- */
-export function botShellWithheld(text: string): string {
-  const at = text.lastIndexOf(BOT_ALLOWED_HEADING)
-  if (at < 0) return text
-  return text.slice(0, at) + text.slice(at).replace(BOT_SHELL_YES, BOT_SHELL_WITHHELD_LINE)
 }
 
 /**

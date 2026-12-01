@@ -15,6 +15,9 @@ import { MmsProfileServices } from '../../src/mms/MmsProfileServices'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
 import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService'
 
+/** Background commands run like the owner's own (the bot's sandbox is off). */
+const OPEN_SANDBOX = { kind: 'open', revision: 1 } as const
+
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
@@ -35,7 +38,7 @@ async function botCommand(services: MmsProfileServices, command: string): Promis
   const checks = engine as unknown as { holdsCommands(botId: string): boolean; turnHoldsCommands(row: unknown): boolean }
   vi.spyOn(checks, 'holdsCommands').mockReturnValue(true)
   vi.spyOn(checks, 'turnHoldsCommands').mockReturnValue(true)
-  const { watcherId } = engine.startWatcher(bot.id, turn.id, { command, brief: 'Say how the build went.' })
+  const { watcherId } = engine.startWatcher(bot.id, turn.id, { sandbox: OPEN_SANDBOX, command, brief: 'Say how the build went.' })
   return { botId: bot.id, watcherId }
 }
 
