@@ -7,7 +7,7 @@
  * or this one), other platforms, the same platform, an unknown platform, and a name nobody shares.
  */
 import { describe, expect, it } from 'vitest'
-import { computerUpdateRows, computersUsingThis, groupByVersion, oneWayNodes, skippedText, type ComputerUpdateRow } from '../../src/renderer/lib/updateEverywhere'
+import { computerUpdateRows, computersUsingThis, groupByVersion, oneWayNodes, type ComputerUpdateRow } from '../../src/renderer/lib/updateEverywhere'
 import type { Device } from '../../src/renderer/lib/netDevices'
 import type { NetEngineDevice } from '../../src/shared/netEngine/local'
 import type { RolloutRow } from '../../src/shared/updateRollout'
@@ -29,21 +29,21 @@ const line = (row: ComputerUpdateRow) => `${row.name}|${STATE_WORD[row.state]}|$
 
 type Case = [string, Device[], RolloutRow[] | undefined, string[], string | undefined]
 const cases: Case[] = [
-  ['updates from here (plan: request)', [device('a', { ...behind, update: takes })], [{ node: 'a', name: 'a', via: 'request', phase: 'ready' }], [], 'a|updates|Updates from here|10-second countdown there'],
-  ['updates over SSH (plan: ssh)', [device('a', { ...behind, update: cannot })], [{ node: 'a', name: 'a', via: 'ssh', phase: 'ready' }], [], 'a|updates|Updates over SSH|Installs over SSH'],
-  ["Mousse isn't open there (plan: manual)", [device('a', { ...behind, update: selfOnly })], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: "Mousse isn't open there" }], [], "a|skipped|Mousse isn't open there|Skipped · Mousse isn't open there"],
-  ['offline (plan: offline)', [device('a', { ...behind, state: 'closed', update: selfOnly })], [{ node: 'a', name: 'a', via: 'request', phase: 'offline', error: 'Offline' }], [], 'a|skipped|Offline|Skipped · offline'],
-  ['its own reason (plan: manual)', [device('a', { ...behind, update: cannot })], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: 'x' }], [], 'a|skipped|Updates on macOS need a signed build|Skipped · updates on macOS need a signed build'],
-  ['too old to report its update', [device('a', behind)], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: 'Too old to update from here' }], [], 'a|skipped|Too old to update from here|Skipped · too old to update from here'],
-  ['before the plan is read: the way its Devices row offers', [device('a', { ...behind, update: takes })], undefined, [], 'a|updates|Updates from here|10-second countdown there'],
-  ['paired one way, behind', [device('a', { ...behind, update: takes })], [], ['a'], 'a|skipped|Paired one way|Skipped · paired one way'],
-  ['paired one way, never said its version', [device('a')], [], ['a'], 'a|skipped|Paired one way|Skipped · paired one way'],
+  ['updates from here (plan: request)', [device('a', { ...behind, update: takes })], [{ node: 'a', name: 'a', via: 'request', phase: 'ready' }], [], 'a|updates|Updates from here|Preparing'],
+  ['updates over SSH (plan: ssh)', [device('a', { ...behind, update: cannot })], [{ node: 'a', name: 'a', via: 'ssh', phase: 'ready' }], [], 'a|updates|Updates over SSH|Over SSH'],
+  ["Mousse isn't open there (plan: manual)", [device('a', { ...behind, update: selfOnly })], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: "Mousse isn't open there" }], [], "a|skipped|Mousse isn't open there|Mousse closed"],
+  ['offline (plan: offline)', [device('a', { ...behind, state: 'closed', update: selfOnly })], [{ node: 'a', name: 'a', via: 'request', phase: 'offline', error: 'Offline' }], [], 'a|skipped|Offline|Offline'],
+  ['its own reason (plan: manual)', [device('a', { ...behind, update: cannot })], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: 'x' }], [], 'a|skipped|Updates on macOS need a signed build|Unsigned build'],
+  ['too old to report its update', [device('a', behind)], [{ node: 'a', name: 'a', via: 'manual', phase: 'manual', error: 'Too old to update from here' }], [], 'a|skipped|Too old to update from here|Too old'],
+  ['before the plan is read: the way its Devices row offers', [device('a', { ...behind, update: takes })], undefined, [], 'a|updates|Updates from here|Preparing'],
+  ['paired one way, behind', [device('a', { ...behind, update: takes })], [], ['a'], 'a|skipped|Paired one way|One-way pairing'],
+  ['paired one way, never said its version', [device('a')], [], ['a'], 'a|skipped|Paired one way|One-way pairing'],
   ['already on the version', [device('a', { version: '0.9.4', newerThanThis: true })], [], [], 'a|current|Up to date|Up to date'],
-  ['another channel', [device('a', { version: '0.9.5-nightly.20261120.1', otherChannel: true })], [], [], 'a|skipped|Other update channel|Skipped · other update channel'],
-  ['a development build', [device('a', { version: '0.0.0-dev' })], [], [], 'a|skipped|Development build|Skipped · development build'],
+  ['another channel', [device('a', { version: '0.9.5-nightly.20261120.1', otherChannel: true })], [], [], 'a|skipped|Other update channel|Other channel'],
+  ['a development build', [device('a', { version: '0.0.0-dev' })], [], [], 'a|skipped|Development build|Development build'],
   ['a phone', [device('a', { ...behind, kind: 'phone' })], [], [], undefined],
   ['revoked', [device('a', { ...behind, revoked: true })], [], [], undefined],
-  ['known only to the plan', [], [{ node: 'z', name: 'Server', via: 'ssh', phase: 'ready', from: '0.9.1' }], [], 'Server|updates|Updates over SSH|Installs over SSH']
+  ['known only to the plan', [], [{ node: 'z', name: 'Server', via: 'ssh', phase: 'ready', from: '0.9.1' }], [], 'Server|updates|Updates over SSH|Over SSH']
 ]
 
 describe('computerUpdateRows', () => {
@@ -57,7 +57,7 @@ describe('computerUpdateRows', () => {
     expect(line(run([])[0])).toBe('This computer|updates|Downloads, then restarts|Restarts last')
     expect(line(run([], undefined, [], '0.9.4', '0.9.4')[0])).toBe('This computer|current|Up to date|Up to date')
     const manual: RolloutRow = { node: 'self', name: 'Studio', via: 'manual', phase: 'manual', error: "This app can't install updates" }
-    expect(line(run([], [manual])[0])).toBe("This computer|skipped|This app can't install updates|Skipped · this app can't install updates")
+    expect(line(run([], [manual])[0])).toBe("This computer|skipped|This app can't install updates|Update manually")
   })
 
   it('lists each computer once: this one, then the ones updated, the skipped ones and the current ones, in list order', () => {
@@ -103,10 +103,6 @@ describe('computerUpdateRows', () => {
     expect(rows[0].name).toBe('This computer')
   })
 
-  it('keeps a name as written after "Skipped ·"', () => {
-    expect(skippedText("Mousse isn't open there")).toBe("Skipped · Mousse isn't open there")
-    expect(skippedText('SSH login failed')).toBe('Skipped · SSH login failed')
-  })
 })
 
 describe('the update list grouped by version', () => {

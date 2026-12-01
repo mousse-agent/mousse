@@ -1,11 +1,32 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 import type { RemoteUpdateToast as Toast } from '../../../shared/remoteUpdates'
 import { ToastView } from '../ui/Toast'
+
+export const secondsUntilUpdate = (installAt: number, now: number): number =>
+  Math.max(0, Math.ceil((installAt - now) / 1000))
+
+/** A display clock for scheduled updates. The deadline still belongs to the service. */
+export function useUpdateCountdownClock(installAt: number | undefined): number {
+  const [, tick] = useReducer((count: number) => count + 1, 0)
+  useEffect(() => {
+    if (installAt === undefined) return
+    if (installAt <= Date.now()) {
+      tick()
+      return
+    }
+    const timer = setInterval(() => {
+      tick()
+      if (Date.now() >= installAt) clearInterval(timer)
+    }, 250)
+    return () => clearInterval(timer)
+  }, [installAt])
+  return Date.now()
+}
 
 /** "Updating from Agigo in 10 s · Cancel", or, while more turns run than were confirmed, that it waits for them. */
 export function remoteUpdateText(toast: Toast, now: number): string {
   if (toast.waiting) return `Updating from ${toast.from} when turns finish`
-  const seconds = Math.max(0, Math.ceil((toast.installAt - now) / 1000))
+  const seconds = secondsUntilUpdate(toast.installAt, now)
   return seconds > 0 ? `Updating from ${toast.from} in ${seconds} s` : `Updating from ${toast.from}…`
 }
 
@@ -23,7 +44,7 @@ export function RemoteUpdateToastView({ toast, now, onCancel }: { toast: Toast |
 /** Another of the user's computers is updating this one: the countdown, in every window, with Cancel. */
 export function RemoteUpdateToast() {
   const [toast, setToast] = useState<Toast | null>(null)
-  const [now, setNow] = useState(() => Date.now())
+  const now = useUpdateCountdownClock(toast?.waiting ? undefined : toast?.installAt)
   useEffect(() => {
     const updates = window.mousse?.updates
     if (!updates?.onRemoteToast) return
@@ -35,12 +56,6 @@ export function RemoteUpdateToast() {
       off()
     }
   }, [])
-  useEffect(() => {
-    if (!toast || toast.waiting) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 250)
-    return () => clearInterval(timer)
-  }, [toast])
   return (
     <RemoteUpdateToastView
       toast={toast}

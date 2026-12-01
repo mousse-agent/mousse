@@ -1,6 +1,7 @@
 import { compareVersions, isDevBuild } from '../../shared/net/version'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
 import { rolloutTargets, SELF_NODE, type RolloutRow } from '../../shared/updateRollout'
+import { NO_DESKTOP_APP_REASON } from '../../shared/updates'
 import { computerUpdateWay } from '../components/netEngine/computerUpdate'
 import { engineSides } from '../components/netEngine/engineRows'
 import type { Device } from './netDevices'
@@ -26,7 +27,7 @@ export interface ComputerUpdateRow {
   state: ComputerUpdateState
   /** How it updates, or why it can't, in a few words. */
   how: string
-  /** What Update everywhere does there. */
+  /** What Update everywhere does there, or its short reason for skipping. */
   plan: string
   /** The full reason, for the tooltip. */
   detail?: string
@@ -51,15 +52,23 @@ export interface ComputerUpdateInput {
 
 const SELF_HOW = 'Downloads, then restarts'
 const WAYS: Record<'request' | 'ssh', { how: string; plan: string }> = {
-  request: { how: 'Updates from here', plan: '10-second countdown there' },
-  ssh: { how: 'Updates over SSH', plan: 'Installs over SSH' }
+  request: { how: 'Updates from here', plan: 'Preparing' },
+  ssh: { how: 'Updates over SSH', plan: 'Over SSH' }
 }
 
-/** "Skipped · offline": the reason in lower case, a name kept as written. */
-export function skippedText(reason: string): string {
-  const first = reason.split(' ')[0]
-  const keep = first === 'Mousse' || /^[A-Z]{2}/.test(first)
-  return `Skipped · ${keep ? reason : reason.charAt(0).toLowerCase() + reason.slice(1)}`
+/** The full reason stays on the row's tooltip. */
+function shortSkipReason(reason: string): string {
+  switch (reason.replace(/\.$/, '')) {
+    case NO_DESKTOP_APP_REASON.slice(0, -1): return 'CLI updates manually'
+    case 'Offline': return 'Offline'
+    case "Mousse isn't open there": return 'Mousse closed'
+    case 'Too old to update from here': return 'Too old'
+    case 'Paired one way': return 'One-way pairing'
+    case 'Other update channel': return 'Other channel'
+    case 'Development build': return 'Development build'
+    case 'Updates on macOS need a signed build': return 'Unsigned build'
+    default: return 'Update manually'
+  }
 }
 
 const below = (version: string | undefined, target: string | undefined): boolean =>
@@ -74,7 +83,7 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
   const ownPlan = planned.get(SELF_NODE)
   const self: ComputerUpdateRow =
     ownPlan?.via === 'manual'
-      ? { node: SELF_NODE, name: 'This computer', from: current, state: 'blocked', how: ownPlan.error ?? 'Update it by hand', plan: skippedText(ownPlan.error ?? 'Update it by hand') }
+      ? { node: SELF_NODE, name: 'This computer', from: current, state: 'blocked', how: ownPlan.error ?? 'Update it by hand', plan: shortSkipReason(ownPlan.error ?? 'Update it by hand') }
       : ownPlan || below(current, target)
         ? { node: SELF_NODE, name: 'This computer', from: current, state: 'available', how: SELF_HOW, plan: 'Restarts last' }
         : { node: SELF_NODE, name: 'This computer', from: current, state: 'up-to-date', how: 'Up to date', plan: 'Up to date' }
@@ -92,29 +101,30 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
       continue
     }
     if (row?.phase === 'offline') {
-      rows.push({ ...base, state: 'blocked', how: 'Offline', plan: skippedText('Offline') })
+      rows.push({ ...base, state: 'blocked', how: 'Offline', plan: 'Offline' })
       continue
     }
     if (row) {
       const reason = way?.kind === 'there' ? way.reason : (row.error ?? 'Update it there')
-      rows.push({ ...base, state: 'blocked', how: reason, plan: skippedText(reason), detail: way?.kind === 'there' ? way.hint : row.error })
+      const skipReason = row.error === NO_DESKTOP_APP_REASON ? row.error : reason
+      rows.push({ ...base, state: 'blocked', how: reason, plan: shortSkipReason(skipReason), detail: way?.kind === 'there' ? way.hint : row.error })
       continue
     }
     if (way?.kind === 'request' || way?.kind === 'ssh') {
       // Before the plan is read: the way its Devices row offers.
-      rows.push({ ...base, state: plan ? 'blocked' : 'available', ...WAYS[way.kind] })
+      rows.push({ ...base, state: plan ? 'blocked' : 'available', ...WAYS[way.kind], ...(plan ? { plan: 'Update manually' } : {}) })
       continue
     }
     if (way?.kind === 'there') {
-      rows.push({ ...base, state: 'blocked', how: way.reason, plan: skippedText(way.reason), detail: way.hint })
+      rows.push({ ...base, state: 'blocked', how: way.reason, plan: shortSkipReason(way.reason), detail: way.hint })
       continue
     }
     if (device.otherChannel) {
-      rows.push({ ...base, state: 'blocked', how: 'Other update channel', plan: skippedText('Other update channel') })
+      rows.push({ ...base, state: 'blocked', how: 'Other update channel', plan: 'Other channel' })
       continue
     }
     if (device.version && isDevBuild(device.version)) {
-      rows.push({ ...base, state: 'blocked', how: 'Development build', plan: skippedText('Development build') })
+      rows.push({ ...base, state: 'blocked', how: 'Development build', plan: 'Development build' })
       continue
     }
     if (device.version && target && !below(device.version, target)) {
@@ -122,7 +132,7 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
       continue
     }
     // Never said its version: one that only uses this computer says nothing to it.
-    if (oneWay.has(device.node)) rows.push({ ...base, state: 'blocked', how: 'Paired one way', plan: skippedText('Paired one way') })
+    if (oneWay.has(device.node)) rows.push({ ...base, state: 'blocked', how: 'Paired one way', plan: 'One-way pairing' })
   }
   // A computer the plan has and the list does not (yet): as the plan says.
   for (const row of plan ?? []) {
@@ -132,7 +142,7 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
     if (targets.has(row.node) && (row.via === 'request' || row.via === 'ssh')) rows.push({ ...base, state: 'available', ...WAYS[row.via] })
     else {
       const reason = row.error ?? 'Update it there'
-      rows.push({ ...base, state: 'blocked', how: reason, plan: skippedText(reason) })
+      rows.push({ ...base, state: 'blocked', how: reason, plan: shortSkipReason(reason) })
     }
   }
   const rank = (row: ComputerUpdateRow): number => (row.state === 'available' ? 0 : row.state === 'up-to-date' ? 2 : 1)

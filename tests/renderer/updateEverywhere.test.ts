@@ -10,7 +10,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { UpdateState } from '../../src/shared/updates'
+import { NO_DESKTOP_APP_REASON, type UpdateState } from '../../src/shared/updates'
 import type { Rollout, RolloutRow } from '../../src/shared/updateRollout'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -112,6 +112,9 @@ const click = async (name: string) => {
   await act(async () => target.click())
 }
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]:not(.downloads-popover)')
+const confirmationRows = () => [...(dialog()?.querySelectorAll('li') ?? [])].map(
+  (row) => [...row.children].flatMap((part) => part.children.length ? [...part.children] : [part]).map((part) => part.textContent)
+)
 
 /** The update list's computers as the person reads them: each version line, then the computers under it. */
 function versionGroups(): Array<{ version: string; computers: string[] }> {
@@ -147,17 +150,18 @@ describe('Update everywhere', () => {
     const confirm = dialog()!
     expect(confirm.querySelector('h3')?.textContent).toBe('Update 2 computers?')
     expect(confirm.textContent?.match(/v0\.9\.4/g)).toHaveLength(1)
-    const rows = [...confirm.querySelectorAll('li')].map((row) => row.textContent)
-    expect(rows).toEqual([
-      'This computerRestarts last',
-      'Laptop10-second countdown there',
-      "DeskSkipped · Mousse isn't open there"
+    expect(confirmationRows()).toEqual([
+      ['This computer', 'Restarts last'],
+      ['Laptop', 'Downloading 40%'],
+      ['Desk', 'Skipped', 'Mousse closed']
     ])
     expect(confirm.textContent).toContain('Updating will interrupt 3 running agent turns.')
 
     await click('Update 2 computers')
     expect(calls.find(([method]) => method === 'updates.rollout.confirm')?.[1]).toEqual({ turns: { self: 1, laptop: 2 } })
-    expect(dialog()).toBeNull()
+    expect(dialog()?.querySelector('h3')?.textContent).toBe('Updating 2 computers')
+    await click('Close')
+    expect(calls.map(([method]) => method)).not.toContain('updates.rollout.cancel')
 
     // The results: the laptop failed; a retry, then Dismiss once everything settled.
     current = {
@@ -221,7 +225,7 @@ describe('Update everywhere', () => {
     await click('Restart to update')
     await click('Update everywhere…')
     expect(dialog()?.querySelector('h3')?.textContent).toBe('Update 1 computer?')
-    expect(dialog()?.textContent).toContain('Skipped · offline')
+    expect(confirmationRows()).toContainEqual(['Laptop', 'Skipped', 'Offline'])
     expect(button('Update 1 computer')?.disabled).toBe(false)
     await click('Update 1 computer')
     expect(calls.find(([method]) => method === 'updates.rollout.confirm')?.[1]).toMatchObject({ turns: { self: 1 } })
@@ -234,6 +238,54 @@ describe('Update everywhere', () => {
     await click('Close')
     expect(calls.map(([method]) => method)).toContain('updates.rollout.cancel')
     expect(calls.map(([method]) => method)).not.toContain('updates.rollout.confirm')
+  })
+
+  it('shows the remote countdown in its row only while scheduled and keeps the skip reason short', async () => {
+    vi.useFakeTimers()
+    try {
+      const second = { ...normalPlan[1], node: 'other', name: 'Second computer' }
+      planRows = [normalPlan[0], normalPlan[1], second, { ...normalPlan[2], error: NO_DESKTOP_APP_REASON }]
+      await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
+      await click('Restart to update · 1 computer behind')
+      await click('Update everywhere…')
+      expect(confirmationRows()).toContainEqual(['Desk', 'Skipped', 'CLI updates manually'])
+      const countdowns = () => [...(dialog()?.querySelectorAll('[role="timer"]') ?? [])].map((timer) => timer.textContent)
+      expect(countdowns()).toEqual([])
+      await click('Update 3 computers')
+      expect(countdowns()).toEqual([])
+
+      const report = async (change: (row: RolloutRow) => RolloutRow) => {
+        current = { ...current!, rows: current!.rows.map(change) }
+        await act(async () => { await readRollout() })
+      }
+      await report((row) => row.node === 'other' ? { ...row, phase: 'installing', scheduled: true } : row)
+      expect(confirmationRows()).toContainEqual(['Second computer', 'Scheduled'])
+      expect(countdowns()).toEqual([])
+      await report((row) => row.via === 'request' ? { ...row, phase: 'installing', scheduled: undefined, installAt: Date.now() + 10_000 } : row)
+      expect(countdowns()).toEqual(['10s', '10s'])
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(countdowns()).toEqual(['7s', '7s'])
+      // One computer cancels from its own countdown. The other keeps its deadline.
+      await report((row) => row.node === 'laptop' ? { ...row, phase: 'failed', error: 'Cancelled', installAt: undefined } : row)
+      expect(confirmationRows()).toContainEqual(['Laptop', 'Cancelled'])
+      expect(countdowns()).toEqual(['7s'])
+      await act(async () => { await vi.advanceTimersByTimeAsync(7_000) })
+      expect(countdowns()).toEqual([])
+      expect(confirmationRows()).toContainEqual(['Second computer', 'Starting'])
+      await report((row) => row.node === 'other' ? { ...row, waiting: true, installAt: undefined } : row)
+      expect(confirmationRows()).toContainEqual(['Second computer', 'Waiting for turns'])
+      await report((row) => row.node === 'other' ? { ...row, waiting: undefined, step: 'installing' } : row)
+      expect(confirmationRows()).toContainEqual(['Second computer', 'Installing'])
+
+      current = { ...current!, step: 'done' }
+      await report((row) => row.node === 'other' ? { ...row, phase: 'updated' } : row)
+      expect(dialog()?.querySelector('h3')?.textContent).toBe('Update results')
+      current = null
+      await act(async () => { await readRollout() })
+      expect(dialog()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows remaining manual rows honestly, lingers and dismisses once all are updated, and never lets an older rollout hide a new release', async () => {

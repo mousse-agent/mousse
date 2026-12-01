@@ -22,8 +22,8 @@ vi.mock('electron', () => ({
 }))
 
 import { startDesktopUpdates, updatesDisabledReason } from '../../src/main/updates'
+import { NO_DESKTOP_APP_REASON } from '../../src/shared/updates'
 import {
-  NO_DESKTOP_APP_REASON,
   readSelfUpdateReport,
   selfUpdateReportPath,
   selfUpdateReporter

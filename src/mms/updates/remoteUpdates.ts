@@ -242,7 +242,10 @@ export class RemoteUpdates {
       ...(job.step ? { step: job.step } : {}),
       ...(job.error ? { error: job.error } : {}),
       ...(job.detail ? { detail: job.detail } : {}),
-      ...(job.installAt !== undefined ? { installAt: job.installAt } : {})
+      ...(job.installAt !== undefined ? { installAt: job.installAt } : {}),
+      ...(job.phase === 'countdown' && job.installAt !== undefined
+        ? { countdownRemainingMs: Math.max(0, job.installAt - this.now()) }
+        : {})
     }
   }
 

@@ -58,6 +58,12 @@ export interface RolloutRow {
   sshId?: string
   /** When its install was asked for, for the reconnect deadline. */
   installedAt?: number
+  /** When this computer expects the remote countdown to end, on this computer's clock. */
+  installAt?: number
+  /** An older peer is counting down without reporting time left. */
+  scheduled?: true
+  /** The countdown ended and more turns are running than were confirmed. */
+  waiting?: true
 }
 
 /**
@@ -144,7 +150,10 @@ export function parseRolloutRows(value: unknown): RolloutRow[] | null {
       consentedTurns: count(row.consentedTurns),
       job: text(row.job, 64),
       sshId: text(row.sshId, 128),
-      installedAt: count(row.installedAt)
+      installedAt: count(row.installedAt),
+      installAt: row.phase === 'installing' && row.via === 'request' ? count(row.installAt) : undefined,
+      scheduled: row.phase === 'installing' && row.via === 'request' && row.scheduled === true ? true : undefined,
+      waiting: row.phase === 'installing' && row.via === 'request' && row.waiting === true ? true : undefined
     }
     rows.push({
       node,

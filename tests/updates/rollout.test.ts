@@ -47,6 +47,9 @@ interface Box {
   failsInstall?: boolean
   /** Goes offline when it installs, and stays so until the test brings it back. */
   staysAway?: boolean
+  clockOffsetMs?: number
+  /** Older services only send their own clock's timestamp. */
+  legacyCountdown?: boolean
   hub: RemoteUpdates
   installs: number
   turns?: number
@@ -56,10 +59,10 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   let now = 1_000_000
   let ids = 0
   const store = { value: null as unknown, read: () => store.value, write: (value: unknown) => void (store.value = value ? JSON.parse(JSON.stringify(value)) : null) }
-  const newHub = () => new RemoteUpdates({ now: () => now, limits: LIMITS, newId: () => `job-${++ids}` })
+  const newHub = (clockOffsetMs = 0) => new RemoteUpdates({ now: () => now + clockOffsetMs, limits: LIMITS, newId: () => `job-${++ids}` })
   const boxes = new Map<string, Box>()
   for (const spec of opts.boxes ?? []) {
-    const box: Box = { name: spec.node, version: '1.2.0', online: true, app: true, full: true, installs: 0, ...spec, hub: newHub() }
+    const box: Box = { name: spec.node, version: '1.2.0', online: true, app: true, full: true, installs: 0, ...spec, hub: newHub(spec.clockOffsetMs) }
     box.seen ??= box.version
     if (box.app) box.hub.attach('app')
     box.hub.activeTurns = () => box.turns ?? 0
@@ -71,6 +74,15 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   me.hub.activeTurns = () => me.turns
   /** A lost reply: the next call of this step to this node runs there, and its answer never comes back. */
   const lose = new Set<string>()
+  const held = new Map<string, Promise<void>>()
+  const hold = (key: string): (() => void) => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    held.set(key, promise)
+    return () => {
+      held.delete(key)
+      resolve()
+    }
+  }
   const asked: Array<{ node: string; step: string }> = []
   let sshCalls: Array<{ id: string; version: string }> = []
 
@@ -85,7 +97,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
         box.installs++
         if (!box.failsInstall) box.version = job.version
         // The app quit for the installer and opens again: a new service, with no request.
-        box.hub = newHub()
+        box.hub = newHub(box.clockOffsetMs)
         box.hub.attach('app')
         if (box.staysAway) box.online = false
       }
@@ -94,9 +106,15 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
     if (job?.phase === 'preparing') me.hub.progress('me-app', job.id, { phase: 'ready' })
     if (job && (job.phase === 'countdown' || job.phase === 'waiting') && me.hub.begin('me-app', job.id).go === true) me.installed = true
   }
-  const sleep = async (ms: number) => {
+  const sleepers: Array<{ at: number; wake: () => void }> = []
+  const sleep = (ms: number) => new Promise<void>((wake) => sleepers.push({ at: now + ms, wake }))
+  const tick = async (ms: number) => {
     now += ms
     runApps()
+    for (const sleeper of sleepers.filter(({ at }) => at <= now)) {
+      sleepers.splice(sleepers.indexOf(sleeper), 1)
+      sleeper.wake()
+    }
     await new Promise((resolve) => setImmediate(resolve))
   }
   const ask = async (params: UpdateThereParams): Promise<unknown> => {
@@ -104,7 +122,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
     asked.push({ node: params.node, step: params.step })
     if (!box || !box.online) throw new NetError('peer_offline')
     const from = { node: 'me', name: 'Me', stillAllowed: () => box.full }
-    let answer: unknown
+    let answer
     switch (params.step) {
       case 'version':
         answer = { version: box.version, update: { channel: box.channel ?? 'stable', self: box.self ?? true, ...(box.app ? { requests: true } : {}) } }
@@ -125,7 +143,10 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
       default:
         throw new NetError('bad_request')
     }
-    if (lose.delete(`${params.node}:${params.step}`)) throw new NetError('timeout')
+    const key = `${params.node}:${params.step}`
+    await held.get(key)
+    if (lose.delete(key)) throw new NetError('timeout')
+    if (box.legacyCountdown && 'countdownRemainingMs' in answer) delete answer.countdownRemainingMs
     return answer
   }
   const peers = async (): Promise<RolloutPeer[]> =>
@@ -145,6 +166,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   const sshUpdate = async (id: string, version: string): Promise<SshUpdateResult> => {
     sshCalls.push({ id, version })
     const item = [...ssh.values()].find((entry) => entry.id === id)!
+    await held.get(`${id}:ssh`)
     item.version = version
     return { ok: true, version }
   }
@@ -170,7 +192,7 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
   const until = async (check: () => boolean, label: string) => {
     for (let index = 0; index < 2_000; index++) {
       if (check()) return
-      await sleep(LIMITS.pollMs)
+      await tick(LIMITS.pollMs)
     }
     throw new Error(`never: ${label} (${JSON.stringify(store.value)})`)
   }
@@ -188,11 +210,12 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
     me,
     store,
     lose,
+    hold,
     asked,
     row,
     until,
     restart,
-    sleep,
+    sleep: tick,
     get rollouts() {
       return rollouts
     },
@@ -204,6 +227,85 @@ function world(opts: { self?: string; boxes?: Array<Partial<Box> & { node: strin
     saved: () => store.value as Rollout | null
   }
 }
+
+it('shows the scheduled deadline on the asking clock, then drops it when waiting or cancelled', async () => {
+  const clockOffsetMs = 42_000
+  const w = world({ boxes: [{ node: 'laptop', clockOffsetMs }, { node: 'desktop' }] })
+  const laptop = w.boxes.get('laptop')!
+  const desktop = w.boxes.get('desktop')!
+  await w.rollouts.start(TARGET)
+  expect((await w.rollouts.view()).rollout?.rows.every((row) => row.installAt === undefined)).toBe(true)
+
+  w.rollouts.confirm({ self: 0, laptop: 0, desktop: 0 })
+  laptop.turns = 1
+  await w.until(() => w.row('laptop')?.installAt !== undefined && w.row('desktop')?.installAt !== undefined, 'both countdowns scheduled')
+  const laptopJob = laptop.hub.current()!
+  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
+  expect(w.row('desktop')?.installAt).toBe(desktop.hub.current()?.installAt)
+
+  const desktopJob = desktop.hub.current()!
+  desktop.hub.cancelHere(desktopJob.id)
+  await w.until(() => w.row('desktop')?.error === 'Cancelled', 'remote cancellation reported')
+  expect(w.row('desktop')?.installAt).toBeUndefined()
+  expect(w.row('laptop')?.installAt).toBe(laptopJob.installAt! - clockOffsetMs)
+
+  await w.until(() => w.row('laptop')?.waiting === true, 'laptop waiting for a turn')
+  expect(w.row('laptop')?.installAt).toBeUndefined()
+  laptop.turns = 0
+  await w.until(() => w.row('laptop')?.phase === 'updated', 'laptop updated')
+  expect(w.row('laptop')?.waiting).toBeUndefined()
+})
+
+it('reports an older peer as scheduled without guessing from its clock', async () => {
+  const w = world({ self: TARGET, boxes: [{ node: 'legacy', clockOffsetMs: 42_000, legacyCountdown: true }] })
+  await w.rollouts.start(TARGET)
+  w.rollouts.confirm({ legacy: 0 })
+  await w.until(() => w.row('legacy')?.phase === 'installing', 'legacy install scheduled')
+  expect(w.row('legacy')?.scheduled).toBe(true)
+  expect(w.row('legacy')?.installAt).toBeUndefined()
+  await w.until(() => w.row('legacy')?.phase === 'updated', 'legacy peer updated')
+  expect(w.row('legacy')?.scheduled).toBeUndefined()
+})
+
+it('publishes each countdown and cancellation while another install reply and SSH are pending', async () => {
+  const w = world({
+    self: TARGET,
+    boxes: [{ node: 'slow' }, { node: 'fast' }, { node: 'server', app: false }],
+    ssh: [{ node: 'server', version: '1.2.0' }]
+  })
+  const releaseInstall = w.hold('slow:install')
+  const releaseSsh = w.hold('ssh-server:ssh')
+  try {
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ slow: 0, fast: 0 })
+    // A turn that started after consent keeps the fast computer waiting once its countdown ends.
+    const fast = w.boxes.get('fast')!
+    fast.turns = 1
+    await w.until(() => w.boxes.get('fast')!.hub.current()?.phase === 'countdown', 'fast peer scheduled')
+    const job = fast.hub.current()!
+    expect(w.row('fast')?.installAt).toBe(job.installAt)
+    expect(w.row('slow')?.installAt).toBeUndefined()
+    releaseInstall()
+    await w.until(() => w.ssh.length === 1, 'SSH install started')
+    await w.until(() => w.row('fast')?.waiting === true, 'fast peer waiting for its turn')
+    await w.sleep(LIMITS.countdownMs + LIMITS.callDeadlineMs)
+    fast.online = false
+    const statusCalls = () => w.asked.filter(({ node, step }) => node === 'fast' && step === 'status').length
+    const beforeOffline = statusCalls()
+    await w.sleep(LIMITS.pollMs)
+    expect(statusCalls()).toBeGreaterThan(beforeOffline)
+    fast.online = true
+    fast.hub.cancelHere(job.id)
+    await w.sleep(2 * LIMITS.pollMs)
+    expect(w.row('fast')).toMatchObject({ phase: 'failed', error: 'Cancelled' })
+    expect(w.row('fast')?.installAt).toBeUndefined()
+    expect(w.row('server')?.phase).toBe('installing')
+  } finally {
+    releaseInstall()
+    releaseSsh()
+  }
+  await w.until(() => w.saved()?.step === 'done', 'rollout settled')
+})
 
 describe('who a rollout targets', () => {
   it('compares each computer with the target version, not with this one', async () => {

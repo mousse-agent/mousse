@@ -76,6 +76,8 @@ export interface RemoteUpdateStatus {
   runningTurns: number
   /** When the countdown ends (that computer's clock, ms). */
   installAt?: number
+  /** Time left when the status was sent, even if the two computers' clocks differ. */
+  countdownRemainingMs?: number
 }
 
 /** A request as the computer being updated shows it (its app reads this from its service). */
@@ -227,7 +229,10 @@ export function parseRemoteUpdateStatus(value: unknown): RemoteUpdateStatus | un
     ...(REMOTE_UPDATE_STEPS.includes(row.step as RemoteUpdateStep) ? { step: row.step as RemoteUpdateStep } : {}),
     ...(REMOTE_UPDATE_ERRORS.includes(row.error as RemoteUpdateError) ? { error: row.error as RemoteUpdateError } : {}),
     ...(typeof row.detail === 'string' && cleanDetail(row.detail) ? { detail: cleanDetail(row.detail) } : {}),
-    ...(Number.isSafeInteger(row.installAt) ? { installAt: row.installAt as number } : {})
+    ...(Number.isSafeInteger(row.installAt) ? { installAt: row.installAt as number } : {}),
+    ...(Number.isSafeInteger(row.countdownRemainingMs) && (row.countdownRemainingMs as number) >= 0
+      ? { countdownRemainingMs: row.countdownRemainingMs as number }
+      : {})
   }
 }
 
