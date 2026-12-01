@@ -1,3 +1,4 @@
+import { BOT_MESSAGE_ROW_PREFIX } from '../../../shared/bots/personal/botMessages'
 import { heldCalls } from '../actions/lifecycle'
 import { requestJournalRows } from './requestFrames'
 import { createHash } from 'node:crypto'
@@ -446,14 +447,16 @@ export class BotMemoryStore {
   }
 
   /**
-   * The chat rows the verbatim window carries (owner messages, bot replies, run reports, and the line a chat turn left
-   * when it failed, was interrupted or was stopped), from `fromSeq`.
+   * The chat rows the verbatim window carries, including messages from other bots and notices about ended turns,
+   * from `fromSeq`.
    */
   windowRows(botId: string, fromSeq: number): BotJournalRow[] {
     return this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq >= ? AND (
         (kind IN ('owner_msg','bot_msg','run_report') AND source_key LIKE 'bm:%')
-        OR (kind = 'notice' AND (substr(source_key, 1, ?) = ? OR substr(source_key, 1, 13) = 'bm:bm_action_'))
-      ) ORDER BY seq`, botId, fromSeq, BOT_CHAT_TURN_END_KEY.length, BOT_CHAT_TURN_END_KEY).map(journalRowOf)
+        OR (kind = 'notice' AND (substr(source_key, 1, ?) = ? OR substr(source_key, 1, 13) = 'bm:bm_action_'
+          OR substr(source_key, 1, ?) = ?))
+      ) ORDER BY seq`, botId, fromSeq, BOT_CHAT_TURN_END_KEY.length, BOT_CHAT_TURN_END_KEY,
+    BOT_MESSAGE_ROW_PREFIX.length + 3, `bm:${BOT_MESSAGE_ROW_PREFIX}`).map(journalRowOf)
   }
 
   /** Run reports, newest first: of the runs of `scheduleId`, or of any run when it is absent. */

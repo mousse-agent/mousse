@@ -16,7 +16,7 @@ import { guardPackText } from './guard'
 import { availableHistoryLines } from './availableHistory'
 import {
   CHAT_DIGEST_KEY, DIGEST_SYSTEM, type ChatDigest, type ChatSummaryState, OUTSIDE_SPEAKER, adoptDigest, chatFingerprint, digestConstraints,
-  digestOpenThreads, digestPrompt, firstLine, foldChatSummary, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
+  botMessageHistory, digestOpenThreads, digestPrompt, firstLine, foldChatSummary, isBotMessageHistory, packText, parseDigest, replaceDigest, speaker, summaryHead, withinBudget
 } from './chatSummary'
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
 import {
@@ -347,7 +347,12 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     if (!/^bm:bm_action_[a-zA-Z0-9-]+(?:_n[12]|:status:[a-z]+)?$/.test(row.sourceKey)) return text
     return mousseNotice({ kind: 'bot_action', ref: row.sourceKey.slice(3) }, row.sourceKey.includes(':status:') ? [text] : [quoted('held action', text)])
   }
-  const windowLine = (row: BotJournalRow) => `[j${row.seq} · ${timeLabel(row.at, zone())}] ${fromWork(row) ? `${WORK_REPORT_SPEAKER}: ${capReport(packText(row), `memory_read j${row.seq} shows it all`).text}` : `${speaker(row)}: ${actionContextText(row)}`}`
+  const windowLine = (row: BotJournalRow): string => {
+    const prefix = `[j${row.seq} · ${timeLabel(row.at, zone())}]`
+    if (fromWork(row)) return `${prefix} ${WORK_REPORT_SPEAKER}: ${capReport(packText(row), `memory_read j${row.seq} shows it all`).text}`
+    const text = actionContextText(row)
+    return `${prefix} ${botMessageHistory(row, text) ?? `${speaker(row)}: ${text}`}`
+  }
 
   /**
    * The ledger block: the bot's newest jobs (`since`: only those changed after it), one line each, and when the newest
@@ -621,7 +626,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const chatDelta = (botId: string, activationId: string, epoch: BotChatEpoch): { text: string; epoch: BotChatEpoch } => {
     const ran = new Set(epoch.ran)
     const notOurs = (row: BotJournalRow) => !row.activationId || (!ran.has(row.activationId) && row.activationId !== activationId)
-    const rows = chatRows(botId, activationId, epoch.deliveredSeq + 1).filter(notOurs)
+    const nextSeq = epoch.deliveredSeq + 1
+    // An older conversation advanced its cursor over messages from other bots without reading them.
+    const fromSeq = epoch.botMessageHistory ? nextSeq : Math.min(nextSeq, store.getState<number>(botId, 'window_start_seq') ?? 0)
+    const rows = chatRows(botId, activationId, fromSeq).filter((row) => notOurs(row) && (row.seq >= nextSeq || isBotMessageHistory(row)))
     const signature = memorySignature(botId)
     const blocks: string[] = []
     if (signature !== epoch.outsideMemory && store.rowsOfKindAfter(botId, 'memory_op', epoch.deliveredSeq).some(notOurs)) {
@@ -646,6 +654,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         ...epoch,
         situation: present.held,
         deliveredSeq: Math.max(epoch.deliveredSeq, store.lastSeq(botId)),
+        botMessageHistory: true,
         ran: [...epoch.ran.filter((id) => id !== activationId), activationId].slice(-EPOCH_RAN_KEEP),
         outsideMemory: signature,
         addedTokens: epoch.addedTokens + estimateTokens(text),
@@ -881,6 +890,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       instanceId: input.selection.instanceId,
       model: input.selection.model,
       deliveredSeq: store.lastSeq(botId),
+      botMessageHistory: true,
       windowStart,
       ran: [activationId],
       outsideMemory: memorySignature(botId),

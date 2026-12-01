@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
+import { BOT_MESSAGE_ROW_PREFIX, botMessageFrom } from '../../../shared/bots/personal/botMessages'
 import { dataFrame } from '../../../shared/bots/personal/dataFrames'
 import { BOT_CHAT_DIGEST, BOT_CHAT_PACK_BUDGET, estimateTokens } from '../../../shared/bots/personal/memory'
 import type { BotJournalRow } from './BotMemoryStore'
 import { guardPackText, MEMORY_SECRET_MARKER } from './guard'
 import { cut, dayLabel } from './render'
-import { isMousseContext } from '../../../shared/mousseContext'
+import { isMousseContext, notice, quoted } from '../../../shared/mousseContext'
 
 /**
  * The chat summary (docs/plans/bot-context.md §5.1, §14): what the chat said before the verbatim window. Up to three
@@ -75,6 +76,19 @@ export function packText(row: BotJournalRow): string {
   return guard.ok ? guard.text : `(held back: ${guard.message.toLowerCase().replace(/\.$/, '')}. memory_read j${row.seq} shows it.)`
 }
 
+export function isBotMessageHistory(row: BotJournalRow): boolean {
+  return row.kind === 'notice' && row.sourceKey.startsWith(`bm:${BOT_MESSAGE_ROW_PREFIX}`)
+}
+
+/** The receiving bot reads another bot's words as history, with the sender named and no request to reply. */
+export function botMessageHistory(row: BotJournalRow, text: string, compress?: (message: string) => string): string | undefined {
+  if (!isBotMessageHistory(row) || row.redactedAt) return undefined
+  const from = botMessageFrom({ id: row.sourceKey.slice(3), text })
+  const body = from && compress ? compress(from.message) : from?.message ?? text
+  // The quote escapes Mousse's tags. Escape the enclosing memory tag as well.
+  return notice({ kind: 'bot_message' }, [quoted(from ? `bot ${from.name}` : 'another bot', body.replace(/<(?=\s*\/?\s*bot_memory\b)/gi, '‹'))])
+}
+
 export function firstLine(text: string): string {
   return text.trim().split(/\n+/)[0] ?? ''
 }
@@ -103,6 +117,8 @@ function summaryLine(row: BotJournalRow, zone: string | undefined): string | und
   if (row.redactedAt) return undefined
   const text = packText(row)
   if (!text.trim() || (row.kind === 'owner_msg' && isMousseContext(text))) return undefined
+  const incoming = botMessageHistory(row, text, (message) => cut(firstSentence(message), 300))
+  if (incoming) return `- ${dayLabel(row.at, zone)} · ${incoming}`
   const body = row.kind === 'owner_msg' ? cut(text, 300) : row.kind === 'run_report' ? cut(firstLine(text), 300) : cut(firstSentence(text), 300)
   return `- ${dayLabel(row.at, zone)} · ${speaker(row)}: ${body}`
 }

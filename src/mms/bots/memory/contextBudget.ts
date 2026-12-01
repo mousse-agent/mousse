@@ -46,6 +46,8 @@ export interface BotChatEpoch {
   model: string
   /** The journal rows up to here reached the conversation (in the base, a delta or a turn of the epoch). */
   deliveredSeq: number
+  /** Older conversations skipped messages from other bots. Their next update carries the recent ones. */
+  botMessageHistory?: true
   /** Where its recent chat started (`window_start_seq`) when its base was built. Absent: kept before this was noted. */
   windowStart?: number
   /** The chat activations whose turns ran in the epoch: their own rows are in the conversation. Newest last, bounded. */

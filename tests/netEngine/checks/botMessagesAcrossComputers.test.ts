@@ -2,7 +2,7 @@
  * Bots on two of the owner's computers see and message each other, over two real daemons paired through the engine:
  * each computer's bot tools (`bot_list`'s seam) list the other computer's bot that lets it reach it, with that
  * computer's name, and a message goes over the real wire to the other computer's gate and engine, where it shows in the
- * bot's chat as the sender's. Both ways. Where access forbids it, the bot is told why. The rules themselves, over two
+ * bot's chat and in the context of the next turn. Both ways. Where access forbids it, the bot is told why. The rules themselves, over two
  * engines and a scripted link, are `tests/bots/botMessagesElsewhere.test.ts`.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -20,6 +20,7 @@ describe('bots on two computers', () => {
   let alpha: string
   let loki: string
   const rows = (c: Computer, botId: string) => c.mms.personalBots!.service.chatList(botId).messages.filter((message) => message.id.startsWith('bm_botmsg_'))
+  const recentChat = (c: Computer, botId: string) => c.mms.personalBots!['host'].context!.chatPreamble({ botId, activationId: 'next-owner-turn' })
   const message = (from: string, text: string, n: number) => ({
     from: { botId: from, name: from === loki ? 'Loki' : 'Alpha', chain: 1 },
     message: text,
@@ -59,10 +60,12 @@ describe('bots on two computers', () => {
     // A retry under the same id is the same message: the request ledger there answers it with the first result.
     await laptop.mms.otherComputersBots!.send(pcOnLaptop, alpha, message(loki, 'The laptop build fails.', 1))
     expect(rows(pc, alpha)).toHaveLength(1)
+    expect(await recentChat(pc, alpha)).toContain('<quoted from="bot Loki">\nThe laptop build fails.\n</quoted>')
 
     // And back: Alpha on the PC answers Loki on the laptop.
     await pc.mms.otherComputersBots!.send(laptopOnPc, loki, message(alpha, 'Logged it as bug 12.', 2))
     expect(rows(laptop, loki).map((row) => botMessageFrom(row))).toEqual([{ botId: qualifyId(pcOnLaptop, alpha), name: 'Alpha', message: 'Logged it as bug 12.' }])
+    expect(await recentChat(laptop, loki)).toContain('<quoted from="bot Alpha">\nLogged it as bug 12.\n</quoted>')
   }, 180_000)
 
   it('where access forbids it, the bot is told why: a bot no longer shared, then no bot access at all', async () => {
