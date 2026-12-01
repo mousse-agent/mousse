@@ -132,23 +132,6 @@
       "expiresAt": "2026-11-30T07:15:00.865Z"
     },
     {
-      "task": "owner-answer-relay",
-      "session": "Animatrix-cf95c4",
-      "machine": "Animatrix",
-      "branch": "owner-answer-relay",
-      "paths": [
-        "src/mms/orchestrator/UserQuestionService.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/run/mcp/appTools",
-        "src/mms/bots",
-        "src/shared/botLink.ts",
-        "src/renderer/components/bots",
-        "docs/plans/owner-answer-relay.md"
-      ],
-      "claimedAt": "2026-11-30T18:57:19.090Z",
-      "expiresAt": "2026-11-30T20:57:19.090Z"
-    },
-    {
       "task": "pair-ip-computer-names",
       "session": "Animatrix-11e55d",
       "machine": "Animatrix",
