@@ -1,4 +1,5 @@
 import type { Api, Model } from '@earendil-works/pi-ai'
+import type { BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
 
 /**
  * What Mousse's Pi extension and the Pi RPC engine say to each other over the engine's local
@@ -79,6 +80,25 @@ export interface PiTurnResponse {
   mcp: { url: string; token: string } | null
   /** Re-register the instance provider when it changed since the factory's catalogue. */
   catalogRevision: number
+  /** A bot's turn: how its `bash` runs (its command sandbox, read for the turn). Absent: not a bot's turn. */
+  commandSandbox?: PiCommandSandbox
+}
+
+/**
+ * How a bot's `bash` runs this turn (docs/plans/bot-sandbox-setting.md, "Mousse's own runner"):
+ * - `open`: the sandbox is off; as the owner's own commands run (the filtered environment still applies);
+ * - `held`: in Mousse's sandbox (`mousseHeldSpawn`) with these folders and network; `computer` names the bot's computer
+ *   for what the bot is told when the sandbox fails to start;
+ * - `unavailable`: no command runs; `refusal` is what the bot is told.
+ */
+export type PiCommandSandbox =
+  | { kind: 'open' }
+  | { kind: 'held'; network: 'blocked' | 'open'; writable: string[]; readOnly: string[]; computer: string }
+  | { kind: 'unavailable'; refusal: string }
+
+/** `/pi/sandbox`: a bot's held command whose sandbox failed to start, before the command ran (`heldStartFailure`). */
+export interface PiSandboxRequest {
+  failed: BotSandboxUnavailable
 }
 
 /** `/pi/gate`, at every `tool_call`. */

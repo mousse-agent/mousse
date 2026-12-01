@@ -10,6 +10,7 @@ import { createRpcRuntime, markLoopConnections, PI_RPC_CAPS, piRpcCaps, piRpcEvi
 import { PI_NATIVE_TOOLS } from '../../pi/nativeTools'
 import { piRetiredOf, piRetiredPrompt } from './retired'
 import { PI_DIRECT_FACTS, PI_LOCAL_FACTS } from '../../oneShot/routes'
+import { mousseRunnerSupport } from '../../../bots/sandbox/runnerSupport'
 
 export type { PiCredentials } from './instance'
 export { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, PI_RPC_NO_SHELL_CAPS, piRpcCaps, piRpcEvidenceLevel, piRpcHasEvidence, type PiRpcDriverOptions, type PiRpcEvidenceLevel } from './engines/rpc'
@@ -181,7 +182,10 @@ export function piDriver(options: { credentials?: () => PiCredentials | undefine
     caps,
     // The engine's gate holds Pi's built-ins to a bot turn's authority (`/pi/gate`).
     botAuthority: () => Boolean(options.rpc),
-    // Its `bash` runs with no sandbox; it has no web of its own.
+    // A bot's `bash` runs on Mousse's own runner (the extension's `botBashOperations`): bubblewrap on Linux,
+    // `sandbox-exec` on macOS, none on Windows. Probed with the entry's PATH, which the bot's commands search. It has no
+    // web of its own.
+    botSandbox: (_config, env) => mousseRunnerSupport({ platform: process.platform, env: env.env, runtime: 'pi' }),
     nativeToolNames: (neutral) => (options.rpc ? PI_NATIVE_TOOLS[neutral] ?? [] : []),
     create(context: DriverContext): DriverRuntime {
       const providerId = piProviderIdOf(context.instanceId) ?? ''

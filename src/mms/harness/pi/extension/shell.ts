@@ -4,6 +4,9 @@ import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:c
 import { existsSync } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { constants as osConstants } from 'node:os'
+import { botSandboxRefusal, type BotSandboxUnavailable } from '../../../../shared/bots/personal/sandbox'
+import { heldStartFailure, mousseHeldSpawn } from '../../../bots/sandbox/mousseRunner'
+import type { PiCommandSandbox } from './protocol'
 
 /**
  * How Mousse's extension runs Pi's `bash` tool on Linux and macOS, so that a Pi that dies leaves
@@ -54,6 +57,11 @@ export interface ContainedShellOptions {
   gate?: string
   /** `env`, which hands the command the exported functions the gate ran without (default `/usr/bin/env`). */
   envPath?: string
+  /**
+   * Runs the gate inside a sandbox: the program and arguments that start `argv` (the gate and what it runs) from `cwd`
+   * (`mousseHeldSpawn`). The sandbox's process leads the recorded group; what it runs ends with it.
+   */
+  wrap?(argv: string[], cwd: string): { program: string; args: string[] }
   /** Test seams. */
   spawn?: (command: string, args: string[], options: SpawnOptions) => ChildProcess
   killGroup?: (pgid: number) => void
@@ -199,7 +207,9 @@ export function containedBashOperations(options: ContainedShellOptions) {
       }
       const shellCommand = [options.shell ?? defaultShell(), '-c', command]
       const run = functions.length ? [options.envPath ?? '/usr/bin/env', ...functions, ...shellCommand] : shellCommand
-      const child = spawn(options.gate ?? '/bin/sh', ['-c', GATE_SCRIPT, 'mousse-gate', ...run], {
+      const gate = [options.gate ?? '/bin/sh', '-c', GATE_SCRIPT, 'mousse-gate', ...run]
+      const launch = options.wrap ? options.wrap(gate, cwd) : { program: gate[0]!, args: gate.slice(1) }
+      const child = spawn(launch.program, launch.args, {
         cwd,
         detached: options.detached ?? process.platform !== 'win32',
         env: gateEnv,
@@ -217,9 +227,11 @@ export function containedBashOperations(options: ContainedShellOptions) {
       }
       if (!pid) {
         child.stdin?.end()
-        await exited.catch(() => {})
+        const failed: unknown = await exited.then(() => undefined, (error: unknown) => error)
         detach()
-        throw new Error('The shell did not start')
+        // Its code (`ENOENT`: the program is not there) tells a sandbox that could not start from a command's failure.
+        const code = (failed as NodeJS.ErrnoException | undefined)?.code
+        throw Object.assign(new Error('The shell did not start'), code ? { code } : {})
       }
       let timedOut = false
       const onAbort = () => kill(pid)
@@ -255,6 +267,64 @@ export function containedBashOperations(options: ContainedShellOptions) {
         detach()
         void options.ended?.(pid).catch(() => {})
       }
+    }
+  }
+}
+
+type BashExec = ReturnType<typeof containedBashOperations>['exec']
+
+/** What a bot's command is told when the turn says nothing of its sandbox (it never runs then). */
+export const BOT_BASH_NO_SANDBOX = "This command did not run: Mousse could not read how your commands run this turn. Don't retry it in this turn."
+
+/** How much of a held command's first output is read for its sandbox's own start error. */
+const START_OUTPUT_BYTES = 2_000
+
+/**
+ * A bot's `bash`, as its command sandbox says this turn (`PiTurnResponse.commandSandbox`, read at each command):
+ * - open: `open`, as the owner's own commands run (the bot's filtered environment still applies, `botBashSpawn`);
+ * - held: `held` with the gate inside Mousse's sandbox (`mousseHeldSpawn`) with the turn's folders and network. A
+ *   sandbox that fails to start (`heldStartFailure`) is reported to Mousse (`failed`) and the command answers with the
+ *   words the owner's card has: it is not the command's failure;
+ * - unavailable, or nothing said: no command runs, and the bot is told why.
+ */
+export function botBashOperations(options: {
+  sandbox(): PiCommandSandbox | undefined
+  open: { exec: BashExec }
+  held(wrap: NonNullable<ContainedShellOptions['wrap']>): { exec: BashExec }
+  failed(unavailable: BotSandboxUnavailable): Promise<unknown>
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+}): { exec: BashExec } {
+  const platform = options.platform ?? process.platform
+  return {
+    exec: async (command, cwd, exec) => {
+      const sandbox = options.sandbox()
+      if (!sandbox) throw new Error(BOT_BASH_NO_SANDBOX)
+      if (sandbox.kind === 'unavailable') throw new Error(sandbox.refusal)
+      if (sandbox.kind === 'open') return options.open.exec(command, cwd, exec)
+      const policy = { kind: 'held' as const, revision: 0, network: { kind: sandbox.network } }
+      const wrap = (argv: string[], from: string) => mousseHeldSpawn(policy, argv, { cwd: from, writable: sandbox.writable, readOnly: sandbox.readOnly }, platform, options.env ?? process.env)
+      let head = Buffer.alloc(0)
+      const onData = (data: Buffer) => {
+        if (head.length < START_OUTPUT_BYTES) head = Buffer.concat([head, data]).subarray(0, START_OUTPUT_BYTES)
+        exec.onData(data)
+      }
+      let failure: BotSandboxUnavailable | undefined
+      let result: { exitCode: number | null } | undefined
+      try {
+        result = await options.held(wrap).exec(command, cwd, { ...exec, onData })
+        failure = heldStartFailure({ platform, code: result.exitCode, output: head.toString('utf8'), provider: 'Pi' })
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code
+        // The sandbox's program could not start (not on this computer): a start failure, never the command's.
+        if (typeof code === 'string' && !exec.signal?.aborted) failure = heldStartFailure({ platform, code: null, output: '', provider: 'Pi', spawnError: code })
+        if (!failure) throw error
+      }
+      if (failure) {
+        await options.failed(failure).catch(() => undefined)
+        throw new Error(botSandboxRefusal(failure, sandbox.computer))
+      }
+      return result!
     }
   }
 }

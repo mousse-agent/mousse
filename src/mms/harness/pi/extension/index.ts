@@ -17,13 +17,13 @@ import {
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
-import { createBashToolDefinition, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { guardProvider, guardStreams, isGuarded, type GuardObserver, type RequestGate } from './guard'
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
 import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
 import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
-import { botBashSpawn, containedBashOperations } from './shell'
+import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { pinnedFetch } from '../../../providers/local/http'
 
 /** The input key the app-tool registry reads a `per_call` runtime's turn token from (`registry.ts`). */
@@ -39,6 +39,7 @@ import {
   type PiReadyRequest,
   type PiRequestRequest,
   type PiRequestResponse,
+  type PiSandboxRequest,
   type PiSettleRequest,
   type PiSpendRequest,
   type PiTurnResponse,
@@ -244,19 +245,31 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
     }
   }
 
-  // Linux and macOS record each command's process group. Bot commands on every platform
-  // get only the platform allowlist, even when the model process needs cloud credentials.
-  const botCommands = Boolean(process.env.MOUSSE_BOT_ACTIVATION)
-  if (process.platform !== 'win32' || botCommands)
-    pi.registerTool(createBashToolDefinition(process.cwd(), {
-      ...(process.platform !== 'win32' ? { operations: containedBashOperations({ report: (pgid, signal) => call('group', { pgid }, signal), ended: (pgid) => call('group', { pgid, ended: true }) }) } : {}),
-      ...(botCommands ? { spawnHook: botBashSpawn } : {})
-    }) as never)
-
-  pi.registerCommand(MOUSSE_EXTENSION_MARKER, { description: "Mousse's extension is loaded (does nothing)", handler: async () => {} })
-
   // The turn fetched last (`before_agent_start`); its token goes with each request charge.
   let turn: PiTurnResponse | undefined
+
+  // Linux and macOS record each command's process group. Bot commands on every platform
+  // get only the platform allowlist, even when the model process needs cloud credentials, and
+  // run as the turn's command sandbox says: open, in Mousse's sandbox, or not at all.
+  const botCommands = Boolean(process.env.MOUSSE_BOT_ACTIVATION)
+  if (process.platform !== 'win32' || botCommands) {
+    const contained = (wrap?: Parameters<typeof containedBashOperations>[0]['wrap']) => containedBashOperations({ report: (pgid, signal) => call('group', { pgid }, signal), ended: (pgid) => call('group', { pgid, ended: true }), ...(wrap ? { wrap } : {}) })
+    const own = process.platform !== 'win32' ? contained() : undefined
+    const operations = botCommands
+      ? botBashOperations({
+          sandbox: () => turn?.commandSandbox,
+          open: own ?? createLocalBashOperations(),
+          held: (wrap) => contained(wrap),
+          failed: (failed) => call('sandbox', { failed } satisfies PiSandboxRequest)
+        })
+      : own
+    pi.registerTool(createBashToolDefinition(process.cwd(), {
+      ...(operations ? { operations } : {}),
+      ...(botCommands ? { spawnHook: botBashSpawn } : {})
+    }) as never)
+  }
+
+  pi.registerCommand(MOUSSE_EXTENSION_MARKER, { description: "Mousse's extension is loaded (does nothing)", handler: async () => {} })
   // Mousse charges every request to the live turn before it goes, or refuses it. The text thrown
   // is always one of the fixed ones, never the transport's (Pi would retry "fetch failed").
   // Mousse decides from the live turn whether a request is reserved: Pi compacts before a prompt,
