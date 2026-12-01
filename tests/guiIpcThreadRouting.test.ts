@@ -272,11 +272,12 @@ describe('a side chat of a thread on another computer', () => {
 
     await invoke('threads:focus', side, true)
     await invoke('threads:focus', side, false)
-    // A side chat of this computer's thread reaches every window without a hold.
+    // A side chat of this computer's thread is held the same way, so the daemon keeps it loaded while it is shown.
     await invoke('threads:focus', 'local-side', true)
     expect(sent('threads.focus').map((call) => call.params)).toEqual([
       { threadId: side, focused: true },
-      { threadId: side, focused: false }
+      { threadId: side, focused: false },
+      { threadId: 'local-side', focused: true }
     ])
   })
 })

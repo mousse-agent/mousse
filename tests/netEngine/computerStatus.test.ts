@@ -4,6 +4,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { bridgeProtocolEvent } from '../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../src/main/mms/PresentationState'
 import type { NodeId } from '../../src/shared/net'
 import {
   ComputerStatusBook,
@@ -181,7 +182,7 @@ describe('a computer that connects in again is called back at once', () => {
             (channel, data) => {
               if (channel === 'netEngine:computerStatus') told.push(data as { node: string; status?: ComputerStatus })
             },
-            { getActiveThreadId: () => null } as never
+            new PresentationState()
           )
         const kinds = told.filter((change) => change.node === laptopOnPc).map((change) => change.status?.kind)
         expect(kinds[0]).toBe('connecting')

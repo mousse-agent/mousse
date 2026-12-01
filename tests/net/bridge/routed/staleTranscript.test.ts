@@ -10,6 +10,7 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { bridgeProtocolEvent } from '../../../../src/main/mms/protocolEventBridge'
+import { PresentationState } from '../../../../src/main/mms/PresentationState'
 import { AttachedThreads, FRESHNESS_EVENT } from '../../../../src/mms/bridge/routed/attachedThreads'
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { cleanupAll, linked } from './routerFixture'
@@ -396,7 +397,7 @@ describe('a thread of another computer, end to end', () => {
     await vi.waitFor(() => expect(told().at(-1)).toEqual({ threadId: id, cached: false }), { timeout: 5_000 })
     // Each freshness reaches the windows on their own channel, whichever thread is selected.
     const sent: Array<[string, unknown]> = []
-    for (const data of told()) bridgeProtocolEvent({ type: FRESHNESS_EVENT, data, threadId: id } as never, (channel, payload) => sent.push([channel, payload]), { getActiveThreadId: () => null } as never)
+    for (const data of told()) bridgeProtocolEvent({ type: FRESHNESS_EVENT, data, threadId: id } as never, (channel, payload) => sent.push([channel, payload]), new PresentationState())
     expect(sent.map(([channel]) => channel)).toEqual(told().map(() => 'threads:freshness'))
     expect(sent.at(-1)![1]).toEqual({ threadId: id, cached: false })
     const later = await t.dispatch('thread.snapshot', { threadId: id })
