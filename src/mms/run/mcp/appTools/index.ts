@@ -1,5 +1,5 @@
 import { isRunningVariant, isToolAlias } from '../../../../shared/toolAliases'
-import { isNativeHelperThread, ownBotOf } from '../../../../shared/threadLineage'
+import { isLocalOnlyThread, isNativeHelperThread, ownBotOf } from '../../../../shared/threadLineage'
 import type { RunEngine } from '../../RunEngine'
 import { familyOf, recordAddress, recordedAddress, resolveAddress, type AddressSources } from '../../addressing'
 import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddress'
@@ -110,7 +110,13 @@ function threadHomes(host: AppToolHost): ThreadHomes {
     self: () => host.remoteThreads?.self?.(),
     paired: () => host.remoteThreads?.paired?.() === true,
     here: (threadId) => host.threadMeta?.(threadId) !== undefined,
-    localOnly: (threadId) => host.threadMeta?.(threadId)?.localOnly === true,
+    // Private by itself or by its tree's first thread (an older subagent of a private thread has no flag of its own).
+    localOnly: (threadId) => {
+      const remote = host.remoteThreads?.localOnly?.(threadId)
+      if (remote !== undefined) return remote
+      const meta = host.threadMeta?.(threadId)
+      return Boolean(meta && isLocalOnlyThread(meta, host.listThreads?.() ?? []))
+    },
     elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? []
   }
 }

@@ -394,14 +394,14 @@ export function threadIdOfHere(id: string): string {
 
 /**
  * The id a thread of this computer goes by in a link copied out of this window: qualified with this computer while the
- * user has another computer, so the link still finds it when pasted there; its plain id otherwise, or before the devices
- * are read.
+ * user has another computer (any a thread row can name, `computersFrom`, one paired one way included: it may read this
+ * one's threads), so the link still finds it when pasted there; its plain id otherwise, or before the devices are read.
  */
 export function homeThreadId(id: string): string {
   if (parseQualifiedId(id)) return id
   const { devices } = useComputersStore.getState()
   const self = devices.find((device) => device.self)?.node
-  return self && devices.some(isOtherComputer) ? qualifyId(self, id) : id
+  return self && Object.keys(computersFrom(devices)).length ? qualifyId(self, id) : id
 }
 
 /**

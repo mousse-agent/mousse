@@ -1361,6 +1361,18 @@ describe('a thread link pasted from another computer', () => {
     const refused = await secret.tool('thread_read', { threadId: theirs.id, view: 'summary' })
     expect(refused.refusal?.refused).toMatchObject({ code: 'scope_denied' })
     expect(calls.methods).toEqual([])
+    // An older subagent of a private thread carries no flag of its own: it is private by the thread its tree started from,
+    // so it looks nowhere either, and is never told which computers list an id.
+    const root = t.caller.threads.createThread(`Private root ${++seq}`, undefined, undefined, { started: true, localOnly: true } as never)
+    const inherited = await launcher()
+    t.caller.threads.updateThreadMeta(inherited.thread.id, { lineage: { parentThreadId: root.id, rootThreadId: root.id, relationship: 'subagent' } } as never, { touch: false })
+    const locate = vi.spyOn(portOf(), 'locate').mockReturnValue([t.qualified(theirs.id), qualifyId('nod_33333333333333333333333333', theirs.id)])
+    const below = await inherited.tool('thread_read', { threadId: theirs.id, view: 'summary' })
+    expect(below.refusal?.refused).toMatchObject({ code: 'scope_denied' })
+    expect(below.text).not.toContain(t.node)
+    expect(locate).not.toHaveBeenCalled()
+    expect(calls.methods).toEqual([])
+    locate.mockRestore()
 
     const { tool } = await launcher()
     const second = 'nod_33333333333333333333333333'

@@ -280,6 +280,11 @@ export class RemoteLaunchedThreads {
     return { ok: true, node: ref.node, remoteThreadId: ref.id, computer, threadId: qualifyId(ref.node, ref.id) }
   }
 
+  /** Whether the thread is private, by itself or by the thread its tree started from (`isLocalOnlyThread`). */
+  localOnly(threadId: string): boolean {
+    return this.deps.localOnly(threadId)
+  }
+
   /** This computer's node, when it has one: an id qualified with it names a thread here. */
   self(): string | undefined {
     return this.deps.port()?.self?.()

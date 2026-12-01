@@ -1344,10 +1344,18 @@ export class MergedLists implements RemoteListsPort {
     return c && !this.hidden(c) ? c.threads.get(qualifiedId) : undefined
   }
 
-  /** The rows another computer lists with its own id `id`: a plain link written there names one of them. */
+  /**
+   * The rows another computer lists with its own id `id`: a plain link written there names one of them. A computer that
+   * went offline still names its threads from its last list; one that refused this one (`notShared`) does not, so a list
+   * it no longer shares neither finds a thread nor makes an id seem to be on two computers.
+   */
   locate(id: string): string[] {
     if (!this.options.enabled() || !id || parseQualifiedId(id)) return []
-    return this.shown().flatMap((c) => (c.threads.has(qualifyId(c.node, id)) ? [qualifyId(c.node, id)] : []))
+    return this.shown().flatMap((c) => {
+      const key = qualifyId(c.node, id)
+      const row = c.refused ? undefined : c.threads.get(key)
+      return row && row.notShared !== true ? [key] : []
+    })
   }
 
   threads(scope?: { projectId: string | null }): Thread[] {

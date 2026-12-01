@@ -6837,6 +6837,7 @@ export class OrchestratorService extends EventEmitter {
   private remoteThreadsHost(service: RemoteLaunchedThreads): RemoteThreadsHost {
     return {
       reach: (callerThreadId, threadId) => service.reach(callerThreadId, threadId),
+      localOnly: (threadId) => service.localOnly(threadId),
       self: () => service.self(),
       paired: () => service.paired(),
       homeId: (threadId) => service.homeId(threadId),

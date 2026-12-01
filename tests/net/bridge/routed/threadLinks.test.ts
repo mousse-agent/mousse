@@ -2,8 +2,9 @@
  * Thread links in the transcript of a thread that runs on another computer. That computer's agent links its own threads
  * by their own ids (`mousse://thread/<id>`); read here they are qualified with that computer, so the link opens the
  * thread instead of saying "That thread is no longer here". A link a person here wrote to a thread of this computer
- * reaches the owner qualified with this computer, so the owner's agent does not take it for one of its own, and reads
- * back as the person wrote it. A run's final reply, which agents here read and may send back, is named the same way.
+ * reaches the owner qualified with this computer, so the owner's agent does not take it for one of its own. A link that
+ * names its computer keeps it both ways, this computer's and the owner's too: it is read on that computer or not at all,
+ * never as a plain id another computer might list. A run's final reply, which agents here read and may send back, is named the same way.
  * Other text keeps its links as written: a file read from that computer is saved back from here, an edit card shows what
  * the tool wrote, and a commit message is committed as the person wrote it. How a qualified link opens in the chat is
  * `tests/renderer/threadLinks.test.ts`; an agent sending a run's link back is `threadToolsRemote.test.ts`.
@@ -34,7 +35,7 @@ describe('a thread link in the transcript of a thread on another computer', () =
     ['the same, as a Markdown link', `[the plan](${link('t-plan')})`, `[the plan](${link(`${OWNER}:t-plan`)})`],
     ['the same, with a slash after it', `${link('t-plan')}/`, `${link(`${OWNER}:t-plan`)}/`],
     ['the same, in capitals', 'MOUSSE://THREAD/t-plan', `MOUSSE://THREAD/${OWNER}:t-plan`],
-    ['a thread of this computer, as a person here wrote it', link(`${SELF}:t-here`), link('t-here')],
+    ['a thread of this computer, named by it', link(`${SELF}:t-here`), link(`${SELF}:t-here`)],
     ['a thread of a third computer', link(`${OTHER}:t-far`), link(`${OTHER}:t-far`)],
     ['an address that names no thread', link('abc:def'), link('abc:def')]
   ])('reads %s', (_case, stored, read) => {
@@ -81,13 +82,21 @@ describe('a thread link in the transcript of a thread on another computer', () =
     expect(read(out.message)).toBe(plain)
   })
 
-  it('sends a link a person here wrote the way the owner names it, and reads it back as written', () => {
+  it('sends a plain link a person here wrote with this computer, keeps every link that names a computer, and reads them back the same', () => {
     const written = `Compare ${link('t-here')} with ${link(`${OWNER}:t-plan`)} and ${link(`${OTHER}:t-far`)}.`
     const sent = outgoingMessageText(written, context)
-    // This computer's thread is named with this computer; the owner's own is plain to the owner; a third's is as it was.
-    expect(sent).toBe(`Compare ${link(`${SELF}:t-here`)} with ${link('t-plan')} and ${link(`${OTHER}:t-far`)}.`)
+    // This computer's thread is named with this computer; the owner's own keeps the owner's name, so the owner reads it
+    // as its own thread or nothing; a third's is as it was.
+    const named = `Compare ${link(`${SELF}:t-here`)} with ${link(`${OWNER}:t-plan`)} and ${link(`${OTHER}:t-far`)}.`
+    expect(sent).toBe(named)
     const back = qualifyRoutedResult('thread.messages', { messages: [{ id: 'm', role: 'user', content: sent }] }, context) as Loose
-    expect(back.messages[0].content).toBe(written)
+    expect(back.messages[0].content).toBe(named)
+    // A run's reply that names either computer, as `thread_wait` gives it here.
+    const reply = `Done in ${link(`${OWNER}:t-plan`)}; see ${link(`${SELF}:t-here`)}.`
+    expect((qualifyRoutedResult('runs.wait', { status: 'finished', resultText: reply }, context) as Loose).resultText).toBe(reply)
+    // A reference block still names things the way each computer does: this computer's thread qualified, the owner's plain.
+    const block = (threadId: string) => `[Mousse references data="${encodeURIComponent(JSON.stringify([{ kind: 'thread', threadId }]))}"]`
+    expect(outgoingMessageText(`${block('t-here')} ${block(`${OWNER}:t-plan`)}`, context)).toBe(`${block(`${SELF}:t-here`)} ${block('t-plan')}`)
   })
 })
 
@@ -132,17 +141,19 @@ describe('through a real owner and caller', () => {
     expect(file.content).toBe(reply)
   }, 120_000)
 
-  it('queues a link a person here wrote as this computer\'s thread there, and lists it back as written', async () => {
+  it('queues a link a person here wrote as this computer\'s thread there, and keeps a link that names the owner as the owner\'s', async () => {
     const thread = t.thread('Queue links')
     const id = t.qualified(thread.id)
     const written = `Compare ${link('t-here')} with ${link(t.qualified('t-there'))}.`
     const queued = await t.dispatch('queue.enqueue', { threadId: id, content: written, requestId: 'links-1' })
-    expect(queued.item.content).toBe(written)
-    // The owner keeps it the way it names threads: this computer's qualified, its own plain.
+    // This computer's thread qualified with this computer; the owner's keeps the owner's name, so an agent there reads it
+    // as a thread there or not at all, never as a plain id that some other computer lists. Both read back the same here.
+    const named = `Compare ${link(`${t.callerNode}:t-here`)} with ${link(t.qualified('t-there'))}.`
     const kept = t.owner.orchestrator.queueSnapshot(thread.id).items.find((item: Loose) => item.id === queued.item.id)
-    expect(kept?.content).toBe(`Compare ${link(`${t.callerNode}:t-here`)} with ${link('t-there')}.`)
+    expect(kept?.content).toBe(named)
+    expect(queued.item.content).toBe(named)
     const listed = await t.dispatch('queue.list', { threadId: id })
-    expect(listed.items.find((item: Loose) => item.id === queued.item.id)?.content).toBe(written)
+    expect(listed.items.find((item: Loose) => item.id === queued.item.id)?.content).toBe(named)
   }, 60_000)
 
   // Only a chat message is renamed on its way there. A commit message names whatever the person meant and is kept for

@@ -332,13 +332,20 @@ describe('a thread link in a thread\'s reply', () => {
       ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
       : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] })
     installPreload(fake, { threads: { select }, platformRequest: { request } })
-    useComputersStore.setState({ devices: [here, { ...here, node: DESK, name: 'Desk', self: false }] as never })
     const writeText = vi.fn(async () => undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
-    render('Done, see mousse://thread/t-docs.')
-    act(() => { links()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
-    await click(document.querySelector('[role="menuitem"]')!)
-    expect(writeText).toHaveBeenCalledWith(`mousse://thread/${SELF}:t-docs`)
+    const copy = async () => {
+      render('Done, see mousse://thread/t-docs.')
+      act(() => { links()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+      await click(document.querySelector('[role="menuitem"]')!)
+      return writeText.mock.calls.at(-1)?.[0]
+    }
+    // A phone is no computer to paste into: the link stays plain.
+    useComputersStore.setState({ devices: [here, { ...here, node: 'nod_phone000000000000000000000', name: 'Phone', kind: 'phone', self: false }] as never })
+    expect(await copy()).toBe('mousse://thread/t-docs')
+    // A computer paired one way (this one never calls it, it reads this one's threads) is one.
+    useComputersStore.setState({ devices: [here, { ...here, node: DESK, name: 'Desk', self: false, computerStatus: { kind: 'not_used' } }] as never })
+    expect(await copy()).toBe(`mousse://thread/${SELF}:t-docs`)
     // Pasted back here, it reads and opens as the thread here; a private one is still kept out of a bot's chat.
     render(`Back: mousse://thread/${SELF}:t-docs`)
     expect(links()[0]!.textContent).toBe('Write the docs')

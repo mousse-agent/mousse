@@ -149,6 +149,8 @@ export type AgentRemoteThreadResult =
  */
 export interface RemoteThreadsHost {
   reach(callerThreadId: string, threadId: string): RemoteReach
+  /** Whether the thread is private, by itself or by the thread its tree started from: it never reaches other computers. */
+  localOnly?(threadId: string): boolean
   /** This computer's node, when it has one: an id qualified with it names a thread here. */
   self?(): string | undefined
   /** Whether this computer has its node and another of the user's computers now. */
