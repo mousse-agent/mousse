@@ -150,6 +150,10 @@ export interface PersonalBotsClient {
   setSandbox(botId: string, change: Omit<BotsPersonalV2Params<'bots.sandbox.set'>, 'botId'>): Promise<BotsPersonalV2Result<'bots.sandbox.set'>>
   /** The command that adds what the sandbox misses on the bot's computer, for a terminal there. */
   sandboxInstall(botId: string, entry?: string): Promise<BotsPersonalV2Result<'bots.sandbox.install'>>
+  /** The bot's file access on its computer, and what its commands reach (Sandbox settings → Files). */
+  fileAccess(botId: string): Promise<BotsPersonalV2Result<'bots.fileAccess.get'>>
+  /** The owner's change of the bot's file access, or their answer to a folder ask's card (`askId`). */
+  setFileAccess(botId: string, change: BotsPersonalV2Params<'bots.fileAccess.set'>['change'], expectedRevision: number, askId?: string): Promise<BotsPersonalV2Result<'bots.fileAccess.set'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -175,6 +179,8 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     sandbox: (botId, recheck) => call('bots.sandbox.get', { botId, ...(recheck ? { recheck: true } : {}) }),
     setSandbox: (botId, change) => call('bots.sandbox.set', { botId, ...change }),
     sandboxInstall: (botId, entry) => call('bots.sandbox.install', { botId, ...(entry !== undefined ? { entry } : {}) }),
+    fileAccess: (botId) => call('bots.fileAccess.get', { botId }),
+    setFileAccess: (botId, change, expectedRevision, askId) => call('bots.fileAccess.set', { botId, change, expectedRevision, ...(askId !== undefined ? { askId } : {}) }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

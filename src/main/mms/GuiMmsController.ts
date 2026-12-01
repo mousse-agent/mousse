@@ -931,10 +931,11 @@ export class GuiMmsController extends EventEmitter {
     // background, after subscribing so the window hears the results. Older daemons just read the snapshots.
     void windowClient.request('providers.snapshots', { scope: { kind: 'device' }, refreshStaleModels: true }).catch(() => undefined)
     await this.attachedBrowserHost?.acknowledgeClosed(sender)
-    // A thread of this computer the window already shows is shown again on this connection; nothing waits for it.
-    // Threads of other computers are focused through their router when they are selected.
+    // The thread the window already shows is held again on this connection; nothing waits for it. The service let go
+    // of what the lost connection held, a thread of another computer too: unheld, its stream would be closed and the
+    // window would keep its old transcript.
     const shown = this.shownThreadOf?.(sender.id)
-    if (shown && !isQualifiedId(shown)) void windowClient.request('threads.focus', { threadId: shown, focused: true }).catch(() => undefined)
+    if (shown) void windowClient.request('threads.focus', { threadId: shown, focused: true }).catch(() => undefined)
     // This connection replaces a lost one: the window is caught up, once, whether its reopen or one of its requests
     // (the person doing something) opened it.
     const replaced = this.windowReopens.get(sender.id)

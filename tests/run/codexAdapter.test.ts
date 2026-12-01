@@ -35,6 +35,7 @@ import { holdControl, type HoldControl } from '../support/steerHoldControl'
 import type { PendingUserQuestions, UserQuestionAnswers } from '../../src/shared/types'
 import { serializeAppError, type AppError } from '../../src/shared/errors'
 import { transcriptSink } from '../support/transcriptSink'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 // ----- transcript frames (codex app-server JSON-RPC lines) -----------------------------------
 
@@ -2598,7 +2599,7 @@ describe('a bot turn on Codex', () => {
     const ref = join(home, 'ref')
     const scratch = join(home, 'scratch')
     for (const dir of [files, docs, ref, scratch]) mkdirSync(dir, { recursive: true })
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
       permissions: { tools, appTools: [], mcp: [], skills: [], workspace: { roots: [docs, ref], access: 'read', writeRoots: [docs], scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },

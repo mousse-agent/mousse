@@ -19,6 +19,7 @@ import { normalizeProfilerSettings, type ProfilerSettings } from '../../src/shar
 import type { Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
@@ -55,7 +56,7 @@ describe('a bot\'s profiler tools', () => {
       botTools: { escalate: true, consult: false, memory: true, profiler: true, ...options.botTools }
     })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    const authority = createBotAuthority({
+    const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation', permissions: compiled.permissions, waiting: () => false,
       counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
     })

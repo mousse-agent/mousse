@@ -17,6 +17,7 @@ import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
 import type { Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const NOW = '2026-11-27T00:00:00.000Z'
 const thread = (id: string): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...(id === 'private' ? { localOnly: true } : {}) }) as Thread
@@ -43,7 +44,7 @@ const POLICY: AgentRuntimePolicy = {
   fallbacks: { enabled: false, retryOn: [], allowHigherCost: false, retryCount: 0, backoffMs: 0 }, fallbackModels: []
 }
 const granted = (id: string) => ({ skills: [], mcpTools: [], builtinTools: [{ id, source: 'definition' as never }], denied: [] })
-const botAuthority = (appTools: string[]) => createBotAuthority({
+const botAuthority = (appTools: string[]) => createBotAuthority({ files: NO_FILE_SCOPE,
   activationId: 'act-1', role: 'activation', permissions: { tools: [], appTools, mcp: [], skills: [], workspace: null },
   waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
 })

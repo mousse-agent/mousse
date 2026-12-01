@@ -164,6 +164,15 @@ const gone = (): never => {
 }
 
 /**
+ * Whether `path` is inside `root` and not `root` itself, both real paths as `realpath` gives them. A root that already
+ * ends with the separator (a drive root, `F:\`, or `/`) is not given a second one.
+ */
+export function strictlyInside(root: string, path: string): boolean {
+  const base = root.endsWith(sep) ? root : root + sep
+  return path.length > base.length && path.startsWith(base)
+}
+
+/**
  * Opens `path` to read, only while it is the plain file inside `root` that was checked: both are real paths (`realpath`,
  * which reads links the way the system does, Windows junctions too). A link put at the name since is not followed
  * (`O_NOFOLLOW` where the system has it), and the open file must be the one at the name (the same device and inode, the
@@ -171,7 +180,7 @@ const gone = (): never => {
  * (a hard link, which can be a file outside the folder) is refused. Undefined for a file that is not there (any more).
  */
 export async function openInside(root: string, path: string): Promise<{ handle: FileHandle; size: number } | undefined> {
-  if (!path.startsWith(root + sep)) return undefined
+  if (!strictlyInside(root, path)) return undefined
   let handle: FileHandle
   try {
     handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
@@ -217,7 +226,7 @@ export async function openBotFile(folder: string, ref: string): Promise<{ handle
   } catch {
     return undefined
   }
-  if (!real.startsWith(root + sep)) return undefined
+  if (!strictlyInside(root, real)) return undefined
   const name = basename(ref)
   if (isSvgName(name) || isSvgName(real)) svgRefused()
   const opened = await openInside(root, real)

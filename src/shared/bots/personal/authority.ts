@@ -5,6 +5,7 @@ import type { PermissionMode } from '../../permissionMode'
 import type { BotLane, BotModelPick, BotWorkModelName } from './definition'
 import type { BotLook } from './look'
 import type { BotSandboxPolicy, BotSandboxUnavailable } from './sandbox'
+import type { BotFileScope } from './fileAccess'
 
 /**
  * The contracts of a personal bot's authority (PR 6 §2 and §4). A bot activation's runs are held to
@@ -135,7 +136,12 @@ export interface BotMcpTool {
  */
 export type WallReason =
   | { kind: 'tool'; tool: string }
-  | { kind: 'path'; tool: string; path: string; access: 'read' | 'write' }
+  /**
+   * A path outside the folders the bot may use. `folder`: the folder to ask for (`permission_ask` with `files`), set when
+   * the owner can allow it; absent for a place no grant reaches (Git metadata, Mousse's protected places). `readOnly`: the
+   * path is in a folder the bot may only read. `unavailable`: the granted folder that holds it is not there now.
+   */
+  | { kind: 'path'; tool: string; path: string; access: 'read' | 'write'; folder?: string; readOnly?: true; unavailable?: true }
   /**
    * A path the runtime would rewrite before opening (`~`, a variable): never checked, never an ask.
    * `home`: the owner's home folder, for a `~` or variable path; `full`: the path it stands for.
@@ -299,6 +305,11 @@ export interface BotAuthority {
      */
     files?: string
   } | null
+  /**
+   * The owner's file access for this bot on this computer (`BotFileAccess`), read on every call: what the bot may open
+   * outside its own folders. Required, so no turn is built without it; a subagent's or provider's is never wider.
+   */
+  files: BotFileScope
   /** True while the activation waits for the owner's answer to a wall (`waiting_grant`). */
   waiting(): boolean
   /** Allowlist, path containment across the roots (real paths), skill and MCP identity, and the wait. */

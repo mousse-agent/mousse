@@ -12,6 +12,7 @@ import { touchesGitMetadata } from '../../src/mms/agents/gitMetadata'
 import { prepareTrustedToolDispatch } from '../../src/mms/agentDefinitions/runtimePolicy'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { AgentRuntimePolicy } from '../../src/shared/agents/execution'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 let root: string
 beforeEach(() => {
@@ -77,7 +78,7 @@ describe("a bot's file tools", () => {
   it('meet a wall for every write of Git metadata, in a root or its scratch folder, and still read it', () => {
     const scratch = join(root, 'scratch')
     mkdirSync(scratch)
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'a', role: 'activation',
       permissions: { tools: ['read', 'write', 'edit'], appTools: [], skills: [], mcp: [], workspace: { roots: [root], access: 'write', writeRoots: [root], scratch } } as never,
       waiting: () => false,

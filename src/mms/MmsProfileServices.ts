@@ -1955,6 +1955,9 @@ export class MmsProfileServices {
       this.personalBots?.threadRunEnded(payload.threadId)
       this.threadWakes.threadRunEnded(payload.threadId)
     })
+    // Retry clears why a thread's worktree could not be set up: a bot's job still open on its failed run (a restart lost
+    // the run's end) reads it first and ends with why, and the retried run's work opens a follow-up job.
+    this.orchestrator.on('setup-retry', (payload: { threadId: string }) => this.personalBots?.checkJobs(payload.threadId))
     // Any Stop that reaches a thread, and every subagent below it, ends its watch at once.
     this.orchestrator.on('threads-stopped', (payload: { threadIds: string[] }) => this.pullRequestWatch.onStopped(payload.threadIds))
     // An archived thread's watch ends as archived, not as stopped (`OrchestratorService.archiveThread`).

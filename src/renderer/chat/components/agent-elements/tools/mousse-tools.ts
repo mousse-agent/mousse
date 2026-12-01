@@ -99,6 +99,10 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   memory_forget: ["forget", "a memory"],
   item_save: ["update", "the open items"],
   item_list: ["check", "the open items"],
+  // A bot's hosted file tools
+  files_read: ["read", "a file"],
+  files_list: ["list", "a folder"],
+  files_write: ["save", "a file"],
   // Reminders and wake-ups
   remind: ["set", "a reminder"],
   wake: ["set", "a wake-up"],

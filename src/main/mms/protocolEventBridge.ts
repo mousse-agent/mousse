@@ -117,6 +117,11 @@ export function bridgeProtocolEvent(
       if (threadId != null && event.data && typeof event.data === 'object') broadcast('threads:backgroundWork', event.data)
       return true
     }
+    case 'thread.freshness': {
+      // A thread of another computer shows a copy that may be out of date (or is current again): its bar says so.
+      if (threadId != null && event.data && typeof event.data === 'object') broadcast('threads:freshness', event.data)
+      return true
+    }
     case 'subagents.updated': {
       const parentThreadId = (event.data as { parentThreadId?: string } | null)?.parentThreadId
       if (parentThreadId) broadcast('subagents:updated', { parentThreadId })

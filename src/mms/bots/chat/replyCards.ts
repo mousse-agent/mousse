@@ -88,7 +88,7 @@ export function galleryPicture(filesFolder: string, given: string): { path: stri
   } catch {
     return { problem: `${given} is not in your files folder.` }
   }
-  if (!inside(root, real)) return { problem: `${given} is outside your files folder. A gallery shows pictures from your files folder only.` }
+  if (!inside(root, real)) return { problem: `${given} is outside your files folder. A gallery shows pictures from your files folder only: copy it there first.` }
   let fd: number | undefined
   try {
     const stat = statSync(real)

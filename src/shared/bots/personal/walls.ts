@@ -10,10 +10,14 @@ export function wallMessage(wall: WallReason): string {
   switch (wall.kind) {
     case 'waiting': return 'This bot is waiting for its owner, so it cannot use tools now.'
     case 'tool': return `This bot is not allowed to use ${wall.tool}.`
-    // Never an ask: a bot can't be given files outside its own folders.
-    case 'path': return wall.access === 'write'
-      ? `This bot is not allowed to change ${wall.path}.`
-      : `This bot is not allowed to read ${wall.path}.`
+    // The owner can allow a folder (`permission_ask` with `files`); Git metadata and Mousse's protected places never.
+    case 'path':
+      if (wall.unavailable) return `${wall.path} is in ${wall.folder}, which is not on this computer now. Tell your owner; don't ask for it again.`
+      if (wall.readOnly) return `You may only read ${wall.folder}. To change ${wall.path}, ask with permission_ask, folder ${wall.folder}, access readWrite.`
+      if (wall.folder) return `${wall.path} is outside the folders you're allowed. Ask with permission_ask, folder ${wall.folder}.`
+      return wall.access === 'write'
+        ? `This bot is not allowed to change ${wall.path}.`
+        : `This bot is not allowed to read ${wall.path}.`
     case 'network_path': return `Give ${wall.path} by its path on this computer, not as a network path to it.`
     case 'path_form': return wall.full
       ? `Give ${wall.path} as a full path, without ~ or variables: ${wall.full}`

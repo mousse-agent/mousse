@@ -37,7 +37,10 @@ export const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   // A bot's Mousse tools (PR 6 §3). A consult's effects are the consult run's own calls, each in the
   // ledger; an escalation writes only bots.db. Either cut off by a crash leaves nothing unknown.
   'consult',
-  'permission_ask'
+  'permission_ask',
+  // A bot's hosted file tools that only read.
+  'files_read',
+  'files_list'
 ])
 
 /** Tools with side effects. Listed for documentation; any unknown tool is also non-idempotent. */
@@ -67,7 +70,9 @@ export const NON_IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   'monitor_start',
   'background_run',
   'background_stop',
-  'keep_working'
+  'keep_working',
+  // A bot's hosted file write.
+  'files_write'
 ])
 
 /**

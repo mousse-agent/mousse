@@ -47,8 +47,8 @@ import { botDeviceAllowed, DEFAULT_BOT_DEVICE_ACCESS } from '../../../shared/bot
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem } from '../../../shared/bots/personal/chat'
-import { jobAskerOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../jobs'
-import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState } from '../../../shared/bots/personal/jobs'
+import { endedLine, jobAskerOf, jobStateOf, jobStep, type JobThreadView } from '../jobs'
+import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
@@ -133,10 +133,12 @@ import type { BackgroundJobService } from '../../background/BackgroundJobService
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
 import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } from '../sandbox/BotSandboxResolver'
+import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
+import { botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxNetworkWidens, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -155,7 +157,7 @@ import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
 import { readRunResultText } from '../../run/delegation/hold'
 import { priceFor } from '../../usageHistory/pricing'
-import { createBotAuthority, type BotFileReadState } from '../authority/botAuthority'
+import { createBotAuthority, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
 import { type BotChatImages, BotChatService, chatInput, messageInput } from '../chat/BotChatService'
 import { BotTransferService } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
@@ -195,11 +197,13 @@ import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, typ
  */
 
 /** Why an older build's file ask can't be allowed: "use files on this computer" was removed. */
+/** A plain Allow on a folder ask (a list row, an older window): file access is chosen on the card, which shows the choice. */
+export const BOT_FILE_ASK_CHOOSE_TEXT = "Answer this on the folder's card in the bot's chat: Read only or Read and write. An older Mousse can't."
 export const BOT_FILE_ASK_GONE_TEXT = 'A bot can no longer use files outside its own files folder, so there is nothing to allow.'
 
 // Unknown tools are deliberately effects: only these recorded calls can leave an unsent draft.
 const DRAFT_READ_ONLY_TOOLS = new Set([
-  'thread_list', 'thread_search', 'thread_read', 'thread_wait', 'terminal_read', 'memory_list', 'memory_search', 'memory_read', 'item_list',
+  'thread_list', 'thread_search', 'thread_read', 'thread_wait', 'terminal_read', 'memory_list', 'memory_search', 'memory_read', 'item_list', 'files_read', 'files_list',
   'read', 'list', 'search', 'ls', 'find', 'grep', 'Read', 'Glob', 'Grep',
   'bot_schedule_list', 'work_list', 'model_list', 'watch_list', 'reminder_list', 'bot_list', 'running_list',
   'mcp_servers', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'
@@ -458,7 +462,7 @@ export interface BotEngineHost {
    * instructions and what its owner allows now (`allowed`). Built at each dispatch, never stored, so
    * a rename or a changed permission applies at the next turn. `identity`: its look and face picture in one line.
    */
-  instructions?(bot: { name: string; description: string; filesFolder: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
+  instructions?(bot: { name: string; description: string; filesFolder: string; fileAccess?: string; lane?: BotLane; allowed?: BotAllowed; secretFetchOffered?: boolean; browserOffline?: boolean; subagent?: true; withheld?: readonly string[]; promptChanged?: true; identity?: string; systemText?: BotSystemText }): string
   /** A schedule in plain words ("every weekday · 09:00"; WP3's `describeSchedule`). */
   scheduleLabel?(when: BotSchedule['when']): string
   /** The provider family of an instance in plain words ("Claude"), never a model. */
@@ -1139,10 +1143,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly sandboxCards = new Map<string, Map<string, string>>()
   /** The launchers each waiting work met unavailable (`sandboxEntry`): it carries on only once every one of them starts. */
   private readonly sandboxNeeds = new Map<string, Set<string>>()
+  /** The one owner of every bot's file access on this computer (docs/bots.md "File access"). */
+  readonly fileAccess: BotFileAccess
 
   constructor(private readonly host: BotEngineHost) {
     this.ownerAsks = new OwnerAsks(host.store)
     this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
+    this.fileAccess = new BotFileAccess({ store: host.store, profileHome: host.profileHome, ...(host.platform ? { platform: host.platform as NodeJS.Platform } : {}) })
     this.sandboxes = new BotSandboxResolver({
       setting: (botId) => this.sandboxSetting(botId),
       support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
@@ -1724,7 +1731,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async purgeTombstoneForImport(botId: string): Promise<void> {
     const existing = this.store.registry(botId)
-    if (!existing) return
+    // File access never comes back with a bot: a row left from when it lived here before is dropped.
+    if (!existing) {
+      this.store.run('DELETE FROM bot_file_access WHERE bot_id = ?', botId)
+      return
+    }
     if (!existing.deletedAt) throw new BotEngineError('bot_exists', 'This bot already lives on this computer.')
     const threads = this.store.botThreads(botId)
     await this.host.memory?.purge(botId)
@@ -4097,7 +4108,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     let system: string | undefined
     try {
-      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}) })
+      system = this.host.instructions?.({ name: words.name, description: words.description, filesFolder: this.filesFolder(definition.id), fileAccess: this.fileGuidance(definition.id), ...(lane ? { lane } : {}), ...permissions, ...(promptChanged ? { promptChanged: true as const } : {}), ...(identity ? { identity } : {}), ...(words.systemText ? { systemText: words.systemText } : {}) })
     } catch {
       system = undefined
     }
@@ -4609,6 +4620,160 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return this.sandboxView(botId)
   }
 
+  // -- File access (docs/bots.md "File access") -------------------------------------------------
+
+  /**
+   * A bot's folder ask as it is kept: its folder by its full path on this computer (trailing separators dropped, a bare
+   * drive with its separator), its access read or read and change. A string: why it is refused now, with no card.
+   */
+  private fileAskOf(botId: string, files: BotFileAsk | { folder: string; access?: unknown }): BotFileAsk | string {
+    const platform = (this.host.platform ?? process.platform) === 'win32' ? 'win32' : 'posix'
+    const access = fileAskAccessOf(files.access ?? 'read')
+    if (!access) return 'Give access as read or readWrite.'
+    let folder = files.folder.trim()
+    if (!isFullPath(folder, platform) || runtimeExpandedPath(files.folder, platform === 'win32' ? 'win32' : 'linux'))
+      return `Give the folder as a full path, without ~ or variables. Your owner's home folder is ${homedir()}.`
+    if (platform === 'win32' && /^[A-Za-z]:[\\/]*$/.test(folder)) folder = `${folder[0]!.toUpperCase()}:\\`
+    else folder = folder.replace(/[\\/]+$/, '') || '/'
+    const decided = this.fileAccess.decide(botId, folder, access === 'readWrite' ? 'write' : 'read')
+    if (decided.ok) return `The owner already allowed this (${folder}). Use it now.`
+    if (decided.reason === 'protected') return `${folder} holds Mousse's own settings or your owner's sign-ins, so it can't be given. Carry on without it.`
+    if (!existsSync(folder)) return `${folder} is not on ${this.sandboxComputer()} now. Check the path, or tell your owner.`
+    return { folder, access, real: realPathOf(folder) }
+  }
+
+  /**
+   * Whether a folder ask repeats one the owner said Don't allow to since they last wrote: the declined folder, anything
+   * inside it and anything holding it stay refused, whatever access is asked. Changing the bot's file access does not
+   * reset it; only the owner's next message does.
+   */
+  private fileAskDeclined(botId: string, asked: BotFileAsk): boolean {
+    for (const denied of this.store.escalations({ botId, status: 'denied' })) {
+      if (!('files' in denied.permission) || !denied.answeredAt) continue
+      if (this.store.ownerWroteSinceDenial(denied)) continue
+      // By the path as written and as it really is, on both sides: a link or junction to a declined folder is that folder.
+      const declined = [denied.permission.files.folder, denied.permission.files.real ?? realPathOf(denied.permission.files.folder)]
+      const wanted = [asked.folder, asked.real ?? realPathOf(asked.folder)]
+      if (declined.some((folder) => wanted.some((place) => insideFolder(folder, place) || insideFolder(place, folder)))) return true
+    }
+    return false
+  }
+
+  /** What commands reach of the owner's files, per kind of launch that differs (work first), read now without probing. */
+  private commandReach(botId: string): Array<{ reach: BotCommandReach; reason?: string }> {
+    if (!this.holdsCommands(botId)) return [{ reach: 'off' }]
+    const { scope } = this.fileAccess.setting(botId)
+    const folders = scope.kind === 'wholeComputer' || scope.folders.length > 0
+    const reachOf = (policy: BotSandboxPolicy): { reach: BotCommandReach; reason?: string } => {
+      if (policy.kind === 'open') return { reach: 'open' }
+      if (policy.kind === 'unavailable') return { reach: 'unavailable', reason: botSandboxReasonText(policy) }
+      if (policy.readsAll) return { reach: 'reads_all' }
+      // No launcher holds commands to granted folders yet: they keep to the files folder, never run outside the sandbox.
+      return { reach: folders ? 'held_without_folders' : 'held' }
+    }
+    const instanceId = this.sandboxWorkInstance(botId)
+    const work = reachOf(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'work'))
+    const runner = instanceId ? reachOf(this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')) : work
+    return runner.reach === work.reach ? [work] : [work, runner]
+  }
+
+  /** The bot's guidance on its files on this computer (docs/bots.md "File access"), built from its state now. */
+  fileGuidance(botId: string): string {
+    const reach = this.fileAccess.reach(botId)
+    const computer = this.sandboxComputer()
+    const list = (paths: string[]) => paths.length > 1 ? `${paths.slice(0, -1).join(', ')} and ${paths.at(-1)}` : paths[0] ?? ''
+    const also = reach.wholeComputer
+      ? (reach.wholeComputer === 'readWrite' ? "read and change any file except Mousse's own settings and your owner's sign-ins" : "read any file except Mousse's own settings and your owner's sign-ins")
+      : [reach.read.length ? `read ${list(reach.read)}` : '', reach.write.length ? `read and change ${list(reach.write)}` : ''].filter(Boolean).join(' and ')
+    const lines = this.commandReach(botId)
+    const commands = lines.length > 1
+      ? `${botCommandReachForBot(lines[0]!.reach)} (background and secret commands ${botCommandReachForBot(lines[1]!.reach)})`
+      : botCommandReachForBot(lines[0]!.reach)
+    return [
+      `Your files folder is ${this.filesFolder(botId)}.${also ? ` On ${computer}, you can also ${also}.` : ''} Keep new results in your files folder unless your owner asks for another place.`,
+      "When a task needs another folder, call permission_ask with its full path, the access you need, and one sentence on why. Ask for the smallest folder that covers it. Never ask your owner to attach, copy or move a file so you can reach it. If they say no, carry on with what you can do, and don't ask again until they write.",
+      `Use file tools for files. Your commands on this computer ${commands}. Ask before reaching a file any other way.`
+    ].join('\n')
+  }
+
+  /** The Files section of the bot's Sandbox settings (`bots.fileAccess.get`), read on this computer. */
+  fileAccessView(botId: string): BotFileAccessView {
+    if (!this.store.registry(botId)) throw new BotEngineError('bot_not_found', 'No bot with that id.')
+    const setting = this.fileAccess.setting(botId)
+    return {
+      computer: this.sandboxComputer(),
+      setting,
+      entries: this.fileAccess.entries(botId, { files: this.filesFolder(botId) }),
+      commandLines: this.commandReach(botId).map((line) => botCommandReachText(line.reach, line.reason)),
+      platform: (this.host.platform ?? process.platform) === 'win32' ? 'win32' : 'posix'
+    }
+  }
+
+  /**
+   * The owner's change of the bot's file access (`bots.fileAccess.set`, a Mousse window or a person key from another
+   * device), at the revision they saw. With `askId`: the answer to that folder ask's card, committed with the change, so
+   * two devices answering one card settle it once. Every other open folder ask the new access holds is settled too, and
+   * the chat or work waiting at one goes on. A narrower access applies to the next file opened; the chat's warm process
+   * closes so it starts again with the new access.
+   */
+  async setFileAccess(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
+    if (!this.store.registry(botId)) throw new BotEngineError('bot_not_found', 'No bot with that id.')
+    if (this.transfer.isTransferring(botId))
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
+    let ask: BotEscalationRow | undefined
+    if (askId !== undefined) {
+      ask = this.store.escalation(askId)
+      if (!ask || ask.botId !== botId || !('files' in ask.permission)) throw new BotEngineError('ask_not_found', 'No such ask.')
+      if (ask.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+      if (ask.mode === 'wall' && this.store.activation(ask.activationId)?.status === 'running')
+        throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
+      if (!('add' in change) || change.add.path !== ask.permission.files.folder) throw new BotEngineError('invalid_answer', 'Answer with the folder the bot asked for.')
+      // A link or junction that leads to another folder since the bot asked: the card no longer shows what Allow gives.
+      const asked = ask.permission.files
+      const now = realPathOf(asked.folder)
+      if (asked.real !== undefined && !(insideFolder(asked.real, now) && insideFolder(now, asked.real)))
+        throw new BotEngineError('ask_changed', `${asked.folder} leads to another folder since the bot asked. Choose Don't allow, then let it ask again.`)
+    }
+    let result: ReturnType<BotFileAccess['change']>
+    try {
+      result = this.fileAccess.change(botId, change, expectedRevision, () => {
+        if (!ask) return
+        if (!this.store.answerEscalation(ask.id, 'allowed_bot')) throw new BotEngineError('ask_answered', 'This was already answered.')
+        this.journalAnswer(ask, 'allow')
+      })
+    } catch (error) {
+      if (error instanceof BotFileAccessError)
+        throw new BotEngineError(error.code === 'stale' ? 'stale' : 'invalid_file_access', error.message, error.code === 'stale' ? { revision: this.fileAccess.setting(botId).revision } : undefined)
+      throw error
+    }
+    const walls = new Set<string>()
+    if (ask) {
+      this.republishAsk(ask.id)
+      if (ask.mode === 'wall') walls.add(ask.activationId)
+    }
+    for (const id of this.settleFileAsks(botId)) walls.add(id)
+    if (result.changed) {
+      this.releaseChatProcess(botId)
+      this.changed({ botId })
+    } else if (ask) this.changed({ botId, activationId: ask.activationId })
+    for (const activationId of walls) await this.advance(activationId)
+    return this.fileAccessView(botId)
+  }
+
+  /** The bot's open folder asks its file access now holds, settled as allowed. Returns the walls this answered. */
+  private settleFileAsks(botId: string): string[] {
+    const walls: string[] = []
+    for (const ask of this.store.openAsks(botId)) {
+      if (!('files' in ask.permission)) continue
+      const { folder, access } = ask.permission.files
+      if (!this.fileAccess.decide(botId, folder, access === 'readWrite' ? 'write' : 'read').ok) continue
+      if (!this.store.answerEscalation(ask.id, 'allowed_bot')) continue
+      if (ask.mode === 'wall') walls.push(ask.activationId)
+      this.republishAsk(ask.id)
+    }
+    return walls
+  }
+
   /** The bot's sandbox starts now (or is off): its card may show again later, and work that waited for it carries on. */
   private sandboxStarts(botId: string, entry?: string): void {
     // Its card may show again later; every card when the setting changed (`entry` undefined).
@@ -5052,7 +5217,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, sandbox: input.sandbox, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, sandbox: input.sandbox, files: this.fileAccess.scopeOf(row.botId), waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
@@ -5063,6 +5228,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       role: input.role,
       permissions: input.permissions,
       sandbox: input.sandbox,
+      files: this.fileAccess.scopeOf(row.botId),
       waiting: () => this.store.activation(row.id)?.status === 'waiting_grant',
       // Every call: the bot must still hold a grant the turn can be checked against, and the dispatch be live.
       live: () => {
@@ -5301,6 +5467,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!live.ok && ('refused' in live || live.wall.kind !== 'tool')) return checkMessage(live)
         // An ask for any browser tool is the one "use the browser" ask.
         let asked = grantRequestOf(request.permission as BotAskRequest)
+        // A folder: the owner's file access on this computer, asked for by its full path.
+        if ('files' in asked) {
+          const files = this.fileAskOf(row.botId, asked.files)
+          if (typeof files === 'string') return files
+          asked = { files }
+        }
         if ('ask' in asked && asked.ask === 'let_alone') {
           if (!ownerChatTurn(row)) return 'Only when your owner asks for it in their own message.'
           const problem = this.alone.prepare(row.botId, row.id, asked)
@@ -6149,6 +6321,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private repeatedAsk(botId: string, permission: BotAskRequest): boolean {
     if ('budget' in permission) return false
+    if ('files' in permission) return this.fileAskDeclined(botId, permission.files)
     const fingerprint = this.fingerprintOf('', 'escalate', this.limitAsk(botId, permission))
     if (this.store.openAsk(botId, fingerprint)) return false
     const grant = this.store.activeGrant(botId)
@@ -6197,6 +6370,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const pending = this.alone.pending(row.botId, row.id, permission)
       if (pending) return { title: pending.title, note: 'Only this automation, this tool and this place. Anything else asks you first.' }
     }
+    if ('files' in permission) return askText(permission, { computer: this.sandboxComputer() })
     const budget = this.store.activeGrant(row.botId)?.manifest.budget
     return askText(permission, budget ? { budget } : {})
   }
@@ -6301,7 +6475,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       raised = this.store.db.transaction(() => {
         const open = this.store.openAsk(row.botId, fingerprint)
         if (open) return { askId: open.id, created: false }
-        if (this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
+        // A folder ask is held by the owner's next message alone (`fileAskDeclined`), in both lanes, never by the cooldown.
+        if (!('files' in permission) && this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
         // Never for a skill or MCP tool that is not here.
         if (!this.askable(permission)) return { refused: BOT_ASK_UNKNOWN_TEXT }
         if (this.repeatedAsk(row.botId, permission)) return { refused: BOT_ASK_DUPLICATE_TEXT }
@@ -6401,6 +6576,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Allow never grants tools the owner has not seen: an MCP ask whose server has not listed them waits for them.
     if (input.answer !== 'deny' && waitsForTools(escalation.permission)) throw new BotEngineError('ask_not_ready', MCP_ASK_LOADING_TEXT)
     if (input.answer !== 'deny' && 'path' in escalation.permission) throw new BotEngineError('ask_not_available', BOT_FILE_ASK_GONE_TEXT)
+    if (input.answer !== 'deny' && 'files' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_FILE_ASK_CHOOSE_TEXT)
     if (input.answer !== 'deny' && this.permissionOff(row.botId, escalation.permission)) throw new BotEngineError('permission_off', this.offText())
     if (input.answer !== 'deny' && !special) {
       const problem = this.answerProblem(row, escalation.permission as BotPermissionRequest, amount)
@@ -6460,6 +6636,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const waiting = limit ? this.waitingKeys(botId) : undefined
     let amount: number | undefined
     if (answer === 'allow' && 'path' in escalation.permission) throw new BotEngineError('ask_not_available', BOT_FILE_ASK_GONE_TEXT)
+    if (answer === 'allow' && 'files' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_FILE_ASK_CHOOSE_TEXT)
     if (answer === 'allow' && this.permissionOff(botId, escalation.permission)) throw new BotEngineError('permission_off', this.offText())
     if (answer === 'allow' && !special) {
       const permission = escalation.permission as BotPermissionRequest
@@ -6525,7 +6702,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!grant || !published) return []
     const walls = new Set<string>()
     for (const ask of this.store.openAsks(botId)) {
-      if (isSpecialAsk(ask.permission) || 'budget' in ask.permission) continue
+      if (isSpecialAsk(ask.permission) || 'budget' in ask.permission || 'files' in ask.permission) continue
       // An MCP ask waiting for its server's tools grants nothing yet, so the grant "holds" it trivially: it stays open.
       if (waitsForTools(ask.permission)) continue
       // Allowed only when the bot gets it now, read as the runtime reads it (`revisionGives`): its revision inside the
@@ -6543,9 +6720,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * "Use files on this computer" was removed: a bot can no longer be given files outside its files folder. Every file
-   * ask an older build left open is withdrawn at startup, with its card, so nobody can allow it (Allow would give
-   * nothing) and no chat waits at it. A chat turn that waited at one goes on without it (`resumeAfterRestart`).
+   * "Use files on this computer" (an older build's `{path, access}` ask) keeps its retired meaning: Allow would give
+   * nothing (folders are the bot's file access now, asked with `files`). Every such ask left open is withdrawn at
+   * startup, with its card, so no chat waits at it. A chat turn that waited at one goes on without it
+   * (`resumeAfterRestart`).
    */
   withdrawFileAsks(): void {
     const open = this.store.escalations({ status: 'open' }).filter((row) => 'path' in row.permission)
@@ -10387,6 +10565,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * The run that started job `jobId` never started its agent: setting up its thread's worktree failed (`thread_create`
+   * follows the run it started instead of waiting on it). The job ends as failed with why, once: a job that already
+   * moved on its own (`checkJobs` read the failure when the run ended) or ended is left as it is. A Retry that already
+   * started a newer run does not hide this run's failure; that run's work opens a follow-up job (`followUpJob`).
+   * Never throws.
+   */
+  jobSetupFailed(botId: string, jobId: string, failure: JobSetupFailure): void {
+    let job: BotJob | undefined
+    try {
+      job = this.store.job(jobId)
+    } catch {
+      return
+    }
+    if (!job || job.botId !== botId || job.endedAt || BOT_JOB_ENDED.has(job.state)) return
+    const seen: JobThreadView = { status: 'failed', setupFailure: failure }
+    void this.deliverJobNotice(job, 'failed', endedLine(seen), seen).catch((error: unknown) => {
+      console.warn('a bot job\'s notice could not be delivered', { jobId, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
   /** The jobs not ended on `threadId` look at their thread now. Never throws. */
   checkJobs(threadId: string): void {
     // The local thread store has no view of a remote worker. Its absence here doesn't prove the worker stopped.
@@ -10427,7 +10626,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private stepJob(job: BotJob, seen: JobThreadView): void {
     const step = jobStep(job, jobStateOf(seen.status))
     if (!step) return
-    const line = BOT_JOB_ENDED.has(step.state) ? resultLine(seen.result) : undefined
+    const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
     if (!step.notice) {
       if (this.store.moveJob(job.id, job.state, step.state)) this.changed({ botId: job.botId })
       return
@@ -10450,7 +10649,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = Boolean(registry.pausedReason)
     const activationId = newActivationId()
     let refused: BotEngineError | undefined
@@ -10461,7 +10660,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input' })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
-      this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
+      // A run that never started says why, as the job's line keeps it: the owner sees it with no turn of the bot's.
+      const why = state === 'failed' && seen.setupFailure && line ? ` ${line}` : ''
+      this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}.${why} I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
       return false
     })
     if (started === undefined) return
@@ -11081,6 +11282,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     },
     jobs: {
       open: (botId, from, input) => this.openJob(botId, from, input),
+      setupFailed: (botId, jobId, failure) => this.jobSetupFailed(botId, jobId, failure),
+      launched: (botId, threadId) => {
+        const job = this.store.firstJobOn(botId, threadId)
+        return job ? { jobId: job.id } : undefined
+      },
       message: (botId, threadId, input) => this.threadMessage(botId, threadId, input)
     },
     wakes: {
@@ -14143,7 +14349,7 @@ function spendLimits(manifest: BotManifest): ActivationLimits {
 function grantHolds(manifest: BotManifest, asked: BotAskRequest): boolean {
   if (isSpecialAsk(asked)) return false
   // An older build's folder ask: files outside the files folder can no longer be held.
-  if ('path' in asked) return false
+  if ('path' in asked || 'files' in asked) return false
   if ('skill' in asked) return manifest.skills.includes(asked.skill)
   if ('mcp' in asked) {
     const tools = mcpAskTools(asked.mcp)

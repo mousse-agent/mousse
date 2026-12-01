@@ -26,6 +26,7 @@ import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionServ
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
 import { codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const pinned = new CodexInstallation({ installationHome: resolve(__dirname, '..', '..', '.cache', 'codex-pin') }).installed()
 const listed = (process.env.MOUSSE_CODEX_BINARIES || process.env.MOUSSE_CODEX_BINARY || '').split(delimiter).filter(Boolean)
@@ -153,7 +154,7 @@ for (const BINARY of BINARIES) describe.skipIf(!BINARY)(`what Codex ${BINARY ? v
     const files = join(root, `bot-${threads}`, 'files')
     const scratch = join(root, `bot-${threads}`, 'scratch')
     for (const folder of [files, scratch]) mkdirSync(folder, { recursive: true })
-    const bot = createBotAuthority({
+    const bot = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: `act-${threads}`, role: 'activation',
       permissions: { tools, appTools, mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [], scratch, files } },
       waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },

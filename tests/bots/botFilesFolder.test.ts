@@ -13,6 +13,7 @@ import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
 import { botStarterManifest, describeManifest } from '../../src/shared/bots/personal/manifest'
 import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
 import type { NeutralTool } from '../../src/shared/harness/tools'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 let base: string
 let profile: string
@@ -53,7 +54,7 @@ const compile = (patch: Partial<CompileInput> = {}) => {
 const authorityOf = (patch: Partial<CompileInput> = {}) => {
   const compiled = compile(patch)
   if (!compiled.ok) throw new Error(compiled.error.message)
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: compiled.permissions,

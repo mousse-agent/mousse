@@ -22,6 +22,7 @@ import { BOT_THREADS_PERMISSION, botStarterManifest } from '../../src/shared/bot
 import { canonicalToolName, isBotVariant } from '../../src/shared/toolAliases'
 import { appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const THREAD = 'thread-a'
 /** The threads the owner knows: the caller's, another shared one and a private one. */
@@ -46,7 +47,7 @@ function botAuthority(role: 'activation' | 'subagent', botTools: CompileInput['b
     nativeNames: (tools) => ({ ok: true, names: [...tools] }), remaining: { deadlineMs: 600_000 }, botTools
   })
   if (!compiled.ok) throw new Error(compiled.error.message)
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1', role, permissions: compiled.permissions, waiting: () => false,
     counters: { charge: () => ({ ok: true, count: 1 }) }, time: { deadline: () => 0, signal: new AbortController().signal }, spend: null
   })

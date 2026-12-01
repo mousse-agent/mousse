@@ -30,6 +30,8 @@ import { webPictureUrl } from '../../lib/webPictures'
 import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
+import { BotFileAskReplies } from './BotFileAskReplies'
+import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { RemoteProjectDialog } from '../RemoteProjectDialog'
 import { sourceControlClient } from '../../lib/sourceControl'
 import { BotReminderReplies } from './BotReminderReplies'
@@ -427,6 +429,9 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
   // This turn saved something to memory (its "remembered" chip): a tag under the bubble opens it in Memory.
   const saved = steps.find((chip) => chip.icon === 'memory' && chip.text.startsWith('remembered'))
   const openAsk = message.ask?.status === 'open' ? message.ask : undefined
+  // A folder ask's line is its card's question, "Read F:\ on Desktop?", named by the bot's computer as last read.
+  const fileView = useBotFileAccess((s) => (openAsk?.files ? s.views[bot.id] : undefined))
+  const fileAskTitle = openAsk?.files ? botFileAskTitle(openAsk, fileView) : undefined
   // Its pictures show above its words, as a messenger's image message; the words keep the rest.
   const media = useMemo(() => replyImages(message, remote, bot.id), [message, remote, bot.id])
   // A picture that can't be read is no picture: it shows as its file's chip only (in the words, or under them).
@@ -467,7 +472,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} onSize={resize} follow={follow} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly={away} /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0"><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
-      {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>Wants to <strong>{openAsk.title}</strong></span></p>}
+      {openAsk && <p className="bot-bubble-ask"><Shield size={14} aria-hidden /><span>{fileAskTitle ? <strong>{fileAskTitle}</strong> : <>Wants to <strong>{openAsk.title}</strong></>}</span></p>}
       {!!message.attachments?.length && <BotOtherFiles files={message.attachments} />}
       {message.error && <BotErrorLine error={remote ? { ...message.error, action: undefined } : message.error} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps chips={steps} />}
@@ -499,7 +504,8 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     </button>}
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
-    {openAsk && !away && <BotAskReplies ask={openAsk}
+    {openAsk?.files && !away ? <BotFileAskReplies botId={bot.id} ask={{ ...openAsk, files: openAsk.files }} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
+      : openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)
         // The service refused it ("Allow this on the computer."): Allow stays off, with why.

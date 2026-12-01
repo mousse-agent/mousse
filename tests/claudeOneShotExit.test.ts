@@ -14,6 +14,7 @@ import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ClaudeSubscriptionMetrics } from '../src/mms/harness/vendors/claude/metrics'
 import { FakeClaudeCli, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
+import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
 const temp = (prefix: string) => {
@@ -95,7 +96,7 @@ it('a process asked to resume a session that writes under another one reports th
 /** A bot's turn: locked to its scratch folder, with only `read` granted. */
 function lockedTurn(): ClaudeLockedTurn {
   const scratch = temp('claude-one-shot-exit-scratch-')
-  const authority = createBotAuthority({
+  const authority = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1',
     role: 'activation',
     permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [scratch], access: 'write', scratch } },

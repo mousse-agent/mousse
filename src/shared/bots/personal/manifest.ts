@@ -98,6 +98,14 @@ export const BOT_PROFILE_TOOL = 'get_profile'
 export const BOT_RUNNING_TOOL = 'running_list'
 
 /**
+ * Mousse's own file tools for a bot (`files_read`, `files_list`, `files_write`): by full path, in its files folder, the
+ * turn's scratch folder and the folders its owner allowed on this computer, each open checked by Mousse. They reach no
+ * more than the bot's file access, so like memory they are always on and never grantable: a bot's main turns and a
+ * consult; never a subagent. A runtime that reads files only by running commands (Codex) reads allowed folders with them.
+ */
+export const BOT_FILE_TOOLS: readonly string[] = ['files_read', 'files_list', 'files_write']
+
+/**
  * Making a picture (#1088): offered only to a bot whose owner picked a model in Runs on's Images row, in chat and in
  * work. The pick is the consent, so it is no permission: it is never in a grant, never asked for, and About never lists
  * it. It runs no command, reads no file and opens no page: Mousse calls the picked model and saves the picture in the
@@ -396,6 +404,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
   BOT_RUNNING_TOOL,
+  ...BOT_FILE_TOOLS,
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
   BOT_READ_APPLET_TOOL,

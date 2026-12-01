@@ -17,6 +17,7 @@ import { CLAUDE_MOUSSE_TOOL_PREFIX } from '../../src/mms/run/mcp/attachment'
 import { BOT_SEND_TOOL } from '../../src/shared/bots/personal/botMessages'
 import { appToolRegistry, appTurn, denied, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 describe('thread addresses over the real thread store', () => {
   let fx: DelegationFixture | undefined
@@ -65,7 +66,7 @@ describe('thread addresses over the real thread store', () => {
     const send = (from: string, thread: string) => registry.call('thread_send', { thread, content: 'hi', intent: 'note' }, request({ threadId: from, runId: runs[from] }))
     const sentTo = async (from: string, thread: string) => (JSON.parse((await send(from, thread)).text) as { threadId?: string }).threadId
     const gate = new ClaudeLockedGate({
-      authority: createBotAuthority({
+      authority: createBotAuthority({ files: NO_FILE_SCOPE,
         activationId: 'act-1', role: 'activation', permissions: { tools: [], appTools: ['thread_send', BOT_SEND_TOOL], mcp: [], skills: [], workspace: null },
         waiting: () => false, counters: new RunCounters(), time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
       }),

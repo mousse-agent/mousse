@@ -11,7 +11,7 @@ describe('contract versions', () => {
       netProtocol: '1.0',
       netEnvelope: 1,
       runDatabase: 33,
-      botsDb: 19,
+      botsDb: 20,
       mousseConf: 1,
       installation: 2,
       profile: '1.0.0',
