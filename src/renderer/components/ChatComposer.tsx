@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
 import type {
@@ -1398,7 +1399,8 @@ export function ChatComposer({
               const suggestion = item.command
               // An exact command that needs no text is already complete: execute it instead of
               // making users press Enter twice (first to re-apply the same suggestion).
-              if (e.key === 'Enter' && suggestion.argument !== 'required' && input.trim().toLowerCase() === `/${suggestion.name}`) {
+              // `/secform for email, password` too: its row stays while its fields are typed, and Enter opens the form.
+              if (e.key === 'Enter' && suggestion.argument !== 'required' && (input.trim().toLowerCase() === `/${suggestion.name}` || (suggestion.name === SECFORM_COMMAND && /^\/secform\s/i.test(input)))) {
                 submit()
               } else {
                 applySuggestion(suggestion)

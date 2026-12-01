@@ -44,6 +44,7 @@ import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/P
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
+import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
 /**
  * The Bot UI's daemon side (Bot Phase 1 §5.3, §5.11): create a bot from a look and a sentence,
@@ -491,6 +492,14 @@ export class BotChatService {
    * The local vault resolves its recipient here, never from a window's thread id. Every bot may be given secrets: one
    * with an approved grant may keep a pasted key.
    */
+  /**
+   * `/secform` in the bot's chat: a quiet line from Mousse that names the secrets, which the bot reads with its next turn
+   * and the chat shows as the chip. It wakes nothing.
+   */
+  postSecretShare(botId: string, shareId: string, text: string): void {
+    this.engine.chat.post({ id: `${SECFORM_LINE_PREFIX}${shareId}`, botId, author: 'bot', kind: 'notice', text, quiet: true, lane: 'chat' })
+  }
+
   secretHome(botId: string): { threadId: string; allowed: boolean } {
     this.engine.definitionOf(botId)
     const threadId = this.store.registry(botId)?.homeThreadId

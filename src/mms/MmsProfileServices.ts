@@ -12,6 +12,7 @@ import { BugReportService } from './bugReports/BugReportService'
 import { WebPictures } from './webPictures/WebPictures'
 import { createGhFallbackRunner, execRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
+import { SecretShares } from './secrets/SecretShares'
 import { SecretRequests } from './secrets/SecretRequests'
 import { createSecretToolHost } from './secrets/secretToolHost'
 import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from './worktree/worktreeLayout'
@@ -1607,9 +1608,23 @@ export class MmsProfileServices {
       // A subagent's thread is masked with its parents' secrets: their agents may hand it the value.
       ancestorsOf: (threadId) => threadAncestors(this.threads, threadId),
       threadBusy: (threadId) => secretThreadBusy(threadId, this.orchestrator, this.runEngine),
-      changed: () => this.secretsChanged.emit('changed')
+      changed: () => {
+        this.secretsChanged.emit('changed')
+        this.secretShares?.storeChanged()
+      },
+      usedUp: (name, shareId) => this.secretShares?.usedUp(name, shareId)
     })
     this.secretRequests = new SecretRequests(this.secretVault)
+    // Secrets a person shares with /secform (asks i121, i125): kept in the same store, for the thread or bot chosen.
+    this.secretShares = new SecretShares({
+      profileRoot: homeDir,
+      vault: this.secretVault,
+      threadAlive: (threadId) => Boolean(this.threads.getThread(threadId)),
+      botHome: (botId) => {
+        if (!this.personalBots) throw new Error('Bots are not available.')
+        return this.personalBots.service.secretHome(botId)
+      }
+    })
     const vault = this.secretVault
     // Bug reports (Settings → General → Error reports): the Report button's and report_bug's filing.
     const runner = createGhFallbackRunner(execRunner)
@@ -2504,6 +2519,7 @@ export class MmsProfileServices {
   automationKeys!: { list(): string[]; set(name: string, value: string): void; has(name: string): boolean }
   /** Secrets agents asked for in threads, over the profile's secret store (#595). */
   secretVault!: SecretVault
+  secretShares?: SecretShares
   secretRequests!: SecretRequests
   /** Emits `changed` when a secret is added, used, removed or expires (Settings → Secrets refreshes). */
   readonly secretsChanged = new EventEmitter()

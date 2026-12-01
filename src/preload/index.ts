@@ -351,6 +351,12 @@ const api = {
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
     },
+    /** A thread's secrets shared with `/secform` changed; read them with `secrets.shares.list`. Carries no value. */
+    onSecretSharesChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+      ipcRenderer.on('secrets:sharesChanged', handler)
+      return () => ipcRenderer.removeListener('secrets:sharesChanged', handler)
+    },
     /** A thread's computer use setup card changed; read it with `computerUse.setupRequest.get`. */
     onComputerUseSetupRequestChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)

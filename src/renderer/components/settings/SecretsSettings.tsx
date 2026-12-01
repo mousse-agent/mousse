@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { SecretEntryView } from '../../../shared/secretRequests'
 import { createSecretsClient } from '../../services/secretsClient'
+import { timeLeft } from '../../../shared/secform'
+import { useBotsStore } from '../../stores/botsStore'
 import { Lock } from '../../lib/icons'
 import { ConfirmRemoveButton } from './IconButtons'
 import { MoreDetails, SettingsGroup, SettingsRow } from './SettingsRow'
@@ -15,19 +17,28 @@ function when(iso: string | undefined): string | undefined {
   return Number.isNaN(date.getTime()) ? undefined : date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-/** One line on how long it is kept, which thread asked, and when it was last used. */
-export function secretEntryLine(entry: SecretEntryView): string {
-  const kept = entry.keep === 'key'
-    ? 'Saved key'
-    : entry.keep === 'saved'
-      ? 'Saved'
-      : entry.keep === 'thread'
-        ? 'This thread only'
-        : `Until ${when(entry.expiresAt) ?? 'tomorrow'}`
-  const parts = [kept]
+/** "today" for a time earlier today, else the date and time. */
+function usedWhen(iso: string | undefined, now: number): string | undefined {
+  if (!iso) return undefined
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return undefined
+  return date.toDateString() === new Date(now).toDateString() ? 'today' : when(iso)
+}
+
+/**
+ * One line on who may use it, how long it is kept and when it was last used: "In “Deploy staging” · expires in 1 day ·
+ * single use · not used yet". `botName`: the bot whose chat a `/secform` secret was shared for.
+ */
+export function secretEntryLine(entry: SecretEntryView, now = Date.now(), botName?: string): string {
+  const thread = entry.threadTitle ? `“${entry.threadTitle}”` : 'a deleted thread'
+  const who = entry.shareId
+    ? botName ?? `In ${thread}`
+    : entry.keep === 'key' ? 'Saved key' : entry.threadId ? `Asked for in ${thread}` : 'Saved'
+  const parts = [who]
   if (entry.binding) parts.push(entry.binding.unavailable ? 'bound, service unavailable' : `for ${entry.binding.service ?? entry.binding.host}, read only`)
-  if (entry.threadId) parts.push(`asked for in ${entry.threadTitle ? `“${entry.threadTitle}”` : 'a deleted thread'}`)
-  const used = when(entry.lastUsedAt)
+  parts.push(entry.keep === 'thread' ? 'this thread only' : entry.expiresAt ? `expires in ${timeLeft(Date.parse(entry.expiresAt) - now)}` : 'never expires')
+  if (entry.singleUse) parts.push('single use')
+  const used = usedWhen(entry.lastUsedAt, now)
   parts.push(used ? `last used ${used}` : 'not used yet')
   return parts.join(' · ')
 }
@@ -37,6 +48,7 @@ export function SecretsSettings() {
   const client = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
   const [entries, setEntries] = useState<SecretEntryView[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const bots = useBotsStore((state) => state.bots)
 
   const load = useCallback(() => {
     client.list().then((next) => setEntries(next), () => setEntries([]))
@@ -64,7 +76,7 @@ export function SecretsSettings() {
       icon={Lock}
       anchor="agents-secrets"
       description={<>
-        Keys, tokens and passwords you gave agents, kept on this computer. Agents use them but never show them in a thread.
+        Keys, tokens and passwords you gave agents, kept on the computer that runs them. Agents use them but never show them in a thread.
         <MoreDetails>{SECRETS_HELP}</MoreDetails>
       </>}
     >
@@ -72,9 +84,9 @@ export function SecretsSettings() {
       {entries?.map((entry) => (
         <SettingsRow
           key={entry.name}
-          title={<span className="secret-entry-title"><code>{entry.name}</code>{entry.label ? <span className="secret-entry-label">{entry.label}</span> : null}</span>}
-          description={secretEntryLine(entry)}
-          control={<ConfirmRemoveButton label={`Remove ${entry.name}`} onRemove={() => void remove(entry.name)} />}
+          title={<span className="secret-entry-title"><code>{entry.name}</code>{entry.shareId ? <span className="secret-entry-label">From /secform</span> : entry.label ? <span className="secret-entry-label">{entry.label}</span> : null}</span>}
+          description={secretEntryLine(entry, Date.now(), entry.shareId ? bots.find((bot) => bot.homeThreadId && bot.homeThreadId === entry.threadId)?.name : undefined)}
+          control={<ConfirmRemoveButton text="Revoke" label={`Revoke ${entry.name}`} confirmLabel="Confirm revoke" onRemove={() => void remove(entry.name)} />}
         />
       ))}
       {error ? <p className="agent-job-limit-error" role="alert">{error}</p> : null}

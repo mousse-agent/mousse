@@ -275,6 +275,11 @@ export function bridgeProtocolEvent(
       if (threadId != null) broadcast('secrets:requestsChanged', { threadId })
       return true
     }
+    case 'secrets.shares.changed': {
+      // Only the thread id: a window reads the thread's shared secrets (`/secform`) itself.
+      if (threadId != null) broadcast('secrets:sharesChanged', { threadId })
+      return true
+    }
     case 'computerUse.setupRequest.changed': {
       // Only the thread id: a window reads the thread's setup card itself.
       if (threadId != null) broadcast('computerUse:setupRequestChanged', { threadId })

@@ -40,6 +40,7 @@ import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
 import { GitHubAccount } from './git/GitHubAccount'
 import { registerSecretMethods } from './secrets/registerMethods'
+import { secretShareNote } from './secrets/secretShareNote'
 import { registerBugReportMethods } from './bugReports/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
@@ -414,6 +415,22 @@ export class MousseMainService extends MmsProfileServices {
           if (!services.personalBots) throw new Error('Bots are not available.')
           return services.personalBots.service.secretHome(botId)
         } },
+        shares: services.secretShares ? {
+          share: (input) => {
+            const { usableIn, ...share } = services.secretShares!.share(input)
+            const text = secretShareNote(share, Date.now())
+            const bot = share.botId ? services.personalBots?.service : undefined
+            // A bot's chat keeps a quiet line the bot reads next turn, drawn as the chip there.
+            if (share.botId && bot) bot.postSecretShare(share.botId, share.shareId, text)
+            // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
+            if (share.threadId !== usableIn || !share.botId) {
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+            }
+            return share
+          },
+          list: (threadId) => services.secretShares!.list(threadId),
+          revoke: (threadId, shareId) => services.secretShares!.revoke(threadId, shareId)
+        } : undefined,
         list: () => services.secretVault.list(),
         delete: (name) => services.secretVault.delete(name)
       }

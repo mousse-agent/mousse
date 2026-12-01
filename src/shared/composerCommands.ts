@@ -1,5 +1,6 @@
 import type { ChatReference } from './chatReferences'
 import type { SkillDescriptor } from './integrations'
+import { parseSecform, SECFORM_COMMAND } from './secform'
 
 /** Whether a command takes text after its name: never, if given, or always. */
 export type ComposerCommandArgument = 'none' | 'optional' | 'required'
@@ -31,8 +32,21 @@ export const COMPOSER_COMMANDS: ComposerCommandDef[] = [
   { name: 'stop', description: 'Stop the running turn', category: 'Session', argument: 'optional' },
   { name: 'goal', description: 'Keep working until a goal is met', category: 'Session', argument: 'optional', argsHint: '[what done looks like | clear]', desktopOnly: true },
   { name: 'steer', description: 'Inject guidance mid-turn (after the next tool call)', category: 'Session', argument: 'required', argsHint: '<prompt>' },
-  { name: 'skills', description: 'Pick a skill to use as the chat mode', category: 'Session', argument: 'optional', argsHint: '[filter]' }
+  { name: 'skills', description: 'Pick a skill to use as the chat mode', category: 'Session', argument: 'optional', argsHint: '[filter]' },
+  { name: SECFORM_COMMAND, description: 'Share secrets securely', category: 'Session', argument: 'optional', argsHint: '[n]', desktopOnly: true }
 ]
+
+/** `/secform`'s row while its fields are typed: it says what the form will open with, read here, never by a model. */
+export function secformSuggestion(input: string): ComposerCommandDef | null {
+  if (!/^\/secform\s/i.test(input) || input.includes('\n')) return null
+  const command = COMPOSER_COMMANDS.find((entry) => entry.name === SECFORM_COMMAND)!
+  const fields = parseSecform(input)?.fields ?? []
+  const labels = fields.map((field) => field.label).filter(Boolean)
+  const description = labels.length
+    ? `Opens a form for ${labels.join(', ')}`
+    : fields.length > 1 ? `Opens a form with ${fields.length} fields` : command.description
+  return { ...command, description }
+}
 
 /** A composer value that names a known command: `/name` and the text after it, trimmed. */
 export interface ParsedComposerCommand {
@@ -56,6 +70,8 @@ function matchesCommandQuery(command: ComposerCommandDef, query: string): boolea
 
 /** Commands matching the incomplete slash token at the start of a composer value. */
 export function filterComposerCommandSuggestions(input: string): ComposerCommandDef[] {
+  const secform = secformSuggestion(input)
+  if (secform) return [secform]
   if (!input.startsWith('/') || /\s/.test(input)) return []
   const query = input.slice(1).toLowerCase()
   return COMPOSER_COMMANDS.filter((command) => matchesCommandQuery(command, query))
@@ -237,6 +253,9 @@ export function slashSuggestions<S extends { id: string; name: string }>(
   caret: number,
   options: { commands: ComposerCommandDef[]; skills: S[]; skillsAtStart?: boolean }
 ): { items: SlashItem<S>[]; midMessage: boolean; range: { index: number; end: number } | null } {
+  // `/secform` keeps its row while its fields are typed after it (`secformSuggestion`).
+  const secform = options.commands.length === 1 && options.commands[0]!.name === SECFORM_COMMAND && /^\/secform\s/i.test(text)
+  if (secform) return { items: [{ kind: 'command', command: options.commands[0]! }], midMessage: false, range: null }
   if (text.startsWith('/') && !/\s/.test(text)) {
     const query = text.slice(1)
     const items: SlashItem<S>[] = [

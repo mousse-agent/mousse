@@ -137,3 +137,89 @@ function uniqueName(name: string, used: Set<string>): string {
 function capitalise(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
+
+// ---------------------------------------------------------------------------
+// The form's options and the shared secrets it leaves in the chat
+// ---------------------------------------------------------------------------
+
+/** How long the secrets of one form are kept. */
+export type SecformExpiry = '1h' | '1d' | '7d' | 'never'
+
+export const SECFORM_EXPIRIES: readonly SecformExpiry[] = ['1h', '1d', '7d', 'never']
+
+export const DEFAULT_SECFORM_EXPIRY: SecformExpiry = '1d'
+
+const EXPIRY_MS: Record<Exclude<SecformExpiry, 'never'>, number> = { '1h': 60 * 60 * 1000, '1d': 24 * 60 * 60 * 1000, '7d': 7 * 24 * 60 * 60 * 1000 }
+
+export function secformExpiryLabel(expiry: SecformExpiry): string {
+  return expiry === '1h' ? '1 hour' : expiry === '1d' ? '1 day' : expiry === '7d' ? '7 days' : 'Never'
+}
+
+/** When the secrets of a form given at `now` end; undefined for Never. */
+export function secformExpiresAt(expiry: SecformExpiry, now: number): string | undefined {
+  return expiry === 'never' ? undefined : new Date(now + EXPIRY_MS[expiry]).toISOString()
+}
+
+/** Who may use the secrets: the thread the form was opened in, or a bot of this computer (its chat and its work). */
+export type SecformAudience = { kind: 'thread' } | { kind: 'bot'; botId: string }
+
+/** One field as the form sends it, once, to the computer that keeps it. */
+export interface SecformValue {
+  name: string
+  label?: string
+  value: string
+}
+
+/** What "Save securely" sends. */
+export interface SecformSubmission {
+  threadId: string
+  fields: SecformValue[]
+  expiry: SecformExpiry
+  singleUse: boolean
+  audience: SecformAudience
+}
+
+/** Where shared secrets stand: kept and usable, past their time (or used up), or taken back. */
+export type SecretShareState = 'saved' | 'expired' | 'revoked'
+
+/** One form's secrets as the chat's chip shows them. Never holds a value. */
+export interface SecretShareView {
+  shareId: string
+  threadId: string
+  /** The names they are kept under, in the form's order. */
+  names: string[]
+  createdAt: string
+  expiresAt?: string
+  singleUse?: boolean
+  /** The bot that may use them, when it is a bot rather than the thread. */
+  botId?: string
+  state: SecretShareState
+}
+
+/** The id of the line a bot's chat keeps for a form shared in it: this, then the form's id. The chat shows it as the chip. */
+export const SECFORM_LINE_PREFIX = 'bm_secform_'
+
+/** The protocol event that says a thread's shared secrets changed; it carries only the thread id. */
+export const SECRET_SHARES_EVENT = 'secrets.shares.changed'
+
+/** The chip's words: "Shared 2 secrets: GITHUB_TOKEN, DB_PASS". */
+export function secretShareTitle(names: readonly string[]): string {
+  return `Shared ${names.length} ${names.length === 1 ? 'secret' : 'secrets'}: ${names.join(', ')}`
+}
+
+/** What follows the chip's title: "expires in 1 day", "expired", "revoked". */
+export function secretShareStatus(view: Pick<SecretShareView, 'state' | 'expiresAt' | 'singleUse'>, now: number): string {
+  if (view.state !== 'saved') return view.state
+  const time = view.expiresAt ? `expires in ${timeLeft(Date.parse(view.expiresAt) - now)}` : 'no expiry'
+  return view.singleUse ? `${time} · single use` : time
+}
+
+/** "1 day", "3 hours", "40 minutes": rounded up, so it never reads as less time than is left. */
+export function timeLeft(ms: number): string {
+  const minutes = Math.max(1, Math.ceil(ms / 60_000))
+  if (minutes < 60) return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+  const hours = Math.ceil(minutes / 60)
+  if (hours < 24) return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  const days = Math.round(hours / 24)
+  return `${days} ${days === 1 ? 'day' : 'days'}`
+}

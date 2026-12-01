@@ -17,11 +17,14 @@ export function RemoveButton({ label = 'Remove', disabled, onRemove }: { label?:
 export function ConfirmRemoveButton({
   label = 'Remove',
   confirmLabel = 'Confirm remove',
+  text,
   disabled,
   onRemove
 }: {
   label?: string
   confirmLabel?: string
+  /** A word on the button instead of the bin ("Revoke"). */
+  text?: string
   disabled?: boolean
   onRemove: () => void
 }) {
@@ -34,6 +37,10 @@ export function ConfirmRemoveButton({
   return confirming ? (
     <button type="button" className="settings-btn danger confirm" disabled={disabled} autoFocus onClick={onRemove}>
       {confirmLabel}
+    </button>
+  ) : text ? (
+    <button type="button" className="settings-btn" aria-label={label} disabled={disabled} onClick={() => setConfirming(true)}>
+      {text}
     </button>
   ) : (
     <button type="button" className="settings-icon-btn danger" title={label} aria-label={label} disabled={disabled} onClick={() => setConfirming(true)}>

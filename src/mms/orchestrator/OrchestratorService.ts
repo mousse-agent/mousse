@@ -6310,6 +6310,24 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * `/secform`: the person shared secrets in this thread. The chat gets the chip's row (`secretShare`); the agent that
+   * may use them (`usableIn`: this thread, or a thread a bot works in) gets `note`, quiet, with its next turn. Both name
+   * the secrets only: their values never pass through here.
+   */
+  recordSecretShare(threadId: string, share: { shareId: string; names: string[] }, note: { threadId: string; text: string } | undefined): void {
+    this.sessionAls.run(this.getOrCreateSession(threadId), () => this.addSystemMessage(`Shared ${share.names.join(', ')} with /secform.`, undefined, undefined, undefined, share))
+    if (!note) return
+    const payload: AgentNotePayload = {
+      kind: 'agent_note', senderThreadId: threadId, senderRunId: '', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', text: note.text
+    }
+    try {
+      postNote(this.requireRunEngine(), `secform:${share.shareId}`, payload, note.threadId)
+    } catch (error) {
+      console.warn('the agent could not be told the names of shared secrets', { shareId: share.shareId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   /** Tells a held message's sender what became of it, with a quiet note from Mousse it reads with its next turn. */
   private tellHoldSender(hold: ChainHoldRecord, outcome: string): void {
     // A sender on another computer has no thread here to tell: it was told its message is held, and ended its turn.
@@ -14301,12 +14319,13 @@ export class OrchestratorService extends EventEmitter {
    * `kind` `warning`: a line the thread shows, quiet, as Mousse's own (`ThreadNotice`). Others are not shown, the note
    * of a launched thread (`launchedThread`) among them.
    */
-  private addSystemMessage(content: string, end?: { turnId?: string; turnEnd: TurnEnd }, kind?: 'warning', launchedThread?: ChatMessage['launchedThread']): void {
+  private addSystemMessage(content: string, end?: { turnId?: string; turnEnd: TurnEnd }, kind?: 'warning', launchedThread?: ChatMessage['launchedThread'], secretShare?: ChatMessage['secretShare']): void {
     const msg: ChatMessage = {
       id: uuidv4(),
       role: 'system',
       ...(kind ? { kind } : {}),
       ...(launchedThread ? { launchedThread } : {}),
+      ...(secretShare ? { secretShare: { shareId: secretShare.shareId, names: [...secretShare.names] } } : {}),
       content,
       timestamp: new Date().toISOString(),
       ...(end?.turnId ? { turnId: end.turnId } : {}),

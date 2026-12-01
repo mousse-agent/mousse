@@ -26,12 +26,14 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
         if (value === undefined) throw new Error(`The secret ${entry.name} is gone (it expired or was removed).`)
         return { ...entry, value }
       })
+      // Built before the use is counted: a single-use secret is deleted then, and its output must still be masked.
+      const mask = vault.maskerFor(run.threadId) ?? ((text: string) => text)
       for (const entry of secrets) vault.markUsed(entry.name)
       return runWithSecrets({
         command: run.command,
         cwd: run.cwd,
         secrets,
-        mask: vault.maskerFor(run.threadId) ?? ((text) => text),
+        mask,
         scratchRoot: input.scratchRoot,
         timeoutMs: run.timeoutMs,
         signal: run.signal,

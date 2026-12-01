@@ -21,6 +21,10 @@ interface SecretMeta {
   lastUsedAt?: string
   /** The threads whose agents may use it by name: the one that asked, and any thread the person gave it to later. */
   threads: string[]
+  /** The `/secform` form that gave it (`SecretShares`). */
+  shareId?: string
+  /** Deleted after its first use; never given as a file, so every use goes through Mousse and is counted. */
+  singleUse?: true
 }
 
 type MetaFile = Record<string, SecretMeta>
@@ -84,6 +88,8 @@ export interface SecretVaultOptions {
   removePath?(path: string): void
   /** The store changed (a secret added, used, deleted or expired). */
   changed?(): void
+  /** A single-use secret was used and deleted. */
+  usedUp?(name: string, shareId: string | undefined): void
 }
 
 /**
@@ -189,7 +195,8 @@ export class SecretVault {
   isSaved(name: string, binding?: SecretBinding): boolean {
     if (!this.hasValue(name)) return false
     const meta = this.readMeta()[name]
-    return (!meta || meta.keep === 'saved') && sameSecretBinding(this.bindingFor(name), binding)
+    // A /secform secret kept with no end is for the thread or bot it was shared with, not offered to others.
+    return (!meta || (meta.keep === 'saved' && !meta.shareId)) && sameSecretBinding(this.bindingFor(name), binding)
   }
 
   /** `base`, or `base_2`, `base_3`… when the store already holds `base`. */
@@ -204,8 +211,11 @@ export class SecretVault {
     throw new Error('Too many secrets share this name.')
   }
 
-  /** Keeps a value the person typed, for the thread that asked. The name must be free (`freeName`). */
-  store(name: string, value: string, input: { keep: SecretKeep; threadId: string; label?: string; binding?: SecretBinding }): void {
+  /**
+   * Keeps a value the person typed, for the thread that asked. The name must be free (`freeName`). A `/secform`
+   * secret comes with its own end (`expiresAt`, kept as `day`), its form and whether it is single use.
+   */
+  store(name: string, value: string, input: { keep: SecretKeep; threadId: string; label?: string; binding?: SecretBinding; expiresAt?: string; shareId?: string; singleUse?: boolean }): void {
     if (!isKeyName(name)) throw new Error('A secret name is a word like GITHUB_TOKEN.')
     if (this.hasValue(name)) throw new Error(`A secret named ${name} already exists.`)
     const now = this.now()
@@ -217,10 +227,12 @@ export class SecretVault {
       [name]: {
         ...(input.label ? { label: input.label.slice(0, 200) } : {}),
         keep: input.keep,
-        ...(input.keep === 'day' ? { expiresAt: new Date(now + SECRET_DAY_MS).toISOString() } : {}),
+        ...(input.keep === 'day' ? { expiresAt: input.expiresAt ?? new Date(now + SECRET_DAY_MS).toISOString() } : {}),
         threadId: input.threadId,
         createdAt: new Date(now).toISOString(),
-        threads: [input.threadId]
+        threads: [input.threadId],
+        ...(input.shareId ? { shareId: input.shareId } : {}),
+        ...(input.singleUse ? { singleUse: true as const } : {})
       }
     })
     this.didChange()
@@ -287,7 +299,7 @@ export class SecretVault {
 
   /** The private file that holds the secret for the thread's agents to read; undefined when the thread may not use it. */
   fileFor(name: string, threadId: string): string | undefined {
-    if (!isKeyName(name) || !FOLDER_ID.test(threadId) || !this.usableIn(name, threadId) || this.bindingFor(name)) return undefined
+    if (!isKeyName(name) || !FOLDER_ID.test(threadId) || !this.usableIn(name, threadId) || this.bindingFor(name) || this.readMeta()[name]?.singleUse) return undefined
     const path = join(this.filesRoot, threadId, name)
     return existsSync(path) ? path : undefined
   }
@@ -301,11 +313,22 @@ export class SecretVault {
     return this.bindings.get(name)
   }
 
+  /** A command or a read used the secret. A single-use secret is deleted now: the use that called this has its value. */
   markUsed(name: string): void {
     const meta = this.readMeta()
     if (!meta[name]) return
+    if (meta[name].singleUse) {
+      this.delete(name)
+      this.options.usedUp?.(name, meta[name].shareId)
+      return
+    }
     this.writeMeta({ ...meta, [name]: { ...meta[name], lastUsedAt: new Date(this.now()).toISOString() } })
     this.options.changed?.()
+  }
+
+  /** The `/secform` form a secret came from, while it is still kept. */
+  shareOf(name: string): string | undefined {
+    return this.hasValue(name) ? this.readMeta()[name]?.shareId : undefined
   }
 
   /**
@@ -402,6 +425,8 @@ export class SecretVault {
         ...(entry.threadId ? { threadId: entry.threadId } : {}),
         ...(entry.threads?.length ? { threads: [...entry.threads] } : {}),
         ...(title ? { threadTitle: title } : {}),
+        ...(entry.shareId ? { shareId: entry.shareId } : {}),
+        ...(entry.singleUse ? { singleUse: true } : {}),
         createdAt: entry.createdAt,
         ...(entry.lastUsedAt ? { lastUsedAt: entry.lastUsedAt } : {})
       }
@@ -411,7 +436,7 @@ export class SecretVault {
   /** The names a saved key list shows: secrets given in a thread for a while are not saved keys. */
   savedKeyNames(): string[] {
     const meta = this.readMeta()
-    return listProfileKeyNames(this.options.profileRoot).filter((name) => !this.bindingFor(name) && (!meta[name] || meta[name].keep === 'saved'))
+    return listProfileKeyNames(this.options.profileRoot).filter((name) => !this.bindingFor(name) && (!meta[name] || (meta[name].keep === 'saved' && !meta[name].shareId)))
   }
 
   /** Removes a secret and its record; false when there was none. */
@@ -493,7 +518,7 @@ export class SecretVault {
     try {
       const wanted = new Map<string, Map<string, string>>()
       for (const [name, entry] of Object.entries(this.readMeta())) {
-        if (this.bindingFor(name)) continue
+        if (this.bindingFor(name) || entry.singleUse) continue
         const threads = entry.threads.filter((threadId) => FOLDER_ID.test(threadId) && this.copyThreads.has(threadId) && !this.holds.has(threadId) && this.options.threadAlive(threadId))
         const value = threads.length ? this.value(name) : undefined
         if (!value) continue
@@ -555,6 +580,8 @@ export class SecretVault {
           ...(typeof entry.threadId === 'string' ? { threadId: entry.threadId } : {}),
           createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : new Date(0).toISOString(),
           ...(typeof entry.lastUsedAt === 'string' ? { lastUsedAt: entry.lastUsedAt } : {}),
+          ...(typeof entry.shareId === 'string' ? { shareId: entry.shareId } : {}),
+          ...(entry.singleUse === true ? { singleUse: true as const } : {}),
           threads: Array.isArray(entry.threads) ? entry.threads.filter((id): id is string => typeof id === 'string') : []
         }
       }
