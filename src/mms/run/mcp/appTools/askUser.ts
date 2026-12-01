@@ -136,7 +136,7 @@ export function askUserTools(host: AppToolHost): MousseTool[] {
       summary: result.isError ? 'The question tool returned an error.' : 'The question tool returned successfully.',
       details: ['Tool: question_ask'],
       // A relayed answer's words stay in its answered row only (docs/plans/owner-answer-relay.md).
-      response: truncateForDisplay(keptToolOutput('question_ask', result.text))
+      response: truncateForDisplay(keptToolOutput(result.text))
     }, 'complete')
     return result
   }

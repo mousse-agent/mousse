@@ -15,7 +15,13 @@ const STATE_KEY = 'owner-reply:'
  * What the state row holds: the binding's state, the owner's message it carried, whether Forget reached the thread
  * (`forgotten`), and whether it is to (`forgetPending`: the bot's chat or history is going, so its source is gone).
  */
-type StoredState = OwnerReplyState & { messageId?: string; forgotten?: true; forgetPending?: true }
+type StoredState = OwnerReplyState & { messageId?: string; forgotten?: true; forgetPending?: true; row?: { threadId: string; rowId: string } }
+
+/** The thread row a binding's words were (or may have been) written to: the delivered one, or the one a reservation named. */
+function rowOf(stored: StoredState): { threadId: string; rowId: string } | undefined {
+  if (stored.state === 'delivered' && stored.rowId) return { threadId: stored.threadId, rowId: stored.rowId }
+  return stored.state === 'reserved' ? stored.row : undefined
+}
 
 const NOT_A_BINDING = (id: string) => `${id} is no question of yours that showed your owner a thread's question. Nothing was sent.`
 const FORGOTTEN = 'Your owner asked you to forget that answer. Nothing was sent.'
@@ -69,16 +75,17 @@ export class OwnerReplies implements OwnerReplyBindings {
   stateOf(botId: string, ownerReply: string): OwnerReplyState | undefined {
     const stored = this.stored(botId, ownerReply)
     if (!stored) return undefined
-    const { messageId: _messageId, forgotten: _forgotten, ...state } = stored
+    const { messageId: _messageId, forgotten: _forgotten, forgetPending: _pending, row: _row, ...state } = stored
     return state
   }
 
-  reserve(botId: string, ownerReply: string, key: string, _target: { threadId: string; requestId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState } {
+  reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string; rowId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState } {
     return this.store.db.transaction((): { fresh: true } | { fresh: false; was: OwnerReplyState } => {
       const was = this.stateOf(botId, ownerReply)
       if (was) return { fresh: false, was }
       const messageId = this.store.question(ownerReply)?.answerMessage ?? undefined
-      const value: StoredState = { state: 'reserved', key, ...(messageId ? { messageId } : {}) }
+      // Where its words will be written, before they are: a Forget after a crash before `record` still finds them.
+      const value: StoredState = { state: 'reserved', key, row: { threadId: target.threadId, rowId: target.rowId }, ...(messageId ? { messageId } : {}) }
       this.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `${STATE_KEY}${ownerReply}`, JSON.stringify(value))
       return { fresh: true }
     })
@@ -87,24 +94,29 @@ export class OwnerReplies implements OwnerReplyBindings {
   record(botId: string, ownerReply: string, outcome: { delivered: { threadId: string; rowId?: string } } | { closed: string }): void {
     const stored = this.stored(botId, ownerReply)
     if (!stored || stored.state !== 'reserved') return
+    // A Forget that reached the row while it was reserved stays done (or to do).
+    const kept = { ...(stored.messageId ? { messageId: stored.messageId } : {}), ...(stored.forgotten ? { forgotten: true as const } : {}), ...(stored.forgetPending ? { forgetPending: true as const } : {}) }
     const next: StoredState = 'delivered' in outcome
-      ? { state: 'delivered', key: stored.key, threadId: outcome.delivered.threadId, ...(outcome.delivered.rowId ? { rowId: outcome.delivered.rowId } : {}), ...(stored.messageId ? { messageId: stored.messageId } : {}) }
-      : { state: 'closed', key: stored.key, reason: outcome.closed, ...(stored.messageId ? { messageId: stored.messageId } : {}) }
+      ? { state: 'delivered', key: stored.key, threadId: outcome.delivered.threadId, ...(outcome.delivered.rowId ? { rowId: outcome.delivered.rowId } : {}), ...kept }
+      : { state: 'closed', key: stored.key, reason: outcome.closed, ...kept }
     this.store.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify(next), botId, `${STATE_KEY}${ownerReply}`)
   }
 
   /**
    * The thread rows of delivered answers whose owner message was forgotten since, not yet blanked there; `done` marks them
-   * blanked. Forget runs in bots.db, the rows are the threads': this carries it over (after a Forget, and at startup).
+   * blanked. A binding left reserved (Mousse stopped before it recorded the delivery) counts by the row it named: its
+   * words may be there. Forget runs in bots.db, the rows are the threads': this carries it over (after a Forget, and at
+   * startup).
    */
   forgottenDeliveries(): { rows: Array<{ botId: string; ownerReply: string; threadId: string; rowId: string }>; done: (botId: string, ownerReply: string) => void } {
     const rows: Array<{ botId: string; ownerReply: string; threadId: string; rowId: string }> = []
     for (const row of this.store.all(`SELECT bot_id, key, value FROM bot_memory_state WHERE key >= '${STATE_KEY}' AND key < 'owner-reply;'`)) {
       const stored = parse(row.value)
-      if (!stored || stored.state !== 'delivered' || !stored.rowId || stored.forgotten) continue
+      const target = stored && !stored.forgotten ? rowOf(stored) : undefined
+      if (!stored || !target) continue
       const botId = String(row.bot_id)
       if (stored.forgetPending || !stored.messageId || this.forgotten(botId, stored.messageId))
-        rows.push({ botId, ownerReply: String(row.key).slice(STATE_KEY.length), threadId: stored.threadId, rowId: stored.rowId })
+        rows.push({ botId, ownerReply: String(row.key).slice(STATE_KEY.length), ...target })
     }
     return {
       rows,
@@ -124,7 +136,7 @@ export class OwnerReplies implements OwnerReplyBindings {
     this.store.db.transaction(() => {
       for (const row of this.store.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= '${STATE_KEY}' AND key < 'owner-reply;'`, botId)) {
         const stored = parse(row.value)
-        if (stored?.state === 'delivered' && !stored.forgotten && !stored.forgetPending)
+        if (stored && rowOf(stored) && !stored.forgotten && !stored.forgetPending)
           this.store.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ ...stored, forgetPending: true }), botId, String(row.key))
       }
       for (const row of this.store.all("SELECT id FROM bot_questions WHERE bot_id = ? AND lane = 'chat' AND json_extract(spec_json, '$.relay.requestId') IS NOT NULL", botId))
@@ -136,7 +148,7 @@ export class OwnerReplies implements OwnerReplyBindings {
   undoneOf(botId: string): number {
     return this.store.all(`SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= '${STATE_KEY}' AND key < 'owner-reply;'`, botId)
       .map((row) => parse(row.value))
-      .filter((stored) => stored?.state === 'delivered' && stored.rowId && stored.forgetPending && !stored.forgotten).length
+      .filter((stored) => stored && rowOf(stored) && stored.forgetPending && !stored.forgotten).length
   }
 
   /** The bots' questions still open that show a thread's question: `requestId`'s, or every one. */

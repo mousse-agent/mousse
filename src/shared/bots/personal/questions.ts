@@ -60,8 +60,20 @@ export function threadQuestionSpec(relay: BotQuestionRelay & { prompt: string })
   const fits = labels.length > 0 && labels.length <= MAX_QUESTION_CHOICES
     && labels.every((label) => label.length > 0 && label.length <= MAX_CHOICE_LABEL_CHARS && !/\n/.test(label))
     && new Set(labels.map((label) => label.toLowerCase())).size === labels.length
-  const listed = !fits && labels.length ? `${prompt}\n\nOptions:\n${labels.map((label) => `- ${label.replace(/\s+/g, ' ').trim()}`).join('\n')}` : prompt
-  return { question: listed, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+  return { question: fits || !labels.length ? prompt : `${prompt}\n\nOptions:\n${listedOptions(labels)}`, choices: fits ? labels.map((label) => ({ label })) : [], other: true, relay: kept }
+}
+
+/**
+ * The thread's options as the question lists them, each label exactly as the thread wrote it. Plain labels (one line,
+ * no spacing a chat would fold) are a list; otherwise each is quoted in a code block, where every space, tab and line
+ * break shows, so two labels that differ only there never read the same.
+ */
+function listedOptions(labels: readonly string[]): string {
+  if (labels.every((label) => label === label.trim() && !/\s\s|[^\S ]/.test(label))) return labels.map((label) => `- ${label}`).join('\n')
+  const lines = labels.map((label, index) => `${index + 1}. ${JSON.stringify(label)}`)
+  const longest = Math.max(0, ...lines.map((line) => Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length))))
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}\n${lines.join('\n')}\n${fence}`
 }
 
 /** Whether work keeps working while this question is open (`question_ask` with `wait: false`). */

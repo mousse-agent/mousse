@@ -85,8 +85,11 @@ export interface OwnerReplyBindings {
   resolve(botId: string, activationId: string, ownerReply: string): OwnerReplyBinding | { refused: string }
   /** Where the binding stands, or undefined while it was never reserved. */
   stateOf(botId: string, ownerReply: string): OwnerReplyState | undefined
-  /** Reserves the binding for call `key`; once reserved it is never reserved again, under any key: its state says what became of it. */
-  reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState }
+  /**
+   * Reserves the binding for call `key`; once reserved it is never reserved again, under any key: its state says what
+   * became of it. `rowId` names the thread's row before it is written, so Forget finds it after a crash before `record`.
+   */
+  reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string; rowId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState }
   /** What became of a reserved binding: delivered to the thread (its transcript row), or closed with nothing delivered. */
   record(botId: string, ownerReply: string, outcome: { delivered: { threadId: string; rowId?: string } } | { closed: string }): void
 }

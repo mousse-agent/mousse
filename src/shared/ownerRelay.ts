@@ -75,7 +75,11 @@ export const RELAYED_RESULT_KEPT = 'The user answered in their chat with their b
 
 const RELAYED_RESULT = /^\s*\{\s*"relayed"\s*:\s*\{/
 
-/** A tool row's output as Mousse keeps it: a relayed `question_ask` result is `RELAYED_RESULT_KEPT`, anything else as is. */
-export function keptToolOutput(toolName: string | undefined, output: string): string {
-  return toolName && /question_ask$/i.test(toolName) && RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
+/**
+ * A tool row's output as Mousse keeps it: a relayed `question_ask` result is `RELAYED_RESULT_KEPT`, anything else as is.
+ * Known by its shape alone, never by the tool's name: each runtime spells that its own way
+ * (`mcp__mousse__question_ask`, `question_ask (mousse MCP Server)`, …), and a name missed would keep the words.
+ */
+export function keptToolOutput(output: string): string {
+  return RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
 }

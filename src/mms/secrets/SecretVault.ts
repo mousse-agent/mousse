@@ -136,20 +136,28 @@ export class SecretVault {
   }
 
   /**
-   * Whether the store and the threads' secrets can be read now: each file is absent, or reads as a plain object. The
-   * maskers treat an unreadable file as empty; a check that must fail closed (an owner's words relayed into a thread,
-   * docs/plans/owner-answer-relay.md) asks this first.
+   * What masks every saved key of the profile's store and every secret `threadIds` (or a thread above one) may use, with
+   * the values they had that were removed or changed while they ran: what `maskerForStore` and `maskerFor` mask
+   * together. Read once, strictly: a file that is there and can't be read, or isn't a plain object, throws, where the
+   * maskers read it as empty. For a check that must fail closed: an owner's words relayed into a thread
+   * (docs/plans/owner-answer-relay.md).
    */
-  readable(): boolean {
-    for (const file of ['secrets/refs.json', 'secrets/meta.json']) {
-      try {
-        const parsed: unknown = JSON.parse(readFileSync(join(this.options.profileRoot, file), 'utf8'))
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return false
-      }
+  strictMasker(threadIds: readonly string[]): SecretMasker | undefined {
+    const store = strictSecretFile(join(this.options.profileRoot, 'secrets', 'refs.json'))
+    const meta = strictSecretFile(this.metaPath)
+    const owners = new Set(threadIds.flatMap((threadId) => [threadId, ...(this.options.ancestorsOf?.(threadId) ?? [])]))
+    const secrets: Array<{ name: string; value: string }> = []
+    for (const [name, value] of Object.entries(store)) if (isKeyName(name) && typeof value === 'string' && value) secrets.push({ name, value })
+    for (const [name, entry] of Object.entries(meta)) {
+      if (!isKeyName(name) || Object.hasOwn(store, name)) continue
+      const threads = entry && typeof entry === 'object' && Array.isArray((entry as { threads?: unknown }).threads) ? (entry as { threads: unknown[] }).threads : []
+      if (!threads.some((owner) => typeof owner === 'string' && owners.has(owner))) continue
+      // Not in the store: the inherited environment's value, as the thread's masker reads it.
+      const value = this.value(name)
+      if (value) secrets.push({ name, value })
     }
-    return true
+    for (const threadId of threadIds) secrets.push(...this.retiredFor(threadId, this.options.ancestorsOf?.(threadId) ?? []))
+    return secretMasker(secrets)
   }
 
   /** A fresh value must never inherit authority approved for a deleted value. Existing bound values stay refused. */
@@ -559,4 +567,26 @@ export class SecretVault {
     ensurePrivateDirectory(join(this.options.profileRoot, 'secrets'))
     atomicWriteJsonSync(this.metaPath, meta, { mode: 0o600 })
   }
+}
+
+/**
+ * A secret file read strictly (`SecretVault.strictMasker`): absent is empty; a file that can't be read or parsed, or
+ * isn't a plain object, throws. The error never quotes the file: it holds secret values.
+ */
+function strictSecretFile(path: string): Record<string, unknown> {
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw new Error('The secret store could not be read.')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('The secret store could not be read.')
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('The secret store could not be read.')
+  return parsed as Record<string, unknown>
 }

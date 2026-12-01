@@ -167,6 +167,19 @@ describe('a relayed owner answer through the real profile', () => {
     asked.answered.catch(() => undefined)
   })
 
+  it('refuses words holding a key saved in the profile\'s store, read through the real vault', async () => {
+    const w = await world()
+    mkdirSync(join(w.home, 'secrets'), { recursive: true })
+    writeFileSync(join(w.home, 'secrets', 'refs.json'), JSON.stringify({ DEPLOY_TOKEN: 'zebra-crossing-42' }))
+    const asked = w.ask()
+    asked.answered.catch(() => undefined)
+    const turn = await w.ownerWrites('What does the login thread need?', 'c1')
+    const { questionId, bubble } = await w.show(turn, asked.requestId)
+    const answer = await w.ownerWrites('use zebra-crossing-42 for it', 'a1', bubble.id)
+    expect(JSON.parse((await w.call('request_answer', { requestId: asked.requestId, ownerReply: questionId, clientRequestId: 'k1' }, answer.threadId, answer.runId)).text)).toMatchObject({ ok: false, reason: 'protected_value' })
+    expect(w.relayRows()).toEqual([])
+  })
+
   it('a thread in the trash keeps a forgotten answer to remove until its restore; a reset takes delivered answers out', async () => {
     const w = await world()
     const delivered = async (key: string) => {

@@ -329,14 +329,42 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
     expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }])).toHaveLength(1)
   })
 
-  it('an unreadable secret store refuses the relay, though the maskers read it as empty', async () => {
+  it('checks the words against one strict read of the secrets: one that can\'t be read refuses, though the maskers read it as empty', async () => {
     const w = await world()
-    w.d.orch.setSecrets({ tools: {} as never, masker: () => undefined, storeMasker: () => undefined, readable: () => false })
-    const asked = await w.ask()
-    w.bind('unread', asked.requestId, { kind: 'typed', text: 'nothing secret here' })
-    expect(await w.relay('unread', asked.requestId)).toMatchObject({ ok: false, reason: 'protected_value' })
-    expect(w.bindings.get('unread')!.state).toBeUndefined()
+    const masker = (secret: string) => (text: string) => text.split(secret).join('••••')
+    // The everyday maskers see nothing (they read an unreadable file as empty); the one strict read decides.
+    const cases: Array<{ name: string; text: string; strictMasker: (threadIds: readonly string[]) => ((text: string) => string) | undefined }> = [
+      { name: 'unreadable', text: 'nothing secret here', strictMasker: () => { throw new Error('The secret store could not be read.') } },
+      { name: 'held', text: 'it is profile-key', strictMasker: (threadIds) => (threadIds.includes(w.job.id) && threadIds.includes(w.chats.b1.id) ? masker('profile-key') : undefined) }
+    ]
+    for (const entry of cases) {
+      w.d.orch.setSecrets({ tools: {} as never, masker: () => undefined, storeMasker: () => undefined, strictMasker: entry.strictMasker })
+      const asked = await w.ask()
+      w.bind(entry.name, asked.requestId, { kind: 'typed', text: entry.text })
+      expect({ name: entry.name, outcome: await w.relay(entry.name, asked.requestId), state: w.bindings.get(entry.name)!.state }).toMatchObject({ name: entry.name, outcome: { ok: false, reason: 'protected_value' }, state: undefined })
+      w.d.questions.dismiss(asked.requestId)
+    }
     expect(w.relayRows()).toEqual([])
+  })
+
+  it('a Forget whose save fails leaves the row as it was and to do, never counted as done', async () => {
+    const w = await world()
+    const asked = await w.ask()
+    w.bind('save', asked.requestId, { kind: 'typed', text: OWNER_TEXT })
+    expect(await w.relay('save', asked.requestId)).toMatchObject({ ok: true })
+    // The row is named in the reservation before it is written, and recorded as delivered under the same id.
+    const [row] = w.relayRows()
+    expect(w.bindings.get('save')!.state).toMatchObject({ state: 'delivered', rowId: row!.id })
+    const orch = w.d.orch as unknown as { persistFn?: (threadId?: string | null) => void }
+    const save = orch.persistFn
+    orch.persistFn = () => { throw new Error('disk full') }
+    expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }])).toEqual([])
+    expect(w.relayRows()[0]!.ownerRelay).toMatchObject({ text: OWNER_TEXT })
+    expect(w.relayRows()[0]!.ownerRelay!.forgotten).toBeUndefined()
+    // Once it can be saved, the next sweep blanks it.
+    orch.persistFn = save
+    expect(w.d.orch.forgetOwnerRelays([{ threadId: w.job.id, rowId: row!.id }])).toHaveLength(1)
+    expect(w.relayRows()[0]!.ownerRelay).toMatchObject({ forgotten: true })
   })
 })
 
@@ -347,15 +375,20 @@ describe('the tool row of a relayed question_ask', () => {
     sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId, summary: 'The tool returned successfully.', ...named, response })
   }
 
-  it('keeps a fixed line, never the words, whatever runtime reported it; any other result stays as it was', () => {
+  it('keeps a fixed line, never the words, whatever runtime reported it and however it spelled the tool; any other result stays as it was', () => {
     const { sink, messages } = transcriptSink()
     call(sink, 'pi', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, relayed)
     call(sink, 'claude', { title: 'mcp__mousse__question_ask', details: [] }, relayed)
+    // ACP names a Mousse tool by its title, and reports the result as the row's output, streamed or at the end.
+    const acp = { title: 'question_ask (mousse MCP Server)', details: [] }
+    sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'acp', summary: '', ...acp, activity: { toolName: acp.title } })
+    sink.tool({ kind: 'mcp_tool_call', phase: 'update', callId: 'acp', summary: '', ...acp, activity: { output: relayed } })
+    sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId: 'acp', summary: 'The tool returned successfully.', ...acp, activity: { output: relayed } })
     call(sink, 'plain', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, JSON.stringify({ db: 'pg' }, null, 2))
     const outputs = messages.map((message) => (message.activity as { output?: string } | undefined)?.output)
-    expect(outputs).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, JSON.stringify({ db: 'pg' }, null, 2)])
+    expect(outputs).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, JSON.stringify({ db: 'pg' }, null, 2)])
     expect(JSON.stringify(messages)).not.toContain('staging')
     // Cut to its head, as a runtime cuts a long result, it still says it was relayed.
-    expect(keptToolOutput('question_ask', relayed.slice(0, 40))).toBe(RELAYED_RESULT_KEPT)
+    expect(keptToolOutput(relayed.slice(0, 40))).toBe(RELAYED_RESULT_KEPT)
   })
 })

@@ -1496,13 +1496,16 @@ export class OrchestratorService extends EventEmitter {
    * thread had that were removed or changed while it ran.
    */
   private storeMasker?: (threadId: string) => SecretMasker | undefined
-  /** Whether the secret files can be read now (`SecretVault.readable`); the maskers read an unreadable one as empty. */
-  private secretsReadable?: () => boolean
-  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; readable?(): boolean; copies?: SecretCopyControl } | undefined): void {
+  /**
+   * What `masker` and `storeMasker` mask for `threadIds` together, from one strict read of the secret files
+   * (`SecretVault.strictMasker`): it throws where they would read an unreadable file as empty.
+   */
+  private strictSecretMasker?: (threadIds: readonly string[]) => SecretMasker | undefined
+  setSecrets(secrets: { tools: SecretToolHost; masker(threadId: string): SecretMasker | undefined; storeMasker?(threadId: string): SecretMasker | undefined; strictMasker?(threadIds: readonly string[]): SecretMasker | undefined; copies?: SecretCopyControl } | undefined): void {
     this.secretTools = secrets?.tools
     this.secretMaskerFor = secrets ? (threadId) => this.threadSecretMasker(secrets, threadId) : undefined
     this.storeMasker = secrets?.storeMasker ? (threadId) => secrets.storeMasker!(threadId) : undefined
-    this.secretsReadable = secrets?.readable ? () => secrets.readable!() : undefined
+    this.strictSecretMasker = secrets?.strictMasker ? (threadIds) => secrets.strictMasker!(threadIds) : undefined
     this.secretCopies = secrets?.copies
   }
 
@@ -5632,7 +5635,10 @@ export class OrchestratorService extends EventEmitter {
     // Words that hold a value saved as a secret are never forwarded: the asking agent would read it in the clear.
     if (binding.answer.kind === 'typed' && this.holdsProtectedValue(binding.answer.text, [threadId, actor.threadId]))
       return { ok: false, reason: 'protected_value', message: 'Your owner\'s answer holds a value saved as a secret, so it is not passed on as their words. Ask them to answer without it, or use the secret through secret_run. Nothing was sent.' }
-    const reserved = bindings.reserve(bot.botId, ownerReply, key, { threadId, requestId })
+    // The thread's row is named before anything is written: the reservation keeps where it will be, so a Forget after a
+    // crash between writing it and recording the delivery still finds it.
+    const rowId = uuidv4()
+    const reserved = bindings.reserve(bot.botId, ownerReply, key, { threadId, requestId, rowId })
     if (!reserved.fresh) return this.ownerReplyWas(reserved.was, key, threadId, requestId)
     const source: OwnerRelaySource = { kind: binding.answer.kind, botId: bot.botId, botName: bot.name, messageId: binding.messageId }
     const answer: OwnerRelayAnswer = binding.answer.kind === 'typed'
@@ -5645,19 +5651,19 @@ export class OrchestratorService extends EventEmitter {
         ? { ok: false, reason: 'already_answered', message: OWNER_RELAY_GONE }
         : { ok: false, reason: settled.reason, message: OWNER_RELAY_NOT_RELAYABLE }
     }
-    let rowId: string | undefined
     try {
-      rowId = this.addOwnerRelayRow(threadId, {
+      this.addOwnerRelayRow(threadId, rowId, {
         ...source,
         prompt: relayable.question.prompt,
         ...(binding.answer.kind === 'typed' ? { text: binding.answer.text } : { option: { id: binding.answer.optionId, label: binding.answer.label } })
       })
     } catch (error) {
+      // The row may still be saved later with the thread: the binding keeps its id all the same, so Forget finds it.
       console.warn('the transcript row of a relayed owner answer could not be written', { threadId, error: error instanceof Error ? error.message : String(error) })
     }
     try {
-      engine.store.putReceipt({ clientRequestId: key, threadId: actor.threadId, commandKind: 'approval_respond', status: 'accepted', result: { requestId, threadId, runId: actor.runId, ownerReply, delivered: true, ...(rowId ? { rowId } : {}) }, createdAt: new Date().toISOString() })
-      bindings.record(bot.botId, ownerReply, { delivered: { threadId, ...(rowId ? { rowId } : {}) } })
+      engine.store.putReceipt({ clientRequestId: key, threadId: actor.threadId, commandKind: 'approval_respond', status: 'accepted', result: { requestId, threadId, runId: actor.runId, ownerReply, delivered: true, rowId }, createdAt: new Date().toISOString() })
+      bindings.record(bot.botId, ownerReply, { delivered: { threadId, rowId } })
     } catch (error) {
       // Delivered all the same: a retry finds the binding reserved and says the outcome is uncertain, and never sends again.
       console.warn('a relayed owner answer was delivered but could not be recorded', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -5667,14 +5673,19 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * Whether `text` holds a value the secrets of `threadIds` (and of the bots they belong to) or the profile's secret store
-   * would mask. A masker that fails, or secret files that can't be read (the maskers would read them as empty), say yes:
-   * forwarding fails closed.
+   * would mask. Read once and strictly (`strictSecretMasker`): secret files that can't be read, a bot home that can't be
+   * found, or a masker that fails, say yes: forwarding fails closed.
    */
   private holdsProtectedValue(text: string, threadIds: readonly string[]): boolean {
-    try {
-      if (this.secretsReadable && !this.secretsReadable()) return true
-    } catch {
-      return true
+    if (this.strictSecretMasker) {
+      try {
+        // A bot's secrets are its home thread's.
+        const homes = threadIds.flatMap((threadId) => this.botThreads?.homeOf?.(threadId) ?? [])
+        const mask = this.strictSecretMasker([...new Set([...threadIds, ...homes])])
+        return mask ? mask(text) !== text : false
+      } catch {
+        return true
+      }
     }
     const maskers = threadIds.flatMap((threadId) => {
       try {
@@ -5705,17 +5716,16 @@ export class OrchestratorService extends EventEmitter {
     return { ok: false, reason: 'closed', message: `This answer of your owner's was not delivered (${was.reason}), and it can't be used again. Ask them again if the thread still asks.` }
   }
 
-  /** The thread's row for a relayed owner answer: a fixed line, and the words in `ownerRelay` only. Returns its id. */
-  private addOwnerRelayRow(threadId: string, row: OwnerRelayRow): string {
+  /** The thread's row `id` for a relayed owner answer: a fixed line, and the words in `ownerRelay` only. */
+  private addOwnerRelayRow(threadId: string, id: string, row: OwnerRelayRow): void {
     const session = this.getOrCreateSession(threadId)
-    const message: ChatMessage = { id: uuidv4(), role: 'system', content: ownerRelayLine(row.botName), timestamp: new Date().toISOString(), ownerRelay: row }
+    const message: ChatMessage = { id, role: 'system', content: ownerRelayLine(row.botName), timestamp: new Date().toISOString(), ownerRelay: row }
     // Saved at once, as the receipt that names it is: the binding's later Forget must find it where it is kept.
     this.sessionAls.run(session, () => {
       this.messages.push(message)
       this.emitMessageAdded(message)
       this.persist(true)
     })
-    return message.id
   }
 
   /**
@@ -5737,14 +5747,20 @@ export class OrchestratorService extends EventEmitter {
         const session = this.getOrCreateSession(row.threadId)
         const message = session.messages.find((entry) => entry.id === row.rowId)
         const relay = message?.ownerRelay
-        if (message && relay && !relay.forgotten) {
-          const { text: _text, option: _option, ...kept } = relay
-          message.ownerRelay = { ...kept, forgotten: true }
-          // Saved now, not on the timer: the binding is marked done once this returns, and is never tried again.
-          this.sessionAls.run(session, () => {
-            this.emitMessageUpdated(message)
-            this.persist(true)
-          })
+        if (message && relay) {
+          if (!relay.forgotten) {
+            const { text: _text, option: _option, ...kept } = relay
+            message.ownerRelay = { ...kept, forgotten: true }
+          }
+          // Saved now, not on the timer, and every time (a row blanked here before may not have been saved): the binding
+          // is marked done once this returns. A save that fails puts the row back as it was and leaves it to do.
+          try {
+            this.sessionAls.run(session, () => this.persist(true))
+          } catch (error) {
+            message.ownerRelay = relay
+            throw error
+          }
+          if (!relay.forgotten) this.sessionAls.run(session, () => this.emitMessageUpdated(message))
         }
         done.push(row)
       } catch (error) {

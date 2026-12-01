@@ -112,6 +112,9 @@ describe('a thread question shown in the bot chat', () => {
     const long = threadQuestionSpec({ ...THREAD_QUESTION, options: [{ id: 'a', label: 'A'.repeat(41) }, { id: 'b', label: 'B' }] })
     expect(long.question).toContain(`- ${'A'.repeat(41)}\n- B`)
     expect(threadQuestionSpec(THREAD_QUESTION)).toMatchObject({ question: 'Which database?', choices: [{ label: 'Postgres' }, { label: 'SQLite' }] })
+    // Labels that differ only in their spacing or line breaks are listed exactly, so they never read the same.
+    const spaced = threadQuestionSpec({ ...THREAD_QUESTION, options: [{ id: 'a', label: 'run  tests' }, { id: 'b', label: 'run tests' }, { id: 'c', label: 'run\ntests' }, { id: 'd', label: 'x'.repeat(41) }] })
+    expect(spaced.question).toBe(`Which database?\n\nOptions:\n\`\`\`\n1. "run  tests"\n2. "run tests"\n3. "run\\ntests"\n4. "${'x'.repeat(41)}"\n\`\`\``)
   })
 
   it('is refused when the host refuses it, or when the bot adds words of its own', async () => {
@@ -170,8 +173,8 @@ describe('the owner\'s answer as a binding', () => {
     const { questionId } = await shown()
     const replies = f.bots.ownerReplies
     expect(replies.stateOf(botId, questionId)).toBeUndefined()
-    expect(replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1' })).toEqual({ fresh: true })
-    expect(replies.reserve(botId, questionId, 'k2', { threadId: 'job-1', requestId: 'req-1' })).toEqual({ fresh: false, was: { state: 'reserved', key: 'k1' } })
+    expect(replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })).toEqual({ fresh: true })
+    expect(replies.reserve(botId, questionId, 'k2', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })).toEqual({ fresh: false, was: { state: 'reserved', key: 'k1' } })
     replies.record(botId, questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
     expect(replies.stateOf(botId, questionId)).toEqual({ state: 'delivered', key: 'k1', threadId: 'job-1', rowId: 'row-1' })
     // A second outcome never rewrites the first.
@@ -209,7 +212,7 @@ describe('Forget', () => {
     const { questionId, bubble } = await shown()
     const answer = await chatTurn(OWNER_TEXT, 'a1', bubble.id)
     const replies = f.bots.ownerReplies
-    replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1' })
+    replies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })
     replies.record(botId, questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
     f.bots.forgetRelayedAnswers()
     expect(forgetRows).not.toHaveBeenCalled()
@@ -232,7 +235,7 @@ describe('Forget', () => {
     const unused = await shown('show-2')
     await finish(f, (await chatTurn('SQLite', 'a2', unused.bubble.id)).payload, 'completed', { text: 'Done.' })
     const replies = f.bots.ownerReplies
-    replies.reserve(botId, delivered.questionId, 'k1', { threadId: 'job-1', requestId: 'req-1' })
+    replies.reserve(botId, delivered.questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })
     replies.record(botId, delivered.questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
     // The thread side can't be reached: a purge is refused (its sweep tries again), and nothing is lost.
     forgetRows.mockImplementationOnce(() => [])
@@ -247,10 +250,29 @@ describe('Forget', () => {
     expect(replies.stateOf(botId, unused.questionId)).toMatchObject({ state: 'closed' })
   })
 
+  it('reaches the row a binding named when Mousse stopped between writing it and recording the delivery', async () => {
+    const { questionId, bubble } = await shown()
+    const answer = await chatTurn('Postgres', 'a1', bubble.id)
+    // Reserved, its row written, never recorded: as a crash leaves it.
+    f.bots.ownerReplies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-crash' })
+    expect(f.bots.ownerReplies.stateOf(botId, questionId)).toEqual({ state: 'reserved', key: 'k1' })
+    f.store.db.transaction(() => memory.appendInTx(f.store.db, { botId, kind: 'owner_msg', lane: 'chat', sourceKey: `bm:${answer.message.id}`, who: 'owner', text: answer.message.text, activationId: answer.activation.id }))
+    memory.forget(botId, { refs: [`j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${answer.message.id}`)!.seq as number}`], by: 'owner_ui' })
+    f.bots.afterForget()
+    expect(forgetRows).toHaveBeenLastCalledWith([{ threadId: 'job-1', rowId: 'row-crash' }])
+    // And a reset or wipe reaches it too.
+    await finish(f, answer.payload, 'completed', { text: 'Done.' })
+    const other = await shown('show-2')
+    await finish(f, (await chatTurn('SQLite', 'a2', other.bubble.id)).payload, 'completed', { text: 'Done.' })
+    f.bots.ownerReplies.reserve(botId, other.questionId, 'k2', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-crash-2' })
+    expect(f.bots.forgetAllRelayedAnswers(botId)).toBe(true)
+    expect(forgetRows).toHaveBeenLastCalledWith([{ threadId: 'job-1', rowId: 'row-crash-2' }])
+  })
+
   it('tries again later a row the thread side could not reach', async () => {
     const { questionId, bubble } = await shown()
     const answer = await chatTurn('Postgres', 'a1', bubble.id)
-    f.bots.ownerReplies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1' })
+    f.bots.ownerReplies.reserve(botId, questionId, 'k1', { threadId: 'job-1', requestId: 'req-1', rowId: 'row-1' })
     f.bots.ownerReplies.record(botId, questionId, { delivered: { threadId: 'job-1', rowId: 'row-1' } })
     f.store.db.transaction(() => memory.appendInTx(f.store.db, { botId, kind: 'owner_msg', lane: 'chat', sourceKey: `bm:${answer.message.id}`, who: 'owner', text: answer.message.text, activationId: answer.activation.id }))
     memory.forget(botId, { refs: [`j${f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${answer.message.id}`)!.seq as number}`], by: 'owner_ui' })
