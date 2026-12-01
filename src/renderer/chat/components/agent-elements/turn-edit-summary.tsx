@@ -329,7 +329,7 @@ export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
         <FileText size={14} strokeWidth={1.8} className="turn-edits-icon" aria-hidden="true" />
         <span className="turn-edits-count">{countLabel}</span>
         <Stat added={added} removed={removed} />
-        <button type="button" className="turn-edits-review" title="Review this turn's changes" onClick={() => review()}>
+        <button type="button" className="turn-edits-review" title="Review this turn's changes" onClick={() => void review()}>
           Review
         </button>
         <button
@@ -355,7 +355,7 @@ export function TurnEditSummary({ messages, turnId, threadId: shownThreadId }: {
                   title={gonePath ?? file.path}
                   aria-label={`Review ${file.path}`}
                   data-gone={gonePath ? "" : undefined}
-                  onClick={() => review(file.source)}
+                  onClick={() => void review(file.source)}
                 >
                   <FileExtIcon filename={name} className="turn-edits-file-icon" />
                   <span className="turn-edits-file-name">{name}</span>
