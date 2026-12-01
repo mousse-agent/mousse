@@ -14,8 +14,23 @@ import type { PictureInfos } from '../../pictures/PictureInfos'
 /** How long a page or a live message waits for its pictures' hashes; past it, they go with their sizes alone. */
 export const MESSAGE_PICTURES_WAIT_MS = 150
 
+/**
+ * How the image files a message names are described for the window that shows it. This computer's own window may be
+ * told of any file the message names (`localPictureFiles`); another device only of the files it may read, through the
+ * same checks as their bytes (`devicePictureFiles`).
+ */
+export interface PictureFiles {
+  /** The file at `path` described, or undefined when it is no picture or is not this window's to know of. */
+  file(path: string): Promise<PictureInfo | undefined>
+  /** The file at `path` as last described, at once and without a hash; undefined when it was not. */
+  known(path: string): PictureInfo | undefined
+}
+
+/** Any file a message names, as this computer reads it: for this computer's own window. */
+export const localPictureFiles = (infos: PictureInfos): PictureFiles => ({ file: (path) => infos.of(path), known: (path) => infos.peek(path) })
+
 export interface MessagePicturesPort {
-  infos: PictureInfos
+  files: PictureFiles
   /** A picture from the web this bot's chat keeps a copy of, described; undefined when there is no copy. */
   web?(address: string): Promise<PictureInfo | undefined>
   waitMs?: number
@@ -50,7 +65,7 @@ export async function withMessagePictures(messages: BotChatMessage[], port: Mess
   const described = new Map<string, PictureInfo>()
   const work = Promise.all(wanted.flatMap((shown) => [
     ...shown.files.map(async (path) => {
-      const info = await port.infos.of(path)
+      const info = await port.files.file(path)
       if (info) described.set(path, info)
     }),
     ...shown.web.map(async (address) => {
@@ -65,7 +80,7 @@ export async function withMessagePictures(messages: BotChatMessage[], port: Mess
     const shown = wanted[index]!
     const pictures: Record<string, PictureInfo> = {}
     for (const key of [...shown.files, ...shown.web]) {
-      const info = described.get(key) ?? (shown.files.includes(key) ? port.infos.peek(key) : undefined)
+      const info = described.get(key) ?? (shown.files.includes(key) ? port.files.known(key) : undefined)
       if (info) pictures[key] = info
     }
     return Object.keys(pictures).length ? { ...message, pictures } : message
@@ -73,14 +88,14 @@ export async function withMessagePictures(messages: BotChatMessage[], port: Mess
 }
 
 /**
- * `messages` with the pictures already read described, at once and without hashes (`PictureInfos.peek`): for a page
+ * `messages` with the pictures already read described, at once and without hashes (`PictureFiles.known`): for a page
  * that can't wait (a stream's first snapshot). A picture not read before goes without.
  */
-export function withKnownPictures(messages: BotChatMessage[], infos: PictureInfos): BotChatMessage[] {
+export function withKnownPictures(messages: BotChatMessage[], files: PictureFiles): BotChatMessage[] {
   return messages.map((message) => {
     const pictures: Record<string, PictureInfo> = {}
     for (const path of shownPictures(message).files) {
-      const info = infos.peek(path)
+      const info = files.known(path)
       if (info) pictures[path] = info
     }
     return Object.keys(pictures).length ? { ...message, pictures } : message

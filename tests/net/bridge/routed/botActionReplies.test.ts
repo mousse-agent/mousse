@@ -44,6 +44,7 @@ beforeAll(async () => {
     get: () => ({ summary: { id: BOT, name: 'Mail' }, permissions: [], runs: [] }),
     chatList: () => ({ messages: [message], hasMore: false }),
     chatListShown: async () => ({ messages: [message], hasMore: false }),
+    filesFolderOf: () => '/no-files',
     actionMessage: () => message,
     actionCheck: () => check(),
     answerAction: () => answer()

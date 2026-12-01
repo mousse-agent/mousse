@@ -9,6 +9,9 @@ import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { mmsJson } from './jsonOutput'
 import { fittedBotMessage, fittedBotPage, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
 import type { ThreadSourceEvent } from './ThreadStreamAdapter'
+import type { PictureFiles } from '../../bots/chat/messagePictures'
+import { pictureInfos } from '../../pictures/PictureInfos'
+import { devicePictureFiles, NO_PICTURE_FILES } from './botFiles'
 
 /**
  * The bot streams of one device on the bot's computer: the bots feed (`bridge.bots.open`) and one bot's chat
@@ -104,9 +107,11 @@ export interface BotStreamsBotsPort {
     summary(botId: string): BotSummary
     chatList(botId: string, page?: { beforeSeq?: number; limit?: number }): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatList']>
     /** Messages with the pictures already read described, at once (`BotChatService.withKnownPictures`). */
-    withKnownPictures?(messages: BotChatMessage[]): BotChatMessage[]
+    withKnownPictures?(messages: BotChatMessage[], files?: PictureFiles): BotChatMessage[]
     /** A sender of live messages that describes their pictures first, in order (`BotChatService.describedMessages`). */
-    describedMessages?(): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
+    describedMessages?(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
+    /** The bot's files folder, the only files another device is told of (`BotChatService.filesFolderOf`). */
+    filesFolderOf?(botId: string): string
   }
   liveActivity(botId: string): { chip?: BotChip } | undefined
   feedTelling(botId: string): BotFeedTelling & { readSeq: number }
@@ -132,7 +137,18 @@ export const REPLY_BYTES = 24 * 1024
 /** A chat's newest page, with the pictures already read described (a snapshot can't wait for the rest). */
 function shownPage(service: BotStreamsBotsPort['service'], botId: string): ReturnType<BotStreamsBotsPort['service']['chatList']> {
   const page = service.chatList(botId)
-  return service.withKnownPictures ? { ...page, messages: service.withKnownPictures(page.messages) } : page
+  return service.withKnownPictures ? { ...page, messages: service.withKnownPictures(page.messages, deviceFiles(service, botId)) } : page
+}
+
+/** The files of `botId`'s messages a device of the stream is told of: those of its files folder, as it reads them. */
+function deviceFiles(service: BotStreamsBotsPort['service'], botId: string): PictureFiles {
+  let folder: string | undefined
+  try {
+    folder = service.filesFolderOf?.(botId)
+  } catch {
+    // A bot gone: nothing to describe.
+  }
+  return folder ? devicePictureFiles(folder, botId, pictureInfos) : NO_PICTURE_FILES
 }
 
 function rowOf(port: BotStreamsBotsPort, bot: BotSummary): BotFeedRow {
@@ -344,7 +360,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (event?.botId === botId) refreshRow()
       }
       // Each message goes once the pictures it shows are described, in the order they came.
-      const described = bots.service.describedMessages?.()
+      const described = bots.service.describedMessages?.((id) => deviceFiles(bots.service, id))
       const message = (event: { botId?: unknown; message?: BotChatMessage }): void => {
         if (event?.botId !== botId || !event.message) return
         const go = (shown: { botId: string; message: BotChatMessage }): void => {

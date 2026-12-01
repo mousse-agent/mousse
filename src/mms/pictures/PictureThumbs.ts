@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { open, type FileHandle } from 'node:fs/promises'
 import { PICTURE_HEAD_BYTES, pictureInfoOfBytes, thumbnailWidth } from '../../shared/pictureInfo'
 import { PICTURE_MAX_PIXELS, thumbnail, type Thumbnail } from './pictureCodec'
 import type { PictureInfos } from './PictureInfos'
+import { readOpened } from './readOpened'
 
 /**
  * Pictures drawn at the size a chat shows them (`thumbnail`), for another computer's window, which then reads a few
@@ -35,40 +36,60 @@ export class PictureThumbs {
 
   /**
    * The picture at `path` drawn for a box `width` pixels wide (the next of `THUMBNAIL_WIDTHS`), or undefined when the
-   * original is what should be read.
+   * original is what should be read. For a file this computer keeps itself (a picture from the web): the path is opened
+   * as it is.
    */
   async of(path: string, width: number, size: number): Promise<PictureThumb | undefined> {
-    const info = await this.infos.of(path)
+    let handle: FileHandle
+    try {
+      handle = await open(path, 'r')
+    } catch {
+      return undefined
+    }
+    try {
+      return await this.ofOpened(path, handle, width, size)
+    } finally {
+      await handle.close().catch(() => undefined)
+    }
+  }
+
+  /**
+   * The picture in `handle` (a file its caller opened and checked, kept as `key` in `PictureInfos`) drawn for a box
+   * `width` pixels wide, or undefined. Only the open file is read and drawn, never a path.
+   */
+  async ofOpened(key: string, handle: FileHandle, width: number, size: number): Promise<PictureThumb | undefined> {
+    const info = await this.infos.ofOpened(key, handle)
     const target = thumbnailWidth(width)
     if (!info?.hash || info.animated || info.width <= target || info.width * info.height > PICTURE_MAX_PIXELS) return undefined
-    const key = `${info.hash}:${target}`
-    if (this.kept.has(key)) {
-      const known = this.kept.get(key)!
-      this.kept.delete(key)
-      this.kept.set(key, known)
+    const drawnKey = `${info.hash}:${target}`
+    if (this.kept.has(drawnKey)) {
+      const known = this.kept.get(drawnKey)!
+      this.kept.delete(drawnKey)
+      this.kept.set(drawnKey, known)
       return known ?? undefined
     }
-    let work = this.drawing.get(key)
+    let work = this.drawing.get(drawnKey)
     if (!work) {
       const hash = info.hash
-      work = this.draw(path, target, size, hash).finally(() => this.drawing.delete(key))
-      this.drawing.set(key, work)
+      work = this.draw(handle, target, size, hash).finally(() => this.drawing.delete(drawnKey))
+      this.drawing.set(drawnKey, work)
     }
     const drawn = await work
-    if (!this.kept.has(key)) this.keep(key, drawn)
+    if (!this.kept.has(drawnKey)) this.keep(drawnKey, drawn)
     return drawn ?? undefined
   }
 
   /**
-   * Draws the bytes of `path` that have `hash`, read once into memory: a file written again meanwhile, or swapped for
-   * something that is no PNG, JPEG, GIF or WebP, is never drawn.
+   * Draws the bytes in `handle` when they still have `hash`, read once into memory: a file written again meanwhile, or
+   * swapped for something that is no PNG, JPEG, GIF or WebP, is never drawn.
    */
-  private async draw(path: string, width: number, size: number, hash: string): Promise<PictureThumb | null> {
+  private async draw(handle: FileHandle, width: number, size: number, hash: string): Promise<PictureThumb | null> {
     const limit = this.options.draws ?? PICTURE_THUMB_DRAWS
     if (this.active >= limit) await new Promise<void>((go) => this.waiting.push(go))
     this.active += 1
     try {
-      const bytes = await readFile(path).catch(() => undefined)
+      const length = await handle.stat().then((file) => file.size, () => undefined)
+      const bytes = length === undefined ? undefined : await readOpened(handle, length)
       if (!bytes || createHash('sha256').update(bytes).digest('hex') !== hash || !pictureInfoOfBytes(bytes.subarray(0, PICTURE_HEAD_BYTES))) return null
       const drawn = await thumbnail(bytes, width)
       return drawn && drawn.data.length <= size * WORTH ? { ...drawn, of: hash } : null

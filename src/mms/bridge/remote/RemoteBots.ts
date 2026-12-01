@@ -27,7 +27,7 @@ import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
 import { BOT_FILE_MAX_WIDTH, BOT_FILE_MIN_WIDTH, BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { WEB_PICTURE_MAX_BYTES } from '../../net-public/publicImageFetch'
-import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { botFileRef, devicePictureFiles, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { PictureInfo } from '../../../shared/pictureInfo'
 import { webImageAddress } from '../../../shared/replyImages'
 import { pictureInfos, pictureThumbs } from '../../pictures/PictureInfos'
@@ -1189,10 +1189,11 @@ export function remoteBotMethods(options: {
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
     method('bots.chat.list', async (p, port, context) =>
       fittedPage(
+        // Pictures described only as this device may read them: in the bot's files folder, through its checks.
         await port.chatListShown(botId(p), {
           ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}),
           ...(p.limit !== undefined ? { limit: p.limit as number } : {})
-        }),
+        }, devicePictureFiles(port.filesFolderOf(botId(p)), botId(p), pictureInfos)),
         botId(p),
         context.caller.node
       )

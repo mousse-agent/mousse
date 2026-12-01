@@ -40,7 +40,7 @@ import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
 import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/PictureInfos'
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
-import { describedInOrder, withKnownPictures, withMessagePictures } from './messagePictures'
+import { describedInOrder, localPictureFiles, withKnownPictures, withMessagePictures, type PictureFiles } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -612,33 +612,38 @@ export class BotChatService {
 
   /**
    * `bots.chat.list` for a window or another device: `chatList`, each message with the pictures it shows described
-   * (`BotChatMessage.pictures`), so the window sizes them before their bytes come.
+   * (`BotChatMessage.pictures`), so the window sizes them before their bytes come. `files` says which files that window
+   * may be told of; by default any, for this computer's own window.
    */
-  async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<ReturnType<BotChatService['chatList']>> {
+  async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}, files?: PictureFiles): Promise<ReturnType<BotChatService['chatList']>> {
     const listed = this.chatList(botId, page)
-    return { ...listed, messages: await this.withPictures(botId, listed.messages) }
+    return { ...listed, messages: await this.withPictures(botId, listed.messages, files) }
   }
 
   /** `messages` of `botId` with the pictures they show described (`withMessagePictures`). */
-  withPictures(botId: string, messages: BotChatMessage[]): Promise<BotChatMessage[]> {
+  withPictures(botId: string, messages: BotChatMessage[], files: PictureFiles = this.localFiles()): Promise<BotChatMessage[]> {
     const web = this.options.webPictures?.()
     return withMessagePictures(messages, {
-      infos: this.options.pictureInfos ?? pictureInfos,
+      files,
       ...(web ? { web: (address: string) => web.infoOf({ kind: 'bot', id: botId }, address) } : {})
     })
   }
 
   /** `messages` with the pictures already read described, at once (a stream's first page; `withKnownPictures`). */
-  withKnownPictures(messages: BotChatMessage[]): BotChatMessage[] {
-    return withKnownPictures(messages, this.options.pictureInfos ?? pictureInfos)
+  withKnownPictures(messages: BotChatMessage[], files: PictureFiles = this.localFiles()): BotChatMessage[] {
+    return withKnownPictures(messages, files)
   }
 
   /**
    * A sender of live messages (`bots.message`) that describes each one's pictures first, keeping their order
-   * (`describedInOrder`). One per listener.
+   * (`describedInOrder`). One per listener. `files` says which files its window may be told of, per bot.
    */
-  describedMessages(): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void {
-    return describedInOrder(async (message, botId) => (await this.withPictures(botId, [message]))[0]!)
+  describedMessages(files?: (botId: string) => PictureFiles): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void {
+    return describedInOrder(async (message, botId) => (await this.withPictures(botId, [message], files?.(botId)))[0]!)
+  }
+
+  private localFiles(): PictureFiles {
+    return localPictureFiles(this.options.pictureInfos ?? pictureInfos)
   }
 
   /**

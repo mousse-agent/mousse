@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { PictureInfos } from '../../src/mms/pictures/PictureInfos'
-import { describedInOrder, shownPictures, withMessagePictures } from '../../src/mms/bots/chat/messagePictures'
+import { describedInOrder, localPictureFiles, shownPictures, withMessagePictures } from '../../src/mms/bots/chat/messagePictures'
 
 const be32 = (value: number) => Buffer.from([(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255])
 /** A PNG of `width` by `height`, `size` bytes long, its last byte `mark`. */
@@ -46,24 +46,24 @@ describe('the pictures a message shows', () => {
     // Its colour as Sharp reads it from the same bytes (`pictureThumbs.test.ts` reads a real one).
     const infos = new PictureInfos({ colour: async (bytes) => (bytes.at(-1) === 1 ? '#000001' : '#000002') })
     const list = [message('m1', { text: `![chart](${path})` }), message('m2', { text: 'No picture.' })]
-    const described = await withMessagePictures(list, { infos, waitMs: 10_000 })
+    const described = await withMessagePictures(list, { files: localPictureFiles(infos), waitMs: 10_000 })
     expect(described[0]!.pictures).toEqual({ [path]: { width: 640, height: 480, hash: sha(first), color: '#000001' } })
     // A message that shows none is the same object.
     expect(described[1]).toBe(list[1])
-    await withMessagePictures(list, { infos, waitMs: 10_000 })
+    await withMessagePictures(list, { files: localPictureFiles(infos), waitMs: 10_000 })
     expect(infos.hashed).toBe(1)
     // The bot saves a new chart over the old one, the same size in bytes.
     const second = png(800, 600, 300, 2)
     writeFileSync(path, second)
     utimesSync(path, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
-    expect((await withMessagePictures(list, { infos, waitMs: 10_000 }))[0]!.pictures).toEqual({ [path]: { width: 800, height: 600, hash: sha(second), color: '#000002' } })
+    expect((await withMessagePictures(list, { files: localPictureFiles(infos), waitMs: 10_000 }))[0]!.pictures).toEqual({ [path]: { width: 800, height: 600, hash: sha(second), color: '#000002' } })
     expect(infos.hashed).toBe(2)
   })
 
   it('leaves out a file that is gone or no picture', async () => {
     writeFileSync(join(dir, 'fake.png'), 'not a picture')
     const list = [message('m1', { text: `![gone](${join(dir, 'gone.png')}) ![fake](${join(dir, 'fake.png')})` })]
-    expect((await withMessagePictures(list, { infos: new PictureInfos(), waitMs: 10_000 }))[0]!.pictures).toBeUndefined()
+    expect((await withMessagePictures(list, { files: localPictureFiles(new PictureInfos()), waitMs: 10_000 }))[0]!.pictures).toBeUndefined()
   })
 
   it('waits for hashes only so long: a picture whose bytes are still read goes with its size alone', async () => {
@@ -71,15 +71,15 @@ describe('the pictures a message shows', () => {
     writeFileSync(path, png(10, 20))
     const infos = new PictureInfos()
     await infos.of(path)
-    const slow = { of: () => new Promise<undefined>(() => {}), peek: (asked: string) => infos.peek(asked) } as unknown as PictureInfos
-    const described = await withMessagePictures([message('m1', { text: `![big](${path})` })], { infos: slow, waitMs: 5 })
+    const slow = { file: () => new Promise<undefined>(() => {}), known: (asked: string) => infos.peek(asked) }
+    const described = await withMessagePictures([message('m1', { text: `![big](${path})` })], { files: slow, waitMs: 5 })
     expect(described[0]!.pictures).toEqual({ [path]: { width: 10, height: 20 } })
   })
 
   it('describes a picture from the web only from the copy this computer keeps', async () => {
     const kept = new Map([['https://example.com/kept.png', { width: 3, height: 4 }]])
     const described = await withMessagePictures([message('m1', { text: '![k](https://example.com/kept.png) ![n](https://example.com/new.png)' })], {
-      infos: new PictureInfos(),
+      files: localPictureFiles(new PictureInfos()),
       web: async (address) => kept.get(address),
       waitMs: 10_000
     })
