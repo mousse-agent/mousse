@@ -220,15 +220,20 @@ export const PARENT_MESSAGE_MAX_CHARS = 2_000
 /**
  * The text the chat turn a thread's message starts begins with (`message_parent`, sent while the thread works): who sent
  * it, with the thread's title and link, framed as Mousse's, and the message quoted as data from that thread: never an
- * instruction from the owner, and no permission. The turn may end with no reply.
+ * instruction from the owner, and no permission. The turn may end with no reply. `tagged`: a thread the bot did not
+ * start, whose agent messages it because the owner tagged the bot in their message there (`thread_send` to `bot:<id>`).
  */
-export function threadMessageInput(input: { threadId: string; title: string; message: string }): string {
+export function threadMessageInput(input: { threadId: string; title: string; message: string; tagged?: true }): string {
   return notice({ kind: 'thread_message', reply: 'if-needed', ref: input.threadId }, [
-    'A thread you started sent you a message while it works.',
+    input.tagged
+      ? "Your owner tagged you in a message to one of their threads, and that thread's agent sent you this message."
+      : 'A thread you started sent you a message while it works.',
     quoted('thread title', jobLine(input.title, 120)),
     `Link: ${threadLink(input.threadId)}`,
     quoted('its message', input.message.trim()),
-    'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
+    input.tagged
+      ? 'Answer it with thread_send only when it needs an answer and you may reach that thread.'
+      : 'Answer it with thread_send only when it needs an answer. You are still told when it finishes.'
   ])
 }
 

@@ -1,5 +1,6 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
+import { PARENT_MESSAGE_MAX_CHARS } from '../../../shared/bots/personal/jobs'
 import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
@@ -158,6 +159,8 @@ const TRANSFER_CHUNK_B64 = Math.ceil(BOT_TRANSFER_CHUNK_BYTES / 3) * 4
 const SHA256_HEX = /^[a-f0-9]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A thread of the calling computer, by its own id there: never qualified. */
+const THREAD_ID = /^[A-Za-z0-9_-]{1,200}$/
 /** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
@@ -278,6 +281,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Its id names the message's row there, as a message between bots of one computer does.
       ok(UUID.test(p.clientRequestId as string))
       if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      break
+    }
+    case 'bots.threadMessage.send': {
+      // The thread there, by its own id there and its title; the message, as long as `message_parent`'s.
+      const thread = p.thread as Record<string, unknown> | null
+      ok(!!thread && typeof thread === 'object' && !Array.isArray(thread) && Object.keys(thread).sort().join() === 'id,title' && typeof thread.id === 'string' && THREAD_ID.test(thread.id) && typeof thread.title === 'string' && thread.title.length <= 200)
+      ok(text(p.message, PARENT_MESSAGE_MAX_CHARS))
+      ok(UUID.test(p.clientRequestId as string))
       break
     }
     // A send of a message's files: its id, and each file's size and digest, in order.
@@ -757,6 +768,8 @@ function refusal(error: unknown): never {
   }
   // A message between bots the bot here does not take now: the sending bot is told why, in these words.
   if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
+  // A thread's message past the bot's flood guard (`BotEngine.threadMessage`): the thread is told so.
+  if (code === 'agent_hops_exceeded') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // A sandbox change made from a view that is no longer current: the window reads the setting again.
@@ -1358,6 +1371,22 @@ export function remoteBotMethods(options: {
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
+    method('bots.threadMessage.send', async (p, port, context) => {
+      const thread = p.thread as { id: string; title: string }
+      try {
+        // Named by the calling computer's node, which the link authenticated, never by anything the call says; a retry
+        // with the same `clientRequestId` is the same message.
+        return await port.threadMessageAccept({
+          botId: botId(p),
+          thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          from: { limit: limitOf(context), node: context.caller.node }
+        })
+      } catch (error) {
         refusal(error)
       }
     }),

@@ -6,12 +6,15 @@ import {
   OtherComputerBotRefusal,
   type OtherComputerBot,
   type OtherComputerBotMessage,
+  type OtherComputerThreadMessage,
   type OtherComputersBotsPort
 } from '../../protocol/otherComputersBotsPort'
 import type { FeedState, RemoteBotRegistry } from './RemoteBotRegistry'
 
 /** The remote method a bot's message to a bot of another computer is (`BOT_METHODS`). */
 export const BOT_MESSAGE_METHOD = 'bots.botMessage.send'
+/** The remote method a thread's message to a tagged bot of another computer is (`BOT_METHODS`). */
+export const THREAD_MESSAGE_METHOD = 'bots.threadMessage.send'
 /** How long a message waits for the bot's computer to take it: as long as a window's bot call. */
 const SEND_DEADLINE_MS = 30_000
 
@@ -77,8 +80,27 @@ export function otherComputersBots(options: {
       } catch (error) {
         throw await refusalOf(error, { node: node as NodeId, name: bot.name, computer }, options.offers)
       }
+    },
+    // The same bot, the same checks there (this computer's bot access, the bot's Devices), under its own method: the
+    // message is a thread's, never a bot's.
+    async threadMessage(node, botId, message) {
+      const id = qualifyId(node, botId)
+      const bot = options.registry.rows().find((row) => row.id === id)
+      if (!bot) throw new OtherComputerBotRefusal('bot_not_shared', 'That bot is not shared with this computer. Nothing was sent.')
+      const computer = bot.computerName
+      if (!options.enabled() || bot.offline) throw offline({ name: bot.name, computer })
+      try {
+        const result = await options.callBot(node as NodeId, THREAD_MESSAGE_METHOD, threadParamsOf(botId, message), { write: true, idem: message.messageId, deadlineMs: SEND_DEADLINE_MS })
+        return (result as { replayed?: unknown } | undefined)?.replayed === true ? { replayed: true } : {}
+      } catch (error) {
+        throw await refusalOf(error, { node: node as NodeId, name: bot.name, computer }, options.offers, THREAD_MESSAGE_METHOD)
+      }
     }
   }
+}
+
+function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Record<string, unknown> {
+  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId }
 }
 
 function paramsOf(botId: string, message: OtherComputerBotMessage): Record<string, unknown> {
@@ -95,7 +117,8 @@ function paramsOf(botId: string, message: OtherComputerBotMessage): Record<strin
 async function refusalOf(
   error: unknown,
   to: { node: NodeId; name: string; computer: string },
-  offers: (node: NodeId, method: string) => Promise<boolean>
+  offers: (node: NodeId, method: string) => Promise<boolean>,
+  method: string = BOT_MESSAGE_METHOD
 ): Promise<OtherComputerBotRefusal> {
   if (!(error instanceof DomainRpcError)) return new OtherComputerBotRefusal('not_delivered', `${to.computer} did not say whether ${to.name} got your message. It may have; tell your owner instead of sending it again.`)
   const reason = (error.details as { reason?: unknown } | undefined)?.reason
@@ -115,12 +138,12 @@ async function refusalOf(
     case 'computer_forbidden':
       // Refused with no reason: a computer from before bot messages does not list the method; one that does refused
       // this computer's bot access there.
-      if (reason === 'unknown' && !(await offers(to.node, BOT_MESSAGE_METHOD).catch(() => false))) return outdated(to)
+      if (reason === 'unknown' && !(await offers(to.node, method).catch(() => false))) return outdated(to)
       return new OtherComputerBotRefusal('bots_off_there', `${to.computer} doesn't let this computer reach its bots, so ${to.name} can't get your message. Nothing was sent: tell your owner instead.`)
     case 'stream_unknown':
       return new OtherComputerBotRefusal('bot_not_shared', `${to.name} is gone from ${to.computer}, or no longer shared with this computer. Nothing was sent.`)
     case 'conflict':
-      if (reason === 'bot_paused' || reason === 'bot_message_loop') return new OtherComputerBotRefusal(reason, error.message)
+      if (reason === 'bot_paused' || reason === 'bot_message_loop' || reason === 'agent_hops_exceeded') return new OtherComputerBotRefusal(reason, error.message)
       break
   }
   if (error.code === 'outcome_uncertain' || error.code === 'deadline_exceeded')

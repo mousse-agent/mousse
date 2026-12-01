@@ -319,3 +319,63 @@ describe('only a bot sends as a bot', () => {
     expect(callBot).not.toHaveBeenCalled()
   })
 })
+
+describe("a thread's message to a bot its person tagged, on another computer (bots.threadMessage.send)", () => {
+  const tell = (requestKey = 'thread_send:desk:k1') =>
+    laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, alpha, 'desk', { message: 'From Desk: please review PR 12.', title: 'Desk', requestKey })
+  const threadTurns = () => pc.f.store.listActivations(alpha).filter((row) => row.idempotencyKey.startsWith('threadmsg:'))
+
+  it('starts one turn in that bot\'s chat there, framed as from the tagged thread of this computer, held to its limit; a retry is the same message', async () => {
+    expect(await tell()).toEqual({ bot: 'Alpha on ANIMATRIX', replayed: false })
+    await flush()
+    const [turn] = threadTurns()
+    // Named by the calling computer's node and the thread's id there: never a bot's message, never the owner's.
+    expect(turn!.idempotencyKey.startsWith(`threadmsg:${qualifyId(laptop.node, 'desk')}:`)).toBe(true)
+    expect(turn!.trigger).toMatchObject({ kind: 'manual', owner: { limit: 'accept_edits', node: laptop.node } })
+    expect((turn!.trigger as { fromBot?: unknown }).fromBot).toBeUndefined()
+    expect(ownerChatTurn(turn!)).toBe(false)
+    const input = (turn!.trigger as { input: string }).input
+    expect(input).toContain('Your owner tagged you')
+    expect(input).toContain(`mousse://thread/${qualifyId(laptop.node, 'desk')}`)
+    expect(messageRows(pc, alpha)).toEqual([])
+
+    expect(await tell()).toEqual({ bot: 'Alpha on ANIMATRIX', replayed: true })
+    expect(threadTurns()).toHaveLength(1)
+  })
+
+  it.each([
+    ['computer_offline', () => { reach = statusOf('offline') }],
+    ['bots_off_there', () => { pc.level = 'off' }],
+    ['bot_not_shared', () => { pc.hidden.add(alpha) }],
+    ['computer_outdated', () => { pc.missing.add('bots.threadMessage.send') }],
+    ['bot_paused', () => { pc.f.bots.pauseBot(alpha) }]
+  ] as const)('%s is refused with its code, and nothing reaches the bot there', async (code, change) => {
+    const listed = laptop.port!.list().bots
+    change()
+    if (code === 'bot_not_shared') laptop.port = { ...join(laptop, pc), list: () => ({ ...join(laptop, pc).list(), bots: listed }) }
+    await expect(tell()).rejects.toMatchObject({ code })
+    expect(threadTurns()).toEqual([])
+  })
+
+  it('a bot this computer does not list is refused here, by its exact id: nothing is asked there', async () => {
+    await expect(laptop.f.bots.tools.jobs!.messageElsewhere!(pc.node, 'bot-0123456789ab', 'desk', { message: 'Hi', title: 'Desk', requestKey: 'k' })).rejects.toMatchObject({ code: 'bot_not_shared' })
+    expect(threadTurns()).toEqual([])
+  })
+
+  it('a window\'s call can\'t send one: only a thread\'s agent here does', async () => {
+    const callBot = vi.fn()
+    const router = new BotRouter({
+      client: { callBot, botVersions: vi.fn() } as never,
+      registry: { row: () => undefined, rows: () => [], onChange: () => () => undefined, chats: { open: vi.fn(), messages: () => [] } } as never,
+      online: () => true,
+      name: () => 'ANIMATRIX',
+      self: () => laptop.node,
+      enabled: () => true,
+      emit: () => undefined
+    })
+    const window = { connection: { clientType: 'gui', id: 'w1' } } as unknown as HandlerContext
+    const params = { botId: qualifyId(pc.node, alpha), thread: { id: 'desk', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' }
+    await expect(router.dispatch(window, 'bots.threadMessage.send', params)).rejects.toMatchObject({ code: 'forbidden' })
+    expect(callBot).not.toHaveBeenCalled()
+  })
+})

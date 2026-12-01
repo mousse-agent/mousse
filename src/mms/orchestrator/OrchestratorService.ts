@@ -5364,6 +5364,7 @@ export class OrchestratorService extends EventEmitter {
         provider.instanceId ? provider.models.map((model) => ({ instanceId: provider.instanceId!, entry: provider.label, model: model.id, name: model.label })) : []),
       searchThreads: async (query, limit, options) => (await this.threadStore?.searchThreadsAsync(query, limit, { hideSubagents: true, ...options })) ?? [],
       threadMessages: (threadId) => this.visibleMessagesWithoutLoading(threadId),
+      selfNode: () => this.remoteComputers?.self?.(),
       threadActivity: (threadId) => this.threadActivity(threadId),
       pendingRequests: (threadId) => this.questions.listPendingForThread(threadId).map(withoutStandingRules),
       onRequestPending: (listener) => {

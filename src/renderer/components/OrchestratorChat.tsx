@@ -100,7 +100,9 @@ import { openingThreadForSend } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
-import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputer, useSelfNode } from '../lib/computers'
+import { useBotsStore } from '../stores/botsStore'
+import { threadTaggableBots } from '../lib/composerBotChips'
 import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
 import { useRunOnDevices } from '../hooks/useRunOnDevices'
 import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
@@ -420,6 +422,11 @@ export function OrchestratorChat() {
     (query: string) => window.mousse.fs.search(query, { limit: 20 }, mentionProjectId ?? undefined, mentionThreadId),
     [mentionProjectId, mentionThreadId]
   )
+  // `@` also tags the owner's bots (`threadTaggableBots`): the message carries each tag, which tells the agent exactly
+  // which bot is meant. A tag alone sends the bot nothing.
+  const ownBots = useBotsStore((s) => s.bots)
+  const selfNode = useSelfNode(Boolean(remoteNode))
+  const mentionBots = useMemo(() => threadTaggableBots(ownBots, remoteNode, selfNode), [ownBots, remoteNode, selfNode])
   const mentionScope = useMemo(
     () => ({
       scopeKey: fileWorkspaceScope(profileId, mentionThreadId ?? null, mentionProjectId),
@@ -2569,6 +2576,7 @@ export function OrchestratorChat() {
               onRemoveReference={(id) => removeComposerReference(activeThreadId, id)}
               onReferenceError={setSendError}
               pastedThreadRefusal={pastedThreadRefusal}
+              mentionBots={mentionBots}
               enabledSkills={enabledSkills}
               run={{
                 providers,
