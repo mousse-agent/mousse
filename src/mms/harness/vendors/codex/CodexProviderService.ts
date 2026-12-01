@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../../idleCloseFromEnv'
 import type { ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { AppError, redactSecrets } from '../../../../shared/errors'
@@ -132,6 +132,18 @@ export const CODEX_DEFAULT_MODEL_ID = 'default'
  */
 export const CODEX_MODEL_PROVIDER = 'openai'
 /** A model route's key check is trusted this long when it passed, and tried again after this when it didn't. */
+/** How many bot working folders' Codex rule folders a service keeps (`botRuleFolders`). */
+const CODEX_BOT_RULE_FOLDERS_KEPT = 64
+
+/** A working folder as the rule folders are kept by: its real path, else the path resolved. */
+function codexFolderKey(folder: string): string {
+  try {
+    return realpathSync.native(folder)
+  } catch {
+    return resolve(folder)
+  }
+}
+
 const KEY_CHECK_OK_MS = 10 * 60_000
 const KEY_CHECK_RETRY_MS = 30_000
 /** A token refusal the broker passes on as it is (its `failure` marks it as Mousse's own, key-free words). */
@@ -1409,8 +1421,14 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
-  /** The rule folders of Codex's config layers, as the last bot thread's setup read them (`readCodexUserSetup`). */
-  private botRuleFolders: string[] = []
+  /**
+   * The rule folders of Codex's config layers as bot threads' setup read them (`readCodexUserSetup`), by the thread's
+   * working folder (`codexFolderKey`): the system and user configs' folders and that folder's own trusted projects'
+   * `.codex`. The newest `CODEX_BOT_RULE_FOLDERS_KEPT`.
+   */
+  private readonly botRuleFolders = new Map<string, string[]>()
+  /** The system and user configs' rule folders, as the last bot thread's setup read them: the same for every bot. */
+  private botSharedRuleFolders: string[] = []
   /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
   private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
@@ -1643,9 +1661,22 @@ export class CodexProviderService {
     const { launch, codexPackage } = codexProgram(target, this.dependencies.platform)
     const env = this.environment()
     if (env.CODEX_HOME) env.CODEX_HOME = resolve(this.dir, env.CODEX_HOME)
-    // The owner's Codex command rules, from the rule folders the last bot thread's setup read and the Codex home.
-    const rules = () => codexRulesFiles([...this.botRuleFolders, env.CODEX_HOME ?? this.codexHome()])
+    // The owner's Codex command rules for a bot working in `folder`: the rule folders its own last thread's setup read
+    // (its projects' with the system and user configs'), else the system and user configs' alone; and the Codex home.
+    const rules = (folder?: string) => codexRulesFiles([...(folder !== undefined ? this.botRuleFolders.get(codexFolderKey(folder)) : undefined) ?? this.botSharedRuleFolders, env.CODEX_HOME ?? this.codexHome()])
     return { launch, env, args: this.appServerArgs(), rules, ...(codexPackage ? { codexPackage } : {}) }
+  }
+
+  /** Keeps the rule folders a bot thread's setup read for its working folder `cwd` (`botRuleFolders`). */
+  private rememberBotRuleFolders(cwd: string, setup: CodexUserSetup): void {
+    const key = codexFolderKey(cwd)
+    this.botRuleFolders.delete(key)
+    this.botRuleFolders.set(key, setup.ruleFolders ?? [])
+    for (const old of this.botRuleFolders.keys()) {
+      if (this.botRuleFolders.size <= CODEX_BOT_RULE_FOLDERS_KEPT) break
+      this.botRuleFolders.delete(old)
+    }
+    this.botSharedRuleFolders = setup.sharedRuleFolders ?? []
   }
 
   /**
@@ -3952,11 +3983,11 @@ export class CodexProviderService {
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
       // The owner's Codex rules decide before any approval, and the app-server can't leave them out of one thread: with
       // the sandbox on, a rule could run a command outside it, so the sandbox is unavailable and the owner gets the card
-      // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. The probe reads the same
-      // folders (`botSandboxProgram`).
-      this.botRuleFolders = setup.ruleFolders ?? []
+      // (`codexBotSandboxUnderRules`); with it off they apply as in the owner's own threads. About and the probe read the
+      // same folders for this bot's folder (`botSandboxProgram`).
+      this.rememberBotRuleFolders(cwd, setup)
       if (botSandbox) {
-        const ruled = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...this.botRuleFolders, this.codexHome()]), input.bot.sandbox?.computer ?? 'this computer')
+        const ruled = codexBotSandboxUnderRules(botSandbox, codexRulesFiles([...(setup.ruleFolders ?? []), this.codexHome()]), input.bot.sandbox?.computer ?? 'this computer')
         botSandbox = ruled.sandbox
         if (ruled.unavailable) input.bot.sandbox?.startFailed?.(ruled.unavailable)
       }

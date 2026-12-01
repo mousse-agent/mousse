@@ -1127,7 +1127,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.ownerAsks = new OwnerAsks(host.store)
     this.sandboxes = new BotSandboxResolver({
       setting: (botId) => this.sandboxSetting(botId),
-      support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox())
+      support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
+      // A bot's turns work in its files folder (the Codex adapter's `cwd`), whose project settings a runtime may load.
+      folder: (botId) => this.filesFolder(botId)
     })
     this.alone = this.createAlone()
     this.actions = this.createActions()
