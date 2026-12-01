@@ -2353,6 +2353,12 @@ export class BotStore {
     return this.all('SELECT * FROM bot_jobs WHERE thread_id = ? AND ended_at IS NULL ORDER BY created_at', threadId).map(jobOf)
   }
 
+  /** The bot's first job on `threadId`, ended or not: the one the call that started the thread opened. */
+  firstJobOn(botId: string, threadId: string): BotJob | undefined {
+    const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? ORDER BY created_at, rowid LIMIT 1', botId, threadId)
+    return row ? jobOf(row) : undefined
+  }
+
   /** The bot's newest job on `threadId`, ended or not. */
   latestJobOn(botId: string, threadId: string): BotJob | undefined {
     const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, threadId)

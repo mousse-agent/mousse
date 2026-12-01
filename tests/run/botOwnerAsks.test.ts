@@ -208,7 +208,8 @@ describe('personal bot owner asks', () => {
     else expect(JSON.parse(initial.text)).toMatchObject({ threadId: 'thread-1' })
     expect(JSON.parse((await fromOwner('asks_save', { asks: ['Reworded ask', 'New slot on replay'] })).text).asks).toEqual([ask])
     const replay = await fromOwner('thread_create', { ...launch, title: 'Reworded title', clientRequestId: 'other-call' })
-    expect(JSON.parse(replay.text)).toMatchObject({ threadId: 'thread-1', replayed: true })
+    // The same job as the first call opened, even when its reply was lost.
+    expect(JSON.parse(replay.text)).toMatchObject({ threadId: 'thread-1', replayed: true, job: { jobId: f.store.jobsOfOwnerAsk(botId, ask.ask)[0]!.id } })
     const update = await fromOwner('item_save', { ask: ask.ask, text: 'Reworded item', state: 'building' })
     expect(JSON.parse(update.text)).toMatchObject({ id: 'i1', open: 1 })
     expect(await fromOwner('item_save', { text: 'Another way to word this owner ask' })).toMatchObject({ isError: true })

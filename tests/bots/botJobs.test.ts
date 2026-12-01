@@ -260,6 +260,76 @@ describe('the ledger in the bot engine', () => {
     expect(notices(jobId)).toBe(2)
   })
 
+  describe('a thread whose worktree could not be set up: one failed notice with why, however the ledger hears of it', () => {
+    const failure = { reason: 'Couldn\'t make the thread\'s worktree.', detail: 'fatal: \'C:/w/t\' already exists', retryable: true }
+    const failedNotice = (jobId: string) => {
+      const turns = noticeTurns()
+      expect(turns).toHaveLength(1)
+      const input = (turns[0]!.trigger as { input: string }).input
+      expect(input).toContain('did not start: its worktree could not be set up')
+      expect(input).toContain(`<quoted from="why it did not start">\n${failure.reason}`)
+      expect(input).toContain('already exists')
+      expect(input).toContain('Retry button')
+      // The ledger keeps why as the job's line: Mousse's plain reason, not Git's output.
+      expect(f.store.job(jobId)).toMatchObject({ state: 'failed', endedAt: expect.any(String), line: failure.reason })
+      expect(notices(jobId)).toBe(1)
+    }
+
+    it('told by thread_create, even after a Retry started a newer run; the run\'s end seen later says nothing more', async () => {
+      const jobId = await handOff('Fix the login page in project Web', 't6', 'm6')
+      // The owner pressed Retry before the ledger read the thread: it works again on a newer run.
+      threads.set('t6', { status: 'running', title: 'Fix the login page' })
+      f.bots.jobSetupFailed(botId, jobId, failure)
+      await flush()
+      failedNotice(jobId)
+      threads.set('t6', { status: 'failed', title: 'Fix the login page', setupFailure: failure })
+      f.bots.threadRunEnded('t6')
+      f.bots.jobSetupFailed(botId, jobId, failure)
+      await flush()
+      expect(noticeTurns()).toHaveLength(1)
+    })
+
+    it('seen when the run ended (thread_create\'s reply was lost, or the app restarted); thread_create\'s word after it says nothing more', async () => {
+      const jobId = await handOff('Fix the login page in project Web', 't7', 'm7')
+      threads.set('t7', { status: 'failed', title: 'Fix the login page', setupFailure: failure })
+      f.bots.threadRunEnded('t7')
+      await flush()
+      failedNotice(jobId)
+      f.bots.jobSetupFailed(botId, jobId, failure)
+      await flush()
+      expect(noticeTurns()).toHaveLength(1)
+    })
+
+    it('a paused bot is told why in its line with the link, whichever way the ledger hears of it, once', async () => {
+      const settings = getDefaultSettings(); settings.experimental.botAsksFirstOff = false
+      f.host.settings = { get: () => settings } as never
+      const told = await handOff('Fix the login page in project Web', 't9', 'm9')
+      const read = await handOff('Fix the signup page in project Web', 't10', 'm10')
+      await f.bots.service.pause(botId)
+      f.bots.jobSetupFailed(botId, told, failure)
+      threads.set('t10', { status: 'failed', title: 'Fix the signup page', setupFailure: failure })
+      f.bots.threadRunEnded('t10')
+      f.bots.jobSetupFailed(botId, told, failure)
+      f.bots.jobSetupFailed(botId, read, failure)
+      await flush()
+      expect(noticeTurns()).toEqual([])
+      for (const [jobId, threadId] of [[told, 't9'], [read, 't10']]) {
+        const reports = chatOf(f, botId).filter((message) => message.kind === 'run_report' && message.text.includes(`mousse://thread/${threadId}`))
+        expect(reports.map((message) => message.text)).toEqual([expect.stringContaining(`failed: mousse://thread/${threadId}. ${failure.reason} I didn't follow up on this: I'm paused.`)])
+        expect(f.store.job(jobId)).toMatchObject({ state: 'failed', line: failure.reason })
+        expect(notices(jobId)).toBe(1)
+      }
+    })
+
+    it('another bot\'s job is left as it is', async () => {
+      const jobId = await handOff('Fix the login page in project Web', 't8', 'm8')
+      f.bots.jobSetupFailed('another-bot', jobId, failure)
+      await flush()
+      expect(noticeTurns()).toEqual([])
+      expect(f.store.job(jobId)).toMatchObject({ state: 'running' })
+    })
+  })
+
   it('a second message to a thread still on the job joins it; a paused bot is told in a line with the link, and no turn starts', async () => {
     const jobId = await handOff('Fix the login page in project Web', 't3', 'm3')
     expect(f.bots.openJob(botId, f.store.listActivations(botId).at(-1)!.id, { threadId: 't3', title: 'Fix the login page', sent: 'Also the logout.' }).jobId).toBe(jobId)

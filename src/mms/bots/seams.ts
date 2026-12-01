@@ -8,6 +8,7 @@ import type { BotModelRows, BotPickMiss } from '../../shared/bots/personal/model
 import type { BotQuestionAsk, BotQuestionStatus } from '../../shared/bots/personal/questions'
 import type { BotCard } from '../../shared/bots/personal/cards'
 import type { BotWakeEvent } from '../../shared/bots/personal/wakes'
+import type { JobSetupFailure } from '../../shared/bots/personal/jobs'
 import type { BotSandboxPolicy } from '../../shared/bots/personal/sandbox'
 import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
@@ -234,6 +235,16 @@ export interface BotToolHost {
    */
   jobs?: {
     open(botId: string, from: string, input: { threadId: string; title: string; project?: string; sent: string }): { jobId: string }
+    /**
+     * The run that started job `jobId` never started its agent: its thread's worktree could not be set up. The job ends
+     * as failed with why, once, unless it already moved or ended. Absent: the caller waits for setup instead.
+     */
+    setupFailed?(botId: string, jobId: string, failure: JobSetupFailure): void
+    /**
+     * The job the call that started `threadId` opened, ended or not, for a retry of that call (its first reply was lost):
+     * the same job as the first answer named. Undefined when it opened none.
+     */
+    launched?(botId: string, threadId: string): { jobId: string } | undefined
     /**
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. Throws, with why in words for the thread, when

@@ -1,5 +1,5 @@
 import type { BotLaunchedThread } from '../../shared/bots/personal/chat'
-import { jobLine, type BotJob, type BotJobAsker, type BotJobState, type BotThreadAsk } from '../../shared/bots/personal/jobs'
+import { jobLine, type BotJob, type BotJobAsker, type BotJobState, type BotThreadAsk, type JobSetupFailure } from '../../shared/bots/personal/jobs'
 import { modelFacingReplyText } from '../../shared/applets'
 import type { ChatMessage } from '../../shared/types'
 import type { BotActivationRow } from './store/BotStore'
@@ -18,6 +18,8 @@ export interface JobThreadView {
   result?: string
   /** The thread's own requests waiting for a person (not its subagents'), oldest first, when it waits for one. */
   asks?: BotThreadAsk[]
+  /** Why its last run never started: setting up its worktree failed (`Thread.setupFailure` of that run). */
+  setupFailure?: JobSetupFailure
 }
 
 /**
@@ -48,6 +50,14 @@ export function jobStateOf(status: JobThreadView['status']): BotJobState | undef
 export function jobStep(job: Pick<BotJob, 'state'>, next: BotJobState | undefined): { state: BotJobState; notice: boolean } | undefined {
   if (!next || next === job.state) return undefined
   return { state: next, notice: next !== 'running' }
+}
+
+/**
+ * The line a job keeps once its thread ended as `seen` says (`BotJob.line`): why its run never started when its worktree
+ * could not be set up (Mousse's plain reason, never Git's output), else the first line of its answer (`resultLine`).
+ */
+export function endedLine(seen: Pick<JobThreadView, 'result' | 'setupFailure'>): string | undefined {
+  return seen.setupFailure?.reason.trim() ? jobLine(seen.setupFailure.reason) : resultLine(seen.result)
 }
 
 /** A line that only lays the answer out: a heading, a rule, or a code fence. */
