@@ -244,8 +244,10 @@ export function containedBashOperations(options: ContainedShellOptions) {
           // Not recorded: the gate gets no go line and starts nothing.
           child.stdin?.end()
           kill(pid)
-          await exited.catch(() => {})
-          throw signal?.aborted ? new Error('aborted') : error
+          const exitCode = await exited.catch(() => null)
+          if (signal?.aborted) throw new Error('aborted')
+          if (error && typeof error === 'object' && exitCode !== null) Object.assign(error, { exitCode })
+          throw error
         }
         if (signal?.aborted) {
           child.stdin?.end()
@@ -315,9 +317,14 @@ export function botBashOperations(options: {
         result = await options.held(wrap).exec(command, cwd, { ...exec, onData })
         failure = heldStartFailure({ platform, code: result.exitCode, output: head.toString('utf8'), provider: 'Pi' })
       } catch (error) {
-        const code = (error as NodeJS.ErrnoException)?.code
-        // The sandbox's program could not start (not on this computer): a start failure, never the command's.
-        if (typeof code === 'string' && !exec.signal?.aborted) failure = heldStartFailure({ platform, code: null, output: '', provider: 'Pi', spawnError: code })
+        const err = error as (NodeJS.ErrnoException & { exitCode?: number | null }) | undefined
+        const code = err?.code
+        // The sandbox's program could not start (not on this computer, or exited before the gate's group could be recorded):
+        // a start failure, never the command's.
+        if (!exec.signal?.aborted) {
+          if (typeof code === 'string') failure = heldStartFailure({ platform, code: null, output: '', provider: 'Pi', spawnError: code })
+          else if (typeof err?.exitCode === 'number') failure = heldStartFailure({ platform, code: err.exitCode, output: head.toString('utf8'), provider: 'Pi' })
+        }
         if (!failure) throw error
       }
       if (failure) {

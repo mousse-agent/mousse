@@ -473,6 +473,42 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).not.toHaveBeenCalled()
   })
 
+  // A plain id pasted from another computer: listed by one computer, by two, and a link that names this computer while
+  // another lists the same id; a bot with and without "use your threads".
+  it.each([false, true])('a pasted thread link of another computer, granted %s: the other computers\' lists are read, and named, only for a bot that may read threads', async (granted) => {
+    const self = 'nod_00000000000000000000000000'
+    const laptop = 'nod_11111111111111111111111111'
+    const mac = 'nod_22222222222222222222222222'
+    const { call, host } = await world({ granted, threads: 'all' })
+    const homes = vi.fn((id: string) =>
+      id === 'far-1' ? [{ threadId: `${laptop}:far-1`, computer: 'Laptop' }, { threadId: `${mac}:far-1`, computer: 'Mac mini' }]
+        : [{ threadId: `${laptop}:${id}`, computer: 'Laptop' }])
+    const reach = vi.fn(() => ({ ok: false as const, code: 'computer_offline', message: 'Laptop is offline.', computer: 'Laptop' }))
+    ;(host as { remoteThreads?: unknown }).remoteThreads = { self: () => self, paired: () => true, homeId: (id: string) => id, homes, reach }
+    const two = await call('thread_read', { threadId: 'far-1' })
+    const one = await call('thread_read', { threadId: 'mousse://thread/far-2' })
+    const ownName = await call('thread_read', { threadId: `mousse://thread/${self}:far-2` })
+    if (!granted) {
+      // The grant refuses each call as it refuses any other: no list is read, and no computer or id there is named.
+      for (const out of [two, one, ownName]) {
+        expect(refusalOf(out)?.refused.code).not.toBe('invalid_arguments')
+        expect(out.text).not.toMatch(/Laptop|Mac mini|nod_1|nod_2/)
+      }
+      expect(homes).not.toHaveBeenCalled()
+      expect(reach).not.toHaveBeenCalled()
+      return
+    }
+    expect(refusalOf(two)?.refused.code).toBe('invalid_arguments')
+    expect(refusalOf(two)?.details.candidates).toEqual([{ threadId: `${laptop}:far-1`, computer: 'Laptop' }, { threadId: `${mac}:far-1`, computer: 'Mac mini' }])
+    // One computer lists it: read there, as its qualified id is.
+    expect(reach).toHaveBeenCalledWith('home', `${laptop}:far-2`)
+    expect(refusalOf(one)?.details).toMatchObject({ code: 'computer_offline', computer: 'Laptop' })
+    // A link that names this computer is a thread here or nothing, whatever another computer lists.
+    expect(refusalOf(ownName)?.refused.code).toBe('scope_denied')
+    expect(ownName.text).not.toContain('Laptop')
+    expect(reach).toHaveBeenCalledTimes(1)
+  })
+
   it('a bot\'s thread_create kind subagent is its own work, through its own tool (S7d4a), never an agent\'s subagent', async () => {
     const { text, host, registry, runId } = await world({ threads: 'all' })
     // Listed once, with what its kind "subagent" does here and that kind's arguments.

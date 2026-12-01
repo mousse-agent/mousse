@@ -142,7 +142,8 @@ describe("a bot's command sandbox setting", () => {
   })
 
   it("after a restart, work parked for another entry's sandbox waits for that entry's own probe: not probed is not started", async () => {
-    // A subagent's entry (`second`) misses socat; the work's own entry and Mousse's runner start.
+    // A subagent's entry (`second`) misses socat; the work's own entry and Mousse's runner start (as on Linux).
+    f.host.platform = 'linux'
     let socat = false
     const second: BotSandboxSupport = { ...STARTING_SANDBOX, key: 'second', probe: async () => (socat ? undefined : missingPackages(['socat'], 'Claude Code')) }
     f.host.harness.botSandbox = (instanceId) => (instanceId === 'second' ? second : support)
@@ -164,6 +165,7 @@ describe("a bot's command sandbox setting", () => {
     expect(f.store.activation(turn.id)).toMatchObject({ status: 'blocked', endReason: 'sandbox' })
     // The owner installs it, while the work's own entry and Mousse's runner can't start: the next look still probes
     // `second` again, and the work carries on.
+    f.host.platform = 'win32'
     support = { ...STARTING_SANDBOX, key: 'broken', probe: async () => missingPackages(['bubblewrap'], 'Claude Code') }
     socat = true
     const view = await f.bots.service.sandboxGet(botId)

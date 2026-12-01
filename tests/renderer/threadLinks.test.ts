@@ -29,6 +29,7 @@ const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 const { parseThreadLink } = await import('../../src/shared/threadLink')
+const { botThreadReferenceRefusal } = await import('../../src/renderer/lib/threadReference')
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, name: string): Thread => ({ id, name, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1' }) as Thread
@@ -322,6 +323,36 @@ describe('a thread link in a thread\'s reply', () => {
     expect(writeText).toHaveBeenCalledWith('mousse://thread/t-docs')
     expect(document.querySelector('[role="menu"]')).toBeNull()
     expect(select).not.toHaveBeenCalled()
+  })
+
+  it('on a computer with another of the user\'s computers, Copy reference names this computer, and that link is the same thread here', async () => {
+    const SELF = 'nod_here0000000000000000000000'
+    const here = { node: SELF, name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: true, revoked: false, state: 'open' }
+    const request = vi.fn(async (method: string) => method === 'net.status'
+      ? { enabled: true, self: { node: SELF }, keystore: 'unlocked', features: { netBridge: true, netBridgeThreads: true } }
+      : { nodes: [here, { ...here, node: DESK, name: 'Desk', self: false }] })
+    installPreload(fake, { threads: { select }, platformRequest: { request } })
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const copy = async () => {
+      render('Done, see mousse://thread/t-docs.')
+      act(() => { links()[0]!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
+      await click(document.querySelector('[role="menuitem"]')!)
+      return writeText.mock.calls.at(-1)?.[0]
+    }
+    // A phone is no computer to paste into: the link stays plain.
+    useComputersStore.setState({ devices: [here, { ...here, node: 'nod_phone000000000000000000000', name: 'Phone', kind: 'phone', self: false }] as never })
+    expect(await copy()).toBe('mousse://thread/t-docs')
+    // A computer paired one way (this one never calls it, it reads this one's threads) is one.
+    useComputersStore.setState({ devices: [here, { ...here, node: DESK, name: 'Desk', self: false, computerStatus: { kind: 'not_used' } }] as never })
+    expect(await copy()).toBe(`mousse://thread/${SELF}:t-docs`)
+    // Pasted back here, it reads and opens as the thread here; a private one is still kept out of a bot's chat.
+    render(`Back: mousse://thread/${SELF}:t-docs`)
+    expect(links()[0]!.textContent).toBe('Write the docs')
+    await click(links()[0]!)
+    expect(select).toHaveBeenCalledWith('t-docs')
+    useAppStore.setState({ threads: [...useAppStore.getState().threads, { ...thread('t-secret', 'Payroll'), localOnly: true } as Thread] })
+    expect(botThreadReferenceRefusal(`${SELF}:t-secret`)).toContain('private')
   })
 
   it('Shift+F10 opens the menu from the keyboard, and Escape closes it with focus back on the link', () => {
