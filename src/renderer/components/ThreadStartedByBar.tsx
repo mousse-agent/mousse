@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Bot, Sparkles } from '../lib/icons'
 import { answeredAsLead } from '../lib/answeredAs'
 import { openThread } from '../lib/openThread'
-import { botIdHere, threadIdHere, useComputer, useSelfNode } from '../lib/computers'
+import { threadIdHere, useComputer, useSelfNode } from '../lib/computers'
+import { answeredBotIdHere, startedBotIdHere } from '../lib/threadFilter'
 import { showBotThreadInSidebar, useShownBotThread } from '../lib/botThread'
 import { setThreadHidden } from '../lib/threadActions'
 import { useAppStore } from '../stores/appStore'
@@ -94,13 +95,13 @@ export function ThreadStartedByBar() {
   const self = useSelfNode(Boolean(agentFrom || started?.node || (answered && thread?.node)))
   // The bot that started it, named by its id on its computer: the one it says (`startedByBot.node`), else the computer
   // that runs the thread, as this computer's Bots list names it.
-  const startedBotId = started?.botId ? botIdHere(started.node ?? thread?.node, started.botId, self) : undefined
+  const startedBotId = thread ? startedBotIdHere(thread, self) : undefined
   const bot = useBotsStore((state) => state.bots.find((entry) => (launcher !== undefined && entry.homeThreadId === launcher) || (startedBotId !== undefined && entry.id === startedBotId)))
   // A launcher that is not listed may be a bot's chat thread: the bots are read (once) to tell it from a deleted thread.
   const unlisted = launcher !== undefined && launcherTitle === undefined && !started
   // A thread answered as a bot (a Quick chat, Meeting notes): the bot of the computer that runs the thread, as this
   // computer's Bots list names it, while it is in the list.
-  const answeredBotId = answered ? botIdHere(thread?.node, answered.botId, self) : undefined
+  const answeredBotId = thread ? answeredBotIdHere(thread, self) : undefined
   const answeredBot = useBotsStore((state) => (answeredBotId === undefined ? undefined : state.bots.find((entry) => entry.id === answeredBotId)))
   useEffect(() => {
     if ((unlisted || answeredBotId !== undefined) && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
@@ -134,7 +135,7 @@ export function ThreadStartedByBar() {
   if (started && !started.botId) return <ThreadStartedByBarView name={started.name || HIDDEN_BOT_NAME} />
   // A bot of another computer started this thread (`startedByBot.node`): named with that computer. Its chat is there, and
   // opens from here when this device lists that bot.
-  if (started?.node) return <ThreadStartedByBarView name={started.name} computer={launcherComputer?.name ?? 'another computer'} onOpenBot={bot ? () => void useChatsStore.getState().openBot(bot.id) : undefined} onShow={onShow} />
+  if (started?.node && started.node !== self) return <ThreadStartedByBarView name={started.name} computer={launcherComputer?.name ?? 'another computer'} onOpenBot={bot ? () => void useChatsStore.getState().openBot(bot.id) : undefined} onShow={onShow} />
   if (bot) return <ThreadStartedByBarView name={bot.name} onOpenBot={() => void useChatsStore.getState().openBot(bot.id)} onShow={onShow} />
   if (!started) {
     // An agent on another computer started this thread, or an agent here started this thread of another computer
