@@ -92,6 +92,23 @@
       "expiresAt": "2026-12-01T00:52:22.633Z"
     },
     {
+      "task": "secform-remote-bot",
+      "session": "Animatrix-ae23e9",
+      "machine": "Animatrix",
+      "branch": "secform-remote-bot",
+      "paths": [
+        "src/shared/bots/personal",
+        "src/mms/bots",
+        "src/mms/bridge/remote/RemoteBots.ts",
+        "src/mms/secrets",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/lib",
+        "docs/bots.md"
+      ],
+      "claimedAt": "2026-12-01T09:50:04.213Z",
+      "expiresAt": "2026-12-01T11:50:04.213Z"
+    },
+    {
       "task": "worktree-cleanup-on-merge-archive-idle",
       "session": "Animatrix-9e6b0e",
       "machine": "Animatrix",
