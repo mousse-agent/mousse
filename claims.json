@@ -48,19 +48,6 @@
       "expiresAt": "2026-12-01T05:33:13.797Z"
     },
     {
-      "task": "bot-quiet-turn-guidance",
-      "session": "Animatrix-022127",
-      "machine": "Animatrix",
-      "branch": "bot-quiet-turn-guidance",
-      "paths": [
-        "src/mms/bots/instructions.ts",
-        "src/mms/bots/changelog.ts",
-        "src/mms/run/mcp/appTools/bots.ts"
-      ],
-      "claimedAt": "2026-11-30T05:24:42.597Z",
-      "expiresAt": "2026-11-30T07:24:42.597Z"
-    },
-    {
       "task": "bot-sandbox-modal",
       "session": "Animatrix-8b50c2",
       "machine": "Animatrix",
@@ -101,6 +88,23 @@
       ],
       "claimedAt": "2026-12-01T03:43:40.576Z",
       "expiresAt": "2026-12-01T09:11:18.178Z"
+    },
+    {
+      "task": "i147-restart-causes",
+      "session": "Animatrix-1a8c05",
+      "machine": "Animatrix",
+      "branch": "i147-restart-causes",
+      "paths": [
+        "src/mms/run/DaemonEpoch.ts",
+        "src/mms/run/db/migrations.ts",
+        "src/mms/run/RunEngine.ts",
+        "src/mms/run/terminal.ts",
+        "src/cli/daemonDiagnostics.ts",
+        "src/cli/commands/service.ts",
+        "src/mms/MmsProfileServices.ts"
+      ],
+      "claimedAt": "2026-12-01T07:34:18.339Z",
+      "expiresAt": "2026-12-01T09:34:18.339Z"
     },
     {
       "task": "pair-ip-computer-names",
