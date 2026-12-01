@@ -78,7 +78,10 @@ describe('personal bot owner asks', () => {
       const after = new OwnerAsks(reopened)
       const reopenedMemory = new BotMemoryStore({ db: reopened.db })
       expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
-      expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(intent)
+      // The same frozen launch, now a replay: only the call that reserved it is `fresh`.
+      const { fresh, ...frozen } = intent
+      expect(fresh).toBe(true)
+      expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(frozen)
       expect(() => after.reserve({ ...request, retryFrom: intent.key })).toThrow('must know the previous attempt has ended')
       const other = after.reserve({ ...request, ask: asks[1]!.ask })
       expect(other.key).not.toBe(intent.key)
