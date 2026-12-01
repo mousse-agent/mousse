@@ -50,8 +50,10 @@ export function queryWords(query: string): string[] {
   return query.toLowerCase().split(/\s+/).filter(Boolean)
 }
 
-/** Whether a thread is in the filter's scope; `archived` is not looked at (the lists split on it themselves). */
-/** A bot of the computer `node` (undefined: this one) as this computer's Bots list names it (`botIdHere`). */
+/**
+ * A bot of the computer `node` (undefined: this one) as this computer's Bots list names it. The same rule as
+ * `botIdHere` in `computers.ts`, kept here so this module stays free of the stores.
+ */
 function botOn(node: string | undefined, botId: string, self: string | undefined): string {
   return !node || node === self ? botId : qualifyId(node, botId)
 }
@@ -75,6 +77,7 @@ export function answeredBotIdHere(thread: BotRow, self: string | undefined): str
   return answered?.botId ? botOn(thread.node, answered.botId, self) : undefined
 }
 
+/** Whether a thread is in the filter's scope; `archived` is not looked at (the lists split on it themselves). */
 export function threadInFilter(thread: Thread, filter: ThreadFilter, context: ThreadFilterContext): boolean {
   const bot = thread.startedByBot
   const answered = thread.answeredAs
