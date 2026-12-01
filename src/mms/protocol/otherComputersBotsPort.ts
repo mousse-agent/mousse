@@ -72,4 +72,3 @@ export interface OtherComputerThreadMessage {
   message: string
   messageId: string
 }
-
