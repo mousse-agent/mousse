@@ -2,6 +2,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { botDeviceAllowed, HIDDEN_BOT_NAME, type StoredBotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isBotLevel, type BotLevel } from '../../../shared/net/local'
+import type { PermissionMode } from '../../../shared/permissionMode'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
 
@@ -29,6 +30,26 @@ export function accountDevices(
       .map((node) => node.subject)
   } catch {
     return undefined
+  }
+}
+
+/**
+ * `BotReachPort.turnLimit`: the most device `node` may run a bot turn of `botId` in here now, or null once it may not
+ * reach that bot at all: blocked here, gone from the account (`present`, when it can be read), or left out by its bot
+ * level or the bot's Devices (`canReach`).
+ */
+export function botTurnLimit(gate: {
+  blocked(node: string): boolean
+  present(): readonly string[] | undefined
+  canReach(botId: string, node: string): boolean
+  limit(node: string): PermissionMode
+}): (botId: string, node: string) => PermissionMode | null {
+  return (botId, node) => {
+    if (gate.blocked(node)) return null
+    const present = gate.present()
+    if (present && !present.includes(node)) return null
+    if (!gate.canReach(botId, node)) return null
+    return gate.limit(node)
   }
 }
 

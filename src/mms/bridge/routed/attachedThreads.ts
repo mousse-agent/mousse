@@ -80,8 +80,6 @@ interface Attachment {
   idle?: ReturnType<typeof setTimeout>
   /** The view came from the copy kept on disk, not from the computer. */
   replica: boolean
-  /** The snapshot has been installed before, so a new one is a resync of the windows. */
-  installed: boolean
   /**
    * Windows were answered without the live stream (a whole routed read, or the copy on disk): what they
    * were told about prompts and the turn, so the stream's first snapshot can put right what differs.
@@ -96,6 +94,17 @@ interface Attachment {
   busy?: boolean
   /** Snapshots waiting for the stream's first snapshot, told when it fails busy. */
   readyWaiters: Set<() => void>
+  /**
+   * Windows whose `focus` waited for an attempt to attach that failed, by lease: the read each makes next (`snapshot`
+   * with its lease) takes that failure instead of trying again. Each is used once; a new attempt clears them all, and a
+   * lease that lets go its own.
+   */
+  focusFailed?: Map<string, unknown>
+  /**
+   * The newest agents and tasks the stream brought, numbered (`AttachedThreads.registryClock`) so a snapshot can tell
+   * one that came while it asked the owner for them: that one is newer than the owner's answer.
+   */
+  registry?: Map<'agents' | 'tasks', { list: unknown[]; at: number }>
   /** Attempts to attach again since the stream last caught up. */
   retries?: number
   /** The next attempt to attach again, while the thread is in view. */
@@ -173,6 +182,8 @@ export class AttachedThreads {
   /** Computers that say where a stream is (`streamHead`) when it is held: one that leaves it out no longer holds it. */
   private readonly headsSeen = new Set<NodeId>()
   private closed = false
+  /** Numbers the agents and tasks the streams bring (`Attachment.registry`). */
+  private registryClock = 0
 
   constructor(private readonly options: AttachedThreadsOptions) {}
 
@@ -201,7 +212,11 @@ export class AttachedThreads {
     this.touch(attachment)
     // A computer that is offline keeps the lease; the thread is attached when it is back. Any other failure is tried
     // again while the thread stays in view.
-    await this.attach(attachment).catch((error: unknown) => this.attachFailed(attachment, error))
+    await this.attach(attachment).catch((error: unknown) => {
+      // The window reads the thread next: that read is given this failure, not a second attempt (`snapshot`).
+      ;(attachment.focusFailed ??= new Map()).set(lease, error)
+      this.attachFailed(attachment, error)
+    })
   }
 
   unfocus(lease: string, node: NodeId, threadId: string): void {
@@ -209,6 +224,7 @@ export class AttachedThreads {
     held?.delete(this.key(node, threadId))
     if (held && !held.size) this.leases.delete(lease)
     const attachment = this.threads.get(this.key(node, threadId))
+    attachment?.focusFailed?.delete(lease)
     if (attachment && !this.focused(attachment)) this.touch(attachment)
   }
 
@@ -219,6 +235,7 @@ export class AttachedThreads {
     this.leases.delete(lease)
     for (const key of held) {
       const attachment = this.threads.get(key)
+      attachment?.focusFailed?.delete(lease)
       if (attachment && !this.focused(attachment)) this.touch(attachment)
     }
   }
@@ -252,7 +269,6 @@ export class AttachedThreads {
       revision: 0,
       lastUsed: Date.now(),
       replica: false,
-      installed: false,
       readyWaiters: new Set()
     }
     this.threads.set(key, attachment)
@@ -424,6 +440,8 @@ export class AttachedThreads {
   private attach(attachment: Attachment): Promise<void> {
     if (attachment.handle) return Promise.resolve()
     if (attachment.attaching) return attachment.attaching
+    // A new attempt (a retry, the computer back online, another window's read): an earlier failure no longer stands.
+    attachment.focusFailed = undefined
     const { hub, client } = this.options
     // The hub can report the stream failed before its attach has returned: that handle is not kept.
     let failed = false
@@ -519,16 +537,15 @@ export class AttachedThreads {
     if (attachment.handle && !attachment.catching && !attachment.stale) attachment.confirmedAt = Date.now()
     if (update.kind === 'snapshot') {
       const before = this.told(attachment)
-      const resync = attachment.installed || before !== undefined
       attachment.replica = false
       attachment.served = undefined
       attachment.view.install(update.value)
-      attachment.installed = true
       attachment.markReady()
-      // The first live snapshot after a whole read or the offline copy, and any snapshot after the first (the
-      // computer restarted, or the link was lost for long), replaces what windows hold: at once, or, while the
-      // stream catches up, once it has.
-      if (resync && this.focused(attachment)) {
+      // A thread in view is given the stream's transcript as soon as it has one: the first, which a window opening
+      // the thread shows before the rest of its snapshot (agents, tasks, terminals) is read; one after a whole read or
+      // the offline copy; and any later one (the computer restarted, or the link was lost for long). At once, or,
+      // while the stream catches up, once it has.
+      if (this.focused(attachment)) {
         if (attachment.catching) attachment.catching.owed ??= before ?? { questions: [], active: false }
         else this.pushResync(attachment, before)
       }
@@ -547,6 +564,9 @@ export class AttachedThreads {
     const catching = attachment.catching && this.focused(attachment) ? attachment.catching : undefined
     const before = catching && !catching.owed ? this.told(attachment) : undefined
     const change = attachment.view.apply(type, data)
+    const registry = type === 'agents.updated' ? 'agents' : type === 'tasks.updated' ? 'tasks' : undefined
+    if (registry && isRecord(data) && Array.isArray(data[registry]))
+      (attachment.registry ??= new Map()).set(registry, { list: data[registry] as unknown[], at: ++this.registryClock })
     // A thread nobody has in view forwards only settled records, never the notes.
     if (note && !this.focused(attachment)) return
     const events = this.translate(attachment, type, data, change)
@@ -750,15 +770,21 @@ export class AttachedThreads {
    * the view the stream feeds; a routed read adds what the stream does not carry (agents, tasks,
    * terminals, claimed messages, activity). A computer that cannot be reached answers from the copy
    * of the stream kept on disk, marked as such.
+   *
+   * `lease`: the connection reading it. A window opening a thread holds it first (`focus`); when that attempt to
+   * attach failed, this read takes its failure rather than trying again at once.
    */
-  async snapshot(node: NodeId, threadId: string, qualified: string): Promise<unknown> {
+  async snapshot(node: NodeId, threadId: string, qualified: string, lease?: string): Promise<unknown> {
     const attachment = this.obtain(node, threadId)
     this.touch(attachment)
     let online = true
     let streamed = true
     // Why the computer could not be reached, in its own words (offline, not sharing, needs an update, did not answer).
     let unreached: DomainRpcError | undefined
+    const failed = lease !== undefined && attachment.focusFailed?.has(lease) ? { error: attachment.focusFailed.get(lease) } : undefined
+    if (failed) attachment.focusFailed!.delete(lease!)
     try {
+      if (failed && !attachment.handle && !attachment.attaching) throw failed.error
       await this.attach(attachment)
       await this.waitReady(attachment)
       // The first view is the newest: what the stream replays to catch up is in it, not sent after it. A slow one
@@ -784,6 +810,8 @@ export class AttachedThreads {
       return this.wholeRead(attachment, node, threadId)
     }
     let extras: Json = {}
+    // Agents and tasks the stream brings from here on are newer than the owner's answer, which may have been read first.
+    const asked = this.registryClock
     if (online) {
       try {
         // Asked once the stream has caught up, so it is never older than what the stream already said.
@@ -823,8 +851,8 @@ export class AttachedThreads {
       ...(state.earlier !== undefined ? { earlier: state.earlier } : {}),
       queue: state.queue,
       claimed,
-      agents: extras.agents ?? [],
-      tasks: extras.tasks ?? [],
+      agents: this.newerRegistry(attachment, 'agents', asked) ?? extras.agents ?? [],
+      tasks: this.newerRegistry(attachment, 'tasks', asked) ?? extras.tasks ?? [],
       ptys: extras.ptys ?? [],
       activity,
       pendingQuestions: state.pendingQuestions,
@@ -843,6 +871,12 @@ export class AttachedThreads {
       ...result,
       ...(online && !attachment.replica ? {} : { offline: { node, name: this.options.computer(node).name } })
     }
+  }
+
+  /** The agents or tasks the stream brought after `asked`, which an answer read before them must not replace. */
+  private newerRegistry(attachment: Attachment, kind: 'agents' | 'tasks', asked: number): unknown[] | undefined {
+    const seen = attachment.registry?.get(kind)
+    return seen && seen.at > asked ? seen.list : undefined
   }
 
   /**

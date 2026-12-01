@@ -33,6 +33,7 @@ import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotFileAskReplies } from './BotFileAskReplies'
+import { BotServerAskReplies } from './BotServerAskReplies'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { RemoteProjectDialog } from '../RemoteProjectDialog'
 import { sourceControlClient } from '../../lib/sourceControl'
@@ -62,7 +63,7 @@ import { useBotBrowser } from '../../stores/botBrowserStore'
 import { ChatComposer, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import type { ChatReference } from '../../../shared/chatReferences'
-import { botThreadReferenceRefusal } from '../../lib/threadReference'
+import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { botGroupTime, placeMessages } from './messageGroups'
@@ -521,6 +522,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
     {openAsk?.files && !away ? <BotFileAskReplies botId={bot.id} ask={{ ...openAsk, files: openAsk.files }} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
+      : openAsk?.server && !away ? <BotServerAskReplies botId={bot.id} ask={{ ...openAsk, server: openAsk.server }} local={!bot.lives} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
       : openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)
@@ -957,6 +959,9 @@ function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
   if (state === 'thinking' || state === 'speaking') return state
   return null
 }
+
+/** Why a bot chat's `#` row can't be picked: the short line of `botThreadRefusal`. */
+const botTagRefusal = (threadId: string): string | null => botThreadRefusal(threadId)?.row ?? null
 
 export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
@@ -1488,15 +1493,17 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
             mentionBots={mentionBots}
             commandSuggestions={commandSuggestions}
-            // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
-            // threads, and a pasted secret goes as typed (keeping one is its own computer's).
+            // A bot of another computer takes words, files and the `/` commands (run there): no dropped references, and a
+            // pasted secret goes as typed (keeping one is its own computer's). Every bot takes thread links and `#` tags,
+            // whose links name each thread's computer, and none is given a private thread.
             {...(!remote && {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
-              onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id }),
-              pastedThreadRefusal: botThreadReferenceRefusal
+              onReferenceError: (message: string) => useBotsStore.setState({ error: message, errorBotId: bot.id })
             })}
+            pastedThreadRefusal={botThreadReferenceRefusal}
+            threadTagRefusal={botTagRefusal}
             messageLimit={MAX_BOT_CHAT_TEXT}
             voiceMessages={NO_VOICE}
             onVoiceMessagesChange={ignore}

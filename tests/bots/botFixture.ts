@@ -95,7 +95,7 @@ export interface BotFixture {
   close(): void
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'offerAccess' | 'deviceName' | 'ownerAddress'> & { realWipe?: boolean; realPurge?: boolean } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })

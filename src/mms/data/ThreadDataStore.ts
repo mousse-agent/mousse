@@ -156,6 +156,8 @@ export interface ThreadSearchResult {
   matchType: 'thread' | 'project' | 'message'
   snippet?: string
   messageId?: string
+  /** The thread is archived. */
+  archived?: true
 }
 
 type ScoredSearchResult = ThreadSearchResult & { score: number }
@@ -3259,7 +3261,7 @@ export class ThreadDataStore extends EventEmitter {
       // Skip pure empty drafts; startedAt may be backfilled above via ensureStartedAt.
       if (!thread.startedAt && isDefaultThreadName(thread.name)) continue
       const projectName = thread.projectId ? projectNameById.get(thread.projectId) : undefined
-      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName }
+      const base = { threadId: thread.id, threadName: thread.name, projectId: thread.projectId, projectName, ...(thread.archivedAt ? { archived: true as const } : {}) }
       if (thread.name.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'thread', score: 0 })
       if (projectName && projectName.toLowerCase().includes(normalized)) titles.push({ ...base, matchType: 'project', score: 1 })
       candidates.push(thread)

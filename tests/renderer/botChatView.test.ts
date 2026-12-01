@@ -9,10 +9,11 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
 import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
+import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 
@@ -43,7 +44,7 @@ vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
-vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
+vi.mock('../../src/renderer/components/ComposerQuestionModal', async (importOriginal) => ({ ...(await importOriginal<object>()), ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 // Voice chat's session, without a microphone or speech models: only the target the chat gave it.
@@ -153,6 +154,8 @@ it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat 
 })
 
 beforeEach(() => {
+  // Bot chat navigation here exercises the pane mode. Side-panel navigation is covered in sideChatsPanel.test.ts.
+  setSidePanelSettings({ openBotThreadsInSidePanel: false, openSubagentsInSidePanel: true })
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   fake = fakeBots()
@@ -170,6 +173,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  setSidePanelSettings({ openBotThreadsInSidePanel: true, openSubagentsInSidePanel: true })
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   setBotsClient(null)
@@ -290,6 +294,45 @@ describe('the transcript', () => {
       await click(button('Read only', ask))
       await settle()
       expect(ask.querySelector('[role="alert"]')?.textContent).toBe('Wait until the bot finishes its message.')
+      await click(button("Don't allow", ask))
+      expect(fake.calls).toContainEqual(['answer', 'inbox', 'k1', 'not_now'])
+    })
+  })
+
+  describe('a server ask', () => {
+    const serverAsk = (askId: string, port: number, hostPort?: number) =>
+      ({ askId, title: `open port ${port} on Desktop`, note: '', status: 'open' as const, server: { port, ...(hostPort ? { hostPort } : {}), reason: 'So you can see the page.' } })
+    beforeEach(() => {
+      fake.sandboxes.inbox = { setting: { sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 5 }, computer: 'Desktop', provider: 'Pi', policy: { kind: 'held', revision: 5, network: { kind: 'blocked' } }, servers: { hold: 'inside', forwards: [] } }
+    })
+
+    it('Open in browser answers the card there with the revision there now, and opens the page it got in the browser', async () => {
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 5173) })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      expect(ask.textContent).toContain('So you can see the page.')
+      expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Open in browser', 'Open on port 5173', "Don't allow"])
+      // Another device changed the sandbox since the chat opened: the answer reads the revision there now.
+      fake.sandboxes.inbox = { ...fake.sandboxes.inbox!, setting: { ...fake.sandboxes.inbox!.setting, revision: 6 } }
+      await click(button('Open in browser', ask))
+      await settle()
+      expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'inbox', { open: { port: 5173, to: 'browser' } }, 6, 'k1']])
+      expect(opened).toHaveBeenCalledWith('http://ffw1.localhost:51234/', '_blank', 'noopener,noreferrer')
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      opened.mockRestore()
+    })
+
+    it("Open on port N opens the port it asked for; a port in use shows why and leaves the card; Don't allow is its Not now", async () => {
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 80, 8080) })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      vi.mocked(fake.client.sandboxForward).mockRejectedValueOnce(Object.assign(new Error('Port 8080 is in use on this computer. Choose another.'), { code: 'port_in_use' }))
+      await click(button('Open on port 8080', ask))
+      await settle()
+      expect(ask.querySelector('[role="alert"]')?.textContent).toBe('Port 8080 is in use on this computer. Choose another.')
       await click(button("Don't allow", ask))
       expect(fake.calls).toContainEqual(['answer', 'inbox', 'k1', 'not_now'])
     })
@@ -1897,6 +1940,37 @@ describe('the composer', () => {
     await click(button('Send message'))
     await settle()
     expect(fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]).toBe('mousse://thread/thread-b mousse://thread/thread-s')
+  })
+
+  it('# lists the owner\u2019s threads to tag: a private one is greyed as one bots can\u2019t read, and a pick goes as its link', async () => {
+    // jsdom has no scrolling: the list's highlighted row is scrolled into view, so stub it for this test only.
+    const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Element.prototype.scrollIntoView = () => undefined
+    onTestFinished(() => {
+      if (scroll) Object.defineProperty(Element.prototype, 'scrollIntoView', scroll)
+      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    })
+    const at = AT
+    useAppStore.setState({ threads: [
+      { id: 'thread-b', name: 'Design notes', createdAt: at, updatedAt: at, startedAt: at, order: 0 },
+      { id: 'thread-p', name: 'Secret plans', localOnly: true, createdAt: at, updatedAt: at, startedAt: at, order: 1 },
+      { id: 'thread-s', name: 'Reviewer', lineage: { relationship: 'subagent', parentThreadId: 'thread-b', rootThreadId: 'thread-b' }, createdAt: at, updatedAt: at, startedAt: at, order: 2 }
+    ] as never })
+    await open()
+    await type(box(), 'Ask about #')
+    await settle()
+    const rows = [...composer().querySelectorAll('[aria-label="Threads to tag"] [role="option"]')]
+    expect(rows.map((row) => [row.querySelector('.composer-command-suggestion-name')?.textContent, row.getAttribute('aria-disabled')])).toEqual([
+      ['Design notes', null],
+      ['Secret plans', 'true']
+    ])
+    expect(rows[1]!.textContent).toContain('Private \u00b7 bots can\u2019t read it')
+    await press('Enter')
+    await settle()
+    expect(composer().querySelectorAll('.composer-thread-chip')).toHaveLength(1)
+    await click(button('Send message'))
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'send').at(-1)?.[2]).toBe('Ask about mousse://thread/thread-b')
   })
 
   it('a send that fails gives its thread pills back, beside one dropped while it was sending', async () => {

@@ -288,6 +288,28 @@ describe('another computer’s lists over a real link', () => {
     expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(thread.id))
   }, 90_000)
 
+  it('finds the other computer’s threads by title for the composer’s # list, archived ones too, never by message, beside the palette’s search', async () => {
+    const at = new Date().toISOString()
+    const old = t.owner.threads.createThread('Pairing protocol notes')
+    t.owner.threads.updateThreadMeta(old.id, { startedAt: at } as never)
+    await t.dispatch('threads.archive', { threadId: t.qualified(old.id), archived: true })
+    const talky = t.owner.threads.createThread('Unrelated title')
+    t.owner.threads.updateThreadMeta(talky.id, { startedAt: at } as never)
+    t.owner.threads.mutateThreadData(talky.id, () => ({
+      messages: [{ id: 'm1', role: 'user', content: 'we talked about pairing here', timestamp: at }] as never
+    }))
+    // Both at once, as when the palette is open while `#` is typed: neither replaces the other.
+    const [tags, palette] = await Promise.all([
+      t.dispatch('threads.search', { query: 'pairing', limit: 40, titlesOnly: true }),
+      t.dispatch('threads.search', { query: 'pairing', limit: 20 })
+    ])
+    expect(tags.results).toEqual([
+      expect.objectContaining({ threadId: t.qualified(old.id), node: t.node, matchType: 'thread', archived: true })
+    ])
+    expect(tags.skipped).toBeUndefined()
+    expect(palette.results.map((result: { threadId: string }) => result.threadId)).toContain(t.qualified(talky.id))
+  }, 90_000)
+
   it('archives a thread of the other computer first, then deletes it there for good', async () => {
     const thread = t.owner.threads.createThread('Archive me elsewhere')
     const threadId = t.qualified(thread.id)

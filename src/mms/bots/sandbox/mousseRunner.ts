@@ -73,6 +73,16 @@ export interface MousseRunnerFolders {
   writable: readonly string[]
   /** Read only: a granted read-only folder, the private folder of a secret command's files. */
   readOnly: readonly string[]
+  /**
+   * The bot's own sandbox network to join (`BotLocalNetworks.ensure`, Linux with the network Blocked or Public web):
+   * the command shares it with the bot's other commands instead of having one of its own. Absent: one of its own.
+   */
+  local?: LocalNetworkEntry
+}
+
+/** How a command joins its bot's sandbox network: the program and arguments it runs under (`nsenter … --`). */
+export interface LocalNetworkEntry {
+  enter: readonly string[]
 }
 
 /**
@@ -93,6 +103,12 @@ export function mousseHeldSpawn(policy: Extract<BotSandboxPolicy, { kind: 'held'
   if (platform === 'linux') {
     const shipped = helpers ?? linuxSandboxHelpers(platform)
     const bwrap = chosenBubblewrap(env, bubblewrapUse(policy.network), shipped) ?? '/usr/bin/bwrap'
+    // Joined to the bot's own network: bubblewrap makes none, and the bot's one relay gives the public web there.
+    const local = folders.local && (policy.network.kind === 'blocked' || policy.network.kind === 'public') ? folders.local : undefined
+    if (local) {
+      const [program, ...enter] = local.enter
+      return { program: program!, args: [...enter, bwrap, ...bubblewrapArgs(command, { ...folders, network: policy.network, shared: true })] }
+    }
     return { program: bwrap, args: bubblewrapArgs(command, { ...folders, network: policy.network, ...(policy.network.kind === 'public' ? { publicWeb: publicWebRoute(shipped) } : {}) }) }
   }
   if (platform === 'darwin') {
@@ -153,6 +169,8 @@ export function heldStartFailure(input: { platform: NodeJS.Platform; code: numbe
   if (input.spawnError) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: `The sandbox could not start (${input.spawnError})` }
   const output = input.output.trimStart()
   if (input.platform === 'linux' && input.code === 1 && output.startsWith('bwrap: ')) return linuxStartFailure(output, input.provider)
+  // Joining the bot's sandbox network failed (its holder gone): nsenter's own words, before bubblewrap started.
+  if (input.platform === 'linux' && input.code === 1 && output.startsWith('nsenter: ')) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().split('\n')[0]!.slice(0, 600) }
   // The relay never started the command (its own words, and the exit code of a command that never ran).
   if (input.platform === 'linux' && input.code === RELAY_NOT_STARTED && output.startsWith(`${RELAY_NAME}: `)) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().split('\n')[0]!.slice(0, 600) }
   if (input.platform === 'darwin' && input.code !== 0 && output.startsWith('sandbox-exec: ')) return { reason: 'start_failed', provider: input.provider, repair: 'none', detail: output.trim().slice(-600) }
@@ -169,15 +187,17 @@ export function heldStartFailure(input: { platform: NodeJS.Platform; code: numbe
  */
 export function bubblewrapArgs(
   command: string | readonly string[],
-  input: MousseRunnerFolders & { network: BotSandboxNetwork; publicWeb?: PublicWebRoute },
+  input: Omit<MousseRunnerFolders, 'local'> & { network: BotSandboxNetwork; publicWeb?: PublicWebRoute; shared?: true },
   fs: { exists(path: string): boolean; link(path: string): string | undefined } = { exists: existsSync, link: symbolicLink }
 ): string[] {
   // This computer's network only for Direct (or a saved `open`, which is Direct here): anything else gets none of it,
-  // the public web only Mousse's proxy, through the relay (`publicWeb`).
+  // the public web only Mousse's proxy, through the relay (`publicWeb`). `shared`: the command already runs in its bot's
+  // own network (`LocalNetworkEntry`), so it makes none, and the bot's one relay there gives the public web.
   const host = input.network.kind === 'direct' || input.network.kind === 'open'
-  const publicWeb = input.network.kind === 'public' ? input.publicWeb : undefined
-  if (input.network.kind === 'public' && !publicWeb) throw new Error('A command with the public web needs its route to Mousse\'s proxy.')
-  const args = ['--die-with-parent', '--new-session', ...(host ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--unshare-uts']
+  const shared = !host && input.shared === true
+  const publicWeb = input.network.kind === 'public' && !shared ? input.publicWeb : undefined
+  if (input.network.kind === 'public' && !shared && !publicWeb) throw new Error('A command with the public web needs its route to Mousse\'s proxy.')
+  const args = ['--die-with-parent', '--new-session', ...(host || shared ? [] : ['--unshare-net']), '--unshare-pid', '--unshare-ipc', '--unshare-uts']
   const special = new Set(['/proc', '/dev', '/sys', '/tmp'])
   for (const folder of [...LINUX_SYSTEM_FOLDERS.filter((path) => !special.has(path)), ...LINUX_RUN_KEPT_OPEN, ...(host ? LINUX_RESOLVER_FOLDERS : [])]) {
     if (!fs.exists(folder)) continue
@@ -187,6 +207,7 @@ export function bubblewrapArgs(
   }
   args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp')
   if (publicWeb) args.push(...publicWebBinds(publicWeb), ...PUBLIC_WEB_ENV.flatMap(([name, value]) => ['--setenv', name, value]))
+  else if (shared && input.network.kind === 'public') args.push(...PUBLIC_WEB_ENV.flatMap(([name, value]) => ['--setenv', name, value]))
   const writable = new Set(input.writable)
   const binds = [...writable, ...input.readOnly.filter((folder) => !writable.has(folder))]
     .map((folder, order) => ({ folder, order, flag: writable.has(folder) ? '--bind' : '--ro-bind' }))

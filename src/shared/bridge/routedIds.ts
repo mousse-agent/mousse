@@ -10,6 +10,7 @@
  * an owner id is left unqualified.
  */
 import { ensureQualified, parseQualifiedId, qualifyId } from '../threadRef'
+import { BOT_TAG } from '../botLink'
 import { withArchivedAt } from '../archivedAt'
 
 /** Fields that hold a thread id, wherever they are in a result or an event. */
@@ -238,10 +239,27 @@ function mapThreadLinks(content: string, map: (id: string) => string): string {
   )
 }
 
-/** Text the owner sent: its references, and with `links` its thread links too, named the way this computer names them. */
+/**
+ * Every bot tag in `content` (`[@Name](mousse://bot/<id>)`, `botLink.ts`) whose id names no computer, qualified with the
+ * computer that wrote it (`writer`), so the chat here draws that computer's bot. A tag that names its computer keeps it;
+ * any other bot link stays as written.
+ */
+function qualifyBotTags(content: string, writer: string): string {
+  if (!content.includes('mousse://bot/')) return content
+  return content.replace(BOT_TAG, (whole, _name: string, id: string) => {
+    if (parseQualifiedId(id)) return whole
+    const at = whole.lastIndexOf(`mousse://bot/${id}`)
+    return `${whole.slice(0, at)}mousse://bot/${qualifyId(writer, id)}${whole.slice(at + 'mousse://bot/'.length + id.length)}`
+  })
+}
+
+/**
+ * Text the owner sent: its references, and with `links` its thread links and bot tags too, named the way this computer
+ * names them.
+ */
 function qualifyReferenceText(content: string, context: QualifyContext, links: boolean): string {
   const named = mapReferenceText(content, (id) => incomingReferenceId(id, context))
-  return links ? mapThreadLinks(named, (id) => linkId(id, context.node)) : named
+  return links ? qualifyBotTags(mapThreadLinks(named, (id) => linkId(id, context.node)), context.node) : named
 }
 
 /**

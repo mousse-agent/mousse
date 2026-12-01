@@ -305,7 +305,8 @@ export function botBashOperations(options: {
       if (sandbox.kind === 'unavailable') throw new Error(sandbox.refusal)
       if (sandbox.kind === 'open') return options.open.exec(command, cwd, exec)
       const policy = { kind: 'held' as const, revision: 0, network: { kind: sandbox.network === 'open' ? 'direct' as const : 'blocked' as const } }
-      const wrap = (argv: string[], from: string) => mousseHeldSpawn(policy, argv, { cwd: from, writable: sandbox.writable, readOnly: sandbox.readOnly }, platform, options.env ?? process.env)
+      // Joined to the bot's own sandbox network where it has one: a server one command starts is reached by the next.
+      const wrap = (argv: string[], from: string) => mousseHeldSpawn(policy, argv, { cwd: from, writable: sandbox.writable, readOnly: sandbox.readOnly, ...(sandbox.local ? { local: sandbox.local } : {}) }, platform, options.env ?? process.env)
       let head = Buffer.alloc(0)
       const onData = (data: Buffer) => {
         if (head.length < START_OUTPUT_BYTES) head = Buffer.concat([head, data]).subarray(0, START_OUTPUT_BYTES)

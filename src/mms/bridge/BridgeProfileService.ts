@@ -28,7 +28,7 @@ import { MmsRemoteBackend, RemoteApi, ThreadStreamAdapter } from './remote'
 import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
-import { createBotReach, keepMakerInReach } from './remote/botReach'
+import { botTurnLimit, createBotReach, keepMakerInReach } from './remote/botReach'
 import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
@@ -170,13 +170,12 @@ export class BridgeProfileService {
       },
       // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
       // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
-      turnLimit: (botId, node) => {
-        if (rt.policy.isBlocked(node as NodeId)) return null
-        const present = this.peers.accountDevices()
-        if (present && !present.includes(node as NodeId)) return null
-        if (!reach.canReach(botId, node)) return null
-        return rt.policy.get(node as NodeId).maxPermissionMode
-      },
+      turnLimit: botTurnLimit({
+        blocked: (node) => rt.policy.isBlocked(node as NodeId),
+        present: () => this.peers.accountDevices(),
+        canReach: (botId, node) => reach.canReach(botId, node),
+        limit: (node) => rt.policy.get(node as NodeId).maxPermissionMode
+      }),
       devices: async () => {
         const view = (await this.peers.nodes()) as {
           nodes: Array<{
@@ -632,7 +631,8 @@ export class BridgeProfileService {
       // The device's own limit here: what a bot does with threads in a turn its message started is held to it.
       deviceLimit: botDeviceLimitFrom(rt.policy),
       // Which bots the calling device reaches; a bot it made stays within its reach, unless a choice was saved for it.
-      reach,
+      // The same port bot turns use (`turnLimit`), for a computer a thread message names but that is not calling.
+      reach: botReach,
       madeBy: keepMakerInReach(access, reach, (botId) => services.personalBots?.reachChanged(botId)),
       // About's Devices row from a device at Full: the same choice this computer's own About sets.
       devices: {

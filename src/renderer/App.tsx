@@ -44,7 +44,7 @@ import { mainAreaStyle, mainAreaWidthAtPointer, mainAreaWidthBounds } from './li
 import { selectThread } from './lib/threadActions'
 import { useShownBotThread } from './lib/botThread'
 import { isSessionClosing } from './lib/errorText'
-import { samePlainData, useAppStore, withNewerTimes, withThreadRow } from './stores/appStore'
+import { samePlainData, useAppStore, withNewerTimes, withThreadRow, type ThreadViewSnapshot } from './stores/appStore'
 import { createMessageUpdateBatcher } from './stores/messageUpdateBatcher'
 import { applyStreamedUpdates, landMessage } from './stores/liveTextStore'
 import { useViewSwap } from './lib/motion'
@@ -405,6 +405,20 @@ export default function App() {
       if (previous.usageOpen && !state.usageOpen) messageUpdates.flush()
     })
 
+    // A thread's view: from the select and catch-ups (`thread:view`), or the whole transcript of the thread being opened.
+    const showView = (view: ThreadViewSnapshot): void => {
+      const state = useAppStore.getState()
+      const opening = isCurrentProfile() && state.openingThreadId === view.threadId
+      if (!opening && !isSelectedThread(view.threadId)) return
+      messageUpdates.flush()
+      // The first transcript a thread shows paints in the next frame; later views (a catch-up, a reconnect) can wait
+      // behind input.
+      if (opening || state.transcriptPending) applyThreadView(view)
+      else startTransition(() => applyThreadView(view))
+      hydrationReceived = true
+      finishHydration()
+    }
+
     const unsubs = [
       window.mousse.orchestrator.onThreadMessage(({ threadId, message }) => {
         if (!isSelectedThread(threadId)) {
@@ -435,28 +449,27 @@ export default function App() {
           startTransition(() => applyThreadMessages(snapshot, profileId))
           return
         }
-        if (isSelectedThread(snapshot.threadId)) messageUpdates.flush()
+        // The whole transcript of the thread being opened (a thread of another computer sends it as soon as its stream
+        // has it) shows that thread now; its agents and tasks come with the rest of its view.
+        if (snapshot.replace && useAppStore.getState().openingThreadId === snapshot.threadId) {
+          // It replaces what the window kept of the thread first, as for any thread not shown, so a row it no longer
+          // has (an undo elsewhere, a reconnect) is not shown again from that copy.
+          applyThreadMessages(snapshot, profileId)
+          showView({ threadId: snapshot.threadId, messages: snapshot.messages, ...(snapshot.earlier ? { earlier: snapshot.earlier } : {}) })
+          return
+        }
+        const selected = isSelectedThread(snapshot.threadId)
+        if (selected) messageUpdates.flush()
         // Restore events replace retired rows; hydration snapshots retain a live tail.
         // The store checks selection/profile atomically, including a switch in flight.
         startTransition(() => applyThreadMessages(snapshot, profileId))
-        if (isSelectedThread(snapshot.threadId)) {
+        if (selected) {
           hydrationReceived = true
           finishHydration()
         }
       }),
       // Combined select/resnapshot payload: one store update for messages + agents + tasks.
-      window.mousse.threads.onView((view) => {
-        const state = useAppStore.getState()
-        const opening = isCurrentProfile() && state.openingThreadId === view.threadId
-        if (!opening && !isSelectedThread(view.threadId)) return
-        messageUpdates.flush()
-        // The first transcript a thread shows paints in the next frame; later views (a catch-up, a reconnect) can wait
-        // behind input.
-        if (opening || state.transcriptPending) applyThreadView(view)
-        else startTransition(() => applyThreadView(view))
-        hydrationReceived = true
-        finishHydration()
-      }),
+      window.mousse.threads.onView(showView),
       // The thread the window opened on is on a computer that cannot be reached: the window opens, and the thread says
       // it could not be read, with Retry.
       window.mousse.threads.onViewFailed(({ threadId, reason, kind }) => {

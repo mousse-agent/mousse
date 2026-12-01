@@ -35,7 +35,7 @@ import { automationTools } from './automations'
 import { skillTools } from './skills'
 import { taskTools } from './tasks'
 import { terminalTools } from './terminals'
-import { botThreadReach, lineageRelation, threadTools } from './thread'
+import { botThreadReach, lineageRelation, taggedBotsOf, threadTools } from './thread'
 import { threadCreateTool } from './threadCreate'
 import { shareWakeTools, threadWakeTools } from './threadWakes'
 import type { AppToolTurns } from './turns'
@@ -140,11 +140,13 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
     // An address may be any text ("code reviewer"); the thread store refuses to look up one that can't be an id.
     exists: (threadId) => isLifecycleIdentity(threadId) && host.threadMeta?.(threadId) !== undefined,
     // `others` (a bot turn that holds bot_send, `botReachOf`): its owner's other bots, through the bot port. `own` (any
-    // other thread): the bot that started it, from the thread record alone.
+    // other thread): the bot that started it, from the thread record alone, and the bots the person tagged in the
+    // message that opened the turn running now (`taggedBotsOf`), by the id and name the tag wrote.
     botsFor: (callerThreadId, reach) => {
       if (reach === 'own') {
         const own = ownBotOf(host.threadMeta?.(callerThreadId))
-        return own ? [{ botId: own.botId, name: own.name }] : []
+        const tagged = taggedBotsOf(host, engine, callerThreadId).filter((bot) => bot.botId !== own?.botId)
+        return [...(own ? [{ botId: own.botId, name: own.name }] : []), ...tagged]
       }
       const deps = bots?.()
       const activation = deps?.host.activationOf(callerThreadId)

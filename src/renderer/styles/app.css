@@ -1428,6 +1428,11 @@ html[data-chat-width='full'] .chat {
   cursor: default;
 }
 
+/* A thread on a computer that is away (`#` list): still picked, a little faded. */
+.composer-command-suggestion[data-muted] {
+  opacity: 0.72;
+}
+
 /* Selection is a neutral raised fill; polish.css adds the shared specular light. Never an accent tint or an edge bar. */
 .composer-command-suggestion.selected {
   background: color-mix(in srgb, var(--text-primary) 8%, var(--ui-raised));
@@ -2819,8 +2824,16 @@ html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
 }
 
 .composer-thread-chip[data-archived],
-.composer-thread-chip[data-status='missing'] {
+.composer-thread-chip[data-status='missing'],
+.composer-thread-chip[data-status='offline'],
+.composer-thread-chip[data-status='not-shared'] {
   color: var(--text-secondary);
+}
+
+/* A thread whose computer is away: its icon says so, as the sent message's chip does. */
+.composer-thread-chip[data-status='offline'] .composer-thread-chip-icon,
+.composer-thread-chip[data-status='not-shared'] .composer-thread-chip-icon {
+  color: var(--warning);
 }
 
 .composer-input.composer-input-on-chip {

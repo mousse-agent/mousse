@@ -14,6 +14,7 @@ import {
   findInlineSkillToken,
   findMentionQueryAtCaret,
   findSlashQueryAtCaret,
+  findThreadTagQueryAtCaret,
   isImeComposing,
   isMentionResultCurrent,
   fileMentionSuggestions,
@@ -83,6 +84,10 @@ import {
   threadChipRegistry
 } from '../lib/composerThreadChips'
 import { threadLinkStatus } from '../../shared/threadAttention'
+import { threadLink } from '../../shared/threadLink'
+import { parseQualifiedId } from '../../shared/threadRef'
+import { threadComputerState, threadIdOfHere, useComputers } from '../lib/computers'
+import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
   attachmentChipKey,
@@ -157,6 +162,9 @@ export interface ComposerCommandSuggestion {
 }
 
 const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
+const NO_THREADS: never[] = []
+const NO_PROJECTS: never[] = []
+const NO_TAG_ROWS: ThreadTagRow[] = []
 
 export interface ChatComposerProps {
   input: string
@@ -213,11 +221,17 @@ export interface ChatComposerProps {
   /** A row above the input, such as a subagent asking a question; it brings its own layout. */
   banner?: ReactNode
   /**
-   * Bots the `@` list offers to tag (a bot's chat: the owner's other bots). A pick leaves the bot's chip, its face and
+   * Bots the `@` list offers to tag (a bot's chat: the owner's other bots; a thread: the owner's bots). A pick leaves the bot's chip, its face and
    * name, which goes as the bot's tag (`lib/composerBotChips.ts`); a tag of one of them typed, pasted or brought back
    * by Up becomes its chip too.
    */
   mentionBots?: readonly TaggableBot[]
+  /**
+   * Turns on `#` thread tags (agent threads and bot chats): `#` lists the owner's threads on every computer by title, and
+   * a pick leaves the thread's chip, its link naming the thread's computer. Says why a thread can't be tagged in this
+   * chat (the short line its row shows, greyed), else null.
+   */
+  threadTagRefusal?: (threadId: string) => string | null
   /** Searches the project's files and folders for an `@` mention; rejects when there is no project to search. */
   searchMentions?: (query: string) => Promise<FileSearchResponse>
   /**
@@ -326,6 +340,7 @@ export function ChatComposer({
   onRemoveReference = () => {},
   onReferenceError = () => {},
   pastedThreadRefusal,
+  threadTagRefusal,
   enabledSkills,
   run,
   slashCommands = true,
@@ -424,9 +439,14 @@ export function ChatComposer({
   const caretRef = useRef(0)
   const mentionCaretRef = useRef(0)
   const [caret, setCaretState] = useState(0)
+  const threadTagsOnRef = useRef(false)
+  threadTagsOnRef.current = threadTagRefusal !== undefined
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
-    const inQuery = (at: number) => findMentionQueryAtCaret(value, at) !== null || findSlashQueryAtCaret(value, at) !== null
+    const inQuery = (at: number) =>
+      findMentionQueryAtCaret(value, at) !== null ||
+      findSlashQueryAtCaret(value, at) !== null ||
+      (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
     if (next === mentionCaretRef.current) return
     mentionCaretRef.current = next
@@ -581,7 +601,7 @@ export function ChatComposer({
   const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
-  // Bots to tag come first, when this composer offers any (a bot's chat).
+  // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
   const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
   const mentionItems: ComposerMention[] = botMentions.length
     ? [...botMentions.map((bot) => ({ kind: 'bot' as const, bot })), ...fileMentions]
@@ -597,9 +617,26 @@ export function ChatComposer({
   const showMentionPicker =
     !disabled && !suggestionsDismissed && mentionQuery !== null && (mentionItems.length > 0 || mentionFooter !== null)
 
+  // `#query` at the caret: the owner's threads to tag, in the same list as `@`. The threads this window lists answer at
+  // once; the title search of every computer adds the rest as it comes, and names the computers it did not reach.
+  const tagQuery = threadTagRefusal && !disabled && skillsPickerQuery === null && mentionQuery === null ? findThreadTagQueryAtCaret(input, caret) : null
+  const tagListed = useAppStore((state) => (tagQuery ? state.threads : NO_THREADS))
+  const tagProjects = useAppStore((state) => (tagQuery ? state.projects : NO_PROJECTS))
+  const { byNode: tagComputers } = useComputers(tagQuery !== null)
+  const { search: tagSearch, pending: tagPending } = useThreadTagSearch(tagQuery?.query ?? null)
+  const tagExclude = mentionScope?.threadId
+  const tagRows = useMemo(
+    () => tagQuery
+      ? threadTagRows(tagQuery.query, { threads: tagListed, projects: tagProjects, computers: tagComputers, exclude: tagExclude, found: tagSearch?.results, refusal: threadTagRefusal })
+      : NO_TAG_ROWS,
+    [tagQuery?.query, tagListed, tagProjects, tagComputers, tagExclude, tagSearch, threadTagRefusal]
+  )
+  const tagFooter = !tagQuery ? null : tagPending && tagRows.length === 0 ? 'Searching your computers\u2026' : threadTagFooter(tagSearch?.skipped ?? [])
+  const showTagPicker = !disabled && !suggestionsDismissed && !showMentionPicker && tagQuery !== null && (tagRows.length > 0 || tagFooter !== null)
+
   // `/` lists commands and matching skills at the start of a one-word message, and skills only after whitespace
   // mid-message. With no match the list stays closed, so Enter sends the text as typed.
-  const slash = disabled || showSkillsPicker || showMentionPicker
+  const slash = disabled || showSkillsPicker || showMentionPicker || showTagPicker
     ? null
     : slashSuggestions(input, caret, {
         commands: slashCommands
@@ -612,11 +649,13 @@ export function ChatComposer({
   const suggestions = slash?.items ?? []
   const slashQueryText = slash?.range ? input.slice(slash.range.index + 1, slash.range.end) : ''
   const showSuggestions = !disabled && !suggestionsDismissed && suggestions.length > 0
-  const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
+  const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker && !showTagPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
   const showOwnSuggestions = !disabled && !suggestionsDismissed && ownSuggestions.length > 0
-  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showOwnSuggestions
+  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
   const pickerItemCount = showMentionPicker
     ? mentionItems.length
+    : showTagPicker
+      ? tagRows.length
     : showSkillsPicker
       ? skillSuggestions.length
       : showOwnSuggestions
@@ -1234,6 +1273,20 @@ export function ChatComposer({
     if (!existing) takeReference(reference)
   }
 
+  // Picks a row of the `#` list: the thread's chip goes in place of the `#query`, and a space after it unless the text
+  // goes on with one, as one edit undo takes back. A greyed row (a thread this chat may not point at) is not picked.
+  const pickThreadTag = (row: ThreadTagRow | undefined) => {
+    if (!row || row.refused || !tagQuery || composingRef.current) return
+    const end = Math.min(Math.max(caret, 0), input.length)
+    const gap = /^[\s.,;:!?)\]}]/.test(input.slice(end)) ? '' : ' '
+    const token = registerThreadChip(threadLink(row.linkId), { title: row.title, ...(row.computer ? { computer: row.computer } : {}) })
+    const node = composerInputRef.current
+    if (node && document.activeElement === node && node.value === input) editRange(node, tagQuery.index, end, `${token}${gap}`)
+    else commitEdit(applyMentionPick(input, { index: tagQuery.index, end }, `${token}${gap}`))
+    setSuggestionsDismissed(true)
+    setSelectedSuggestion(0)
+  }
+
   // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
   // as an unknown command.
   const pickSlashSkill = (skill: ComposerSkill) => {
@@ -1373,7 +1426,7 @@ export function ChatComposer({
 
     // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
     // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
-    const picker = showMentionPicker ? 'mention' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
     if (picker) {
       const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
       if (action) {
@@ -1385,6 +1438,8 @@ export function ChatComposer({
         } else if (action.type === 'pick') {
           if (picker === 'mention') {
             pickMention(mentionItems[selectedSuggestion])
+          } else if (picker === 'tag') {
+            pickThreadTag(tagRows[selectedSuggestion])
           } else if (picker === 'skills') {
             const skill = skillSuggestions[selectedSuggestion]
             if (skill) applySkill(skill.id)
@@ -1769,6 +1824,23 @@ export function ChatComposer({
         />
       )}
 
+      {showTagPicker && (
+        <ComposerSuggestionList
+          ariaLabel="Threads to tag"
+          rows={tagRows.map((row): SuggestionRow => ({
+            key: `thread:${row.linkId}`,
+            content: <ThreadTagRowContent row={row} query={tagQuery?.query ?? ''} />,
+            ...(row.refused ? { disabled: row.refused } : {}),
+            ...(row.state === 'offline' || row.state === 'not-shared' ? { muted: true } : {})
+          }))}
+          selected={selectedSuggestion}
+          onHover={setSelectedSuggestion}
+          onPick={(index) => pickThreadTag(tagRows[index])}
+          footer={tagFooter}
+          registerRow={registerSuggestionRow}
+        />
+      )}
+
       {showSkillsPicker && (
         <ComposerSuggestionList
           ariaLabel="Skill suggestions"
@@ -2048,16 +2120,37 @@ function ComposerBotChip({ token, look }: { token: string; look?: BotLook }) {
   )
 }
 
-/** A bot in the `@` list: its face, its name with the typed part marked, and what it does. */
+/**
+ * A bot in the `@` list: its face, its name with the typed part marked, and what it does. A bot of another computer
+ * says which, and while that computer is offline its face is away and the line says so.
+ */
 function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }) {
+  const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
+  const line = [where, bot.description].filter(Boolean).join(' · ')
   return (
-    <span className="composer-suggestion-row">
+    <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
       <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">
-        <BotFace look={bot.look} state="idle" size={18} view="head" still />
+        <BotFace look={bot.look} state="idle" size={18} view="head" still away={bot.offline === true} />
       </span>
       <span className="composer-suggestion-text">
         <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(bot.name, query)} /></span>
-        {bot.description ? <span className="composer-command-suggestion-description">{bot.description}</span> : null}
+        {line ? <span className="composer-command-suggestion-description">{line}</span> : null}
+      </span>
+    </span>
+  )
+}
+
+/** A thread in the `#` list: its title with the typed part marked, then "<project> · <computer>" and its state. */
+function ThreadTagRowContent({ row, query }: { row: ThreadTagRow; query: string }) {
+  const detail = threadTagDetail(row)
+  return (
+    <span className="composer-suggestion-row">
+      <span className="composer-suggestion-icon composer-suggestion-icon-thread" role="img" aria-label="Thread" title="Thread">
+        <MessageSquare size={14} strokeWidth={1.8} />
+      </span>
+      <span className="composer-suggestion-text">
+        <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(row.title, query)} /></span>
+        {detail ? <span className="composer-command-suggestion-description">{detail}</span> : null}
       </span>
     </span>
   )
@@ -2080,11 +2173,22 @@ function ComposerAttachmentChip({ index, token, kind, hover }: { index: number; 
  * title (and the computer for another computer's thread), and the thread's status dot in the last slot, which shows the
  * remove mark while the pointer is on the chip.
  */
-function ComposerThreadChip({ index, token, threadId, hover }: { index: number; token: string; threadId: string; hover: 'chip' | 'close' | null }) {
+function ComposerThreadChip({ index, token, threadId: linked, hover }: { index: number; token: string; threadId: string; hover: 'chip' | 'close' | null }) {
+  const threadId = threadIdOfHere(linked)
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
-  const status = thread ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun) : 'missing'
+  const node = thread?.node ?? parseQualifiedId(threadId)?.node
+  const { byNode } = useComputers(node !== undefined)
+  const computer = node ? byNode[node] : undefined
+  // A thread of another computer reads as that computer is: away (offline, not sharing), or, when this window does not
+  // list it (one found by the `#` search), quiet rather than gone.
+  const reach = node ? (thread ? threadComputerState(thread, computer) : computer && !computer.online ? 'offline' : 'online') : 'online'
+  const status = reach !== 'online'
+    ? reach
+    : thread
+      ? threadLinkStatus(activity, lastPhase, false, thread.setupFailure !== undefined, thread.lastRun)
+      : node ? 'quiet' : 'missing'
   const parts = threadChipParts(token)
   return (
     <span

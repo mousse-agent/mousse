@@ -7,7 +7,8 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
-import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
+import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
+import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 
 /**
@@ -169,7 +170,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
-  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch'] as const
+  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -257,7 +258,7 @@ export interface BotsPersonalV2Api {
    * Changes the sandbox switch and/or the network switch, from a Mousse window only. `expectedRevision`: the revision
    * the window showed; a newer one answers `stale` with the setting as it is, and changes nothing.
    */
-  'bots.sandbox.set': { params: { botId: string; sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }; result: BotSandboxView }
+  'bots.sandbox.set': { params: { botId: string; sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }; result: BotSandboxView }
   /**
    * Install what's missing, from a Mousse window only: the command that adds the missing packages on the bot's
    * computer, for the window to type (never run) in a terminal there. `command` is absent when no package fixes it, or
@@ -278,6 +279,12 @@ export interface BotsPersonalV2Api {
    * card was posted under; a newer one answers `stale` and drops the command. `launch_gone`: it is no longer kept.
    */
   'bots.sandbox.launch': { params: { botId: string; launchId: string; answer: BotSandboxLaunchAnswer; expectedRevision: number }; result: BotSandboxView }
+  /**
+   * Opens a server of the bot's sandbox to the owner's browser or a port on the bot's computer, or closes one (Local
+   * servers in the Sandbox dialog, a server ask's card), from a Mousse window only. `expectedRevision`: the setting's
+   * revision shown; a newer one answers `stale` and opens nothing. `askId`: the server ask this answers, settled with it.
+   */
+  'bots.sandbox.forward': { params: { botId: string; change: BotForwardChange; expectedRevision: number; askId?: string }; result: BotSandboxForwarded }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */

@@ -43,6 +43,22 @@ describe('a thread link in the transcript of a thread on another computer', () =
     expect(out.message.content).toBe(`See ${read}.`)
   })
 
+  // A bot tag the agent or the person there wrote names that computer's bot by its own id; read here it is qualified
+  // with that computer, so the chat draws that bot. One that names its computer, and any other bot link, stays.
+  it.each([
+    ['a bot of that computer', '[@Alpha](mousse://bot/bot-alpha)', `[@Alpha](mousse://bot/${OWNER}:bot-alpha)`],
+    ['the same, with a slash after it', '[@Alpha](mousse://bot/bot-alpha/)', `[@Alpha](mousse://bot/${OWNER}:bot-alpha/)`],
+    ['a bot of this computer, named by it', `[@Beta](mousse://bot/${SELF}:bot-beta)`, `[@Beta](mousse://bot/${SELF}:bot-beta)`],
+    ['a bot of a third computer', `[@Comet](mousse://bot/${OTHER}:far)`, `[@Comet](mousse://bot/${OTHER}:far)`],
+    ['a plain bot link, not a tag', 'mousse://bot/bot-alpha', 'mousse://bot/bot-alpha'],
+    ['a bot message link', 'mousse://bot/bot-alpha/message/m1', 'mousse://bot/bot-alpha/message/m1']
+  ])('reads %s', (_case, stored, read) => {
+    for (const out of [
+      (qualifyRoutedEvent('thread.message', { message: { id: 'm', role: 'assistant', content: `Ask ${stored} and ${link('t-plan')}.` } }, context) as Loose).message.content,
+      (qualifyRoutedResult('thread.snapshot', { messages: [{ id: 'm', role: 'user', content: `Ask ${stored} and ${link('t-plan')}.` }] }, context) as Loose).messages[0].content
+    ]) expect(out).toBe(`Ask ${read} and ${link(`${OWNER}:t-plan`)}.`)
+  })
+
   // Where in the transcript the agent or the person wrote the link.
   const plain = `See ${link('t-plan')}.`
   const named = `See ${link(`${OWNER}:t-plan`)}.`

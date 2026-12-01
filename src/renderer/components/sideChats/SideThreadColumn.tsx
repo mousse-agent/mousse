@@ -9,6 +9,7 @@ import { parseQualifiedId } from '../../../shared/threadRef'
 import type { NodeId } from '../../../shared/net'
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../../../mms/protocol/types'
 import { useAppStore } from '../../stores/appStore'
+import { useBotsStore } from '../../stores/botsStore'
 import { dropSentPrompt, loadSideChat, showSentPrompt, sideChatMessages, useSideChatsStore, watchSideChats } from '../../stores/sideChatsStore'
 import { ArrowUpRight, X } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
@@ -18,7 +19,8 @@ import { setThreadHidden } from '../../lib/threadActions'
 import { readUnlistedThread } from '../../lib/unlistedThreads'
 import { composerFilePaths, fileAttachments, prestageImages, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../../lib/composerFilePaths'
 import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteComputers'
-import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, useComputer, useSelfNode } from '../../lib/computers'
+import { threadTaggableBots } from '../../lib/composerBotChips'
 import { useComputerComposerOptions } from '../../lib/computerModels'
 import { preparedSend } from '../../lib/attachmentPreparation'
 import { QUEUE_DRAFT_MOVED_NOTICE, useThreadQueue, type RecoveredQueueDraft } from '../../hooks/useThreadQueue'
@@ -83,6 +85,9 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
   const thread = providedThread ?? listedThread
   // A thread on another computer may be opened by qualified id before its row arrives in the store.
   const remoteNode = (thread?.node ?? parseQualifiedId(threadId)?.node) as NodeId | undefined
+  const bots = useBotsStore((state) => state.bots)
+  const selfNode = useSelfNode(Boolean(remoteNode))
+  const mentionBots = useMemo(() => threadTaggableBots(bots, remoteNode, selfNode), [bots, remoteNode, selfNode])
 
   // Resolve an unlisted thread (e.g., archived or remote link) so its title, project, and model metadata show.
   useEffect(() => {
@@ -389,6 +394,7 @@ export function SideThreadColumn({ threadId, thread: providedThread, kind, fallb
                 <ComposerNoticeSlot />
                 <ChatComposer
                   input={input}
+                  mentionBots={mentionBots}
                   onInputChange={setInput}
                   attachedFiles={attachedFiles}
                   onAttachedFilesChange={setAttachedFiles}

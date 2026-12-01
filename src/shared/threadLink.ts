@@ -14,6 +14,13 @@ export const THREAD_LINK_PREFIX = 'mousse://thread/'
  */
 const THREAD_ID = /^[A-Za-z0-9_-]{1,200}$/
 
+/**
+ * What agents and bots are told of a `#` thread tag (the composer's `#` list) and any thread link in a message: the id is
+ * in the link, with its computer when it is another one, and is read as it is.
+ */
+export const THREAD_TAG_GUIDANCE =
+  'A # thread tag is a mousse://thread/ link to one thread. Its thread ID is the part after mousse://thread/; a thread on another of the user\'s computers already carries its computer (<computer id>:<thread id>). Pass that ID to thread_read as it is, with no search first; if the read is refused, say why.'
+
 /** The link to `threadId`. */
 export function threadLink(threadId: string): string {
   return `${THREAD_LINK_PREFIX}${threadId}`

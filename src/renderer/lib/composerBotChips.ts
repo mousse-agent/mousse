@@ -1,5 +1,7 @@
 import { BOT_TAG, botTag } from '../../shared/botLink'
 import type { BotLook } from '../../shared/bots/personal/look'
+import type { BotSummary } from '../../shared/bots/personal/chat'
+import { qualifyId } from '../../shared/threadRef'
 import type { ChippedText } from './composerThreadChips'
 
 /**
@@ -28,12 +30,17 @@ const MAX_KEPT = 200
 /** What starts every bot token: the opening mark, the face's slot, the join after it and the bot mark. */
 export const BOT_CHIP_HEAD = `${OPEN}${SLOT}${JOIN}${BOT_MARK}`
 
-/** A bot the `@` list offers: one of the owner's other bots, with its face. */
+/**
+ * A bot the `@` list offers: one of the owner's other bots, with its face. `computer`: the other computer it lives on,
+ * said beside its name; `offline` while that computer can't be reached.
+ */
 export interface TaggableBot {
   id: string
   name: string
   description?: string
   look: BotLook
+  computer?: string
+  offline?: true
 }
 
 /** What a token stands for: the bot, and the name it was tagged by. */
@@ -142,6 +149,31 @@ export function chipBotTags(
     return offset + shift
   }
   return { value, map }
+}
+
+/**
+ * The bots a thread's `@` list offers: every bot of the owner this window lists, this computer's and those of their
+ * other computers that let this one reach them (`bots.remote.list`, whose ids are `<node>:<botId>`), so a tag names the
+ * same bot in every window and on the thread's own computer. A thread on another computer (`threadNode`) reads this
+ * computer's bots by this computer's node (`selfNode`); while that is not known they are left out, never named by an id
+ * that would mean a bot there. A bot of another computer says which, and whether it is offline.
+ */
+export function threadTaggableBots(
+  bots: ReadonlyArray<Pick<BotSummary, 'id' | 'name' | 'description' | 'look' | 'lives'>>,
+  threadNode: string | undefined,
+  selfNode: string | undefined
+): TaggableBot[] {
+  return bots.flatMap((bot): TaggableBot[] => {
+    if (!bot.lives && threadNode && !selfNode) return []
+    const id = !bot.lives && threadNode ? qualifyId(selfNode!, bot.id) : bot.id
+    return [{
+      id,
+      name: bot.name,
+      ...(bot.description ? { description: bot.description } : {}),
+      look: bot.look,
+      ...(bot.lives ? { computer: bot.lives.name, ...(bot.lives.offline ? { offline: true as const } : {}) } : {})
+    }]
+  })
 }
 
 /** The `@` list's rows for `query`: bots whose name starts with it first, then those whose name holds it. */
