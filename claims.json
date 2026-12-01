@@ -189,11 +189,11 @@
       "paths": [
         "src/mms/harness/vendors/codex/CodexProviderService.ts",
         "src/mms/harness/vendors/codex/managedRuntime.ts",
-        "tests/codexProvider.test.ts",
-        "tests/harness/codexUsage.test.ts"
+        "src/mms/harness/vendors/codex/rateLimits.ts",
+        "src/mms/harness/drivers/codex.ts"
       ],
       "claimedAt": "2026-12-01T19:23:59.248Z",
-      "expiresAt": "2026-12-01T21:27:57.714Z"
+      "expiresAt": "2026-12-01T21:28:22.869Z"
     },
     {
       "task": "secform-remote-bot",
