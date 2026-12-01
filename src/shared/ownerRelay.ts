@@ -3,6 +3,7 @@
  * words are the saved message of their chat with the bot, exactly; the bot only passes them on. Browser-safe.
  */
 import { mousseToolOfName } from './cuaActivity'
+import { canonicalToolName } from './toolAliases'
 
 /** How the owner answered: their own words (typed), or a tap on one of the question's options. */
 export type OwnerRelayKind = 'typed' | 'option'
@@ -74,18 +75,35 @@ export function relayedResultText(answers: unknown, relayed: Record<string, unkn
 /** What a tool row keeps of a relayed `question_ask` result: never the words, which only the answered row holds. */
 export const RELAYED_RESULT_KEPT = 'The user answered in their chat with their bot. Their answer is in the row that says so, which Forget reaches.'
 
+/** A JSON string literal. */
+const STRING = String.raw`"(?:[^"\\]|\\.)*"`
 /**
- * The head of a relayed `question_ask` result (`relayedResultText`, pretty-printed), exactly: `relayed` first, then its
- * first question's note, which opens with who answered and how they got there. A result cut to its head still matches.
+ * The head of a relayed `question_ask` result (`relayedResultText`), whatever its spacing (a runtime may hand it on
+ * pretty-printed, compact, or re-serialised from its parsed object): `relayed` first, then its first question's note
+ * (`relayedNote`), key by key in its order, up to the link to the owner's message. A result cut to its head still matches.
  */
-const RELAYED_RESULT = /^\{\n {2}"relayed": \{\n {4}"(?:[^"\\\n]|\\.)*": \{\n {6}"from": "user",\n {6}"via": "their bot /
+const RELAYED_RESULT = new RegExp(String.raw`^\s*\{\s*"relayed"\s*:\s*\{\s*${STRING}\s*:\s*\{\s*"from"\s*:\s*"user"\s*,\s*"via"\s*:\s*"their bot (?:[^"\\]|\\.)*"\s*,\s*"answered"\s*:\s*"(?:typed|tapped an option)"\s*,\s*"source"\s*:\s*"mousse://bot/`)
+
+/**
+ * Whether a call names Mousse's own `question_ask`: in any runtime's spelling of a Mousse tool (`mousseToolOfName`:
+ * `mcp__mousse__question_ask`, `question_ask (mousse MCP Server)`, Pi's bare `question_ask`, …), under its name or an
+ * old one the registry still takes for it (`ask_user`, `canonicalToolName`). A relayed tool is never it.
+ */
+export function isQuestionAskTool(toolName: string | undefined): boolean {
+  const own = mousseToolOfName(toolName)
+  return own !== undefined && canonicalToolName(own) === 'question_ask'
+}
+
+/** Whether `output` is a relayed `question_ask` result (`RELAYED_RESULT`), or its head. */
+export function isRelayedResult(output: string): boolean {
+  return RELAYED_RESULT.test(output)
+}
 
 /**
  * A tool row's output as Mousse keeps it: a relayed `question_ask` result is `RELAYED_RESULT_KEPT`, anything else as is.
- * Only a call of Mousse's own `question_ask`, in any runtime's spelling (`mousseToolOfName`: `mcp__mousse__question_ask`,
- * `question_ask (mousse MCP Server)`, Pi's bare `question_ask`, …), and only a result of exactly the relayed shape: any
- * other tool's output, a `relayed` field in it included, is kept as it is.
+ * Only a call of Mousse's own `question_ask` (`isQuestionAskTool`), and only a result of the relayed shape: any other
+ * tool's output, a `relayed` field or this very line in it included, is kept as it is.
  */
 export function keptToolOutput(toolName: string | undefined, output: string): string {
-  return mousseToolOfName(toolName) === 'question_ask' && RELAYED_RESULT.test(output) ? RELAYED_RESULT_KEPT : output
+  return isQuestionAskTool(toolName) && isRelayedResult(output) ? RELAYED_RESULT_KEPT : output
 }

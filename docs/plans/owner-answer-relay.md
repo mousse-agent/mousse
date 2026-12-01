@@ -69,8 +69,10 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
 
   No wrapper is needed, because this origin's result format is Mousse's own. `relayed` comes first, so a result cut to
   its head still says so, and the transcript keeps the tool row's output as a fixed line (`keptToolOutput`): only for a
-  call of Mousse's own `question_ask`, in any runtime's spelling of it, and only for a result of exactly that shape. Once
-  a streamed result is known as relayed, nothing streamed after it is kept. Any other tool's output stays as it is.
+  call of Mousse's own `question_ask` (any runtime's spelling, and the old names the registry still takes, such as
+  `ask_user`), and only for a result of that shape, however it is spaced (pretty, compact, re-serialised). Once a
+  streamed result is known as relayed, that call's row (known by its id, never by the fixed line) keeps nothing streamed
+  after it. Any other tool's output stays as it is.
 - **Transcript.** One system row, saved at once. Its `content` is a fixed line without the owner's words. Its
   `ownerRelay` field holds the words and the source. The chat draws it as the answered-question row: "Answered in your
   chat with <bot>", the exact words, and an Open link to `mousse://bot/<id>/message/<messageId>`; the same link opens

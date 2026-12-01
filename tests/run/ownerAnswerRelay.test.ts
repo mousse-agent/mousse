@@ -23,7 +23,7 @@ import type { ApprovalTag } from '../../src/mms/orchestrator/UserQuestionService
 import type { McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS } from '../../src/shared/bots/personal/manifest'
 import type { OwnerReplyBinding, OwnerReplyBindings, OwnerReplyState } from '../../src/shared/bots/personal/authority'
-import { botMessageLink, keptToolOutput, ownerRelayLine, RELAYED_RESULT_KEPT, relayedResultText } from '../../src/shared/ownerRelay'
+import { botMessageLink, keptToolOutput, ownerRelayLine, RELAYED_RESULT_KEPT, relayedNote, relayedResultText } from '../../src/shared/ownerRelay'
 import { transcriptSink } from '../support/transcriptSink'
 import type { UserQuestion } from '../../src/shared/types'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
@@ -369,7 +369,9 @@ describe('a bot relays its owner\'s answer to a question of a thread it started'
 })
 
 describe('the tool row of a relayed question_ask', () => {
-  const relayed = relayedResultText({ db: OWNER_TEXT }, { db: { from: 'user', via: 'their bot alpha' } })
+  // What askUser returns for a relayed answer, its note built as it builds it.
+  const note = relayedNote({ kind: 'typed', botId: 'b1', botName: 'alpha', messageId: 'bm_1' })
+  const relayed = relayedResultText({ db: OWNER_TEXT }, { db: note })
   const call = (sink: ReturnType<typeof transcriptSink>['sink'], callId: string, named: { title: string; details: string[] }, response: string) => {
     sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId, summary: '', ...named })
     sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId, summary: 'The tool returned successfully.', ...named, response })
@@ -388,7 +390,22 @@ describe('the tool row of a relayed question_ask', () => {
     expect([0, 1, 2].map((index) => outputOf(messages, index))).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT])
     expect(JSON.stringify(messages)).not.toContain('staging')
     // Cut to its head, as a runtime cuts a long result, it still says it was relayed.
-    expect(keptToolOutput('question_ask', relayed.slice(0, 120))).toBe(RELAYED_RESULT_KEPT)
+    expect(keptToolOutput('question_ask', relayed.slice(0, 200))).toBe(RELAYED_RESULT_KEPT)
+  })
+
+  it('knows the tool by an old name the registry still takes, and the result however it is spaced', () => {
+    const { sink, messages } = transcriptSink()
+    // `ask_user` is `question_ask` to the registry (`canonicalToolName`), in ACP's spelling too.
+    call(sink, 'alias', { title: 'mcp__mousse__ask_user', details: [] }, relayed)
+    call(sink, 'acp-alias', { title: 'ask_user (mousse MCP Server)', details: [] }, relayed)
+    // A runtime that hands the result on compact (Codex's structured content) or re-serialised from its object (ACP).
+    const compact = JSON.stringify(JSON.parse(relayed))
+    call(sink, 'compact', { title: 'mcp__mousse__question_ask', details: [] }, compact)
+    const acp = { title: 'question_ask (mousse MCP Server)', details: [] }
+    sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId: 'raw', summary: '', ...acp, activity: { toolName: acp.title } })
+    sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId: 'raw', summary: 'The tool returned successfully.', ...acp, activity: { output: JSON.stringify({ relayed: { db: note }, answers: { db: OWNER_TEXT } }, null, 1) } })
+    expect([0, 1, 2, 3].map((index) => outputOf(messages, index))).toEqual([RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT, RELAYED_RESULT_KEPT])
+    expect(JSON.stringify(messages)).not.toContain('staging')
   })
 
   it('a relayed result streamed in pieces is never kept, before it is known or after', () => {
@@ -417,5 +434,19 @@ describe('the tool row of a relayed question_ask', () => {
     call(sink, 'lookalike', { title: 'mcp__mousse__question_ask', details: [] }, lookalike)
     call(sink, 'plain', { title: 'Tool question_ask', details: ['Tool: question_ask'] }, plain)
     expect([0, 1, 2, 3, 4].map((index) => outputOf(messages, index))).toEqual([relayed, relayed, relayed, lookalike, plain])
+  })
+
+  it('never takes the fixed line itself for a relayed result: a call that streams it keeps all it streamed', () => {
+    const { sink, messages } = transcriptSink()
+    const stream = (callId: string, title: string, pieces: string[]) => {
+      sink.tool({ kind: 'mcp_tool_call', phase: 'start', callId, summary: '', title, details: [], activity: { toolName: title } })
+      for (const piece of pieces) sink.tool({ kind: 'mcp_tool_call', phase: 'update', callId, summary: '', title, details: [], activity: { output: piece } })
+      sink.tool({ kind: 'mcp_tool_call', phase: 'complete', callId, summary: 'The tool returned successfully.', title, details: [] })
+    }
+    // Another tool, and Mousse's question_ask with an answer that is not relayed, each streaming the line, then more (a
+    // tool row's output is what it streamed so far).
+    stream('other', 'mcp__github__get_issue', [RELAYED_RESULT_KEPT, `${RELAYED_RESULT_KEPT} and the rest of the issue`])
+    stream('own', 'mcp__mousse__question_ask', [RELAYED_RESULT_KEPT, `${RELAYED_RESULT_KEPT} is what the user typed`])
+    expect([0, 1].map((index) => outputOf(messages, index))).toEqual([`${RELAYED_RESULT_KEPT} and the rest of the issue`, `${RELAYED_RESULT_KEPT} is what the user typed`])
   })
 })
