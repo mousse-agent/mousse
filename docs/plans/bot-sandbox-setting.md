@@ -50,7 +50,8 @@ Codex with the sandbox off keeps the command grant gate and read-only children: 
 - **Codex**: the named `mousse-bot` profile on macOS and Linux, with `network.enabled` from the setting and the rest of the disk denied (`":root" = "deny"`), which keeps Codex from retrying a failed command outside the sandbox and from widening an approved `require_escalated` one; with the sandbox on, an approval with a reason or extra permissions is declined. Unavailable on Windows (`unsandboxed_retry`), where Codex's `workspace-write` sandbox can't deny a path, so a failed command would run again outside it. The setting's revision is part of the key that decides when a Codex process is reused. While the owner has Codex command rules (`rules/*.rules` with a rule), the sandbox is unavailable with its own reason and the card, since a rule runs a command outside it; with the sandbox off those rules apply as in the owner's own Codex threads.
 - **Mousse's own runner** (background commands, secret commands, Pi's `bash`): one shared launcher.
   - Linux: bubblewrap with the system's folders read-only and the bot's folders writable, and a new network namespace unless the network is Direct. Direct uses this computer's network as is, so it reaches services on this computer and the local network, which Mousse's proxy refuses. Public web runs the command behind Mousse's relay (Shipped helpers, below), which gives it Mousse's proxy and nothing else.
-  - macOS: `sandbox-exec` with a profile over the same folders and the network rule.
+  - macOS: `sandbox-exec` with a profile over the same folders and the network rule: Public web lets commands reach Mousse's proxy on this computer's loopback and nothing else.
+  - Held commands keep their tools' settings and caches in their own scratch folder (`gh`, git, npm, pip), as the owner's home is closed to them; with the public web they are told where Mousse's proxy is in every way those tools read it, `NODE_USE_ENV_PROXY=1` included.
   - Windows: no Mousse sandbox, so unavailable while On.
   - Background commands start through Mousse's command runner ([bot-command-runner.md](bot-command-runner.md)): it checks the revision as it starts one, owns its lifetime, and keeps one the sandbox can't start for the card's **Allow once** and **Keep allowing**.
 - **Pi** has no command sandbox of its own: its `bash` runs on Mousse's runner, so it is held on Linux and macOS and unavailable on Windows.
@@ -114,7 +115,7 @@ Each launcher declares the networks it gives; any other choice is `unavailable` 
 |---|---|---|---|---|
 | Claude Code | yes | yes, Mousse's proxy | unavailable | Public web |
 | Codex | yes | unavailable | yes | Direct |
-| Mousse's runner (background, secret) | yes | yes on Linux and WSL 2, Mousse's relay to Mousse's proxy; unavailable on macOS | yes | Direct |
+| Mousse's runner (background, secret) | yes | yes: on Linux and WSL 2 through Mousse's relay, on macOS on this computer's loopback, to Mousse's proxy | yes | Direct |
 | Pi's `bash` (on Mousse's runner) | yes | unavailable | yes | Direct |
 
 ## The owner's view
