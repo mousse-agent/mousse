@@ -134,7 +134,7 @@ export function filterSkillSuggestions<T extends { id: string; name: string; des
 }
 
 // ---------------------------------------------------------------------------
-// `@` mentions: one picker for skills, files and folders
+// `@` mentions: files and folders (and bots where the composer offers them); skills are in `/`
 // ---------------------------------------------------------------------------
 
 /** Characters a mention query may contain; `(` and friends end it, so `@Injectable(` stops matching. */
@@ -265,40 +265,16 @@ export interface MentionSkill {
  */
 export type ComposerSkill = MentionSkill & Partial<Pick<SkillDescriptor, 'scope' | 'source' | 'managed'>>
 
-export type MentionItem<S extends MentionSkill = MentionSkill> =
-  | { kind: 'skill'; skill: S }
-  | { kind: 'file' | 'directory'; path: string; positions: number[] }
+/** A file or folder row of the `@` list. Skills are not offered there; they come from `/`. */
+export type FileMentionItem = { kind: 'file' | 'directory'; path: string; positions: number[] }
 
-export type FileMentionItem = Extract<MentionItem, { kind: 'file' | 'directory' }>
-
-function rankSkillForMention(skill: MentionSkill, query: string): number {
-  if (!query) return 2
-  if (skill.name.toLowerCase() === query || skill.id.toLowerCase() === query) return 0
-  if (skill.name.toLowerCase().includes(query) || skill.id.toLowerCase().includes(query)) return 1
-  return 2
-}
-
-/**
- * Skills first (an exact name first of all, then name matches before description matches),
- * then the daemon's file results in the order it ranked them.
- */
-export function mergeMentionSuggestions<S extends MentionSkill>(
-  skills: S[],
+/** The daemon's file and folder results as `@` rows, in the order it ranked them, at most `limit`. */
+export function fileMentionSuggestions(
   files: Array<{ path: string; kind: 'file' | 'directory'; positions: number[] }>,
-  options: { query?: string; maxSkills?: number; limit?: number } = {}
-): MentionItem<S>[] {
-  const { query = '', maxSkills = 5, limit = 20 } = options
-  const normalized = query.trim().toLowerCase()
-  const matching = filterSkillSuggestions(skills, query)
-    .map((skill, order) => ({ skill, order, rank: rankSkillForMention(skill, normalized) }))
-    .sort((a, b) => a.rank - b.rank || a.order - b.order)
-    .slice(0, Math.max(0, maxSkills))
-  const items: MentionItem<S>[] = matching.map(({ skill }) => ({ kind: 'skill', skill }))
-  for (const file of files) {
-    if (items.length >= limit) break
-    items.push({ kind: file.kind, path: file.path, positions: file.positions })
-  }
-  return items.slice(0, Math.max(0, limit))
+  options: { limit?: number } = {}
+): FileMentionItem[] {
+  const { limit = 20 } = options
+  return files.slice(0, Math.max(0, limit)).map((file) => ({ kind: file.kind, path: file.path, positions: file.positions }))
 }
 
 /**

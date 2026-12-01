@@ -5,11 +5,12 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ComposerSuggestionList,
   MentionRowContent,
+  SkillRowContent,
   skillSource,
   splitMentionPath,
   type SuggestionRow
 } from '../src/renderer/components/ComposerSuggestionList'
-import type { MentionItem } from '../src/shared/composerCommands'
+import type { FileMentionItem } from '../src/shared/composerCommands'
 import type { SkillDescriptor } from '../src/shared/integrations'
 
 const noop = () => {}
@@ -20,12 +21,10 @@ function renderList(rows: SuggestionRow[], selected: number, extra: { footer?: s
   )
 }
 
-const skillItem: MentionItem<SkillDescriptor> = {
-  kind: 'skill',
-  skill: { id: 'review', name: 'review', description: 'Review a change', rootPath: '', skillPath: '', scope: 'project', source: 'mousse-project' }
-}
-const fileItem: MentionItem = { kind: 'file', path: 'src/components/ChatComposer.tsx', positions: [15, 16, 17, 18] }
-const folderItem: MentionItem = { kind: 'directory', path: 'src/shared', positions: [4, 5] }
+const skill: SkillDescriptor = { id: 'review', name: 'review', description: 'Review a change', rootPath: '', skillPath: '', scope: 'project', source: 'mousse-project' }
+const fileItem: FileMentionItem = { kind: 'file', path: 'src/components/ChatComposer.tsx', positions: [15, 16, 17, 18] }
+const folderItem: FileMentionItem = { kind: 'directory', path: 'src/shared', positions: [4, 5] }
+const otherFileItem: FileMentionItem = { kind: 'file', path: 'README.md', positions: [] }
 
 describe('mention suggestion list', () => {
   it('marks matched characters of the basename and puts the parent folder on the second line', () => {
@@ -43,7 +42,7 @@ describe('mention suggestion list', () => {
   })
 
   it('shows a skill with its source and description, the query marked', () => {
-    const html = renderToStaticMarkup(createElement(MentionRowContent, { item: skillItem, query: 'rev' }))
+    const html = renderToStaticMarkup(createElement(SkillRowContent, { skill, query: 'rev' }))
     expect(html).toContain('<mark>rev</mark>iew')
     expect(html).toContain('aria-label="Project"')
     expect(html).toContain('Review a change')
@@ -74,7 +73,7 @@ describe('mention suggestion list', () => {
   })
 
   it('renders one option per row with the selected one flagged, keeping the shared ids', () => {
-    const rows = [skillItem, fileItem, folderItem].map(
+    const rows = [otherFileItem, fileItem, folderItem].map(
       (item, index): SuggestionRow => ({ key: String(index), content: createElement(MentionRowContent, { item }) })
     )
     const html = renderList(rows, 1)

@@ -1,6 +1,6 @@
 import type { ComponentType, ReactNode } from 'react'
 import { File, Folder, Link2, Settings, User } from '../lib/icons'
-import type { ComposerSkill, MentionItem } from '../../shared/composerCommands'
+import type { ComposerSkill, FileMentionItem } from '../../shared/composerCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isManagedSource, sourceLabel } from './integrations/integrationUi'
 
@@ -197,9 +197,8 @@ export function CommandRowContent({ label, description, query = '' }: { label: s
   )
 }
 
-/** One `@` picker row: a skill, or a file or folder with its parent folder on the second line. */
-export function MentionRowContent({ item, query = '' }: { item: MentionItem<ComposerSkill>; query?: string }) {
-  if (item.kind === 'skill') return <SkillRowContent skill={item.skill} query={query} />
+/** One `@` picker row: a file or folder with its parent folder on the second line. */
+export function MentionRowContent({ item }: { item: FileMentionItem }) {
   const { name, dir } = splitMentionPath(item.path, item.positions)
   const isFolder = item.kind === 'directory'
   return (
