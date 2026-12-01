@@ -131,7 +131,7 @@
         "src/renderer/App.tsx"
       ],
       "claimedAt": "2026-12-01T07:45:17.957Z",
-      "expiresAt": "2026-12-01T09:45:17.957Z"
+      "expiresAt": "2026-12-01T10:17:06.042Z"
     },
     {
       "task": "worktree-cleanup-on-merge-archive-idle",
