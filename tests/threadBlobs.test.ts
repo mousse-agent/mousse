@@ -201,9 +201,12 @@ describe('thread blobs', () => {
     store.save(dir, { messages: loaded })
     expect(blobFiles(dir)).toHaveLength(1)
     // A blob written moments ago (a save still committing elsewhere) is not taken, even unreferenced.
-    writeBlob(dir, { sha256: encodeRow({ data: dropped, mimeType: 'image/png' } as never).blobs[0]!.sha256, kind: 'base64', data: dropped })
+    const droppedHash = encodeRow({ data: dropped, mimeType: 'image/png' } as never).blobs[0]!.sha256
+    writeBlob(dir, { sha256: droppedHash, kind: 'base64', data: dropped })
     expect(client.callSync('collectBlobs', dir)).toBe(0)
-    expect(client.callSync('collectBlobs', dir, 0)).toBe(1)
+    // Once it is old, it goes.
+    makeOld(blobPath(dir, droppedHash))
+    expect(client.callSync('collectBlobs', dir)).toBe(1)
     expect(new ThreadDbStore(client).load(dir).messages[0]!.images![0]!.data).toBe(kept)
   })
 })
