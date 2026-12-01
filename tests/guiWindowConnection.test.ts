@@ -16,6 +16,8 @@ import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { AttachedBrowserHost } from '../src/main/browser/AttachedBrowserHost'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
+import { newId } from '../src/shared/net'
+import { qualifyId } from '../src/shared/threadRef'
 
 type Internals = {
   windowSessions: Map<number, { client: LocalMmsClient }>
@@ -98,6 +100,33 @@ describe("a window's own service connection", () => {
     gui.on('window-event', ({ senderId, event }: { senderId: number; event: ProtocolEvent }) => { if (senderId === 901) events.push(event.type) })
     await gui.runWithSender(sender, () => gui.request('threads.create', { name: 'After' }))
     await vi.waitFor(() => expect(events).toContain('threads.row'))
+  })
+
+  it('holds the thread the window shows again on the new connection, a thread of another computer too', async () => {
+    // The service lets go of what a lost connection held. Unheld, another computer's thread stops streaming
+    // here after a while, and the window keeps its old transcript.
+    const shown = qualifyId(newId('node'), 'thread-on-pc')
+    gui.setShownThreadSource((senderId) => (senderId === 903 ? shown : null))
+    const sent: Array<{ client: LocalMmsClient; method: string; params: unknown }> = []
+    const request = LocalMmsClient.prototype.request
+    vi.spyOn(LocalMmsClient.prototype, 'request').mockImplementation(function (this: LocalMmsClient, method: string, params?: unknown) {
+      sent.push({ client: this, method, params })
+      return request.call(this, method, params as never)
+    } as typeof request)
+    await gui.prepareWindow(windowSender(903))
+    const internals = gui as unknown as Internals
+    const first = internals.windowSessions.get(903)!.client
+    const reopened = vi.fn()
+    gui.on('window-session-reopened', reopened)
+
+    ;(first as unknown as { socket: { destroy: () => void } }).socket.destroy()
+    await vi.waitFor(() => expect(reopened).toHaveBeenCalledWith({ senderId: 903 }), { timeout: 5_000 })
+    const second = internals.windowSessions.get(903)!.client
+    const focused = (client: LocalMmsClient) => sent.filter((call) => call.client === client && call.method === 'threads.focus').map((call) => call.params)
+    expect(focused(first)).toEqual([{ threadId: shown, focused: true }])
+    expect(focused(second)).toEqual([{ threadId: shown, focused: true }])
+    vi.restoreAllMocks()
+    gui.setShownThreadSource(null)
   })
 
   it("is not opened again after main closed it itself", async () => {
