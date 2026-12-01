@@ -30,7 +30,7 @@ let invoices: string
  */
 const codexOnLinux = codexBotSandboxSupport({
   platform: 'linux',
-  program: { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, codexPackage: '/opt/codex' },
+  program: { launch: { path: '/opt/codex/bin/codex', command: '/opt/codex/bin/codex', args: [] }, env: { PATH: '/usr/bin' }, args: [], codexPackage: '/opt/codex' },
   run: async () => ({ code: 0, output: '' })
 })
 
