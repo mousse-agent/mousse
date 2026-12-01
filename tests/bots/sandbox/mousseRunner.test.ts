@@ -7,7 +7,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -87,6 +87,10 @@ describe('Seatbelt: what a held command reaches on macOS', () => {
     expect(lines.indexOf('(deny network-outbound (remote ip))')).toBeLessThan(lines.indexOf('(allow network-outbound (remote ip "localhost:41234"))'))
     expect(lines.filter((line) => line.startsWith('(allow network-outbound'))).toEqual(['(allow network-outbound (remote ip "localhost:41234"))'])
     expect(profile).toContain('(deny network-outbound (literal "/private/var/run/mDNSResponder"))')
+    // No local socket either: this computer's services are reached only as Direct reaches them.
+    expect(lines.indexOf('(deny network-outbound (remote unix-socket))')).toBeGreaterThan(-1)
+    // Other bots' private temporary folders are never readable.
+    expect(profile).toContain('(deny file-read* (regex #"^/Users/Shared/mb[0-9a-f]{10}(/|$)"))')
     expect(() => seatbeltProfile({ ...input, network: { kind: 'public' } })).toThrow()
     expect(() => seatbeltProfile({ ...input, network: { kind: 'public' }, proxyPort: 0 })).toThrow()
   })
@@ -364,5 +368,14 @@ describe.runIf(SANDBOX_EXEC)("macOS: a held command with the public web reaches 
     })
     expect(await run(`curl -sS -m 5 -x http://127.0.0.1:${proxy.port} http://127.0.0.1:${port}/`)).toContain('hello from the site')
     expect(await run(`curl -sS -m 5 --noproxy '*' http://127.0.0.1:${port}/ || echo refused`)).toContain('refused')
+    // A local socket of a service on this computer is closed too.
+    const socket = join(base, 'svc.sock')
+    const service = createNetServer((connection) => connection.end('hello from the socket'))
+    await new Promise<void>((resolve) => service.listen(socket, resolve))
+    try {
+      expect(await run(`/usr/bin/nc -U "${socket}" </dev/null || echo refused`)).not.toContain('hello from the socket')
+    } finally {
+      service.close()
+    }
   })
 })

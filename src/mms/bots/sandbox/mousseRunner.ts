@@ -329,13 +329,16 @@ export function seatbeltProfile(input: { writable: readonly string[]; readable: 
     '(version 1)',
     '(allow default)',
     `(deny file-read* (subpath ${sbString(input.home)}))`,
+    // Every bot's own temporary folder of Claude Code's (`claudeMacBotTemp`): never another bot's commands'.
+    '(deny file-read* (regex #"^/Users/Shared/mb[0-9a-f]{10}(/|$)"))',
     ...(mine.length ? [`(allow file-read* ${mine.map((path) => `(subpath ${sbString(path)})`).join(' ')})`] : []),
     // The links on the way to the bot's folders, each alone: what they point to stays as the rules above say.
     ...(input.links?.length ? [`(allow file-read* ${input.links.map((path) => `(literal ${sbString(path)})`).join(' ')})`] : []),
     '(deny file-write*)',
     `(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/")${input.writable.map((path) => ` (subpath ${sbString(path)})`).join('')})`,
     ...(input.network.kind !== 'direct' && input.network.kind !== 'open' ? ['(deny network-outbound (remote ip))', '(deny network-inbound (local ip))', '(deny network-bind (local ip))', '(deny network-outbound (literal "/private/var/run/mDNSResponder"))'] : []),
-    ...(input.network.kind === 'public' ? [`(allow network-outbound (remote ip "localhost:${input.proxyPort}"))`] : [])
+    // The public web: no local socket either, so this computer's services are reached only as Direct reaches them.
+    ...(input.network.kind === 'public' ? ['(deny network-outbound (remote unix-socket))', `(allow network-outbound (remote ip "localhost:${input.proxyPort}"))`] : [])
   ]
   return lines.join('\n')
 }

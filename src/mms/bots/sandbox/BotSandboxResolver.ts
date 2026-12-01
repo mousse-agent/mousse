@@ -80,6 +80,9 @@ export class BotSandboxResolver {
     if (!allowance) return policy
     if (allowance.access === 'outside') return { kind: 'open', revision: policy.revision, allowance: allowance.id }
     const direct = await this.resolveWith(botId, target, launch, { kind: 'direct' })
+    // The owner may have changed the setting, or removed the allowance, while it was probed: what holds now decides.
+    const now = this.deps.setting(botId)
+    if (now.revision !== policy.revision || !now.allowances?.some((kept) => kept.id === allowance.id)) return this.resolveNow(botId, target, launch)
     return direct.kind === 'held' ? { ...direct, allowance: allowance.id } : policy
   }
 

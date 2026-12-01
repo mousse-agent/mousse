@@ -312,7 +312,7 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
     // `/` can't be listed: no sandbox is built with fewer folders closed; it throws instead (and the gate refuses, below).
     expect(() => claudeLockedSandbox({ workspace, temps: ['/tmp'], home: '/home/owner', platform: 'linux', tops: () => { throw new Error('EACCES') } })).toThrow()
     // On macOS, the home folder only.
-    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner'])
+    expect(claudeLockedSandbox({ workspace, temps: [], home: '/Users/owner', platform: 'darwin', tops: () => tops }).filesystem!.denyRead).toEqual(['/Users/owner', '/Users/Shared'])
     await finish(f, payload, 'completed', { text: 'Done.' })
   })
 
@@ -386,6 +386,8 @@ describe('"Run commands" at each runtime\'s own gate (the owner\'s Claude Code a
         expect(sandbox.filesystem.allowRead).toContain(temp!.dir)
         expect(sandbox.filesystem.denyWrite).toEqual(expect.arrayContaining(['/private/tmp', ...temp!.shared]))
         expect(sandbox.filesystem.denyRead).toEqual(expect.arrayContaining(temp!.shared))
+        // Every bot's private folder sits beside it: all closed to its reads but its own.
+        expect(sandbox.filesystem.denyRead).toContain('/Users/Shared')
       } else expect(temp).toBeUndefined()
       // A folder of that name another account made, or opened to others, is never used as it is.
       chmodSync(temp?.dir ?? root, 0o777)

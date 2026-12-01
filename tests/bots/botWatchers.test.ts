@@ -595,6 +595,15 @@ describe("a background command the sandbox can't start waits on the owner's card
     expect(await woken(launch.id)).toContain(WATCHER_ALLOWED_WORDS.kept)
   })
 
+  // The real runner can't start on Windows: there an allowance for it would let commands out.
+  it.runIf(process.platform === 'win32')('with the runner turned off (MOUSSE_BOT_RUNNER=legacy) no allowance applies: nothing tracks what it would start', async () => {
+    await f.bots.setSandbox(botId, { addAllowance: { id: 'sa-1', access: 'outside', reason: 'unsupported_os', at: '2026-12-01T00:00:00.000Z' } })
+    expect(await f.bots.sandboxForRunner(botId, 'watcher')).toMatchObject({ kind: 'open', allowance: 'sa-1' })
+    vi.stubEnv('MOUSSE_BOT_RUNNER', 'legacy')
+    expect(await f.bots.sandboxForRunner(botId, 'watcher')).toMatchObject({ kind: 'unavailable', reason: 'unsupported_os' })
+    vi.unstubAllEnvs()
+  })
+
   it('removing what the owner kept allowing stops the background commands it let start, and their wake says why', async () => {
     const { launch, pidFile } = await kept('sleep')
     const view = await answer(launch.id, 'keep_allowing') as BotSandboxView
@@ -728,5 +737,8 @@ describe('watch_start retried under the same key', () => {
     expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, input)).toThrow(WATCH_REQUEST_HELD)
     await finish(f, turn.payload, 'completed', { text: 'Waiting on your card.' })
     expect((await f.bots.service.sandboxGet(botId)).launches).toHaveLength(1)
+    // Once the card no longer keeps it, a retry says what became of it by its id, never that it still waits.
+    await f.bots.service.sandboxSet(botId, { network: { kind: 'blocked' } })
+    expect(f.bots.tools.watchers!.start(botId, turn.activation.id, input)).toMatchObject({ replayed: true })
   })
 })

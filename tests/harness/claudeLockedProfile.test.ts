@@ -500,7 +500,9 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
       // scratch folder, and Mousse's proxy for npm, pip and Node's fetch. Read by a real shell where there is one.
       if (policy.kind === 'held') {
         const file = options.env!.CLAUDE_ENV_FILE!
-        expect(file.startsWith(dirs.scratch)).toBe(true)
+        // Never in a folder the bot's commands write (a link there could turn Mousse's write elsewhere); they read this file alone.
+        expect(file.startsWith(dirs.scratch)).toBe(false)
+        expect((settingsOf(options).sandbox as { filesystem: { allowRead: string[] } }).filesystem.allowRead).toContain(file)
         const sourced = spawnSync('sh', ['-c', '. "$0"; printf "%s|%s|%s|%s" "$GH_CONFIG_DIR" "$npm_config_https_proxy" "$PIP_PROXY" "$NODE_USE_ENV_PROXY"', file], { env: { PATH: process.env.PATH ?? '', HTTPS_PROXY: 'http://localhost:4242' }, encoding: 'utf8' })
         if (!sourced.error) expect(sourced.stdout).toBe(`${posix.join(dirs.scratch, 'gh')}|http://localhost:4242|http://localhost:4242|1`)
         else expect(readFileSync(file, 'utf8')).toContain('NODE_USE_ENV_PROXY=1')
@@ -1072,7 +1074,7 @@ describe('locked Claude Code: shell (item 15)', () => {
     const sandbox = claudeLockedSandbox({ workspace: { roots: ['/home/me/site'], access: 'read', scratch: '/p/bots/scratch/a' }, temps: ['/nowhere/tmp', '/nowhere/var/tmp'], home: '/home/me', platform: 'darwin' })
     expect(sandbox).toMatchObject({
       enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false, excludedCommands: [], enableWeakerNestedSandbox: false,
-      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
+      filesystem: { allowWrite: ['/p/bots/scratch/a'], denyWrite: ['/home/me/site', '/nowhere/tmp', '/nowhere/var/tmp'], denyRead: ['/home/me', '/Users/Shared'], allowRead: ['/home/me/site', '/p/bots/scratch/a'] },
       network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false, allowAllUnixSockets: false }
     })
     expect(sandbox.credentials?.envVars).toEqual(expect.arrayContaining([{ name: 'ANTHROPIC_API_KEY', mode: 'deny' }]))

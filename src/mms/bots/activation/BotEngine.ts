@@ -1199,7 +1199,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
     this.fileAccess = new BotFileAccess({ store: host.store, profileHome: host.profileHome, ...(host.platform ? { platform: host.platform as NodeJS.Platform } : {}) })
     this.sandboxes = new BotSandboxResolver({
-      setting: (botId) => this.sandboxSetting(botId),
+      // With the runner off (`MOUSSE_BOT_RUNNER=legacy`) no allowance applies: only the runner tracks what one lets start.
+      setting: (botId) => {
+        const setting = this.sandboxSetting(botId)
+        if (!setting.allowances || botRunnerRoute() === 'runner') return setting
+        const { allowances: _off, ...rest } = setting
+        return rest
+      },
       support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
       // A bot's turns work in its files folder (the Codex adapter's `cwd`), whose project settings a runtime may load.
       folder: (botId) => this.filesFolder(botId)
@@ -12330,10 +12336,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError('invalid_params', "You can't start a background command from here. Say in your reply what you would run.")
     // A retry under the same key (the call's clientRequestId) starts nothing: it is answered as the first call was.
     const receiptKey = input.requestKey ? `${WATCH_REQUEST_KEY_PREFIX}${createHash('sha256').update(input.requestKey).digest('hex').slice(0, 32)}` : undefined
-    const receipt = receiptKey ? watchReceiptOf(this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, receiptKey)?.value) : undefined
+    const kept = receiptKey ? watchReceiptOf(this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, receiptKey)?.value) : undefined
+    const receipt = kept && Date.parse(kept.until) >= this.now() - WATCH_RECEIPT_MS ? kept : undefined
     if (receipt) {
       if (receipt.command !== input.command.trim()) throw new BotEngineError('invalid_params', WATCH_REQUEST_OTHER_COMMAND)
-      if (receipt.held) throw new BotEngineError('sandbox_unavailable', WATCH_REQUEST_HELD)
+      // Still waiting on the owner's card: said so; otherwise it ran, or ended without running, as its id shows.
+      if (receipt.held && this.runner.holds(receipt.watcherId)) throw new BotEngineError('sandbox_unavailable', WATCH_REQUEST_HELD)
       return { watcherId: receipt.watcherId, until: receipt.until, replayed: true }
     }
     const command = input.command.trim()
@@ -12543,6 +12551,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (now.revision !== revision || now.sandbox !== 'on' || !now.allowances?.some((kept) => kept.id === allowance.id)) {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now })
+      }
+      // Paused, or Run commands taken away, while the allowance was saved: it doesn't start (the allowance stays).
+      if (this.store.registry(botId)?.pausedReason) {
+        this.dropHeldWatcher(launchId, 'held_paused')
+        throw new BotEngineError('bot_paused', 'This bot is paused, so the command was dropped. Resume it, then ask it to run the command again.')
+      }
+      if (!this.holdsCommands(botId) || (held.start.destructive && !this.holdsFullCommands(botId))) {
+        this.dropHeldWatcher(launchId, 'held_unpermitted')
+        throw new BotEngineError('permission_required', this.holdsCommands(botId) ? 'This command needs Full commands, which this bot no longer has, so it was dropped.' : 'This bot no longer has Run commands, so the command was dropped.')
       }
       // This command was kept for the card's reason: it starts as the allowance lets background commands start for it.
       policy = allowance.access === 'direct'
