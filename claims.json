@@ -90,6 +90,17 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
+      "task": "fix-nightly-207-file-access-inode",
+      "session": "Animatrix-a4b91d",
+      "machine": "Animatrix",
+      "branch": "fix-nightly-207-file-access-inode",
+      "paths": [
+        "tests/bots/botFileAccess.test.ts"
+      ],
+      "claimedAt": "2026-12-01T06:59:12.652Z",
+      "expiresAt": "2026-12-01T08:59:12.652Z"
+    },
+    {
       "task": "fix/thread-bot-mentions",
       "session": "Animatrix-14ef8e",
       "machine": "Animatrix",
