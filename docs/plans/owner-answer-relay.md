@@ -23,12 +23,13 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
 6. A stale, forgotten, edited-away or misbound source fails closed: nothing is sent, and the bot is told why.
 7. A binding is consumed at most once, under any call key. A retry of the same call replays its recorded outcome. A
    crash between settling and recording reports "uncertain" and never sends again.
-8. Forwarded words stay out of automatic handoffs, forks and the search index. The copy Mousse shows is drawn from
-   structured data and follows Forget, a wipe of the bot's history, a reset and a purge. The words a model already
-   received stay in its provider session. Mousse says so and does not claim otherwise.
+8. Forwarded words stay out of automatic handoffs, forks and the search index. Mousse keeps them in one place, the
+   answered row; the `question_ask` tool row keeps a fixed line instead. That copy follows Forget, a wipe of the bot's
+   history, a reset and a purge. A fork of a thread holding one never branches its provider session. The words a model
+   already received stay in its provider session. Mousse says so and does not claim otherwise.
 9. Words that hold a value saved as a secret are never forwarded. That means the target thread's secrets, the bot's,
-   and the profile's store. A secret check that can't be read refuses. A value saved as a secret later is masked in
-   the row wherever it is kept or shown, as every transcript string is.
+   and the profile's store. A secret check that can't be read refuses, and so do secret files that can't be read. A
+   value saved as a secret later is masked in the row wherever it is kept or shown, as every transcript string is.
 10. A thread question shown in the bot's chat closes once the thread no longer waits on it: answered there, withdrawn,
     or its run ended. At startup every shown question whose request is gone closes, because a waiting question never
     outlives the process that asked it.
@@ -37,7 +38,9 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
 
 - **Showing the question.** The bot calls its chat `question_ask` with `threadRequest: <requestId>`. Mousse reads the
   live request and fills the bubble with the canonical prompt and option labels. The bubble names the thread. The bot
-  writes none of the question. Refused unless all of these hold:
+  writes none of the question. Options that can't be buttons (more than five, or a label too long) are listed in the
+  question's words, and the owner answers in words. Two threads asking the same words are two questions. Refused
+  unless all of these hold:
   - the thread was started by this bot and is supervised by it (`supervisorOf`)
   - the request is a waiting question from the allowlisted origin
   - the request has exactly one question
@@ -48,7 +51,8 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
   - the bot owns the question
   - the target named in the question matches the request
   - the question is answered by the owner
-  - the owner's row is in this very turn (exact-row delivery, from C)
+  - the owner's row is in this very turn (exact-row delivery, from C), and the turn has read it: a reply that joined a
+    running turn counts once its note is applied
   - the row is not redacted and has no attachments
 
   Mousse then refuses words holding a saved secret, reserves the binding in `bots.db`, settles through
@@ -60,14 +64,18 @@ receipt are grafted in, and so are A's whole-message rule and redaction checks.
   - how (typed or tapped)
   - the source link
 
-  No wrapper is needed, because this origin's result format is Mousse's own.
-- **Transcript.** One system row. Its `content` is a fixed line without the owner's words. Its `ownerRelay` field holds
-  the words and the source. The chat draws it as the answered-question row: "Answered in your chat with <bot>", the
-  exact words, and an Open link to `mousse://bot/<id>/message/<messageId>`. Handoff skips system rows. The search index
-  sees only the fixed line.
-- **Forget.** Redacting the owner's row blanks the `ownerRelay` words in each thread the binding reached. The row then
-  reads "Forgotten". A binding that was not yet consumed then fails closed.
-  - Forget runs after the chat's Forget, the memory admin's Forget, and at startup.
+  No wrapper is needed, because this origin's result format is Mousse's own. `relayed` comes first, so a result cut to
+  its head still says so, and the transcript keeps the tool row's output as a fixed line (`keptToolOutput`).
+- **Transcript.** One system row, saved at once. Its `content` is a fixed line without the owner's words. Its
+  `ownerRelay` field holds the words and the source. The chat draws it as the answered-question row: "Answered in your
+  chat with <bot>", the exact words, and an Open link to `mousse://bot/<id>/message/<messageId>`; the same link opens
+  that message where an agent cites it. Handoff skips system rows. The search index sees only the fixed line.
+- **Forks.** A fork whose source holds a relayed answer is portable: the adapters branch the whole provider session,
+  which holds the words.
+- **Forget.** Redacting the owner's row blanks the `ownerRelay` words in each thread the binding reached, and saves the
+  thread at once. The row then reads "Forgotten". A binding that was not yet consumed then fails closed.
+  - Forget runs after the chat's Forget, the memory admin's Forget, a reset, a restore from the trash, and at startup.
+  - A thread in the trash keeps its row to do: a restore would bring it back, so the restore carries the Forget over.
   - Wiping the bot's history and a reset blank every delivered row first, then close every binding not used yet. A
     purge does the same, and is refused until every row is blanked, so its sweep tries again.
   - Where each binding stands (`owner-reply:` in `bot_memory_state`, no words) outlives a wipe, so none is reused.
