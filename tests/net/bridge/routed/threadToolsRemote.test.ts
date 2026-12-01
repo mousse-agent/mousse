@@ -232,8 +232,9 @@ describe('the thread tools on a thread launched on another computer (issue #1160
   }, 120_000)
 
   // A run's final reply there links that computer's threads by their own ids. An agent here reads them as this computer
-  // names them (thread_wait, and a run.result event in thread_read), and sending one back gives that computer its own id.
-  it('reads a thread link in a run\'s final reply there as this computer names it, and sends it back as that computer does', async () => {
+  // names them (thread_wait, and a run.result event in thread_read), and sending one back keeps the computer it names, so
+  // that computer reads it as its own thread or nothing, never as a plain id another computer might list.
+  it('reads a thread link in a run\'s final reply there as this computer names it, and sends it back naming that computer', async () => {
     standInForTurns()
     const { tool, launch } = await launcher()
     const { id, runId } = await launch('Split the work.')
@@ -249,7 +250,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const sent = await tool('thread_send', { threadId: id, content: `Check ${named} first.`, clientRequestId: `echo-${seq}` })
     expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
     await vi.waitFor(() => expect(turns).toHaveLength(1))
-    expect(String(turns[0]!.input.content)).toContain(`Check mousse://thread/${child.id} first.`)
+    expect(String(turns[0]!.input.content)).toContain(`Check ${named} first.`)
   }, 120_000)
 
   it('on a computer without runs.wait, asks the run\'s status every few seconds instead', async () => {
@@ -1255,9 +1256,12 @@ describe('a thread link pasted from another computer', () => {
     const thread = t.owner.threads.createThread(name, undefined, undefined, { started: true } as never)
     if (messages) t.owner.threads.saveThreadData(thread.id, { ...t.owner.threads.loadThreadData(thread.id), messages: messages as never })
     else (t.owner.orchestrator as unknown as Loose).noteAgentLaunch(thread.id, `Notes of ${name}`)
-    const lists = (t.caller as unknown as { bridge: { lists: { reconcile(): Promise<void>; row(id: string): unknown } } }).bridge.lists
-    await lists.reconcile()
-    await vi.waitFor(() => expect(lists.row(t.qualified(thread.id))).toBeDefined(), { timeout: 20_000 })
+    const lists = (t.caller as unknown as { bridge: { lists: { reconcile(): Promise<void>; locate(id: string): string[] } } }).bridge.lists
+    // Reconciled while it waits: an earlier test in this file turns that computer's sharing off and on again.
+    await vi.waitFor(async () => {
+      await lists.reconcile()
+      expect(lists.locate(thread.id)).toEqual([t.qualified(thread.id)])
+    }, { timeout: 30_000, interval: 500 })
     return thread
   }
   /** Every routed call this computer makes, and the most open at once. */
