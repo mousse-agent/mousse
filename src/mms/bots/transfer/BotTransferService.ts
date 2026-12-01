@@ -57,6 +57,7 @@ import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotPauseReason, BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
+import { ownerAskOperationOf } from '../ownerAsks'
 
 /** Transient memory state keys tied to source threads, runtime processes, or in-flight activations. */
 function isTransientMemoryStateKey(key: string): boolean {
@@ -887,7 +888,8 @@ export class BotTransferService {
       threadId: typeof row.thread_id === 'string' ? row.thread_id : null, runId: typeof row.run_id === 'string' ? row.run_id : null,
       workId: typeof row.work_id === 'string' ? row.work_id : null,
       workEnded: row.work_ended === 1 || row.work_status === 'done' || row.work_status === 'failed' || row.work_status === 'cancelled',
-      createdAt: String(row.created_at), updatedAt: String(row.updated_at)
+      createdAt: String(row.created_at), updatedAt: String(row.updated_at),
+      ...(ownerAskOperationOf(row.payload_json) ? { operation: ownerAskOperationOf(row.payload_json) } : {})
     }))
 
     const usageSince = this.host.now() - BOT_USAGE_WINDOW_MS
@@ -1443,11 +1445,13 @@ export class BotTransferService {
             row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
         }
         for (const row of bundle.ownerLaunches ?? []) {
-          // The original computer owns the create/send receipts. No request payload moves with the bot.
+          // The original computer owns the create/send receipts. No request payload moves with the bot, only whether the
+          // row continued the ask rather than launching it.
           store.run(
             `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
-            row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination, row.limit,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
+            row.operation === 'continue' || row.operation === 'recover' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
             row.state === 'launched' || row.state === 'refused' || row.state === 'failed' ? row.state : 'transferred',
             row.threadId, row.runId ?? null, row.workId, row.workEnded === true ? 1 : 0, row.createdAt, row.updatedAt
           )

@@ -15,7 +15,7 @@ import type { BotJournalKind, BotJournalWho, BotMemoryEntry, BotMemoryForgetResu
 import type { Enforceability, ProviderSelection, RunPolicy } from '../../shared/harness/types'
 import type { BotStoreTx } from './store/BotStore'
 import type { BotMemoryStore } from './memory/BotMemoryStore'
-import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult } from './ownerAsks'
+import type { OwnerAskLaunch, OwnerAskLaunchKind, OwnerAskLaunchResult, OwnerAskTarget } from './ownerAsks'
 
 /**
  * The seams between Bot Phase 1's work packages (docs/plans/bot-architecture.md §7.1). `BotEngine`
@@ -79,8 +79,14 @@ export interface BotToolHost {
   ownerAsks?: {
     save(botId: string, from: string, texts: readonly string[], memory: BotMemoryStore): Array<{ ask: string; item: string; text?: string }>
     reserve<T>(botId: string, from: string, caller: string, input: {
-      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string
+      ask?: string; kind: OwnerAskLaunchKind; destination: string; payload: T; retryFrom?: string; target?: OwnerAskTarget
     }): OwnerAskLaunch<T> | undefined
+    /**
+     * A send with no saved ask that `reserve` let through, to a thread here: the run a restart cut off there that it
+     * carries on (`recover`), and, for a restart the owner's tap chose, the key that makes it that tap's one operation on
+     * the thread (`key`, after the turn's request prefix). Throws when the turn may not send it now, with the next step.
+     */
+    unsavedSend(botId: string, from: string, threadId: string, target: OwnerAskTarget): { recover?: string; key?: string }
     settle(botId: string, from: string, launch: OwnerAskLaunch, result: OwnerAskLaunchResult & {
       title?: string; project?: string; sent?: string
     }): { jobId: string } | undefined

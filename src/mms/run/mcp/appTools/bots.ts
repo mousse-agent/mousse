@@ -7,7 +7,7 @@ import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pic
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
 import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { BotSubagentView } from '../../../../shared/bots/personal/authority'
-import { DEFAULT_ANSWER_AFTER_MINUTES, DEFAULT_NUDGE_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_QUESTIONS_PER_CALL, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
+import { DEFAULT_ANSWER_AFTER_MINUTES, DEFAULT_NUDGE_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_QUESTIONS_PER_CALL, MAX_RESTART_CHOICE_JOBS, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
 import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_CHARS, MAX_FACT_LABEL_CHARS, MAX_FACT_ROWS, MAX_FACT_VALUE_CHARS, MAX_GALLERY_CAPTION_CHARS, MAX_GALLERY_FILES, MAX_PROGRESS_LABEL_CHARS, MAX_PROGRESS_NOTE_CHARS } from '../../../../shared/bots/personal/cards'
 import { shortModelName } from '../../../../shared/modelNames'
 import { botScheduleLabel } from '../../../../shared/scheduleLabel'
@@ -118,7 +118,9 @@ const questionFields = {
     Type.String({ description: `A short label, at most ${MAX_CHOICE_LABEL_CHARS} characters.` }),
     Type.Object({
       label: Type.String({ description: `At most ${MAX_CHOICE_LABEL_CHARS} characters.` }),
-      detail: Type.Optional(Type.String({ description: `A line more on it, at most ${MAX_CHOICE_DETAIL_CHARS} characters.` }))
+      detail: Type.Optional(Type.String({ description: `A line more on it, at most ${MAX_CHOICE_DETAIL_CHARS} characters.` })),
+      restart: Type.Optional(Type.Array(Type.String(), { description: `Chat only: the ids of your jobs (job_…, at most ${MAX_RESTART_CHOICE_JOBS}) your owner's tap on this choice restarts, even ones they stopped. Mousse shows their titles on the choice.` })),
+      start: Type.Optional(Type.String({ description: 'Chat only: one line of work your owner\'s tap on this choice approves. That turn saves exactly this line with asks_save and starts it; Mousse shows it on the choice.' }))
     })
   ]), { description: `${MIN_QUESTION_CHOICES} to ${MAX_QUESTION_CHOICES} answers to tap, each different.` })),
   yesNo: Type.Optional(Type.Literal(true, { description: 'The answers are Yes and No (instead of choices).' })),

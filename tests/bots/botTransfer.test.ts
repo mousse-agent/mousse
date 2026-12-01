@@ -162,6 +162,28 @@ describe('personal bot transfer engine', () => {
     expect(next?.key).not.toBe(launch.key)
   })
 
+  it('moves a saved ask’s continuation as one, so its launch stays the attempt a retry names on the destination', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const f = src.fixture
+    const { botId } = await createBot(f, { name: 'Example', reply: 'Hello.' })
+    const post = await f.bots.service.chatSend({ botId, text: 'Fix the login page.', clientRequestId: 'thread-to-move' })
+    const owner = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const chat = await start(f, owner.id)
+    src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: owner.id, sourceKey: `bm:${post.message.id}`, text: post.message.text })
+    const source = f.bots.tools.ownerAsks!
+    const [saved] = source.save(botId, owner.id, ['Fix the login page'], src.memory)
+    const launch = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'thread', destination: 'project', payload: { title: 'Login' } })!
+    source.settle(botId, owner.id, launch, { threadId: 'login-thread', runId: 'run-1', sent: 'Fix it.', title: 'Login' })
+    const more = source.reserve(botId, owner.id, chat.payload.threadId, { ask: saved!.ask, kind: 'send', destination: 'login-thread', payload: { content: 'Also signup.' }, target: {} })!
+    expect(more).toMatchObject({ operation: 'continue' })
+    source.settle(botId, owner.id, more, { threadId: 'login-thread', runId: 'run-2', sent: 'Also signup.' })
+    expect(source.attempt(botId, saved!.ask)).toBe(launch.key)
+    await finish(f, chat.payload, 'completed', { text: 'Done.' })
+    await transferDirect(f, dst.fixture, botId, 'trf_askcontinues01')
+    expect(dst.fixture.bots.tools.ownerAsks!.attempt(botId, saved!.ask)).toBe(launch.key)
+  })
+
   it("carries the owner's command sandbox setting; it starts again at revision 1 on the destination", async () => {
     const src = makeProfile()
     const dst = makeProfile()

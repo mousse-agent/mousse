@@ -2336,6 +2336,31 @@ export class BotStore {
     })
   }
 
+  /**
+   * Job `id` works again for its owner's ask (a continuation or a restart's recovery on its thread): the same row runs
+   * again, its earlier result line kept until the thread reports anew, so the ask keeps one job however often its thread
+   * goes idle. A job whose thread is gone stays gone, and one row of the ask open already is returned as it is. Undefined
+   * when it can't run again.
+   */
+  reopenJob(id: string): BotJob | undefined {
+    return this.db.transaction(() => {
+      const job = this.job(id)
+      if (!job || job.state === 'gone') return undefined
+      if (!job.endedAt) return job
+      if (job.ownerAsk && this.get('SELECT 1 FROM bot_jobs WHERE owner_ask_id = ? AND ended_at IS NULL AND id <> ?', job.ownerAsk, id)) return undefined
+      this.run("UPDATE bot_jobs SET state = 'running', ended_at = NULL, updated_at = ? WHERE id = ? AND ended_at IS NOT NULL", this.now(), id)
+      return this.job(id)
+    })
+  }
+
+  /**
+   * Removes a follow-up row the thread observer opened on its own (no turn, no ask, no notice sent yet) when it turns
+   * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
+   */
+  dropObservedFollowUp(id: string): boolean {
+    return this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+  }
+
   /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */
   jobsOfOwnerAsk(botId: string, ownerAsk: string): BotJob[] {
     return this.all('SELECT * FROM bot_jobs WHERE bot_id = ? AND owner_ask_id = ? ORDER BY created_at DESC, rowid DESC', botId, ownerAsk).map(jobOf)

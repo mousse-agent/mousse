@@ -287,6 +287,11 @@ export interface BotTransferOwnerLaunchRow {
   workEnded: boolean
   createdAt: string
   updatedAt: string
+  /**
+   * A continuation of the ask on its thread (`OwnerAskOperation`), not a launch: kept so the destination still tells the
+   * ask's launch from the work that followed it. An older build leaves it out, and its rows read as launches.
+   */
+  operation?: 'continue' | 'recover'
 }
 
 export interface BotTransferTurnUsageRow {
