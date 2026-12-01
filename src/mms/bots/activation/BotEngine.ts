@@ -4561,7 +4561,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const entry of [...(this.sandboxCards.get(botId)?.keys() ?? [])]) {
       const launch = entry === RUNNER_ENTRY ? 'watcher' : 'work'
       entries[entry] = options.recheck ? await this.sandboxes.resolve(botId, sandboxTargetOf(entry), launch) : this.sandboxes.resolveNow(botId, sandboxTargetOf(entry), launch)
-      if (options.recheck && entries[entry].kind !== 'unavailable') this.sandboxStarts(botId, entry)
+      if (options.recheck && entries[entry].kind !== 'unavailable') this.sandboxCards.get(botId)?.delete(entry)
     }
     entries[sandboxEntry(target)] = policy
     if (runner) entries[RUNNER_ENTRY] = runner

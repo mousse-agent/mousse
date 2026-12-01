@@ -235,7 +235,7 @@ describe('the secrets a thread asked for', () => {
     await give('t1', 'day')
     expect(readFileSync(join(home, 'secrets', 'meta.json'), 'utf8')).not.toContain(VALUE)
     expect(JSON.stringify(vault.list())).not.toContain(VALUE)
-    expect(vault.list()).toEqual([{ name: 'API_TOKEN', keep: 'day', label: 'API token', expiresAt: '2026-11-16T10:00:00.000Z', threadId: 't1', createdAt: '2026-11-15T10:00:00.000Z' }])
+    expect(vault.list()).toEqual([{ name: 'API_TOKEN', keep: 'day', label: 'API token', expiresAt: '2026-11-16T10:00:00.000Z', threadId: 't1', threads: ['t1'], createdAt: '2026-11-15T10:00:00.000Z' }])
   })
 
   it('never overwrites another secret: a taken name gets the next free one, and the agent is told that name', async () => {
