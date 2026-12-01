@@ -4,9 +4,9 @@ import { ChevronRight, Shield } from '../../lib/icons'
 import type { BotDetail, BotSummary } from '../../../shared/bots/personal/chat'
 import type { SecretEntryView } from '../../../shared/secretRequests'
 import {
-  BOT_SANDBOX_INSTALL, BOT_SANDBOX_LABEL, BOT_SANDBOX_NETWORK_KINDS, BOT_SANDBOX_NETWORK_NAMES, BOT_SANDBOX_NETWORK_TIPS, BOT_SANDBOX_TURN_OFF, BOT_SANDBOX_WAITING,
+  BOT_SANDBOX_ALLOW_ONCE, BOT_SANDBOX_INSTALL, BOT_SANDBOX_KEEP_ALLOWING, BOT_SANDBOX_LABEL, BOT_SANDBOX_NETWORK_KINDS, BOT_SANDBOX_NETWORK_NAMES, BOT_SANDBOX_NETWORK_TIPS, BOT_SANDBOX_TURN_OFF, BOT_SANDBOX_WAITING,
   botSandboxCardActions, botSandboxCardPolicy, botSandboxCardTitle, botSandboxProblem, botSandboxReachLines, botSandboxReasonText, botSandboxState,
-  type BotSandboxCard, type BotSandboxCardAction, type BotSandboxGivenNetwork, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxReachLine
+  type BotSandboxCard, type BotSandboxCardAction, type BotSandboxGivenNetwork, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxReachLine
 } from '../../../shared/bots/personal/sandbox'
 import { useBotsStore } from '../../stores/botsStore'
 import { installKey, useBotSandbox } from '../../stores/botSandboxStore'
@@ -187,10 +187,10 @@ export function BotSandboxDialog({ bot, detail, onClose }: { bot: Pick<BotSummar
 /**
  * The buttons for a launcher that can't start, as the bot's computer can act on them now (`botSandboxCardActions`):
  * Repair (install what's missing, or start it again) and Turn off this limit. Allow once and Keep allowing need a
- * launch Mousse holds and can let through; `onAllow` is where they will act, and until a caller passes it they never
- * show.
+ * background command Mousse keeps and can let through (`BotSandboxCard.launch`): `onAllow` acts on it, and they show
+ * only while a caller passes it. `command`: that command, for their tooltips.
  */
-export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, card, onAllow }: {
+export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, card, onAllow, command }: {
   botId: string
   /** The card's own key (`installKey`), under which "nothing to install" is kept; the bot's in the dialog. */
   card?: string
@@ -199,6 +199,7 @@ export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, ca
   blocked: string | undefined
   entry?: string
   onAllow?: (action: Extract<BotSandboxCardAction, 'allow_once' | 'keep_allowing'>) => void
+  command?: string
 }) {
   const busy = useBotSandbox((s) => Boolean(s.busy[botId]))
   const installing = useBotSandbox((s) => Boolean(s.installing[botId]))
@@ -214,7 +215,9 @@ export function BotSandboxActions({ botId, policy, noInstall, blocked, entry, ca
             onClick={() => void store().repair(botId, install, entry, card)}>{BOT_SANDBOX_INSTALL}</button>
         case 'allow_once':
         case 'keep_allowing':
-          return <button key={action} type="button" className="settings-btn" disabled={off} onClick={() => onAllow?.(action)}>{action === 'allow_once' ? 'Allow once' : 'Keep allowing'}</button>
+          return <button key={action} type="button" className="settings-btn" disabled={off}
+            title={blocked ?? `${action === 'allow_once' ? 'Runs it once outside the sandbox' : 'Turns off the sandbox for this bot, then runs it'}${command ? `: ${command}` : ''}`}
+            onClick={() => onAllow?.(action)}>{action === 'allow_once' ? BOT_SANDBOX_ALLOW_ONCE : BOT_SANDBOX_KEEP_ALLOWING}</button>
         case 'turn_off':
           return <button key={action} type="button" className="settings-btn" disabled={off} title={blocked ?? 'Turns off the sandbox for this bot'}
             onClick={() => void store().set(botId, { sandbox: 'off' })}>{BOT_SANDBOX_TURN_OFF}</button>
@@ -241,6 +244,8 @@ export function BotSandboxCardRow({ botId, card, cardKey }: { botId: string; car
   // Until the bot's computer answers, the card stands as it was posted.
   const now = view ? botSandboxCardPolicy(view, card) : undefined
   const settled = now !== undefined && now.kind !== 'unavailable'
+  // The background command this card keeps, while the bot's computer still keeps it: Allow once and Keep allowing.
+  const launch = card.launch && view?.launches?.includes(card.launch.id) ? card.launch : undefined
   const policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }> = now?.kind === 'unavailable'
     ? now
     : { kind: 'unavailable', revision: 0, reason: card.reason, provider: card.provider ?? '', repair: card.repair }
@@ -249,7 +254,8 @@ export function BotSandboxCardRow({ botId, card, cardKey }: { botId: string; car
     <p className="bot-sandbox-text">{now?.kind === 'unavailable' ? botSandboxReasonText(now) : card.text}</p>
     <p className="bot-sandbox-state">{settled ? (now.kind === 'open' ? 'The sandbox is off now. Commands run like your own threads.' : 'The sandbox starts now.') : BOT_SANDBOX_WAITING}</p>
     {card.detail ? <details className="bot-sandbox-detail"><summary>Details</summary><div className="bot-sandbox-detail-text">{card.detail}</div></details> : null}
-    {settled ? null : <BotSandboxActions botId={botId} policy={policy} noInstall={noInstall} blocked={blocked} {...(card.entry !== undefined ? { entry: card.entry } : {})} card={remembered} />}
+    {settled ? null : <BotSandboxActions botId={botId} policy={policy} noInstall={noInstall} blocked={blocked} {...(card.entry !== undefined ? { entry: card.entry } : {})} card={remembered}
+      {...(launch ? { command: launch.command, onAllow: (action: BotSandboxLaunchAnswer) => void useBotSandbox.getState().allow(botId, launch, action) } : {})} />}
     {error ? <p className="bot-sandbox-state is-bad" role="alert">{error}</p> : null}
   </section>
 }

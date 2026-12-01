@@ -120,9 +120,9 @@ Mousse answers an editor's SSH connection itself (`src/mms/net/editor/endpoint/`
 
 The full licence text of each package is in its folder under `node_modules` and is included in every build.
 
-## windows-sys and the Rust standard library (the Windows SSH helper)
+## windows-sys and the Rust standard library (the Windows SSH helper and bot command runner)
 
-The Windows package carries `resources\editor-ssh\sshd.exe`, built from `native/sshd-helper` (Mousse's own code, in Rust). The program links the Rust standard library and these crates, unmodified and pinned in `native/sshd-helper/Cargo.lock`. Each is offered under MIT or Apache-2.0, and Mousse uses them under MIT.
+The Windows package carries `resources\editor-ssh\sshd.exe`, built from `native/sshd-helper`, and `resources\bot-runner\mousse-bot-run.exe`, built from `native/bot-runner` (both Mousse's own code, in Rust). Each program links the Rust standard library and these crates, unmodified and pinned in its `Cargo.lock`. Each is offered under MIT or Apache-2.0, and Mousse uses them under MIT.
 
 | Crate | Licence | Copyright |
 | --- | --- | --- |

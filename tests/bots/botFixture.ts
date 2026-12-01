@@ -289,7 +289,8 @@ export function botFixture(options: Pick<BotEngineHost, 'spawnWatcher' | 'platfo
     automationRuns.close()
     store.close()
     runDb.close()
-    rmSync(base, { recursive: true, force: true })
+    // On Windows a stopped background command's shell and runner can hold its folder a moment after the command itself ends.
+    rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
   }
   return fixture
 }

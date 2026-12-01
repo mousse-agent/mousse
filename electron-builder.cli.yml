@@ -63,9 +63,12 @@ win:
   icon: resources/icon.ico
   signExecutable: false
   # The helper of the SSH endpoint (scripts/build-sshd-helper.mjs); without it Windows uses its own OpenSSH server.
+  # The helper of bots' command runner (scripts/build-bot-runner.mjs); without it a bot's command runs without its Job object.
   extraResources:
     - from: native/sshd-helper/target/release/sshd.exe
       to: editor-ssh/sshd.exe
+    - from: native/bot-runner/target/release/mousse-bot-run.exe
+      to: bot-runner/mousse-bot-run.exe
 linux:
   target:
     - AppImage

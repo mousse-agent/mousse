@@ -137,15 +137,16 @@ import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf }
 import { botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
+import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -273,6 +274,17 @@ const EPOCH = new Date(0).toISOString()
 /** A held wake: what `addWake` would have set. */
 /** `device`: the other device the turn that set it was held to; the wake, once continued, keeps it. */
 interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn; ownerAsks?: string[] }
+/** Why a background command the runner kept never ran. */
+type HeldEndReason = Extract<BotWakeEndReason, 'held_changed' | 'held_expired' | 'held_restart' | 'held_paused' | 'held_unpermitted' | 'held_failed'>
+/** A checked background command, as `spawnWatcher` starts it; its wake (`bot_reminders`) is written already. */
+interface HeldWatcher {
+  command: string
+  title: string
+  match?: string
+  minutes: number
+  /** Destructive (`commandRisk`), started on Full commands: it stops if they go, and needs them to be let through. */
+  destructive: boolean
+}
 
 /** The launcher a sandbox policy is for, as a card and a waiting work name it: a provider entry, or Mousse's runner. */
 const RUNNER_ENTRY = 'mousse'
@@ -1145,6 +1157,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly sandboxNeeds = new Map<string, Set<string>>()
   /** The one owner of every bot's file access on this computer (docs/bots.md "File access"). */
   readonly fileAccess: BotFileAccess
+  /**
+   * Mousse's command runner (`commandRunner.ts`): which background commands started under which sandbox revision, and
+   * the ones it keeps for the owner's card because the sandbox can't start.
+   */
+  private readonly runner = new BotCommandRunner<HeldWatcher>({ revision: (botId) => this.sandboxSetting(botId).revision, now: () => this.now() })
+  /** Background commands the runner stopped because the sandbox got stricter: their wake says so (`watcherEnded`). */
+  private readonly revokedWatchers = new Set<string>()
+  /** The runner's Windows helper, looked for once (`findBotRunnerHelper`); null when there is none. */
+  private runnerHelperPath: string | null | undefined
 
   constructor(private readonly host: BotEngineHost) {
     this.ownerAsks = new OwnerAsks(host.store)
@@ -1167,8 +1188,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return home ? this.host.wakeThread?.(home, threadId, runId) : undefined
       },
       pullRequestState: (_wake, repo, number, fresh) => this.host.pullRequestState?.(repo, number, fresh),
-      // A watcher fires from its process (`watcherEnded`); one that no longer runs here was ended by a restart.
-      otherEvent: (wake) => wake.event?.kind === 'watcher' && !this.watchers.has(wake.id) ? { kind: 'ended', reason: 'restart' } : undefined,
+      // A watcher fires from its process (`watcherEnded`); one that no longer runs here was ended by a restart. One the
+      // runner keeps for its owner's card waits there; kept no more, Mousse restarted before it ran.
+      otherEvent: (wake) => {
+        if (wake.event?.kind !== 'watcher' || this.watchers.has(wake.id)) return undefined
+        if (wake.event.held) return this.runner.holds(wake.id) ? undefined : { kind: 'ended', reason: 'held_restart' }
+        return { kind: 'ended', reason: 'restart' }
+      },
       // Only a wake still waiting fires (`fireWake`): a Stop or cancel that lands while its event was read wins. One
       // that fired is due now: the delivery timer is armed for it at once, not after pull requests still being read.
       fire: (wake, fired, at) => {
@@ -1180,6 +1206,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // Read past its deadline with nothing that happened by then: delivered now as given up (`deliverWake`), saying so
       // when the last read failed.
       expire: (wake, at, why) => {
+        // A command kept for the card that waited its day out never starts now.
+        if (wake.event?.kind === 'watcher' && wake.event.held) this.runner.drop(wake.id)
         if (why.reason !== 'expired' && !this.store.fireWake(wake.id, why, new Date(at).toISOString())) return false
         this.reminderRetryAt.delete(wake.id)
         this.armDue()
@@ -4485,10 +4513,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return {
       policy,
       computer,
-      runner: async (runnerLaunch) => {
+      runner: async (runnerLaunch, options) => {
         const runnerPolicy = await this.sandboxForRunner(row.botId, runnerLaunch)
-        // As a launch of the turn's own: the card, and work that needed it waits for the runner.
-        if (runnerPolicy.kind === 'unavailable') this.sandboxUnavailable(row, runnerPolicy, RUNNER_ENTRY)
+        // As a launch of the turn's own: the card (unless the caller posts its own), and work that needed it waits for the runner.
+        if (runnerPolicy.kind === 'unavailable') this.sandboxUnavailable(row, runnerPolicy, RUNNER_ENTRY, options?.card !== false)
         return runnerPolicy
       },
       startFailed: (unavailable) => failed(target, unavailable),
@@ -4505,14 +4533,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The sandbox can't start for a turn of `row`: the owner's card, once per reason until it starts or is turned off, and
    * work that runs commands waits for it when its turn ends.
    */
-  private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>, entry: string): void {
+  private sandboxUnavailable(row: Pick<BotActivationRow, 'id' | 'botId' | 'lane'>, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>, entry: string, card = true): void {
     if (row.lane === 'run') {
       this.sandboxWaits.add(row.id)
       const needs = this.sandboxNeeds.get(row.id) ?? new Set(this.store.sandboxNeeds(row.id))
       needs.add(entry)
       this.sandboxNeeds.set(row.id, needs)
     }
-    this.sandboxCard(row.botId, policy, entry)
+    if (card) this.sandboxCard(row.botId, policy, entry)
   }
 
   /** The owner's card for `policy` on launcher `entry`, once per reason until that launcher starts or the sandbox is turned off. */
@@ -4587,7 +4615,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const work = reachOf(policy, target)
     const runs = runner ? reachOf(runner, { runner: 'mousse' }) : undefined
     const reach = work || runs ? { ...(work ? { work } : {}), ...(runs ? { runner: runs } : {}) } : undefined
-    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}) }
+    // The commands the runner keeps for the owner's card, and how it owns a background command's lifetime here now.
+    const launches = this.runner.launches(botId)
+    const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
+    const background = runner ?? (instanceId ? undefined : policy)
+    const lifetime = botRunnerRoute() === 'runner' && background && background.kind !== 'unavailable' ? runnerLifetime(platform, background.kind, this.runnerHelper(platform)) : undefined
+    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}), ...(launches.length ? { launches } : {}), ...(lifetime ? { runnerLifetime: lifetime } : {}) }
   }
 
   /**
@@ -4608,10 +4641,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.sandboxCards.delete(botId)
       this.sandboxes.recheck()
       this.releaseChatProcess(botId)
+      // Commands the runner keeps for the owner were read under the old setting: none of them starts now.
+      const fenced = this.runner.fence(botId, after.revision)
+      for (const id of fenced.dropped) this.dropHeldWatcher(id, 'held_changed')
       if (tighter) {
         for (const [activationId, live] of this.live) {
           if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
           if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) this.cutForSwitch(activationId, live)
+        }
+        // The runner's commands that started under the looser setting stop, and their wake says why (`revoked`); any
+        // other stops as before.
+        for (const id of fenced.stale) {
+          this.revokedWatchers.add(id)
+          if (!this.watchers.stop(id)) this.revokedWatchers.delete(id)
         }
         this.stopWatchersOf(botId)
       }
@@ -10984,7 +11026,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.actions.withdrawPaused(botId)
     })
     // A paused bot runs nothing in the background either.
-    this.stopWatchersOf(botId)
+    this.stopWatchersOf(botId, 'held_paused')
     this.changed({ botId })
   }
 
@@ -12238,7 +12280,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
     if (!this.turnHoldsCommands(setting)) throw new BotEngineError('permission_required', "This turn doesn't run commands, so it can't start a background command. Say in your reply what you would run.")
-    if (input.sandbox.kind === 'unavailable') throw new BotEngineError('sandbox_unavailable', botSandboxRefusal(input.sandbox, this.sandboxComputer()))
+    const route = botRunnerRoute()
+    if (route === 'legacy' && input.sandbox.kind === 'unavailable') throw new BotEngineError('sandbox_unavailable', botSandboxRefusal(input.sandbox, this.sandboxComputer()))
     // A destructive command (`commandRisk`) runs in the background only under the bot's Full commands as its grant gives
     // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
     // so from there it goes to work.
@@ -12248,39 +12291,175 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const full = this.holdsFullCommands(botId) && this.turnHoldsFullCommands(setting)
     if (destructive && !full && setting.lane === 'chat')
       throw new BotEngineError('permission_required', "This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
+    // Through the runner, the setting this turn read must still be the bot's when the command starts.
+    if (route === 'runner' && !this.runner.current(botId, input.sandbox.revision)) throw new BotEngineError('sandbox_changed', BOT_RUNNER_FENCED)
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
     const chain = this.wakeAllowance(botId, from, false, true)
     const title = (input.title?.trim() || summarise(command)).slice(0, MAX_WORK_TITLE_CHARS)
-    const event: BotWakeEvent = { kind: 'watcher', title, command, ...(match ? { match } : {}), minutes }
+    const event: Extract<BotWakeEvent, { kind: 'watcher' }> = { kind: 'watcher', title, command, ...(match ? { match } : {}), minutes }
     this.refuseWakeLoop(botId, brief, event)
     const watcherId = `rem_${randomUUID()}`
+    const ready: HeldWatcher = { command, title, ...(match ? { match } : {}), minutes, destructive: destructive && full }
     const limitMs = minutes * 60_000
-    // Its wake gives up a little after the time limit, as a backstop for a process that never reported.
-    const dueAt = new Date(this.now() + limitMs + 2 * 60_000).toISOString()
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: this.ownerMessageOf(from) ?? null, createdAt: this.store.now(), wake: true, event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
-    const scratch = join(this.store.directory, 'scratch', `watch-${watcherId}`)
-    try {
-      mkdirSync(join(scratch, 'tmp'), { recursive: true, mode: 0o700 })
-      mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
-      const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
-      const cwd = this.filesFolder(botId)
-      // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run.
-      const held = input.sandbox.kind === 'held' ? mousseHeldSpawn(input.sandbox, command, { cwd, writable: [cwd, scratch], readOnly: [] }, (this.host.platform ?? process.platform) as NodeJS.Platform) : undefined
-      this.watchers.start({ id: watcherId, botId, title, command, ...(match ? { match } : {}), limitMs, cwd, env, ...(held ? { program: { file: held.program, args: held.args } } : {}) })
-      // It runs on Full commands: it stops if they go.
-      if (destructive && full) this.fullWatchers.add(watcherId)
-    } catch (error) {
-      this.store.settleReminder(watcherId, 'cancelled')
-      rmSync(scratch, { recursive: true, force: true })
-      // The sandbox's own program is missing: the owner's card, as for any held start that fails.
-      const code = (error as NodeJS.ErrnoException | undefined)?.code
-      if (input.sandbox.kind === 'held' && code) this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '')
-      throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
+    // A command the sandbox can't start waits a day for the owner's card; one that starts gives up a little after its time
+    // limit, as a backstop for a process that never reported.
+    const unavailable = input.sandbox.kind === 'unavailable'
+    const dueAt = new Date(this.now() + (unavailable ? HELD_LAUNCH_MS : limitMs + 2 * 60_000)).toISOString()
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: this.ownerMessageOf(from) ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
+    // The sandbox can't start: the command never starts, and Mousse keeps it for the owner's card.
+    if (input.sandbox.kind === 'unavailable') this.holdWatcher(botId, watcherId, ready, input.sandbox)
+    else {
+      try {
+        this.spawnWatcher(botId, watcherId, ready, input.sandbox, route)
+      } catch (error) {
+        // The sandbox's own program is missing: the owner's card, as for any held start that fails. Through the runner the
+        // command provably never started, so it is kept for that card like one whose sandbox can't start.
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        const failure = input.sandbox.kind === 'held' && code ? this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '', route === 'legacy') : undefined
+        if (route === 'runner' && failure && this.store.rearmWake(watcherId, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString()))
+          this.holdWatcher(botId, watcherId, ready, { kind: 'unavailable', revision: input.sandbox.revision, ...failure })
+        this.store.settleReminder(watcherId, 'cancelled')
+        throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
     keepMousseCard(from, { type: 'watcher', watcherId, title, command })
     this.armDue()
     this.changed({ botId })
     return { watcherId, until: new Date(this.now() + limitMs).toISOString() }
+  }
+
+  /** The runner's Windows helper, looked for once; undefined elsewhere or when there is none. */
+  private runnerHelper(platform: NodeJS.Platform): string | undefined {
+    if (platform !== 'win32') return undefined
+    if (this.runnerHelperPath === undefined) this.runnerHelperPath = findBotRunnerHelper() ?? null
+    return this.runnerHelperPath ?? undefined
+  }
+
+  /**
+   * Starts a checked background command whose wake is written: its scratch folder and its process. `runner`: through
+   * Mousse's runner (`runnerSpawn`), which owns its lifetime and records the revision it started under; `legacy`: as
+   * before the runner. Throws when it can't start; then nothing of it is left.
+   */
+  private spawnWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>, route: 'runner' | 'legacy'): void {
+    const scratch = join(this.store.directory, 'scratch', `watch-${watcherId}`)
+    const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
+    try {
+      mkdirSync(join(scratch, 'tmp'), { recursive: true, mode: 0o700 })
+      mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
+      const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
+      const cwd = this.filesFolder(botId)
+      const folders = { cwd, writable: [cwd, scratch], readOnly: [] }
+      // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run
+      // (through the runner on Windows: inside its Job object).
+      const program = route === 'runner'
+        ? runnerSpawn({ policy, command: ready.command, folders, platform, env: process.env, helper: this.runnerHelper(platform) }).program
+        : policy.kind === 'held' ? (({ program: file, args }) => ({ file, args }))(mousseHeldSpawn(policy, ready.command, folders, platform)) : undefined
+      if (route === 'runner') this.runner.started(watcherId, botId, policy.revision)
+      this.watchers.start({ id: watcherId, botId, title: ready.title, command: ready.command, ...(ready.match ? { match: ready.match } : {}), limitMs: ready.minutes * 60_000, cwd, env, ...(program ? { program } : {}), ...(policy.kind === 'held' ? { held: true } : {}) })
+      // It runs on Full commands: it stops if they go.
+      if (ready.destructive) this.fullWatchers.add(watcherId)
+    } catch (error) {
+      this.runner.ended(watcherId)
+      rmSync(scratch, { recursive: true, force: true })
+      throw error
+    }
+  }
+
+  /**
+   * Keeps a background command that never started because the sandbox can't start (its wake is written, `held`), and
+   * posts the owner's card for it (Allow once, Keep allowing, and what any card of the runner offers). No card, nothing
+   * for the owner to let through: the command is let go, and the bot is answered as for any refusal.
+   */
+  private keepWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): boolean {
+    this.runner.hold({ id: watcherId, botId, revision: policy.revision, command: ready.command, start: ready })
+    const card: BotSandboxCard = { ...botSandboxCard(policy, this.sandboxComputer(), RUNNER_ENTRY), launch: { id: watcherId, revision: policy.revision, command: ready.command } }
+    // This card stands for the runner's reason too: no other is posted for it.
+    const posted = this.sandboxCards.get(botId) ?? new Map<string, string>()
+    posted.set(RUNNER_ENTRY, `${policy.revision}:${policy.reason}:${policy.provider}`)
+    this.sandboxCards.set(botId, posted)
+    try {
+      this.store.db.transaction(() => this.chat.post({ id: `bm_sandbox_${randomUUID()}`, botId, author: 'bot', kind: 'notice', text: '', cards: [card] }))
+    } catch (error) {
+      console.warn('the command sandbox card could not be posted', { botId, error: error instanceof Error ? error.message : String(error) })
+      this.runner.drop(watcherId)
+      this.store.settleReminder(watcherId, 'cancelled')
+      return false
+    }
+    this.armDue()
+    this.changed({ botId })
+    return true
+  }
+
+  /** `keepWatcher`, then the bot's answer: it did not run, and waits on the card. Never returns. */
+  private holdWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): never {
+    if (!this.keepWatcher(botId, watcherId, ready, policy)) throw new BotEngineError('sandbox_unavailable', botSandboxRefusal(policy, this.sandboxComputer()))
+    throw new BotEngineError('sandbox_unavailable', botRunnerHeldRefusal(policy, this.sandboxComputer()))
+  }
+
+  /** A kept background command that will never run: its wake says why (`held_*`), and its card settles. */
+  private dropHeldWatcher(watcherId: string, reason: HeldEndReason): void {
+    this.runner.drop(watcherId)
+    const row = this.store.reminder(watcherId)
+    if (row && this.store.fireWake(watcherId, { kind: 'ended', reason }, new Date(this.now()).toISOString())) {
+      this.changed({ botId: row.botId })
+      this.armDue()
+    }
+  }
+
+  /**
+   * The owner's Allow once or Keep allowing on a background command the runner keeps (`bots.sandbox.launch`, a Mousse
+   * window only). It must still be kept, under the setting the card was posted with, which must still be the bot's.
+   * Allow once starts that exact command once outside the sandbox; Keep allowing turns the sandbox off for the bot (what
+   * it needs from now on) and starts it. It is checked again as any start is (paused, Run commands, Full commands for a
+   * destructive one): a refusal drops it, and its wake says why. Its end wakes the bot as usual.
+   */
+  async answerSandboxLaunch(botId: string, launchId: string, answer: BotSandboxLaunchAnswer, expectedRevision: number): Promise<BotSandboxView> {
+    if (this.transfer.isTransferring(botId))
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Answer this once the move finishes.')
+    let held: ReturnType<BotCommandRunner<HeldWatcher>['take']>
+    try {
+      held = this.runner.take(botId, launchId, expectedRevision)
+    } catch (error) {
+      if (error instanceof BotCommandRunnerError) {
+        if (error.code === 'stale') this.dropHeldWatcher(launchId, 'held_changed')
+        this.changed({ botId })
+        throw new BotEngineError(error.code, error.message, { setting: this.sandboxSetting(botId) })
+      }
+      throw error
+    }
+    if (this.store.registry(botId)?.pausedReason) {
+      this.dropHeldWatcher(launchId, 'held_paused')
+      throw new BotEngineError('bot_paused', 'This bot is paused, so the command was dropped. Resume it, then ask it to run the command again.')
+    }
+    if (!this.holdsCommands(botId) || (held.start.destructive && !this.holdsFullCommands(botId))) {
+      this.dropHeldWatcher(launchId, 'held_unpermitted')
+      throw new BotEngineError('permission_required', this.holdsCommands(botId) ? 'This command needs Full commands, which this bot no longer has, so it was dropped.' : 'This bot no longer has Run commands, so the command was dropped.')
+    }
+    // Keep allowing: the sandbox off, saved like the owner's own switch (a newer revision than the card's fails as stale).
+    if (answer === 'keep_allowing') {
+      try {
+        await this.setSandbox(botId, { sandbox: 'off', expectedRevision })
+      } catch (error) {
+        this.dropHeldWatcher(launchId, 'held_changed')
+        throw error
+      }
+    }
+    const event = this.store.reminder(launchId)?.event
+    const { held: _kept, ...waiting } = event?.kind === 'watcher' ? event : { kind: 'watcher' as const, title: held.start.title, command: held.start.command, minutes: held.start.minutes, held: true as const }
+    // Its wake now waits for the command's end, as any background command's does; gone or ended: nothing starts.
+    const startedAt = new Date(this.now()).toISOString()
+    if (!this.store.rearmWake(launchId, { ...waiting, allowed: answer === 'allow_once' ? 'once' : 'kept', startedAt }, new Date(this.now() + held.start.minutes * 60_000 + 2 * 60_000).toISOString()))
+      throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
+    try {
+      this.spawnWatcher(botId, launchId, held.start, { kind: 'open', revision: this.sandboxSetting(botId).revision }, 'runner')
+    } catch (error) {
+      this.store.rearmWake(launchId, { ...waiting, held: true }, startedAt)
+      this.dropHeldWatcher(launchId, 'held_failed')
+      throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    this.armDue()
+    this.changed({ botId })
+    return this.sandboxView(botId)
   }
 
   /** Every bot's background commands running now, with their processes: the running list (`RunningRegistry`). */
@@ -12310,8 +12489,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return true
   }
 
-  /** Stops every background command of a bot (it is paused, deleted, or no longer holds "run commands"). */
-  private stopWatchersOf(botId: string): void {
+  /**
+   * Stops every background command of a bot (it is paused, deleted, or no longer holds "run commands"), and drops the
+   * ones the runner keeps for its owner's card: with `reason`, each one's wake says why it never ran.
+   */
+  private stopWatchersOf(botId: string, reason?: HeldEndReason): void {
+    for (const id of this.runner.forget(botId)) if (reason) this.dropHeldWatcher(id, reason)
     for (const id of this.watchers.stopBot(botId)) this.store.settleReminder(id, 'cancelled')
   }
 
@@ -12381,23 +12564,43 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         continue
       }
-      this.stopWatchersOf(botId)
+      this.stopWatchersOf(botId, 'held_unpermitted')
       this.changed({ botId })
     }
   }
 
   /**
-   * A watcher ended: its wake fires now with how it ended, the matched line and the end of its output. One the bot or the owner stopped fires nothing.
+   * A watcher ended: its wake fires now with how it ended, the matched line and the end of its output. One the bot or the
+   * owner stopped fires nothing; one the runner stopped because the sandbox got stricter fires as `revoked`, so the bot
+   * checks what it did before running it again. A sandboxed one whose sandbox's own program could not be started never
+   * ran: through the runner it is kept for the owner's card instead. One whose output read as the sandbox failing to
+   * start may still have run: its wake says so (`uncertain`).
    */
   private watcherEnded(spec: WatcherSpec, end: WatcherEnd, tail: string): void {
     rmSync(join(this.store.directory, 'scratch', `watch-${spec.id}`), { recursive: true, force: true })
-    this.fullWatchers.delete(spec.id)
-    if (end.kind === 'stopped') return
-    if (spec.program) this.watcherSandboxFailed(spec.botId, end, tail)
+    const destructive = this.fullWatchers.delete(spec.id)
+    const started = this.runner.ended(spec.id)
+    const revoked = this.revokedWatchers.delete(spec.id)
+    if (end.kind === 'stopped' && !revoked) return
+    const held = spec.held ?? Boolean(spec.program)
+    const failure = held && end.kind !== 'stopped' ? this.watcherSandboxFailed(spec.botId, end, tail, false) : undefined
+    // Its sandbox's program could not be started: the command never ran, so the runner keeps it for the card.
+    if (failure && end.kind === 'failed' && started && this.runner.current(spec.botId, started.revision)) {
+      const event = this.store.reminder(spec.id)?.event
+      const ready: HeldWatcher = { command: spec.command, title: spec.title, ...(spec.match ? { match: spec.match } : {}), minutes: Math.round(spec.limitMs / 60_000), destructive }
+      if (event?.kind === 'watcher' && this.store.rearmWake(spec.id, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString()) &&
+        this.keepWatcher(spec.botId, spec.id, ready, { kind: 'unavailable', revision: started.revision, ...failure })) return
+    }
+    if (failure) {
+      const policy = this.sandboxes.resolveNow(spec.botId, { runner: 'mousse' }, 'watcher')
+      if (policy.kind === 'unavailable') this.sandboxCard(spec.botId, policy, RUNNER_ENTRY)
+    }
     const fired: BotWakeFired = {
       kind: 'watcher',
       title: spec.title,
-      how: end.kind,
+      how: end.kind === 'stopped' ? 'revoked' : end.kind,
+      // Its output read as the sandbox's start error, but the command may have printed the same words itself.
+      ...(failure && end.kind === 'exit' ? { uncertain: true as const } : {}),
       ...(end.kind === 'exit' ? { exitCode: end.code } : {}),
       ...(end.kind === 'match' ? { line: end.line } : {}),
       ...(end.kind === 'failed' ? { message: end.message.slice(0, 300) } : {}),
@@ -12411,21 +12614,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * A held background command whose sandbox failed to start, before the command ran (`heldStartFailure`): the sandbox is
-   * unavailable until it starts again, and the owner gets the card. Its wake still fires with how it ended.
+   * unavailable until it starts again, and (with `card`) the owner gets the card. Its failure, or undefined when the
+   * command's end was its own.
    */
-  private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string): void {
+  private watcherSandboxFailed(botId: string, end: WatcherEnd, tail: string, card = true): BotSandboxUnavailable | undefined {
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     const spawnError = end.kind === 'failed' ? /(E[A-Z]+)/.exec(end.message)?.[1] : undefined
-    if (end.kind !== 'exit' && !spawnError) return
+    if (end.kind !== 'exit' && !spawnError) return undefined
     const failure = heldStartFailure({ platform, code: end.kind === 'exit' ? end.code : null, output: tail.slice(0, 2_000), provider: 'Mousse', ...(spawnError ? { spawnError } : {}) })
-    if (!failure) return
+    if (!failure) return undefined
     try {
       this.sandboxes.startFailed(botId, { runner: 'mousse' }, failure)
       const policy = this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')
-      if (policy.kind === 'unavailable') this.sandboxCard(botId, policy, RUNNER_ENTRY)
+      if (card && policy.kind === 'unavailable') this.sandboxCard(botId, policy, RUNNER_ENTRY)
     } catch (error) {
       console.warn("a bot's sandbox failure could not be recorded", { botId, error: error instanceof Error ? error.message : String(error) })
     }
+    return failure
   }
 
   /**

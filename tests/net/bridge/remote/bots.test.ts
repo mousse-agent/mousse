@@ -292,6 +292,7 @@ describe('bot method params', () => {
       'bots.fileAccess.get': { capability: 'read', mutating: false },
       'bots.fileAccess.set': { capability: 'write', mutating: true },
       'bots.sandbox.install': { capability: 'write', mutating: false },
+      'bots.sandbox.launch': { capability: 'write', mutating: true },
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
     })
@@ -711,6 +712,7 @@ describe('the bot level of the calling device', () => {
       'bots.fileAccess.get': { botId: BOT },
       'bots.fileAccess.set': { botId: BOT, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' },
       'bots.sandbox.install': { botId: BOT, window: 'person' },
+      'bots.sandbox.launch': { botId: BOT, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' },
       'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
       'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },

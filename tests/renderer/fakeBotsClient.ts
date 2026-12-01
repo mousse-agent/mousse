@@ -340,6 +340,15 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       }
       return structuredClone(fake.fileAccess[botId]!)
     })),
+    // A kept background command let through: no longer kept; Keep allowing turns the sandbox off first.
+    sandboxLaunch: vi.fn((botId, launchId, answer, expectedRevision) => record('sandboxLaunch', [botId, launchId, answer, expectedRevision], () => {
+      const before = sandboxOf(botId)
+      if (!before.launches?.includes(launchId)) throw Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
+      const { launches: _kept, ...rest } = before
+      const after: BotSandboxView = answer === 'keep_allowing' ? { ...rest, setting: { ...rest.setting, sandbox: 'off', revision: rest.setting.revision + 1 }, policy: { kind: 'open', revision: rest.setting.revision + 1 } } : rest
+      fake.sandboxes[botId] = after
+      return structuredClone(after)
+    })),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
       else fake.systemText[botId] = text

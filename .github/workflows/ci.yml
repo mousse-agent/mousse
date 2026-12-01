@@ -197,6 +197,8 @@ jobs:
           key: sshd-helper-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
           restore-keys: sshd-helper-${{ runner.os }}-rust-1.96.0-
       - run: node scripts/build-sshd-helper.mjs --require
+      # Bots' command runner's helper (native/bot-runner), which its Windows tests run.
+      - run: node scripts/build-bot-runner.mjs --require
       # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

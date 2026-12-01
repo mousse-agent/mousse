@@ -12,7 +12,7 @@ import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
-import { isBotSandboxNetwork, isNewBotSandbox, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
@@ -367,6 +367,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.entry !== undefined) ok(text(p.entry, 200))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window changes a bot's command sandbox.", { details: { reason: 'person_only' } })
+      break
+    // A kept background command's Allow once or Keep allowing: the same person alone.
+    case 'bots.sandbox.launch':
+      ok(text(p.launchId, 200))
+      ok(BOT_SANDBOX_LAUNCH_ANSWERS.includes(p.answer as BotSandboxLaunchAnswer))
+      ok(whole(p.expectedRevision, 1))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window lets a bot's kept command run.", { details: { reason: 'person_only' } })
       break
     case 'bots.sandbox.get':
       if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
@@ -1470,6 +1478,7 @@ export function remoteBotMethods(options: {
         refusal(error)
       }
     }),
+    method('bots.sandbox.launch', async (p, port) => port.sandboxLaunch(botId(p), p.launchId as string, p.answer as BotSandboxLaunchAnswer, p.expectedRevision as number)),
     method('bots.chat.react', async (p, port, context) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p), context.caller.node)) })),
     method('bots.reminders.snooze', async (p, port, context) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p), context.caller.node))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),

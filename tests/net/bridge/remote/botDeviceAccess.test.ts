@@ -89,6 +89,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.sandbox.get': { botId },
     'bots.sandbox.set': { botId, sandbox: 'on', window: 'person' },
     'bots.sandbox.install': { botId, entry: 'claude', window: 'person' },
+    'bots.sandbox.launch': { botId, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' },
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.offers.outcome': { botId, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered' },

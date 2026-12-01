@@ -256,6 +256,38 @@ describe("the chat's sandbox card", () => {
     expect(button('Turn off this limit', card()!)).toBeUndefined()
   })
 
+  it("a card that keeps a background command offers Allow once and Keep allowing while the bot's computer keeps it, and lets it through under the card's revision", async () => {
+    const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
+    fake.sandboxes.inbox = { ...started, runner, launches: ['rem_kept'] }
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_1', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [{ ...botSandboxCard(runner, 'Ubuntu box', 'mousse'), launch: { id: 'rem_kept', revision: 3, command: 'npm run build' } }] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    expect(button('Allow once', card()!)?.title).toBe('Runs it once outside the sandbox: npm run build')
+    expect(button('Keep allowing', card()!)).toBeDefined()
+    await click(button('Allow once', card()!))
+    expect(fake.calls.filter(([name]) => name === 'sandboxLaunch')).toEqual([['sandboxLaunch', 'inbox', 'rem_kept', 'allow_once', 3]])
+    // No longer kept: the buttons go; what any card of the runner offers stays.
+    expect(button('Allow once', card()!)).toBeUndefined()
+    expect(button('Turn off this limit', card()!)).toBeDefined()
+  })
+
+  it('a card whose kept command is gone (it ran, or Mousse restarted) offers neither', async () => {
+    const runner: Extract<BotSandboxView['policy'], { kind: 'unavailable' }> = { kind: 'unavailable', revision: 3, reason: 'unsupported_os', provider: 'Mousse', os: 'Windows', repair: 'none' }
+    fake.sandboxes.inbox = { ...started, runner }
+    fake.bots = [inbox]
+    fake.chats.inbox = [{ seq: 1, id: 'bm_sandbox_1', at: AT, author: 'bot', kind: 'notice', text: '', chips: [], cards: [{ ...botSandboxCard(runner, 'Ubuntu box', 'mousse'), launch: { id: 'rem_gone', revision: 3, command: 'npm run build' } }] }]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot('inbox'))
+    await settle()
+    expect(button('Turn off this limit', card()!)).toBeDefined()
+    expect(button('Allow once', card()!)).toBeUndefined()
+    expect(button('Keep allowing', card()!)).toBeUndefined()
+  })
+
   it("offers Turn off alone where no package fixes it", async () => {
     const wsl1 = { ...unavailable, reason: 'wsl1' as const, missing: undefined, detail: undefined, repair: 'none' as const }
     fake.sandboxes.inbox = { ...waiting, policy: wsl1 }

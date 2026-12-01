@@ -7,7 +7,7 @@ import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
-import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
+import type { BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 
 /**
@@ -169,7 +169,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.questions.answer', 'bots.memory.edit',
   'bots.actions.answer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
-  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set'] as const
+  'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
@@ -272,6 +272,12 @@ export interface BotsPersonalV2Api {
    * settled with the change.
    */
   'bots.fileAccess.set': { params: { botId: string; change: BotFileAccessChange; expectedRevision: number; askId?: string }; result: BotFileAccessView }
+  /**
+   * The owner's answer to a background command the sandbox kept (its card's `launch`), from a Mousse window only: run it
+   * once outside the sandbox, or turn the sandbox off for the bot and run it. `expectedRevision`: the setting's revision the
+   * card was posted under; a newer one answers `stale` and drops the command. `launch_gone`: it is no longer kept.
+   */
+  'bots.sandbox.launch': { params: { botId: string; launchId: string; answer: BotSandboxLaunchAnswer; expectedRevision: number }; result: BotSandboxView }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
   /** Archives now; everything is purged at `purgeAt` (30 days). */
