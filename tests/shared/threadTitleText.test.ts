@@ -9,6 +9,8 @@ import {
   cleanTitleText,
   fitTitle,
   heuristicTitle,
+  heuristicTitleFromContext,
+  isVagueTitleText,
   MODEL_TITLE_MAX_CHARS,
   normalizeTitle,
   replyGist,
@@ -173,6 +175,24 @@ describe('the model answer as a sidebar name', () => {
     expect(normalizeTitle('  "" ')).toBeNull()
   })
 
+  it.each([
+    'hi',
+    'Hi!',
+    'hello',
+    'Hello there',
+    'yo',
+    'hey',
+    'good morning',
+    'ok',
+    'continue',
+    'thanks',
+    'Title: "hi."',
+    'Help with hi'
+  ])('rejects a bare greeting or vague model answer: %s', (raw) => {
+    expect(normalizeTitle(raw)).toBeNull()
+    expect(isVagueTitleText(raw.replace(/^Title:\s*/i, '').replace(/^Help with\s*/i, ''))).toBe(true)
+  })
+
   it('keeps another language as written and counts an emoji or accent as one character', () => {
     expect(normalizeTitle('Recorte do título')).toBe('Recorte do título')
     expect(titleLength('é👍🏽')).toBe(2)
@@ -188,8 +208,11 @@ describe('the title from the message alone', () => {
     expect(heuristicTitle('Hi! Can you fix the OAuth callback loop? It started yesterday.')).toBe('Fix the OAuth callback loop')
   })
 
-  it('names nothing for "continue" or a paste alone, and falls back to the command or a file', () => {
+  it('names nothing for "continue", punctuated greetings or a paste alone, and falls back to the command or a file', () => {
     expect(heuristicTitle('continue')).toBe('')
+    expect(heuristicTitle('Hello there.')).toBe('')
+    expect(heuristicTitle('Good morning!')).toBe('')
+    expect(heuristicTitle('Hello, fix the OAuth redirect.')).toBe('Fix the OAuth redirect')
     expect(heuristicTitle(stackTrace + '\n' + stackTrace)).toBe('')
     expect(heuristicTitle('/end-session')).toBe('End session')
     expect(heuristicTitle('[Attached files: budget.xlsx]')).toBe('budget.xlsx')
@@ -229,5 +252,73 @@ describe('what a title is made from', () => {
       { role: 'user', content: first.text, origin: origin(first) },
       { role: 'user', content: later.text, origin: origin(later) }
     ])).toMatchObject({ request: 'fix the login redirect', later: ['also keep the return path'] })
+  })
+
+  it('skips leading bare greetings and their greeting reply, and keeps substantive later requests past trailing vague turns', () => {
+    const context = titleContextOf([
+      { role: 'user', content: 'hi' },
+      { role: 'user', content: 'yo' },
+      { role: 'assistant', content: 'GPT 6.2 -> Claude Opus 5.5', kind: 'context_handoff' },
+      { role: 'assistant', content: 'Hey! What would you like to work on?' },
+      { role: 'user', content: 'tell me the management key pls\n of cliapiproxy' },
+      { role: 'user', content: 'btw, Codex provider on Mac Mini stopped responding. Can you figure out why?' },
+      { role: 'assistant', content: 'The proxy is up and healthy; checking recent logs.' },
+      { role: 'user', content: 'ok' },
+      { role: 'user', content: 'thanks' }
+    ])
+    expect(context).toEqual({
+      request: 'tell me the management key pls\n of cliapiproxy',
+      later: ['btw, Codex provider on Mac Mini stopped responding. Can you figure out why?'],
+      reply: 'The proxy is up and healthy; checking recent logs.'
+    })
+    expect(heuristicTitleFromContext(context!)).toBe('Tell me the management key pls')
+  })
+
+  it('prefers an image or pasted-content turn over a leading bare greeting, and keeps it primary when later turns add prose', () => {
+    const context = titleContextOf([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hey! How can I help?' },
+      { role: 'user', content: '', images: [{} as never] },
+      { role: 'assistant', content: 'That modal overlaps the header on narrow widths.' },
+      { role: 'user', content: 'also check dark mode' },
+      { role: 'assistant', content: 'Dark mode looks fine.' }
+    ])
+    expect(context).toEqual({
+      request: '',
+      later: ['also check dark mode'],
+      reply: 'That modal overlaps the header on narrow widths.',
+      images: 1
+    })
+    expect(heuristicTitleFromContext(context!)).toBe('Also check dark mode')
+
+    const withSkill = titleContextOf([
+      { role: 'user', content: '', images: [{} as never] },
+      { role: 'user', content: '/review' }
+    ])
+    expect(withSkill).toEqual({ request: '', later: ['/review'], images: 1 })
+    expect(heuristicTitleFromContext(withSkill!)).toBe('Review')
+  })
+
+  it('falls back to the first message only when every user message is a bare greeting or continuation', () => {
+    const context = titleContextOf([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hey! What can I help with?' },
+      { role: 'user', content: 'yo' }
+    ])
+    expect(context).toEqual({
+      request: 'hi',
+      later: [],
+      reply: 'Hey! What can I help with?'
+    })
+    expect(heuristicTitleFromContext(context!)).toBe('hi')
+  })
+
+  it.each([
+    [{ request: 'Please fix the OAuth loop', later: ['Also cover logout'] }, 'Fix the OAuth loop'],
+    [{ request: 'hi', later: ['btw, Codex provider on Mac Mini stopped responding.'] }, 'Codex provider on Mac Mini stopped'],
+    [{ request: 'hi', later: ['ok', 'thanks'] }, 'hi'],
+    [{ request: 'hello there', later: [] }, 'hello there']
+  ])('heuristicTitleFromContext picks the first substantive request before falling back to raw text: %o', (context, expected) => {
+    expect(heuristicTitleFromContext(context)).toBe(expected)
   })
 })

@@ -167,4 +167,31 @@ describe('the thread menu from a phone', () => {
     })
     expect(mms.threads.getThread(thread.id)?.name).toBe('Fix the login page')
   })
+
+  it('regenerates a remote thread that started with "hi" from its substantive turns and refuses an unknown thread', async () => {
+    const { mms, api } = await profile()
+    mms.settings.set({ title: { ...mms.settings.get().title, mode: 'off', llmProvider: '', model: '' } })
+    const thread = mms.threads.createThread('hi')
+    mms.threads.mutateThreadData(thread.id, () => ({
+      messages: [
+        { id: 'm1', role: 'user', content: 'hi', timestamp: '2026-12-01T14:57:48.000Z' },
+        { id: 'm2', role: 'user', content: 'yo', timestamp: '2026-12-01T14:58:28.000Z' },
+        { id: 'm3', role: 'assistant', content: 'Hey! What would you like to work on?', timestamp: '2026-12-01T14:58:30.000Z' },
+        { id: 'm4', role: 'user', content: 'btw, Codex provider on Mac Mini stopped responding. Can you figure out why?', timestamp: '2026-12-01T14:58:53.000Z' },
+        { id: 'm5', role: 'assistant', content: 'OpenAI returned 429 on gpt-6.2-sol.', timestamp: '2026-12-01T14:59:36.000Z' }
+      ]
+    }))
+    const result = (await call(api, 'threads.regenerateTitle', { threadId: thread.id })) as {
+      thread: { name: string }
+    }
+    expect(result.thread.name).toBe('Codex provider on Mac Mini stopped')
+    expect(mms.threads.getThread(thread.id)).toMatchObject({
+      name: 'Codex provider on Mac Mini stopped',
+      titleSource: 'final'
+    })
+
+    await expect(call(api, 'threads.regenerateTitle', { threadId: 'no-such-thread' })).rejects.toThrow(
+      /outside this profile inventory/i
+    )
+  })
 })

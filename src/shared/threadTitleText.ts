@@ -293,15 +293,21 @@ export function replyGist(content: string, max = REPLY_BUDGET): string {
 const CONTINUATIONS = new Set([
   'continue', 'go on', 'go ahead', 'keep going', 'ok', 'okay', 'yes', 'yep', 'y', 'no', 'do it', 'proceed', 'thanks', 'thank you', 'ty', 'sure', 'retry', 'try again', 'fix this', 'fix it', 'please', 'next', 'done', 'lgtm', 'ship it'
 ])
+const GREETINGS = new Set([
+  'hi', 'hi there', 'hey', 'hey there', 'heya', 'hiya', 'hello', 'hello there', 'yo', 'sup', 'howdy', 'greetings', 'good morning', 'good afternoon', 'good evening'
+])
 
-/** Whether cleaned text names nothing on its own ("continue", "fix this", "ok"). */
-export function isVagueTitleText(text: string): boolean {
-  const plain = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
-  return !plain || CONTINUATIONS.has(plain)
-}
-
-const COURTESY = /^(?:(?:(?:hey|hi|hello) there|hey|hi|hello|ok(?:ay)?|so|please|pls|kindly|can you|could you|would you|will you|i want you to|i need you to|i'd like you to|help me(?: to)?|let's|lets)(?:[\s,!:]+|$))+/i
+const COURTESY = /^(?:(?:(?:hey|hi|hello) there|heya|hiya|hey|hi|hello|yo|sup|howdy|greetings|good (?:morning|afternoon|evening)|ok(?:ay)?|so|btw|please|pls|kindly|can you|could you|would you|will you|i want you to|i need you to|i'd like you to|help me(?: to)?|let's|lets)(?:[\s,!:]+|$))+/i
 const GENERIC_OPENERS = /^(?:(?:help(?:ing)? with|assist(?:ance)? with|question about|chat about|discussion (?:of|about)|conversation about|request to|request for|thread about|working on|how to|user wants to|need to)\s+)+/i
+
+/** Whether cleaned text names nothing on its own ("hi", "continue", "fix this", "ok"). */
+export function isVagueTitleText(text: string): boolean {
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+  const raw = normalize(text)
+  if (!raw || CONTINUATIONS.has(raw) || GREETINGS.has(raw)) return true
+  const stripped = normalize(text.replace(/[.!?]+$/g, '').replace(COURTESY, ''))
+  return !stripped || CONTINUATIONS.has(stripped) || GREETINGS.has(stripped)
+}
 
 function capitalizeFirst(text: string): string {
   return text ? text[0].toLocaleUpperCase() + text.slice(1) : text
@@ -310,12 +316,14 @@ function capitalizeFirst(text: string): string {
 /**
  * A title from the message alone, used before the model answers (shown dimmed) and as the title when no
  * title model is chosen: the first sentence of the person's own words, without "please"/"can you", fitted.
- * Empty when the message names nothing ("continue", only an image, only a paste).
+ * Empty when the message names nothing ("hi", "continue", only an image, only a paste).
  */
 export function heuristicTitle(content: string): string {
   const { text, hints } = cleanTitleText(content)
   for (const sentence of text.split(/(?<=[.!?])\s+/)) {
-    const plain = sentence.replace(COURTESY, '').replace(GENERIC_OPENERS, '').replace(/[.!?]+$/, '').trim()
+    const trimmed = sentence.replace(/[.!?]+$/, '').trim()
+    if (isVagueTitleText(trimmed)) continue
+    const plain = trimmed.replace(COURTESY, '').replace(GENERIC_OPENERS, '').trim()
     if (!isVagueTitleText(plain)) return fitTitle(capitalizeFirst(plain))
   }
   if (hints.skill) return fitTitle(capitalizeFirst(hints.skill.replace(/[:._-]+/g, ' ')))
@@ -324,10 +332,22 @@ export function heuristicTitle(content: string): string {
 }
 
 /**
+ * A fallback title from a thread's title context when no model names it: tries the primary request, then later
+ * requests, and uses the raw cleaned text of a vague request ("hello there") only when no request names a topic.
+ */
+export function heuristicTitleFromContext(context: Pick<TitleContext, 'request' | 'later'>): string {
+  for (const candidate of [context.request, ...(context.later ?? [])]) {
+    const named = heuristicTitle(candidate)
+    if (named) return named
+  }
+  return fitTitle(cleanTitleText(context.request).text)
+}
+
+/**
  * The title model's answer as a sidebar name: the first line, without a "Title:" label, bullets, quotes,
  * markdown, emoji or ending punctuation, and without a generic opener ("Help with"). Kept whole, unless it runs
- * past {@link MODEL_TITLE_MAX_CHARS}, where it is cut at a word. Null when there is nothing usable or the model
- * said {@link UNTITLED}.
+ * past {@link MODEL_TITLE_MAX_CHARS}, where it is cut at a word. Null when there is nothing usable, the model
+ * echoed a bare greeting or continuation, or it said {@link UNTITLED}.
  */
 export function normalizeTitle(raw: string): string | null {
   let text = raw.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
@@ -345,6 +365,7 @@ export function normalizeTitle(raw: string): string | null {
   if (!text || text.toUpperCase() === UNTITLED) return null
   const withoutOpener = text.replace(GENERIC_OPENERS, '')
   if (withoutOpener && withoutOpener !== text) text = capitalizeFirst(withoutOpener)
+  if (isVagueTitleText(text)) return null
   const fitted = fitTitle(text, MODEL_TITLE_MAX_CHARS)
   return fitted || null
 }
@@ -365,26 +386,44 @@ type TitleMessage = Pick<ChatMessage, 'role' | 'content' | 'kind' | 'hidden' | '
 /** A message the person or the agent wrote in the conversation, not a tool row, notice or hidden input. */
 function conversational(message: TitleMessage): boolean {
   return (!message.kind || message.kind === 'message') && !message.hidden && !message.streaming &&
-    !message.subagentNotice && !message.settleNotice && !message.questionAnswers && !message.scheduledRun && Boolean(message.content.trim())
+    !message.subagentNotice && !message.settleNotice && !message.questionAnswers && !message.scheduledRun &&
+    (Boolean(message.content.trim()) || Boolean(message.images?.length))
+}
+
+function hasTopicHints(message: TitleMessage, text: string): boolean {
+  if (message.images?.length) return true
+  const { hints } = cleanTitleText(text)
+  return Boolean(hints.skill || hints.files.length || hints.images || hints.browserElement || hints.omitted.length)
 }
 
 /**
- * What a thread's title is made from: its first request, the later requests, and the first finished reply
- * after the first request. Null when the person has not written anything yet.
+ * What a thread's title is made from: the first request that names a topic (skipping leading bare greetings or
+ * continuations when later messages say what the thread is about), up to two substantive later requests, and the
+ * first finished reply after that request. Null when the person has not written anything yet.
  */
 export function titleContextOf(messages: readonly TitleMessage[]): TitleContext | null {
   const requests = messages.filter((message) => message.role === 'user' && conversational(message))
-  const first = requests[0]
-  if (!first) return null
-  const firstAt = messages.indexOf(first)
-  const reply = messages.slice(firstAt + 1).find((message) => message.role === 'assistant' && conversational(message))
+  if (!requests.length) return null
   // An agent's message is read for its words, never for the header Mousse wrote around them.
   const words = (message: TitleMessage) => agentMessageWords(message.content, message.origin)
+  const requestTexts = requests.map(words)
+  let primaryIndex = requests.findIndex((message, index) => {
+    const text = requestTexts[index]!
+    return Boolean(heuristicTitle(text)) || hasTopicHints(message, text)
+  })
+  if (primaryIndex === -1) primaryIndex = 0
+  const primary = requests[primaryIndex]!
+  const primaryAt = messages.indexOf(primary)
+  const reply = messages.slice(primaryAt + 1).find((message) => message.role === 'assistant' && conversational(message))
+  const later = requestTexts
+    .slice(primaryIndex + 1)
+    .filter((text) => Boolean(heuristicTitle(text)) || !isVagueTitleText(cleanTitleText(text, LATER_BUDGET).text))
+    .slice(-2)
   return {
-    request: words(first),
-    later: requests.slice(1).slice(-2).map(words),
+    request: requestTexts[primaryIndex]!,
+    later,
     ...(reply ? { reply: reply.content } : {}),
-    ...(first.images?.length ? { images: first.images.length } : {})
+    ...(primary.images?.length ? { images: primary.images.length } : {})
   }
 }
 
