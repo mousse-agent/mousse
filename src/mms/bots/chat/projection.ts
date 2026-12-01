@@ -540,6 +540,8 @@ export class BotChatProjection {
       ...(tools.length ? { details: { summary: `${tools.length} ${mcp?.added ? 'new ' : ''}tool${tools.length === 1 ? '' : 's'}`, items: tools, ...(more ? { more } : {}) } } : {}),
       ...(mcp && !tools.length && escalation.status === 'open' ? { loading: true as const } : {}),
       ...(isCommandAsk(escalation.permission) ? { once: true as const, ...(escalation.status === 'allowed_once' ? { allowedOnce: true as const } : {}) } : {}),
+      // A folder ask's card offers Read only / Read and write with a scope, and shows the bot's reason.
+      ...('files' in escalation.permission ? { files: { ...escalation.permission.files, ...(escalation.reason ? { reason: escalation.reason } : {}) } } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)

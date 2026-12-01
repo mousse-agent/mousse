@@ -11,6 +11,7 @@ import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
 import type { BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
 import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
+import type { BotFileAccessView } from '../../src/shared/bots/personal/fileAccess'
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 
@@ -48,6 +49,8 @@ export interface FakeBots {
   systemText: Record<string, string>
   /** Each bot's command sandbox (`bots.sandbox.get`); absent: the service has no sandbox switch (an older one). */
   sandboxes: Record<string, BotSandboxView>
+  /** Each bot's file access on its computer (`bots.fileAccess.get`); absent: the service has none (an older one). */
+  fileAccess: Record<string, BotFileAccessView>
   /** What Install what's missing answers (`bots.sandbox.install`). */
   installCommand?: string
   /** Each bot of another computer's chat grant ("Allow for this chat") as this window sees it; absent: none, never one. */
@@ -86,6 +89,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     remoteComputers: [],
     systemText: {},
     sandboxes: {},
+    fileAccess: {},
     grants: {},
     calls: [],
     client: undefined as unknown as PersonalBotsClient,
@@ -319,6 +323,23 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return structuredClone(fake.sandboxes[botId]!)
     })),
     sandboxInstall: vi.fn((botId, entry?: string) => record('sandboxInstall', entry !== undefined ? [botId, entry] : [botId], () => (fake.installCommand ? { command: fake.installCommand } : {}))),
+    fileAccess: vi.fn((botId) => record('fileAccess', [botId], () => structuredClone(fileAccessOf(botId)))),
+    // A change as the bot's computer keeps it (only its revision: a test sets the rows it wants next). With an ask's id,
+    // that ask's card is answered and its message published again, as the service does.
+    setFileAccess: vi.fn((botId, change, expectedRevision, askId?: string) => record('setFileAccess', askId !== undefined ? [botId, change, expectedRevision, askId] : [botId, change, expectedRevision], () => {
+      const before = fileAccessOf(botId)
+      if (expectedRevision !== before.setting.revision) throw Object.assign(new Error('File access changed on another device. Look again, then choose.'), { code: 'stale' })
+      fake.fileAccess[botId] = { ...before, setting: { ...before.setting, revision: before.setting.revision + 1 } }
+      if (askId !== undefined) {
+        const row = (fake.chats[botId] ?? []).find((entry) => entry.ask?.askId === askId)
+        if (row?.ask) {
+          const next = { ...row, ask: { ...row.ask, status: 'allowed' as const } }
+          fake.chats[botId] = fake.chats[botId]!.map((entry) => (entry.id === row.id ? next : entry))
+          fake.emit.message(botId, next)
+        }
+      }
+      return structuredClone(fake.fileAccess[botId]!)
+    })),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
       else fake.systemText[botId] = text
@@ -331,6 +352,11 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   // A bot without one answers as a service from before the sandbox switch.
   const sandboxOf = (botId: string): BotSandboxView => {
     const view = fake.sandboxes[botId]
+    if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
+    return view
+  }
+  const fileAccessOf = (botId: string): BotFileAccessView => {
+    const view = fake.fileAccess[botId]
     if (!view) throw Object.assign(new Error('Unknown method'), { code: 'method_not_found' })
     return view
   }
