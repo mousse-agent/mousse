@@ -93,7 +93,7 @@ export interface PiTurnResponse {
  */
 export type PiCommandSandbox =
   | { kind: 'open' }
-  | { kind: 'held'; network: 'blocked' | 'open'; writable: string[]; readOnly: string[]; computer: string }
+  | { kind: 'held'; network: 'blocked' | 'open'; writable: string[]; readOnly: string[]; computer: string; local?: { enter: string[] } }
   | { kind: 'unavailable'; refusal: string }
 
 /** `/pi/sandbox`: a bot's held command whose sandbox failed to start, before the command ran (`heldStartFailure`). */

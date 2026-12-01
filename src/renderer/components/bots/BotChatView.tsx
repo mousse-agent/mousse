@@ -33,6 +33,7 @@ import { BotEmojiButton } from './BotEmoji'
 import { BotActionCard } from './BotActionCard'
 import { BotAskReplies } from './BotAskReplies'
 import { BotFileAskReplies } from './BotFileAskReplies'
+import { BotServerAskReplies } from './BotServerAskReplies'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { RemoteProjectDialog } from '../RemoteProjectDialog'
 import { sourceControlClient } from '../../lib/sourceControl'
@@ -516,6 +517,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
     {openAsk?.files && !away ? <BotFileAskReplies botId={bot.id} ask={{ ...openAsk, files: openAsk.files }} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
+      : openAsk?.server && !away ? <BotServerAskReplies botId={bot.id} ask={{ ...openAsk, server: openAsk.server }} local={!bot.lives} onDecline={() => store().answer(bot.id, openAsk.askId, 'not_now')} />
       : openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)

@@ -299,6 +299,45 @@ describe('the transcript', () => {
     })
   })
 
+  describe('a server ask', () => {
+    const serverAsk = (askId: string, port: number, hostPort?: number) =>
+      ({ askId, title: `open port ${port} on Desktop`, note: '', status: 'open' as const, server: { port, ...(hostPort ? { hostPort } : {}), reason: 'So you can see the page.' } })
+    beforeEach(() => {
+      fake.sandboxes.inbox = { setting: { sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 5 }, computer: 'Desktop', provider: 'Pi', policy: { kind: 'held', revision: 5, network: { kind: 'blocked' } }, servers: { hold: 'inside', forwards: [] } }
+    })
+
+    it('Open in browser answers the card there with the revision there now, and opens the page it got in the browser', async () => {
+      const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 5173) })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      expect(ask.textContent).toContain('So you can see the page.')
+      expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Open in browser', 'Open on port 5173', "Don't allow"])
+      // Another device changed the sandbox since the chat opened: the answer reads the revision there now.
+      fake.sandboxes.inbox = { ...fake.sandboxes.inbox!, setting: { ...fake.sandboxes.inbox!.setting, revision: 6 } }
+      await click(button('Open in browser', ask))
+      await settle()
+      expect(fake.calls.filter(([name]) => name === 'sandboxForward')).toEqual([['sandboxForward', 'inbox', { open: { port: 5173, to: 'browser' } }, 6, 'k1']])
+      expect(opened).toHaveBeenCalledWith('http://ffw1.localhost:51234/', '_blank', 'noopener,noreferrer')
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+      opened.mockRestore()
+    })
+
+    it("Open on port N opens the port it asked for; a port in use shows why and leaves the card; Don't allow is its Not now", async () => {
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'The site is up.', ask: serverAsk('k1', 80, 8080) })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      vi.mocked(fake.client.sandboxForward).mockRejectedValueOnce(Object.assign(new Error('Port 8080 is in use on this computer. Choose another.'), { code: 'port_in_use' }))
+      await click(button('Open on port 8080', ask))
+      await settle()
+      expect(ask.querySelector('[role="alert"]')?.textContent).toBe('Port 8080 is in use on this computer. Choose another.')
+      await click(button("Don't allow", ask))
+      expect(fake.calls).toContainEqual(['answer', 'inbox', 'k1', 'not_now'])
+    })
+  })
+
   it('a second ask of a turn, posted on its own, shows as the ask alone, as on a reply; answered, only its quiet line stays', async () => {
     fake.chats.inbox = [
       message(1, { id: 'a1', text: 'I need two things.', ask: { askId: 'k1', title: 'use files on this computer', note: 'Any file or folder.', status: 'open' } }),

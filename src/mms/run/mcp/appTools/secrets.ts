@@ -166,7 +166,10 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       if (!workspace) return { text: 'A bot with no folders runs no command.', isError: true }
       const policy = await ctx.turn.bot.sandbox.runner('secret')
       if (policy.kind === 'unavailable') return { text: botSandboxRefusal(policy, ctx.turn.bot.sandbox.computer), isError: true }
-      contain = { scratch: workspace.scratch, folders: botRunnerFolders({ ...workspace, files: cwd }), sandbox: policy }
+      // A held command joins the bot's own sandbox network, where its other commands' servers listen.
+      // One that can't start gives it a network of its own, as before.
+      const local = policy.kind === 'held' ? await ctx.turn.bot.sandbox.localNetwork?.(policy).catch(() => undefined) : undefined
+      contain = { scratch: workspace.scratch, folders: botRunnerFolders({ ...workspace, files: cwd }), sandbox: policy, ...(local ? { local } : {}) }
     }
     const seconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) ? args.timeoutSeconds : SECRET_RUN_DEFAULT_TIMEOUT_MS / 1000
     const timeoutMs = Math.min(Math.max(seconds * 1000, 1_000), SECRET_RUN_MAX_TIMEOUT_MS)

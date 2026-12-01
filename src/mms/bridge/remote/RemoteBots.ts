@@ -15,6 +15,7 @@ import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotA
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { BOT_SANDBOX_LAUNCH_ANSWERS, isBotSandboxNetwork, isNewBotSandbox, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import { fileAccessChangeProblem, type BotFileAccessChange } from '../../../shared/bots/personal/fileAccess'
+import { forwardChangeProblem, isBotSandboxServers, type BotForwardChange, type BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -376,6 +377,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.sandbox.set':
       if (p.sandbox !== undefined) ok(p.sandbox === 'on' || p.sandbox === 'off')
       if (p.network !== undefined) ok(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)
+      if (p.servers !== undefined) ok(isBotSandboxServers(p.servers))
       if (p.expectedRevision !== undefined) ok(whole(p.expectedRevision, 1))
     // falls through: both need the person
     case 'bots.sandbox.install':
@@ -390,6 +392,14 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       ok(whole(p.expectedRevision, 1))
       if (p[BOT_PERSON_KEY] !== 'person')
         throw new NetError('forbidden', "Only a person at a Mousse window lets a bot's kept command run.", { details: { reason: 'person_only' } })
+      break
+    // A server of the bot's sandbox opened to its owner, or closed: the same person alone.
+    case 'bots.sandbox.forward':
+      ok(forwardChangeProblem(p.change) === undefined)
+      ok(whole(p.expectedRevision, 1))
+      if (p.askId !== undefined) ok(text(p.askId, 200))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', "Only a person at a Mousse window opens a bot's server.", { details: { reason: 'person_only' } })
       break
     case 'bots.sandbox.get':
       if (p.recheck !== undefined) ok(typeof p.recheck === 'boolean')
@@ -799,6 +809,8 @@ function refusal(error: unknown): never {
   if (code === 'launch_gone') throw new NetError('conflict', message, { details: { reason: 'launch_gone' } })
   // A folder ask answered on another device, or whose folder leads elsewhere since: the card says so in these words.
   if (code === 'ask_answered' || code === 'ask_changed') throw new NetError('conflict', message, { details: { reason: code } })
+  // A server that can't be opened (its port here taken, its sandbox network not running): the card says so in these words.
+  if (code === 'port_in_use' || code === 'forward_failed' || code === 'forward_unavailable') throw new NetError('conflict', message, { details: { reason: code } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
   if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
@@ -1517,12 +1529,21 @@ export function remoteBotMethods(options: {
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.sandbox.set', async (p, port) => {
       try {
-        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+        return await port.sandboxSet(botId(p), { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.servers !== undefined ? { servers: p.servers as BotSandboxServers } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
       } catch (error) {
         refusal(error)
       }
     }),
     method('bots.sandbox.install', async (p, port) => port.sandboxInstall(botId(p), typeof p.entry === 'string' ? p.entry : undefined)),
+    // A change from a view that is no longer current, an ask answered elsewhere or a port taken here is refused before
+    // anything opens.
+    method('bots.sandbox.forward', async (p, port) => {
+      try {
+        return await port.sandboxForward(botId(p), p.change as BotForwardChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
     method('bots.fileAccess.get', async (p, port) => port.fileAccessGet(botId(p))),
     // A change from a view that is no longer current is refused as `stale`, before anything changes.
     method('bots.fileAccess.set', async (p, port) => {

@@ -14,6 +14,7 @@ import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
+import { BOT_SERVER_ASK_SCHEMA_TEXT } from '../../../../shared/bots/personal/localServers'
 import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
@@ -57,6 +58,9 @@ const PERMISSION = Type.Union([
   // A folder on this computer, by its full path, and `read` or `readWrite` (`permissionProblem` checks it; the bot's
   // guidance and the path wall say when and how to ask).
   Type.Object({ files: Type.Object({ folder: Type.String(), access: Type.String() }) }),
+  // A server its sandboxed commands run, by its port there, and the port here it asks for (`permissionProblem` checks
+  // them; the bot's sandbox line says when it may ask).
+  Type.Object({ server: Type.Object({ port: Type.Integer(), hostPort: Type.Optional(Type.Integer()) }) }, { description: BOT_SERVER_ASK_SCHEMA_TEXT }),
   LET_ALONE_PERMISSION,
   Type.Object({ ask: Type.Literal('export_memory') }, { description: 'The owner asked you to export your memory: they pick a folder.' })
 ])
@@ -1279,8 +1283,13 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         // the runner, the card that keeps this command).
         try {
           const sandbox = await bot.sandbox.runner('watcher', botRunnerRoute() === 'runner' ? { card: false } : undefined)
+          // Held through the runner: it joins the bot's own sandbox network, where its other commands reach its server.
+          // One that can't start gives it a network of its own, as before.
+          let local: { enter: readonly string[] } | undefined
+          if (sandbox.kind === 'held' && botRunnerRoute() === 'runner') local = await bot.sandbox.localNetwork?.(sandbox).catch(() => undefined)
           const started = watchers.start(call.botId, call.activationId, {
             sandbox,
+            ...(local ? { local } : {}),
             command: args.command,
             brief: args.brief,
             ...(typeof args.title === 'string' ? { title: args.title } : {}),

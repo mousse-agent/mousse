@@ -4,6 +4,7 @@
  * (`BotSandboxPolicy`), and every word the owner and the bot are told about it. Types and pure functions only,
  * browser-safe.
  */
+import type { BotLocalForward, BotLocalServersView, BotSandboxServers, BotServersHold } from './localServers'
 
 /**
  * What a launcher gives sandboxed commands of the network: none (`blocked`); the public web only, through Mousse's
@@ -52,6 +53,8 @@ export function botSandboxNetworkWidens(before: BotSandboxNetwork['kind'], after
 export interface BotSandboxSetting {
   sandbox: 'on' | 'off'
   network: BotSandboxNetwork
+  /** Local servers (`localServers.ts`): inside only, or the bot may ask to open one. Absent: inside only. */
+  servers?: BotSandboxServers
   revision: number
 }
 
@@ -60,7 +63,7 @@ export interface BotSandboxSetting {
  * owner's own threads' do, the grant gate, approvals, secret masking and the filtered environment still applying. The
  * network choice is the one used once the owner turns the sandbox on: open.
  */
-export const BOT_SANDBOX_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'open' }) })
+export const BOT_SANDBOX_DEFAULT: Omit<BotSandboxSetting, 'revision'> = Object.freeze({ sandbox: 'off', network: Object.freeze({ kind: 'open' }), servers: 'inside' })
 
 /** New bot's Sandbox step: whether the new bot's commands run in a sandbox, and its network (`bots.create`'s `sandbox`). */
 export interface NewBotSandbox {
@@ -140,6 +143,9 @@ export type BotSandboxPolicy =
   | ({ kind: 'unavailable'; revision: number } & BotSandboxUnavailable)
 
 /** About → Sandbox's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
+/** `bots.sandbox.forward`'s answer: the view after the change, with the forward it opened. */
+export type BotSandboxForwarded = BotSandboxView & { opened?: BotLocalForward }
+
 export interface BotSandboxView {
   setting: BotSandboxSetting
   /** The bot's computer, by name. */
@@ -164,6 +170,11 @@ export interface BotSandboxView {
   launches?: string[]
   /** How Mousse's runner owns a background command's lifetime on the bot's computer now; absent while it can't start one. */
   runnerLifetime?: BotRunnerLifetime
+  /**
+   * Local servers of the commands Mousse's runner starts (background, secret and Pi commands): how they are held here
+   * now, and the forwards the owner opened. Absent from older services.
+   */
+  servers?: BotLocalServersView
 }
 
 /**

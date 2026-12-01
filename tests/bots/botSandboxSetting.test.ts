@@ -53,19 +53,19 @@ describe("a bot's command sandbox setting", () => {
 
   it('every bot starts off, with the network open for when it is turned on: a new one, and one from before, once at the start, with nothing in its chat', async () => {
     const fresh = (await createBot(f, { name: 'Bo', reply: 'Hi.' })).botId
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
     expect((await f.bots.service.sandboxGet(fresh)).policy).toEqual({ kind: 'open', revision: 1 })
     // As an older build left it: no row. Linux, where its commands would have been held before.
     const before = chatOf(f, fresh).length
     f.store.run('DELETE FROM bot_sandbox WHERE bot_id = ?', fresh)
     f.host.platform = 'linux'
     await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, revision: 1 })
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
     expect(chatOf(f, fresh)).toHaveLength(before)
     // Written once: a later start leaves the owner's setting alone.
     await f.bots.service.sandboxSet(fresh, { sandbox: 'on' })
     await f.bots.reconcileOnStartup()
-    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'on', network: { kind: 'open' }, revision: 2 })
+    expect(f.store.sandboxSetting(fresh)).toEqual({ sandbox: 'on', network: { kind: 'open' }, servers: 'inside', revision: 2 })
   })
 
   it('the owner changes it; a change made from an older view is refused and changes nothing', async () => {
@@ -76,7 +76,7 @@ describe("a bot's command sandbox setting", () => {
     expect(f.store.sandboxSetting(botId)).toMatchObject({ sandbox: 'on', revision: 2 })
     // Off keeps the network choice for when it is on again.
     expect((await f.bots.service.sandboxSet(botId, { sandbox: 'off' })).policy).toEqual({ kind: 'open', revision: 3 })
-    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'blocked' }, revision: 3 })
+    expect(f.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'blocked' }, servers: 'inside', revision: 3 })
   })
 
   it("each turn's commands run as the setting says, and the bot is told which", async () => {
@@ -248,7 +248,7 @@ describe("a bot's command sandbox setting", () => {
     const window = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType: 'gui' } } as unknown as HandlerContext
     const create = (key: string, sandbox: unknown) => domains.dispatch(window, 'bots.create', { look: { colour: 'teal', accessory: 'cap' }, description: 'Watch the build.', clientRequestId: key, sandbox }) as Promise<{ bot: { id: string } }>
     const made = await create('sb-1', { sandbox: 'on', network: { kind: 'direct' } })
-    expect(f.store.sandboxSetting(made.bot.id)).toEqual({ sandbox: 'on', network: { kind: 'direct' }, revision: 1 })
+    expect(f.store.sandboxSetting(made.bot.id)).toEqual({ sandbox: 'on', network: { kind: 'direct' }, servers: 'inside', revision: 1 })
     // Its first turn reads it: the chat turn that says hello already runs under it.
     const first = f.store.listActivations(made.bot.id).find((activation) => activation.lane === 'chat')!
     expect((await start(f, first.id)).prepared.authority.sandbox.policy).toMatchObject({ kind: 'held', network: { kind: 'direct' }, revision: 1 })

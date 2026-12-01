@@ -137,10 +137,14 @@ import { BotSandboxResolver, type BotSandboxSupport, type BotSandboxTarget } fro
 import { BotFileAccess, BotFileAccessError, inside as insideFolder, realPathOf } from '../files/BotFileAccess'
 import { botCommandReachForBot, botCommandReachText, fileAskAccessOf, isFullPath, type BotCommandReach, type BotFileAccessChange, type BotFileAccessView, type BotFileAsk } from '../../../shared/bots/personal/fileAccess'
 import { mousseRunnerSupport } from '../sandbox/runnerSupport'
-import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
+import { heldStartFailure, mousseHeldSpawn, publicWebRoute, type LocalNetworkEntry } from '../sandbox/mousseRunner'
+import { BotLocalNetworks, LocalNetworkError } from '../sandbox/localNetwork'
+import { chosenBubblewrap, linuxSandboxHelpers } from '../sandbox/linuxHelpers'
+import { onChildPath } from '../sandbox/probe'
+import { botServerAlreadyOpen, botServerAskRefusal, botServerDeclinedLine, botServerOpenedLine, botServersSystemLine, serverAskHostPort, serversHoldText, type BotForwardChange, type BotLocalForward, type BotLocalServersView, type BotSandboxServers, type BotServerAsk, type BotServersHold } from '../../../shared/bots/personal/localServers'
 import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxForwarded, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
@@ -201,6 +205,8 @@ import { BOT_COMPACTION_HOLD_MS, BotReloadAbort, BotRoomAbort, BotWallAbort, typ
 /** Why an older build's file ask can't be allowed: "use files on this computer" was removed. */
 /** A plain Allow on a folder ask (a list row, an older window): file access is chosen on the card, which shows the choice. */
 export const BOT_FILE_ASK_CHOOSE_TEXT = "Answer this on the folder's card in the bot's chat: Read only or Read and write. An older Mousse can't."
+/** A plain Allow on a server ask: where it opens is chosen on the card. */
+export const BOT_SERVER_ASK_CHOOSE_TEXT = "Answer this on its card in the bot's chat: Open in browser or Open on a port. An older Mousse can't."
 export const BOT_FILE_ASK_GONE_TEXT = 'A bot can no longer use files outside its own files folder, so there is nothing to allow.'
 
 // Unknown tools are deliberately effects: only these recorded calls can leave an unsent draft.
@@ -296,6 +302,11 @@ function sandboxTargetOf(entry: string): BotSandboxTarget {
   return entry === RUNNER_ENTRY ? { runner: 'mousse' } : { instanceId: entry }
 }
 
+/** What a repeated ask is refused with: a server ask names its port and the owner's "Don't allow". */
+function repeatedAskText(permission: BotAskRequest): string {
+  return 'server' in permission ? botServerDeclinedLine(permission.server.port) : BOT_ASK_DUPLICATE_TEXT
+}
+
 export class BotEngineError extends Error {
   constructor(readonly code: string, message: string, readonly details?: Record<string, unknown>) {
     super(message)
@@ -369,6 +380,10 @@ export interface BotEngineHost {
   }
   /** The platform the hold rule of subagents reads (default: this process's). */
   platform?: string
+  /** Each bot's own sandbox network (`BotLocalNetworks`): tests only; by default this computer's. */
+  localNetworks?: BotLocalNetworks
+  /** Mousse's own runner as the resolver reads it: tests only; by default this computer's (`mousseRunnerSupport`). */
+  runnerSandbox?: BotSandboxSupport
   /** Wakes the effect worker after a `turn.start` was written. */
   notifyEffects(): void
   /**
@@ -1168,6 +1183,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The one owner of every bot's file access on this computer (docs/bots.md "File access"). */
   readonly fileAccess: BotFileAccess
   /**
+   * Each bot's own sandbox network on this computer, which its runner's held commands share, and the forwards its owner
+   * opened to a server there (docs/plans/bot-sandbox-setting.md "Local servers"). Linux and WSL 2 only.
+   */
+  readonly localNetworks: BotLocalNetworks
+  /** The forward each server ask was answered with, for the line the bot is told (`botServerOpenedLine`). */
+  private readonly askForwards = new Map<string, BotLocalForward>()
+  /**
    * Mousse's command runner (`commandRunner.ts`): which background commands started under which sandbox revision, and
    * the ones it keeps for the owner's card because the sandbox can't start.
    */
@@ -1181,6 +1203,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.ownerAsks = new OwnerAsks(host.store)
     this.ownerReplies = new OwnerReplies(host.store, (botId) => this.botName(botId))
     this.fileAccess = new BotFileAccess({ store: host.store, profileHome: host.profileHome, ...(host.platform ? { platform: host.platform as NodeJS.Platform } : {}) })
+    this.localNetworks = host.localNetworks ?? new BotLocalNetworks({
+      platform: (host.platform ?? process.platform) as NodeJS.Platform,
+      bubblewrap: () => chosenBubblewrap(process.env, 'blocked'),
+      socat: () => linuxSandboxHelpers().socat ?? onChildPath('socat', process.env),
+      publicWeb: () => publicWebRoute(linuxSandboxHelpers())
+    })
     this.sandboxes = new BotSandboxResolver({
       setting: (botId) => this.sandboxSetting(botId),
       support: (target) => ('instanceId' in target ? this.host.harness.botSandbox?.(target.instanceId) : this.runnerSandbox()),
@@ -1433,7 +1461,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const ended = event.activationId ? this.store.activation(event.activationId) : undefined
     if (ended && ENDED_ACTIVATION_STATUSES.has(ended.status)) this.postScheduleCompleted(ended)
     // A change may take "run commands" away (a Remove, a switch): background commands stop with it.
-    if ((this.watchers?.size || this.runner?.bots().length) && !this.checkingWatchers) {
+    if ((this.watchers?.size || this.runner?.bots().length || this.localNetworks?.bots().length) && !this.checkingWatchers) {
       this.checkingWatchers = true
       try {
         this.stopUnheldWatchers()
@@ -1546,6 +1574,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.markDeleted(botId)
       // A deleted bot says nothing more: its reminders are cancelled with it, and its questions no longer wait for an answer.
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.cancelReminders(botId)
       this.store.withdrawQuestions(botId)
       // What it held for its owner goes too: no card, and nothing a Continue could still send.
@@ -1682,6 +1711,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       this.actions.withdrawPaused(botId)
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.run("UPDATE bot_questions SET status = 'withdrawn', next_at = NULL WHERE bot_id = ? AND lane = 'run' AND status = 'open'", botId)
       if (!priorPausedReason) this.store.setPaused(botId, 'owner')
       return running
@@ -1727,6 +1757,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.revoke(botId)
       this.alone.prune(botId)
       this.watchers.stopBot(botId)
+      this.localNetworks.stop(botId)
       this.store.cancelReminders(botId)
       this.store.withdrawQuestions(botId)
       this.store.dropChainHolds(botId)
@@ -3817,7 +3848,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       canAskMcp: effective.appTools.some((tool) => canonicalGrantName(tool) === 'permission_ask') && !this.defaultsOff(row.botId).mcp, scheduled: row.trigger.kind === 'schedule',
       // Guidance follows the actual local service-read authority; hand-started runs have none.
       secretFetchOffered: Boolean(authority.secretFetch),
-      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer) },
+      allowed: { ...botAllowedOf(narrowManifest(effective, definition.main.narrow), (ids) => this.mcpServerNames(ids)), ...(compiled.permissions.appTools.includes(BOT_IMAGE_TOOL) ? { images: true } : {}), sandboxLine: row.lane === 'chat' ? this.sandboxLineNow(row.botId) : this.withServersLine(row.botId, botSandboxSystemLine(authority.sandbox.policy, authority.sandbox.computer)) },
       ...(row.lane !== 'chat' && compiled.permissions.browser && !browser ? { browserOffline: true } : {})
     })
     // A leading `/` never runs a command: the trigger is text for the model.
@@ -4499,6 +4530,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** Mousse's own runner here (background and secret commands), read with the command's environment. */
   private runnerSandbox(): BotSandboxSupport {
+    if (this.host.runnerSandbox) return this.host.runnerSandbox
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     return mousseRunnerSupport({ platform, env: process.env })
   }
@@ -4545,7 +4577,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return runnerPolicy
       },
       startFailed: (unavailable) => failed(target, unavailable),
-      runnerFailed: (unavailable) => failed({ runner: 'mousse' }, unavailable)
+      runnerFailed: (unavailable) => failed({ runner: 'mousse' }, unavailable),
+      localNetwork: (held) => this.localNetworkFor(row.botId, held)
     }
   }
 
@@ -4604,7 +4637,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** The sandbox's system line of the bot's work, as a chat turn (which hands commands to work) is told it, without starting anything. */
   private sandboxLineNow(botId: string): string {
     const instanceId = this.sandboxWorkInstance(botId)
-    return botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer())
+    return this.withServersLine(botId, botSandboxSystemLine(this.sandboxes.resolveNow(botId, instanceId ? { instanceId } : { runner: 'mousse' }, 'chat'), this.sandboxComputer()))
   }
 
   /** About → Can use → Sandbox commands: the setting, and what the bot's work commands run with now (probed). */
@@ -4645,7 +4678,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     const background = runner ?? (instanceId ? undefined : policy)
     const lifetime = botRunnerRoute() === 'runner' && background && background.kind !== 'unavailable' ? runnerLifetime(platform, background.kind, this.runnerHelper(platform)) : undefined
-    return { setting: this.sandboxSetting(botId), computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}), ...(launches.length ? { launches } : {}), ...(lifetime ? { runnerLifetime: lifetime } : {}) }
+    const setting = this.sandboxSetting(botId)
+    const servers = this.serversView(botId, setting, background ?? policy)
+    return { setting, computer: this.sandboxComputer(), provider, policy, ...(runner ? { runner } : {}), entries, ...(reach ? { reach } : {}), ...(launches.length ? { launches } : {}), ...(lifetime ? { runnerLifetime: lifetime } : {}), servers }
   }
 
   /**
@@ -4654,7 +4689,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * looser setting stop, and the chat's warm process closes. Looser: the warm process closes and work that waited for the
    * sandbox carries on. An interrupted command never runs again by itself.
    */
-  async setSandbox(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }): Promise<BotSandboxView> {
+  async setSandbox(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; servers?: BotSandboxServers; expectedRevision?: number }): Promise<BotSandboxView> {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const before = this.sandboxSetting(botId)
@@ -4682,9 +4717,170 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         this.stopWatchersOf(botId)
       }
+      // A forward stays only while what it opened still holds as it was: the sandbox on, its network no narrower, and the
+      // bot still allowed to ask. Any other change closes every one (Inside only, or a tighter sandbox).
+      const keepsForwards = before.sandbox === 'on' && after.sandbox === 'on' && botSandboxNetworkWidens(before.network.kind, after.network.kind) && after.servers === 'ask'
+      if (!keepsForwards) this.localNetworks.closeAll(botId)
+      // Its own network only while its commands are held with the network Blocked or Public web; the relay only for the
+      // public web.
+      if (after.sandbox === 'off' || (after.network.kind !== 'blocked' && after.network.kind !== 'public')) this.localNetworks.stop(botId)
+      else if (after.network.kind !== 'public') this.localNetworks.stopRelay(botId)
       this.changed({ botId })
     }
     return this.sandboxView(botId)
+  }
+
+  // -- Local servers (docs/plans/bot-sandbox-setting.md "Local servers") --------------------------
+
+  /**
+   * How a server the bot's runner commands start is held here now (`BotServersHold`), from the setting and what the
+   * runner (`background`) runs with, with the forwards its owner opened.
+   */
+  private serversView(botId: string, setting: BotSandboxSetting, background: BotSandboxPolicy | undefined): BotLocalServersView {
+    const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
+    const forwards = this.localNetworks.forwards(botId)
+    let hold: BotServersHold
+    let note: string | undefined
+    if (setting.sandbox === 'off' || background?.kind === 'open') hold = 'open'
+    else if (!background || background.kind === 'unavailable') hold = 'unavailable'
+    else if (background.network.kind === 'direct') hold = 'host'
+    else if (platform === 'darwin') hold = background.network.kind === 'blocked' ? 'none' : 'host'
+    else if (platform === 'linux') {
+      note = this.localNetworks.unavailable() ?? this.localNetworks.problem(botId)
+      hold = note ? 'each' : 'inside'
+    } else hold = 'unavailable'
+    // The work's own commands on a provider's sandbox (Claude Code, Codex) keep a network of their own.
+    const instanceId = this.sandboxWorkInstance(botId)
+    const support = instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined
+    const apart = hold === 'inside' && support && support.runtime !== 'mousse' && support.runtime !== 'pi' ? BOT_SANDBOX_RUNTIME_NAMES[support.runtime] : undefined
+    return { hold, ...(note ? { note } : {}), forwards, ...(apart ? { apart } : {}) }
+  }
+
+  /** The servers' view now, from what the runner runs with now (not probed). */
+  private serversNow(botId: string): BotLocalServersView & { setting: BotSandboxSetting } {
+    const setting = this.sandboxSetting(botId)
+    return { ...this.serversView(botId, setting, this.sandboxes.resolveNow(botId, { runner: 'mousse' }, 'watcher')), setting }
+  }
+
+  /** `line`, the bot's sandbox line, with its line on its servers where they are held apart (`botServersSystemLine`). */
+  private withServersLine(botId: string, line: string): string {
+    if (!this.holdsCommands(botId)) return line
+    const servers = this.serversNow(botId)
+    const instanceId = this.sandboxWorkInstance(botId)
+    const bash = (instanceId ? this.host.harness.botSandbox?.(instanceId) : undefined)?.runtime === 'pi'
+    const more = botServersSystemLine(servers.hold, servers.setting.servers ?? 'inside', servers.apart, bash)
+    return more ? `${line}\n${more}` : line
+  }
+
+  /**
+   * What a held command of the runner joins: the bot's own sandbox network (Linux, network Blocked or Public web),
+   * started now. Undefined: it gets a network of its own, as where there is no shared one. A public web whose relay
+   * can't start throws with `PUBLIC_WEB_NOT_READY`, which reads as the sandbox failing to start.
+   */
+  async localNetworkFor(botId: string, policy: BotSandboxPolicy): Promise<LocalNetworkEntry | undefined> {
+    if (policy.kind !== 'held' || (policy.network.kind !== 'blocked' && policy.network.kind !== 'public')) return undefined
+    return this.localNetworks.ensure(botId, policy.network.kind)
+  }
+
+  /**
+   * A bot's server ask as it is kept, or why it gets no card (in the words the bot is told): its servers must be held
+   * apart here, its owner must let it ask, its network must be running, and the port not already open.
+   */
+  private serverAskOf(botId: string, server: BotServerAsk): BotServerAsk | string {
+    const computer = this.sandboxComputer()
+    const servers = this.serversNow(botId)
+    if (servers.hold === 'open' || servers.hold === 'host') return botServerAskRefusal('on_host', server.port, computer)
+    if (servers.hold === 'none') return botServerAskRefusal('cant_listen', server.port, computer)
+    if (servers.hold !== 'inside') return botServerAskRefusal('unavailable', server.port, computer)
+    if (servers.setting.servers !== 'ask') return botServerAskRefusal('inside_only', server.port, computer)
+    const open = servers.forwards.find((forward) => forward.port === server.port)
+    if (open) return botServerAlreadyOpen(open, computer)
+    if (!this.localNetworks.running(botId)) return botServerAskRefusal('not_running', server.port, computer)
+    return { port: server.port, ...(server.hostPort !== undefined ? { hostPort: server.hostPort } : {}) }
+  }
+
+  /**
+   * Whether a server ask repeats one the owner said Don't allow to since they last wrote: the same port, whatever port
+   * here it asks for. Only the owner's next message resets it.
+   */
+  private serverAskDeclined(botId: string, asked: BotServerAsk): boolean {
+    for (const denied of this.store.escalations({ botId, status: 'denied' })) {
+      if (!('server' in denied.permission) || !denied.answeredAt) continue
+      if (this.store.ownerWroteSinceDenial(denied)) continue
+      if (denied.permission.server.port === asked.port) return true
+    }
+    return false
+  }
+
+  /**
+   * The owner opens a server of the bot's to their browser or a port on this computer, or closes one (`bots.sandbox.forward`,
+   * a Mousse window or a person key from another device), at the setting's revision they saw. With `askId`: the answer
+   * to that server ask's card, for the port it asked for; every other open ask for the same port is answered with it,
+   * and the chat or work waiting at one goes on. A forward is bound to the bot, this computer and that revision: a
+   * tighter setting, Inside only, a pause or Mousse stopping closes it.
+   */
+  async forwardSandbox(botId: string, change: BotForwardChange, expectedRevision: number, askId?: string): Promise<BotSandboxForwarded> {
+    if (!this.store.registry(botId)) throw new BotEngineError('bot_not_found', 'No bot with that id.')
+    if (this.transfer.isTransferring(botId))
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
+    const setting = this.sandboxSetting(botId)
+    if (expectedRevision !== setting.revision) throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting })
+    if ('close' in change) {
+      if (askId !== undefined) throw new BotEngineError('invalid_answer', 'Answer a server ask by opening it.')
+      if (!this.localNetworks.close(botId, change.close)) throw new BotEngineError('forward_not_found', 'This is closed already.')
+      this.changed({ botId })
+      return this.sandboxView(botId)
+    }
+    let ask: BotEscalationRow | undefined
+    if (askId !== undefined) {
+      ask = this.store.escalation(askId)
+      if (!ask || ask.botId !== botId || !('server' in ask.permission)) throw new BotEngineError('ask_not_found', 'No such ask.')
+      if (ask.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+      if (ask.mode === 'wall' && this.store.activation(ask.activationId)?.status === 'running')
+        throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
+      const asked = ask.permission.server
+      if (change.open.port !== asked.port || (change.open.to !== 'browser' && change.open.to !== serverAskHostPort(asked)))
+        throw new BotEngineError('invalid_answer', 'Answer with the port the bot asked for.')
+    }
+    const servers = this.serversNow(botId)
+    if (servers.hold !== 'inside') throw new BotEngineError('forward_unavailable', servers.hold === 'open' || servers.hold === 'host'
+      ? `Its servers already run on this computer's network: open http://127.0.0.1:${change.open.port}/ directly.`
+      : serversHoldText(servers.hold).tip)
+    if (setting.servers !== 'ask') throw new BotEngineError('forward_unavailable', 'Choose Ask to open under Local servers first.')
+    let forward: BotLocalForward
+    try {
+      forward = await this.localNetworks.open(botId, change.open.port, change.open.to, setting.revision)
+    } catch (error) {
+      if (error instanceof LocalNetworkError) throw new BotEngineError(error.code === 'port_in_use' ? 'port_in_use' : 'forward_failed', error.message)
+      throw error
+    }
+    // The setting changed while it opened: it was bound to the revision the owner saw, so it closes again.
+    if (this.sandboxSetting(botId).revision !== setting.revision) {
+      this.localNetworks.close(botId, forward.id)
+      throw new BotEngineError('stale', 'This setting changed on another device. Look again, then change it.', { setting: this.sandboxSetting(botId) })
+    }
+    const walls = new Set<string>()
+    if (ask) {
+      if (!this.store.answerEscalation(ask.id, 'allowed_bot')) {
+        this.localNetworks.close(botId, forward.id)
+        throw new BotEngineError('ask_answered', 'This was already answered.')
+      }
+      this.askForwards.set(ask.id, forward)
+      this.journalAnswer(ask, 'allow')
+      this.republishAsk(ask.id)
+      if (ask.mode === 'wall') walls.add(ask.activationId)
+    }
+    // Every other open ask for this port is answered by it.
+    for (const other of this.store.openAsks(botId)) {
+      if (!('server' in other.permission) || other.permission.server.port !== forward.port) continue
+      if (!this.store.answerEscalation(other.id, 'allowed_bot')) continue
+      this.askForwards.set(other.id, forward)
+      this.republishAsk(other.id)
+      if (other.mode === 'wall') walls.add(other.activationId)
+    }
+    this.changed({ botId, ...(ask ? { activationId: ask.activationId } : {}) })
+    for (const activationId of walls) await this.advance(activationId)
+    return { ...(await this.sandboxView(botId)), opened: forward }
   }
 
   // -- File access (docs/bots.md "File access") -------------------------------------------------
@@ -5424,7 +5620,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return asked
       }
       // A permission the owner said Not now to since they last wrote is not asked again (issue #1363).
-      if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: BOT_ASK_DUPLICATE_TEXT, askId: '' } }
+      if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: repeatedAskText(permission), askId: '' } }
       return { ok: false, wall: this.raiseWall(row.id, { dispatchN: input.mainN, kind: 'gate', permission, reason: wallMessage(decided.wall) }) }
     }
     const readOnly = input.threadsReadOnly ? 'not_owner' as const : threadsReadOnlyOf(row)
@@ -5539,6 +5735,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           const files = this.fileAskOf(row.botId, asked.files)
           if (typeof files === 'string') return files
           asked = { files }
+        }
+        // A server of its sandbox, to be opened to its owner: only where it is held apart and its owner lets it ask.
+        if ('server' in asked) {
+          const server = this.serverAskOf(row.botId, asked.server)
+          if (typeof server === 'string') return server
+          asked = { server }
         }
         if ('ask' in asked && asked.ask === 'let_alone') {
           if (!ownerChatTurn(row)) return 'Only when your owner asks for it in their own message.'
@@ -6389,6 +6591,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private repeatedAsk(botId: string, permission: BotAskRequest): boolean {
     if ('budget' in permission) return false
     if ('files' in permission) return this.fileAskDeclined(botId, permission.files)
+    if ('server' in permission) return this.serverAskDeclined(botId, permission.server)
     const fingerprint = this.fingerprintOf('', 'escalate', this.limitAsk(botId, permission))
     if (this.store.openAsk(botId, fingerprint)) return false
     const grant = this.store.activeGrant(botId)
@@ -6437,7 +6640,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const pending = this.alone.pending(row.botId, row.id, permission)
       if (pending) return { title: pending.title, note: 'Only this automation, this tool and this place. Anything else asks you first.' }
     }
-    if ('files' in permission) return askText(permission, { computer: this.sandboxComputer() })
+    if ('files' in permission || 'server' in permission) return askText(permission, { computer: this.sandboxComputer() })
     const budget = this.store.activeGrant(row.botId)?.manifest.budget
     return askText(permission, budget ? { budget } : {})
   }
@@ -6521,7 +6724,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return wallMessage({ kind: 'ended' })
     }
     if (result === 'ended') return wallMessage(this.endedWall(activationId))
-    if (result === 'repeated') return BOT_ASK_DUPLICATE_TEXT
+    if (result === 'repeated') return repeatedAskText(input.permission)
     const row = this.store.activation(activationId)
     this.changed({ ...(row ? { botId: row.botId } : {}), activationId })
     return botAskedText(result.asked, BOT_ASK_DEFERRED_TEXT)
@@ -6543,10 +6746,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const open = this.store.openAsk(row.botId, fingerprint)
         if (open) return { askId: open.id, created: false }
         // A folder ask is held by the owner's next message alone (`fileAskDeclined`), in both lanes, never by the cooldown.
-        if (!('files' in permission) && this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
+        if (!('files' in permission) && !('server' in permission) && this.store.coolingAsk(row.botId, fingerprint, this.store.now())) return { refused: BOT_ASK_NOT_NOW_TEXT }
         // Never for a skill or MCP tool that is not here.
         if (!this.askable(permission)) return { refused: BOT_ASK_UNKNOWN_TEXT }
-        if (this.repeatedAsk(row.botId, permission)) return { refused: BOT_ASK_DUPLICATE_TEXT }
+        if (this.repeatedAsk(row.botId, permission)) return { refused: repeatedAskText(permission) }
         const text = this.askCardText(row, permission)
         const id = `esc_${randomUUID()}`
         this.store.insertEscalation({
@@ -6644,6 +6847,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (input.answer !== 'deny' && waitsForTools(escalation.permission)) throw new BotEngineError('ask_not_ready', MCP_ASK_LOADING_TEXT)
     if (input.answer !== 'deny' && 'path' in escalation.permission) throw new BotEngineError('ask_not_available', BOT_FILE_ASK_GONE_TEXT)
     if (input.answer !== 'deny' && 'files' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_FILE_ASK_CHOOSE_TEXT)
+    if (input.answer !== 'deny' && 'server' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_SERVER_ASK_CHOOSE_TEXT)
     if (input.answer !== 'deny' && this.permissionOff(row.botId, escalation.permission)) throw new BotEngineError('permission_off', this.offText())
     if (input.answer !== 'deny' && !special) {
       const problem = this.answerProblem(row, escalation.permission as BotPermissionRequest, amount)
@@ -6704,6 +6908,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let amount: number | undefined
     if (answer === 'allow' && 'path' in escalation.permission) throw new BotEngineError('ask_not_available', BOT_FILE_ASK_GONE_TEXT)
     if (answer === 'allow' && 'files' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_FILE_ASK_CHOOSE_TEXT)
+    if (answer === 'allow' && 'server' in escalation.permission) throw new BotEngineError('ask_needs_choice', BOT_SERVER_ASK_CHOOSE_TEXT)
     if (answer === 'allow' && this.permissionOff(botId, escalation.permission)) throw new BotEngineError('permission_off', this.offText())
     if (answer === 'allow' && !special) {
       const permission = escalation.permission as BotPermissionRequest
@@ -6769,7 +6974,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!grant || !published) return []
     const walls = new Set<string>()
     for (const ask of this.store.openAsks(botId)) {
-      if (isSpecialAsk(ask.permission) || 'budget' in ask.permission || 'files' in ask.permission) continue
+      if (isSpecialAsk(ask.permission) || 'budget' in ask.permission || 'files' in ask.permission || 'server' in ask.permission) continue
       // An MCP ask waiting for its server's tools grants nothing yet, so the grant "holds" it trivially: it stays open.
       if (waitsForTools(ask.permission)) continue
       // Allowed only when the bot gets it now, read as the runtime reads it (`revisionGives`): its revision inside the
@@ -7989,8 +8194,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (answer.status === 'withdrawn') return answer.note ?? 'This automation or tool changed. Nothing was allowed. Ask again.'
       if (answer.status === 'denied') return input.ownerText !== undefined
         ? `The owner wrote instead of answering, so the answer is not now: ${title}. Carry on without it.`
-        : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
+        : 'server' in answer.permission ? botServerDeclinedLine(answer.permission.server.port)
+          : `The owner said not now: ${title}. Carry on without it and say what you couldn't do.`
       if (isSpecialAsk(answer.permission)) return `The owner allowed: ${title}. Mousse saves it now.`
+      if ('server' in answer.permission) {
+        const forward = this.askForwards.get(answer.id)
+        return forward ? botServerOpenedLine(forward, this.sandboxComputer()) : `The owner allowed: ${title}.`
+      }
       // A chat turn is not offered what takes long: the work it hands off has it now.
       if (row.lane === 'chat' && 'tool' in answer.permission && (BOT_WORK_ONLY_TOOLS.includes(botGrantTool(answer.permission.tool)) || botGrantTool(answer.permission.tool) === BOT_BROWSER_PERMISSION))
         return `The owner allowed: ${title}. Your work has it now: hand the job to your work (thread_create, kind "subagent").`
@@ -12334,7 +12544,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`BotCommandSandbox.runner`): held runs it in the sandbox with its folders, open in a shell like the owner's own,
    * and unavailable refuses it with the words the owner's card has.
    */
-  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy }): { watcherId: string; until: string } {
+  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy; local?: LocalNetworkEntry }): { watcherId: string; until: string } {
     this.entry(botId)
     const setting = this.store.activation(from)
     if (!setting || setting.botId !== botId || !turnRightsOf(setting).watchStart)
@@ -12384,7 +12594,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (input.sandbox.kind === 'unavailable') this.holdWatcher(botId, watcherId, ready, input.sandbox)
     else {
       try {
-        this.spawnWatcher(botId, watcherId, ready, input.sandbox, route)
+        this.spawnWatcher(botId, watcherId, ready, input.sandbox, route, route === 'runner' ? input.local : undefined)
       } catch (error) {
         // The sandbox's own program is missing: the owner's card, as for any held start that fails. Through the runner the
         // command provably never started, so it is kept for that card like one whose sandbox can't start.
@@ -12414,7 +12624,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Mousse's runner (`runnerSpawn`), which owns its lifetime and records the revision it started under; `legacy`: as
    * before the runner. Throws when it can't start; then nothing of it is left.
    */
-  private spawnWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>, route: 'runner' | 'legacy'): void {
+  private spawnWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }>, route: 'runner' | 'legacy', local?: LocalNetworkEntry): void {
     const scratch = join(this.store.directory, 'scratch', `watch-${watcherId}`)
     const platform = (this.host.platform ?? process.platform) as NodeJS.Platform
     try {
@@ -12422,7 +12632,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
       const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
       const cwd = this.filesFolder(botId)
-      const folders = { cwd, writable: [cwd, scratch], readOnly: [] }
+      // Joined to the bot's own sandbox network where it has one, so its other commands reach a server this one starts.
+      const folders = { cwd, writable: [cwd, scratch], readOnly: [], ...(local ? { local } : {}) }
       // Held: in the sandbox, with its files folder and its own scratch; open: a shell, as the owner's own commands run
       // (through the runner on Windows: inside its Job object).
       const program = route === 'runner'
@@ -12581,6 +12792,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private stopWatchersOf(botId: string, reason?: HeldEndReason): void {
     for (const id of this.runner.forget(botId)) if (reason) this.dropHeldWatcher(id, reason)
     for (const id of this.watchers.stopBot(botId)) this.store.settleReminder(id, 'cancelled')
+    // Its own sandbox network goes with them, and every forward its owner opened there.
+    this.localNetworks.stop(botId)
   }
 
   /** Whether the bot holds "run commands" now: its revision inside the grant, less what is switched off. */
@@ -12639,8 +12852,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * started on Full commands, once the bot no longer holds those.
    */
   private stopUnheldWatchers(): void {
-    // Bots with commands running, and those with commands kept for their owner's card.
-    for (const botId of new Set([...this.watchers.list().map((view) => view.botId), ...this.runner.bots()])) {
+    // Bots with commands running, those with commands kept for their owner's card, and those whose sandbox network
+    // still runs (a forward outlives the commands that started its server).
+    for (const botId of new Set([...this.watchers.list().map((view) => view.botId), ...this.runner.bots(), ...this.localNetworks.bots()])) {
       if (this.holdsCommands(botId)) {
         const onFull = this.watchers.list(botId).filter((view) => this.fullWatchers.has(view.id))
         if (!onFull.length || this.holdsFullCommands(botId)) continue
@@ -14313,6 +14527,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.transfer.close()
     // Background commands end with this process; at the next start each one's bot is told (`checkWakeEvents`).
     this.watchers.close()
+    // So does each bot's own sandbox network, with the forwards its owner opened.
+    this.localNetworks.stopAll()
     this.wakeEvents.close()
     for (const [activationId, live] of this.live) {
       live.timer?.clear()
@@ -14637,7 +14853,7 @@ function spendLimits(manifest: BotManifest): ActivationLimits {
 function grantHolds(manifest: BotManifest, asked: BotAskRequest): boolean {
   if (isSpecialAsk(asked)) return false
   // An older build's folder ask: files outside the files folder can no longer be held.
-  if ('path' in asked || 'files' in asked) return false
+  if ('path' in asked || 'files' in asked || 'server' in asked) return false
   if ('skill' in asked) return manifest.skills.includes(asked.skill)
   if ('mcp' in asked) {
     const tools = mcpAskTools(asked.mcp)
