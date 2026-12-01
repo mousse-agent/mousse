@@ -20,7 +20,7 @@ export type BotWakeEvent =
    * `held`: Mousse's runner keeps it for the owner's card because the sandbox can't start, so it has not started.
    * `allowed`: the owner let it run outside the sandbox from that card, once or from now on, and it started at `startedAt`.
    */
-  | { kind: 'watcher'; title: string; command: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept'; startedAt?: string }
+  | { kind: 'watcher'; title: string; command: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept' | 'kept_direct'; startedAt?: string }
 
 /** What happened: the event, with its fixed fields, or why it ended without it. */
 export type BotWakeFired =
@@ -129,10 +129,20 @@ const END_WORDS: Record<BotWakeEndReason, string> = {
 }
 
 /** A background command the owner let run outside the sandbox from its card (`BotWakeEvent` watcher's `allowed`). */
-export const WATCHER_ALLOWED_WORDS: Readonly<Record<'once' | 'kept', string>> = Object.freeze({
+export const WATCHER_ALLOWED_WORDS: Readonly<Record<'once' | 'kept' | 'kept_direct', string>> = Object.freeze({
   once: 'Your owner chose "Allow once" to let this command run outside your command sandbox, this one time. That allows nothing else.',
-  kept: 'Your owner chose "Keep allowing", which turned your command sandbox off and let this command run outside it. Your instructions say what applies now.'
+  kept: 'TODO_KEPT_OUTSIDE',
+  kept_direct: 'TODO_KEPT_DIRECT'
 })
+
+/** `watch_start` called again with the same clientRequestId: nothing new started (the `note` of its answer). */
+export const WATCH_REQUEST_REPLAYED = 'TODO_REPLAYED'
+
+/** `watch_start` called again with the same clientRequestId and another command. */
+export const WATCH_REQUEST_OTHER_COMMAND = 'TODO_OTHER_COMMAND'
+
+/** `watch_start` called again with the same clientRequestId as a command Mousse keeps for the owner's card. */
+export const WATCH_REQUEST_HELD = 'TODO_HELD'
 
 /** A background command the runner stopped because its sandbox setting got stricter while it ran (`revoked`). */
 export const WATCHER_REVOKED_WORDS = "Your command sandbox setting got stricter while it ran, so Mousse stopped it. It may have done part of its work: check what it did before you run it again. Start it again only if it is still needed and your instructions show it is allowed; don't change the command to get around the setting. If it left something half done, tell your owner."

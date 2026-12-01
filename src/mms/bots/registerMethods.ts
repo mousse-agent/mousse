@@ -234,7 +234,8 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.sandbox !== undefined && p.sandbox !== 'on' && p.sandbox !== 'off') throw new DomainRpcError('invalid_params', 'sandbox is on or off')
       if (p.network !== undefined && !(isBotSandboxNetwork(p.network) && Object.keys(p.network as object).length === 1)) throw new DomainRpcError('invalid_params', 'network is { kind: blocked }, { kind: public } or { kind: direct }')
       if (p.expectedRevision !== undefined && !(Number.isInteger(p.expectedRevision) && (p.expectedRevision as number) >= 1)) throw new DomainRpcError('invalid_params', 'expectedRevision is a revision number')
-      if (p.sandbox === undefined && p.network === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network or both')
+      if (p.removeAllowance !== undefined && !(typeof p.removeAllowance === 'string' && p.removeAllowance.length > 0 && p.removeAllowance.length <= 200)) throw new DomainRpcError('invalid_params', 'removeAllowance is an allowance id')
+      if (p.sandbox === undefined && p.network === undefined && p.removeAllowance === undefined) throw new DomainRpcError('invalid_params', 'Give sandbox, network or removeAllowance')
       break
     case 'bots.sandbox.launch':
       if (typeof p.launchId !== 'string' || !p.launchId || p.launchId.length > 200) throw new DomainRpcError('invalid_params', "launchId is the kept command's id")
@@ -268,7 +269,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
     case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
     case 'bots.sandbox.get': return bots.sandboxGet(botId, p.recheck === true)
-    case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
+    case 'bots.sandbox.set': return bots.sandboxSet(botId, { ...(p.sandbox !== undefined ? { sandbox: p.sandbox as 'on' | 'off' } : {}), ...(p.network !== undefined ? { network: p.network as BotSandboxNetwork } : {}), ...(p.removeAllowance !== undefined ? { removeAllowance: p.removeAllowance as string } : {}), ...(p.expectedRevision !== undefined ? { expectedRevision: p.expectedRevision as number } : {}) })
     case 'bots.sandbox.install': return bots.sandboxInstall(botId, typeof p.entry === 'string' ? p.entry : undefined)
     case 'bots.fileAccess.get': return bots.fileAccessGet(botId)
     case 'bots.fileAccess.set': return bots.fileAccessSet(botId, p.change as BotFileAccessChange, p.expectedRevision as number, typeof p.askId === 'string' ? p.askId : undefined)

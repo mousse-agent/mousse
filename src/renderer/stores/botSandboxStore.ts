@@ -28,8 +28,11 @@ interface BotSandboxState {
   noInstall: Readonly<Record<string, true>>
   /** Reads the view again; `recheck` starts the sandbox again first. A failed read leaves what was shown. */
   load(botId: string, recheck?: boolean): Promise<void>
-  /** Changes a switch (`revision`: refused as stale when the setting moved since it was read; then it is read again). */
-  set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork }, revision?: boolean): Promise<void>
+  /**
+   * Changes a switch, or removes something the owner kept allowing (`removeAllowance`) (`revision`: refused as stale
+   * when the setting moved since it was read; then it is read again).
+   */
+  set(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxGivenNetwork; removeAllowance?: string }, revision?: boolean): Promise<void>
   /** A kept background command's Allow once or Keep allowing (`BotSandboxCard.launch`), under the revision its card shows. */
   allow(botId: string, launch: NonNullable<BotSandboxCard['launch']>, answer: BotSandboxLaunchAnswer): Promise<void>
   /**
@@ -94,7 +97,12 @@ export const useBotSandbox = create<BotSandboxState>((set, get) => ({
           ...state.views,
           [botId]: {
             ...before,
-            setting: { ...before.setting, ...change },
+            setting: {
+              ...before.setting,
+              ...(change.sandbox ? { sandbox: change.sandbox } : {}),
+              ...(change.network ? { network: change.network } : {}),
+              ...(change.removeAllowance ? { allowances: (before.setting.allowances ?? []).filter((allowance) => allowance.id !== change.removeAllowance) } : {})
+            },
             ...(change.sandbox === 'off' ? { policy: { kind: 'open' as const, revision: before.policy.revision } } : {})
           }
         }

@@ -139,14 +139,14 @@ import { mousseRunnerSupport } from '../sandbox/runnerSupport'
 import { heldStartFailure, mousseHeldSpawn } from '../sandbox/mousseRunner'
 import { BotCommandRunner, BotCommandRunnerError, HELD_LAUNCH_MS, botRunnerRoute, findBotRunnerHelper, runnerLifetime, runnerSpawn } from '../sandbox/commandRunner'
 import { sandboxInstallCommand } from '../sandbox/install'
-import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
+import { BOT_RUNNER_FENCED, BOT_SANDBOX_DEFAULT, BOT_SANDBOX_RUNTIME_NAMES, botRunnerHeldRefusal, botSandboxAllowanceFor, type BotSandboxAllowance, botSandboxCard, botSandboxNetworkWidens, botSandboxReasonText, botSandboxRefusal, botSandboxSystemLine, type BotSandboxCard, type BotSandboxLaunch, type BotSandboxLaunchAnswer, type BotSandboxNetwork, type BotSandboxPolicy, type BotSandboxReach, type BotSandboxSetting, type BotSandboxUnavailable, type BotSandboxView } from '../../../shared/bots/personal/sandbox'
 import type { BotCommandSandbox } from '../../../shared/bots/personal/authority'
 import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, RECENT_OFFERS_LISTED, RECENT_OFFERS_WINDOW_MS, RECENT_OFFER_ROWS_READ, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, offerShownState, plainOfferName, type BotOfferCard, type BotOfferOutcome, type BotRecentOffer } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -241,6 +241,29 @@ interface HeldBotMessage { to: string; toName: string; message: string; sender: 
  * an address receipt names it (`bot:<id>:thread:<the thread its turn runs in>`): two turns of one bot on different
  * threads never share a message under one key.
  */
+/** Where a `watch_start` call's answer is kept under its key (`bot_memory_state`), so a retry starts nothing. */
+const WATCH_REQUEST_KEY_PREFIX = 'watch-request:'
+/** How long after its command's time limit a `watch_start` answer is kept. */
+const WATCH_RECEIPT_MS = 2 * 24 * 60 * 60_000
+
+/** What a `watch_start` call with a key did: the command it started, or kept for the owner's card (`held`). */
+interface WatchReceipt {
+  watcherId: string
+  command: string
+  until: string
+  held?: true
+}
+
+function watchReceiptOf(value: unknown): WatchReceipt | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const parsed = JSON.parse(value) as Partial<WatchReceipt>
+    return typeof parsed.watcherId === 'string' && typeof parsed.command === 'string' && typeof parsed.until === 'string' ? parsed as WatchReceipt : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function requestedMessageId(sender: string, requestKey: string): string {
   const hex = createHash('sha256').update(`${sender}\n${requestKey}`).digest('hex')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${((parseInt(hex[16]!, 16) & 3) | 8).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
@@ -4648,7 +4671,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * looser setting stop, and the chat's warm process closes. Looser: the warm process closes and work that waited for the
    * sandbox carries on. An interrupted command never runs again by itself.
    */
-  async setSandbox(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; expectedRevision?: number }): Promise<BotSandboxView> {
+  async setSandbox(botId: string, change: { sandbox?: 'on' | 'off'; network?: BotSandboxNetwork; addAllowance?: BotSandboxAllowance; removeAllowance?: string; expectedRevision?: number }): Promise<BotSandboxView> {
     if (this.transfer.isTransferring(botId))
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Change this once the move finishes.')
     const before = this.sandboxSetting(botId)
@@ -4657,6 +4680,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (result.changed) {
       const after = result.setting
       const tighter = (before.sandbox === 'off' && after.sandbox === 'on') || (after.sandbox === 'on' && !botSandboxNetworkWidens(before.network.kind, after.network.kind))
+      // An allowance the owner removed: the background commands it let start stop, and their wake says why (`revoked`).
+      const removed = (before.allowances ?? []).filter((allowance) => !(after.allowances ?? []).some((kept) => kept.id === allowance.id)).map((allowance) => allowance.id)
+      if (!tighter && removed.length) {
+        for (const id of this.runner.startedUnder(botId, removed)) {
+          this.revokedWatchers.add(id)
+          if (!this.watchers.stop(id)) this.revokedWatchers.delete(id)
+        }
+      }
       this.sandboxCards.delete(botId)
       this.sandboxes.recheck()
       this.releaseChatProcess(botId)
@@ -12286,11 +12317,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`BotCommandSandbox.runner`): held runs it in the sandbox with its folders, open in a shell like the owner's own,
    * and unavailable refuses it with the words the owner's card has.
    */
-  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy }): { watcherId: string; until: string } {
+  startWatcher(botId: string, from: string, input: { command: string; brief: string; title?: string; match?: string; minutes?: number; sandbox: BotSandboxPolicy; requestKey?: string }): { watcherId: string; until: string; replayed?: true } {
     this.entry(botId)
     const setting = this.store.activation(from)
     if (!setting || setting.botId !== botId || !turnRightsOf(setting).watchStart)
       throw new BotEngineError('invalid_params', "You can't start a background command from here. Say in your reply what you would run.")
+    // A retry under the same key (the call's clientRequestId) starts nothing: it is answered as the first call was.
+    const receiptKey = input.requestKey ? `${WATCH_REQUEST_KEY_PREFIX}${createHash('sha256').update(input.requestKey).digest('hex').slice(0, 32)}` : undefined
+    const receipt = receiptKey ? watchReceiptOf(this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, receiptKey)?.value) : undefined
+    if (receipt) {
+      if (receipt.command !== input.command.trim()) throw new BotEngineError('invalid_params', WATCH_REQUEST_OTHER_COMMAND)
+      if (receipt.held) throw new BotEngineError('sandbox_unavailable', WATCH_REQUEST_HELD)
+      return { watcherId: receipt.watcherId, until: receipt.until, replayed: true }
+    }
     const command = input.command.trim()
     if (!command) throw new BotEngineError('invalid_params', 'watch_start needs a command.')
     if (command.length > MAX_WATCHER_COMMAND_CHARS) throw new BotEngineError('invalid_params', `Keep the command to ${MAX_WATCHER_COMMAND_CHARS} characters.`)
@@ -12332,6 +12371,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const unavailable = input.sandbox.kind === 'unavailable'
     const dueAt = new Date(this.now() + (unavailable ? HELD_LAUNCH_MS : limitMs + 2 * 60_000)).toISOString()
     this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: this.ownerMessageOf(from) ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
+    const until = new Date(this.now() + limitMs).toISOString()
+    const keep = (held: boolean) => {
+      if (!receiptKey) return
+      // Answers kept past two days after their command's time limit go: a retry comes within its turn.
+      for (const row of this.store.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'watch-request:%'", botId)) {
+        const old = watchReceiptOf(row.value)
+        if (!old || Date.parse(old.until) < this.now() - WATCH_RECEIPT_MS) this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, String(row.key))
+      }
+      this.store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, receiptKey, JSON.stringify({ watcherId, command, until, ...(held ? { held: true } : {}) } satisfies WatchReceipt))
+    }
+    keep(unavailable)
     // The sandbox can't start: the command never starts, and Mousse keeps it for the owner's card.
     if (input.sandbox.kind === 'unavailable') this.holdWatcher(botId, watcherId, ready, input.sandbox)
     else {
@@ -12342,16 +12392,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // command provably never started, so it is kept for that card like one whose sandbox can't start.
         const code = (error as NodeJS.ErrnoException | undefined)?.code
         const failure = input.sandbox.kind === 'held' && code ? this.watcherSandboxFailed(botId, { kind: 'failed', message: code }, '', route === 'legacy') : undefined
-        if (route === 'runner' && failure && this.store.rearmWake(watcherId, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString()))
+        if (route === 'runner' && failure && this.store.rearmWake(watcherId, { ...event, held: true }, new Date(this.now() + HELD_LAUNCH_MS).toISOString())) {
+          keep(true)
           this.holdWatcher(botId, watcherId, ready, { kind: 'unavailable', revision: input.sandbox.revision, ...failure })
+        }
         this.store.settleReminder(watcherId, 'cancelled')
+        // It never started: a retry under the same key may start it.
+        if (receiptKey) this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, receiptKey)
         throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
     keepMousseCard(from, { type: 'watcher', watcherId, title, command })
     this.armDue()
     this.changed({ botId })
-    return { watcherId, until: new Date(this.now() + limitMs).toISOString() }
+    return { watcherId, until }
   }
 
   /** The runner's Windows helper, looked for once; undefined elsewhere or when there is none. */
@@ -12380,7 +12434,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const program = route === 'runner'
         ? runnerSpawn({ policy, command: ready.command, folders, platform, env: process.env, helper: this.runnerHelper(platform) }).program
         : policy.kind === 'held' ? (({ program: file, args }) => ({ file, args }))(mousseHeldSpawn(policy, ready.command, folders, platform)) : undefined
-      if (route === 'runner') this.runner.started(watcherId, botId, policy.revision)
+      if (route === 'runner') this.runner.started(watcherId, botId, policy.revision, policy.allowance)
       this.watchers.start({ id: watcherId, botId, title: ready.title, command: ready.command, ...(ready.match ? { match: ready.match } : {}), limitMs: ready.minutes * 60_000, cwd, env, ...(program ? { program } : {}), ...(policy.kind === 'held' ? { held: true } : {}) })
       // It runs on Full commands: it stops if they go.
       if (ready.destructive) this.fullWatchers.add(watcherId)
@@ -12397,7 +12451,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * for the owner to let through: the command is let go, and the bot is answered as for any refusal.
    */
   private keepWatcher(botId: string, watcherId: string, ready: HeldWatcher, policy: Extract<BotSandboxPolicy, { kind: 'unavailable' }>): boolean {
-    this.runner.hold({ id: watcherId, botId, revision: policy.revision, command: ready.command, start: ready })
+    const { kind: _kind, revision: _revision, ...unavailable } = policy
+    this.runner.hold({ id: watcherId, botId, revision: policy.revision, command: ready.command, start: ready, unavailable })
     const card: BotSandboxCard = { ...botSandboxCard(policy, this.sandboxComputer(), RUNNER_ENTRY), launch: { id: watcherId, revision: policy.revision, command: ready.command } }
     // This card stands for the runner's reason too: no other is posted for it.
     const posted = this.sandboxCards.get(botId) ?? new Map<string, string>()
@@ -12464,31 +12519,36 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its wake must still wait for it (a cancelled one does not): checked before Keep allowing changes anything.
     if (this.store.reminder(launchId)?.status !== 'waiting')
       throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
-    // Keep allowing: the sandbox off, saved like the owner's own switch (a newer revision than the card's fails as stale).
-    let revision = expectedRevision
+    // Keep allowing: only what the card stated, saved as an allowance on the setting like the owner's own change (a newer
+    // revision than the card's fails as stale); the command then starts as background commands now run under it.
+    let policy: Extract<BotSandboxPolicy, { kind: 'open' | 'held' }> = { kind: 'open', revision: expectedRevision }
     if (answer === 'keep_allowing') {
+      const allowance = botSandboxAllowanceFor(held.unavailable ?? { reason: 'start_failed' }, `sa_${randomUUID()}`, new Date(this.now()).toISOString())
+      let revision: number
       try {
-        revision = (await this.setSandbox(botId, { sandbox: 'off', expectedRevision })).setting.revision
+        revision = (await this.setSandbox(botId, { addAllowance: allowance, expectedRevision })).setting.revision
       } catch (error) {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw error
       }
-      // Another change while this one was saved (the owner turned it on again): that one stands, and nothing starts.
+      const allowed = await this.sandboxes.resolve(botId, { runner: 'mousse' }, 'watcher')
+      // Another change while this one was saved, or the runner can't start for another reason now: nothing starts.
       const now = this.sandboxSetting(botId)
-      if (now.sandbox !== 'off' || now.revision !== revision) {
+      if (now.revision !== revision || allowed.revision !== revision || allowed.kind === 'unavailable') {
         this.dropHeldWatcher(launchId, 'held_changed')
         throw new BotEngineError('stale', 'The sandbox setting changed again before this command started, so it was dropped.', { setting: now })
       }
+      policy = allowed
     }
     const event = this.store.reminder(launchId)?.event
     const { held: _kept, ...waiting } = event?.kind === 'watcher' ? event : { kind: 'watcher' as const, title: held.start.title, command: held.start.command, minutes: held.start.minutes, held: true as const }
     // Its wake now waits for the command's end, as any background command's does; gone or ended: nothing starts.
     const startedAt = new Date(this.now()).toISOString()
-    if (!this.store.rearmWake(launchId, { ...waiting, allowed: answer === 'allow_once' ? 'once' : 'kept', startedAt }, new Date(this.now() + held.start.minutes * 60_000 + 2 * 60_000).toISOString()))
+    if (!this.store.rearmWake(launchId, { ...waiting, allowed: answer === 'allow_once' ? 'once' : policy.kind === 'held' ? 'kept_direct' : 'kept', startedAt }, new Date(this.now() + held.start.minutes * 60_000 + 2 * 60_000).toISOString()))
       throw new BotEngineError('launch_gone', 'This command is no longer waiting: it ran, the setting changed, or Mousse restarted.')
     try {
       // Started at once, with nothing awaited since the revision was checked.
-      this.spawnWatcher(botId, launchId, held.start, { kind: 'open', revision }, 'runner')
+      this.spawnWatcher(botId, launchId, held.start, policy, 'runner')
     } catch (error) {
       this.store.rearmWake(launchId, { ...waiting, held: true }, startedAt)
       this.dropHeldWatcher(launchId, 'held_failed')

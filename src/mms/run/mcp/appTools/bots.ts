@@ -14,7 +14,7 @@ import { botScheduleLabel } from '../../../../shared/scheduleLabel'
 import { botScheduleProblem, schedulePrompt } from '../../../scheduled/botJobs'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../../../shared/bots/personal/botMessages'
 import { BOT_OFFER_TOOL, MAX_OFFER_CHARS, MAX_OFFER_TO_CHARS } from '../../../../shared/bots/personal/offers'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY } from '../../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, pullRequestOf, SILENT_REPLY, WATCH_REQUEST_REPLAYED } from '../../../../shared/bots/personal/wakes'
 import { DEFAULT_WATCHER_MINUTES, MAX_WATCHER_MINUTES } from '../../../bots/watchers'
 import { TERMINAL_READ_DEFAULT_LINES, TERMINAL_READ_MAX_LINES, terminalPage } from '../../../terminals/terminalText'
 import type { BotActivityContext, BotActivitySink, BotToolHost, BotWorkModel } from '../../../bots/seams'
@@ -1285,8 +1285,11 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
             brief: args.brief,
             ...(typeof args.title === 'string' ? { title: args.title } : {}),
             ...(typeof args.match === 'string' ? { match: args.match } : {}),
-            ...(typeof args.minutes === 'number' ? { minutes: args.minutes } : {})
+            ...(typeof args.minutes === 'number' ? { minutes: args.minutes } : {}),
+            // The call's key (its clientRequestId): a retry under it starts nothing and gets the first call's answer.
+            requestKey: ctx.toolCallId
           })
+          if (started.replayed) return json({ watcherId: started.watcherId, stopsBy: reminderLabel(new Date(started.until)), replayed: true, note: WATCH_REQUEST_REPLAYED })
           const result = { watcherId: started.watcherId, stopsBy: reminderLabel(new Date(started.until)) }
           call.deps.activity?.onAppResult(call.activity, 'watch_start', result)
           return json(result)

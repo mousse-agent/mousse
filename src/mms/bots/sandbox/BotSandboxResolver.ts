@@ -1,5 +1,5 @@
 import type { BotCommandHold } from '../../../shared/bots/personal/subagentHold'
-import { BOT_SANDBOX_RUNTIME_NAMES, type BotSandboxGivenNetwork, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxRuntime, type BotSandboxSetting, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { BOT_SANDBOX_RUNTIME_NAMES, botSandboxAllowanceOf, type BotSandboxGivenNetwork, type BotSandboxLaunch, type BotSandboxNetwork, type BotSandboxNetworkKind, type BotSandboxPolicy, type BotSandboxRuntime, type BotSandboxSetting, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 
 /**
  * How a runtime runs a bot's commands in a sandbox on this computer (`HarnessDriver.botSandbox`, and Mousse's own runner
@@ -70,13 +70,42 @@ export class BotSandboxResolver {
     return `${support.runtime}\u0000${support.key}\u0000${network.kind}`
   }
 
-  /** The policy, probing the sandbox when it has not started here yet (or failed since). */
+  /**
+   * The policy, probing the sandbox when it has not started here yet (or failed since). A background command the runner
+   * can't hold gets what the owner keeps allowing for that reason (`allowed`).
+   */
   async resolve(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch): Promise<BotSandboxPolicy> {
+    const policy = await this.resolveWith(botId, target, launch)
+    const allowance = this.allowanceFor(botId, target, launch, policy)
+    if (!allowance) return policy
+    if (allowance.access === 'outside') return { kind: 'open', revision: policy.revision, allowance: allowance.id }
+    const direct = await this.resolveWith(botId, target, launch, { kind: 'direct' })
+    return direct.kind === 'held' ? { ...direct, allowance: allowance.id } : policy
+  }
+
+  /**
+   * What the owner keeps allowing (`BotSandboxAllowance`) that covers `policy`: only a background command's on Mousse's
+   * runner, while it is unavailable for the allowance's own reason; the sandbox must still be on.
+   */
+  private allowanceFor(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch, policy: BotSandboxPolicy) {
+    if (policy.kind !== 'unavailable' || launch !== 'watcher' || !('runner' in target)) return undefined
+    const support = this.deps.support(target)
+    if (support?.runtime !== 'mousse') return undefined
+    const setting = this.deps.setting(botId)
+    if (setting.sandbox !== 'on' || setting.revision !== policy.revision) return undefined
+    const allowance = botSandboxAllowanceOf(setting.allowances, policy)
+    // Direct in place of a network the runner can't give, only where it gives Direct.
+    if (allowance?.access === 'direct' && !support.networks.gives.includes('direct')) return undefined
+    return allowance
+  }
+
+  /** `resolve` without the owner's allowances; `network` in place of the one the setting gives. */
+  private async resolveWith(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): Promise<BotSandboxPolicy> {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
-    const early = this.decided(botId, setting, support, launch)
+    const early = this.decided(botId, setting, support, launch, override)
     if (early) return early
-    const network = givenNetwork(setting.network, support!)
+    const network = override ?? givenNetwork(setting.network, support!)
     const key = this.keyOf(support!, network)
     if (!this.started.has(key)) {
       let probe = this.probing.get(key)
@@ -94,7 +123,7 @@ export class BotSandboxResolver {
         this.started.add(key)
       }
     }
-    return this.resolveNow(botId, target, launch)
+    return this.resolveNowWith(botId, target, launch, override)
   }
 
   /**
@@ -102,22 +131,31 @@ export class BotSandboxResolver {
    * one never probed is taken to start (its real start has the last word, `startFailed`).
    */
   resolveNow(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch): BotSandboxPolicy {
+    const policy = this.resolveNowWith(botId, target, launch)
+    const allowance = this.allowanceFor(botId, target, launch, policy)
+    if (!allowance) return policy
+    if (allowance.access === 'outside') return { kind: 'open', revision: policy.revision, allowance: allowance.id }
+    const direct = this.resolveNowWith(botId, target, launch, { kind: 'direct' })
+    return direct.kind === 'held' ? { ...direct, allowance: allowance.id } : policy
+  }
+
+  private resolveNowWith(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): BotSandboxPolicy {
     const setting = this.deps.setting(botId)
     const support = this.deps.support(target)
-    const early = this.decided(botId, setting, support, launch)
+    const early = this.decided(botId, setting, support, launch, override)
     if (early) return early
-    const network = givenNetwork(setting.network, support!)
+    const network = override ?? givenNetwork(setting.network, support!)
     const failure = this.failed.get(this.keyOf(support!, network))
     if (failure) return { kind: 'unavailable', revision: setting.revision, ...failure }
     return { kind: 'held', revision: setting.revision, network, ...(support!.readsAll ? { readsAll: true as const } : {}) }
   }
 
   /** Off, a launcher with no sandbox here, or a network it can't give: decided without a probe. */
-  private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch): BotSandboxPolicy | undefined {
+  private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): BotSandboxPolicy | undefined {
     if (setting.sandbox === 'off') return { kind: 'open', revision: setting.revision }
     if (!support) return { kind: 'unavailable', revision: setting.revision, reason: 'start_failed', provider: 'This provider', repair: 'none' }
     const folder = this.deps.folder?.(botId)
-    const network = givenNetwork(setting.network, support)
+    const network = override ?? givenNetwork(setting.network, support)
     const unsupported = support.unsupported?.(network, folder !== undefined ? { folder } : {})
     if (unsupported) return { kind: 'unavailable', revision: setting.revision, ...unsupported }
     // Never a wider or narrower network in place of the one chosen.

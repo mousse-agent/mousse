@@ -53,6 +53,62 @@ export interface BotSandboxSetting {
   sandbox: 'on' | 'off'
   network: BotSandboxNetwork
   revision: number
+  /**
+   * What the owner keeps allowing past the sandbox from a card (`BotSandboxAllowance`), each visible and removable in
+   * the Sandbox dialog. Kept on the bot's computer only: never moved with the bot. Absent: none.
+   */
+  allowances?: readonly BotSandboxAllowance[]
+}
+
+/**
+ * One access the owner keeps allowing from a card's **Keep allowing**: only what the card stated, for background commands
+ * (Mousse's runner, `watch_start`) on the bot's computer, and only while the runner can't start for that same reason:
+ * - `direct`: the runner can't give the chosen network (`network_mode` for `network`), so background commands use this
+ *   computer's network (Direct) instead, their files still limited to the bot's folders;
+ * - `outside`: the sandbox can't start for `reason` (no sandbox on this system, a missing package, a failed start), so
+ *   background commands run outside it, as with the sandbox off, until it can start again.
+ * The sandbox stays on for everything else. Removing it stops the background commands that started under it.
+ */
+export interface BotSandboxAllowance {
+  id: string
+  access: 'direct' | 'outside'
+  /** The card's reason: the allowance holds only while the runner is unavailable for it. */
+  reason: BotSandboxReason
+  /** For `network_mode`: the network that couldn't be given. */
+  network?: BotSandboxNetworkKind
+  /** When the owner chose it (ISO time). */
+  at: string
+}
+
+/** How many allowances one bot keeps at most: one per reason and network, so a handful. */
+export const MAX_BOT_SANDBOX_ALLOWANCES = 16
+
+/** The allowance **Keep allowing** saves for a background command kept because of `unavailable` (`id` and `at` its own). */
+export function botSandboxAllowanceFor(unavailable: Pick<BotSandboxUnavailable, 'reason' | 'network'>, id: string, at: string): BotSandboxAllowance {
+  const direct = unavailable.reason === 'network_mode' && unavailable.network !== undefined && unavailable.network !== 'direct'
+  return { id, access: direct ? 'direct' : 'outside', reason: unavailable.reason, ...(unavailable.reason === 'network_mode' && unavailable.network ? { network: unavailable.network } : {}), at }
+}
+
+/** The saved allowance that covers `unavailable`, if any: the same reason (and for `network_mode`, the same network). */
+export function botSandboxAllowanceOf(allowances: readonly BotSandboxAllowance[] | undefined, unavailable: Pick<BotSandboxUnavailable, 'reason' | 'network'>): BotSandboxAllowance | undefined {
+  return allowances?.find((allowance) => allowance.reason === unavailable.reason && (unavailable.reason !== 'network_mode' || allowance.network === unavailable.network))
+}
+
+/** Whether `value` is an allowance as Mousse saves it. */
+export function isBotSandboxAllowance(value: unknown): value is BotSandboxAllowance {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const allowance = value as Record<string, unknown>
+  return typeof allowance.id === 'string' && (allowance.access === 'direct' || allowance.access === 'outside') && typeof allowance.reason === 'string' &&
+    BOT_SANDBOX_REASONS.includes(allowance.reason as BotSandboxReason) && typeof allowance.at === 'string' &&
+    (allowance.network === undefined || BOT_SANDBOX_NETWORK_KINDS.includes(allowance.network as BotSandboxNetworkKind))
+}
+
+/** An allowance in the owner's words, for the Sandbox dialog: what it lets background commands do, and when. */
+export function botSandboxAllowanceText(allowance: BotSandboxAllowance): { text: string; tip: string } {
+  const why = botSandboxReasonText({ reason: allowance.reason, provider: BOT_SANDBOX_RUNNER_PROVIDER, ...(allowance.network ? { network: allowance.network } : {}), repair: 'none' })
+  return allowance.access === 'direct'
+    ? { text: "This computer's network", tip: `You chose ${BOT_SANDBOX_KEEP_ALLOWING} on a card: ${why} Background commands use this computer's network instead. Their files stay limited.` }
+    : { text: 'Outside the sandbox', tip: `You chose ${BOT_SANDBOX_KEEP_ALLOWING} on a card: ${why} Until the sandbox can start, background commands run outside it.` }
 }
 
 /**
@@ -104,6 +160,9 @@ export type BotSandboxReason =
   /** The sandbox failed to start for another reason (`detail` says what it printed). */
   | 'start_failed'
 
+/** Every reason, for checking a saved one. */
+export const BOT_SANDBOX_REASONS: readonly BotSandboxReason[] = Object.freeze(['missing_packages', 'wsl1', 'userns_blocked', 'unsupported_os', 'network_mode', 'command_rules', 'unsandboxed_retry', 'start_failed'])
+
 /** A Linux package a sandbox needs. */
 export type BotSandboxPackage = 'socat' | 'bubblewrap'
 
@@ -133,10 +192,11 @@ export interface BotSandboxUnavailable {
  * - `held`: commands run in the sandbox, changing files only in the allowed folders, with the network the setting says.
  *   `readsAll`: they can still read other files (Codex on Windows);
  * - `unavailable`: the sandbox is on but can't start here: no command runs, and the owner is shown why.
+ * `allowance`: open or held only because of what the owner keeps allowing (`BotSandboxAllowance`, its id).
  */
 export type BotSandboxPolicy =
-  | { kind: 'open'; revision: number }
-  | { kind: 'held'; revision: number; network: BotSandboxGivenNetwork; readsAll?: true }
+  | { kind: 'open'; revision: number; allowance?: string }
+  | { kind: 'held'; revision: number; network: BotSandboxGivenNetwork; readsAll?: true; allowance?: string }
   | ({ kind: 'unavailable'; revision: number } & BotSandboxUnavailable)
 
 /** About → Sandbox's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
