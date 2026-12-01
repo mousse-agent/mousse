@@ -263,6 +263,23 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-ask-buttons button:disabled { opacity: .5; }
 .bot-ask-details { padding: 2px 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--text-secondary); }
 .bot-ask-details p { margin: 0 0 3px; overflow-wrap: anywhere; }
+/* A folder ask: the bot's reason, how far (a quiet chip), then Read only / Read and write / Don't allow. */
+.bot-file-ask-note { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-file-ask-scope { align-self: flex-start; max-width: 100%; }
+.bot-file-ask-refused { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 1.5; color: var(--warning); }
+
+/* Sandbox settings → Files: flat rows (the dialog is the surface), then Add, what commands reach, and one line on a change. */
+.bot-file-access > .settings-item:first-child { border-top: 0; }
+.bot-file-access .settings-item { padding: var(--settings-row-y, 10px) 0; min-height: calc(var(--settings-control-h, 28px) + 2 * var(--settings-row-y, 10px)); }
+.bot-file-access .settings-item-title { font-size: var(--settings-fs-row, 13.5px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bot-file-access-row.is-unavailable .settings-item-title { opacity: .55; }
+.bot-file-access-value { font-size: var(--settings-fs-small, 12.5px); color: var(--text-secondary); white-space: nowrap; }
+.bot-file-access-value.is-warn { color: var(--warning); }
+.bot-file-access > .bot-file-access-add { justify-content: flex-start; column-gap: var(--space-8, 8px); }
+.bot-file-access-add .settings-btn { display: inline-flex; align-items: center; gap: 6px; height: var(--settings-control-h, 28px); padding: 0 10px; border-radius: var(--ui-control-radius, 8px); font-size: 12px; }
+.bot-file-access-commands { padding-top: var(--space-4, 4px); }
+.bot-file-access-commands p, .bot-file-access-note { margin: 0; font-size: var(--settings-fs-small, 12.5px); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.bot-file-access-note { margin-top: var(--space-8, 8px); color: var(--warning); }
 /* A bot's question: its answers as the ask's quick replies; answers with a detail stack, one per line, the detail under
    the label. The one being sent is lit by its background. Moved past, the buttons stay, quieter. */
 .bot-question-replies.has-details .bot-ask-buttons { flex-direction: column; align-items: flex-start; }

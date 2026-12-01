@@ -681,6 +681,7 @@ export type ProtocolEventType =
   | 'thread.title-generation-failed'
   | 'subagents.updated'
   | 'thread.backgroundWork'
+  | 'thread.freshness'
   | 'thread.message'
   | 'thread.message-updated'
   | 'thread.messages'

@@ -18,6 +18,7 @@ import { PI_BOT_MARKER } from '../../src/mms/harness/pi/engine'
 import { piLaunch, type PiLaunch } from '../../src/mms/harness/pi/launch'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { harness, script, setup } from './piRpcEngineFixture'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
@@ -40,7 +41,7 @@ const allowed = (name: string) => ALLOWED.some((pattern) => pattern.test(name))
 const PLANTED = { GITHUB_TOKEN: 'ghp-planted', SSH_AUTH_SOCK: '/tmp/agent', USER_SECRET: 'planted-secret', AWS_ACCESS_KEY_ID: 'AKIA-planted' }
 
 function bot(root: string, scratch: string): BotAuthority {
-  return createBotAuthority({
+  return createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-7',
     role: 'activation',
     permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [root], access: 'read', scratch } },

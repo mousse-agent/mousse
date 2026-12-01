@@ -2,6 +2,7 @@ import { FULL_COMMANDS_TOOL, isNeutralTool } from '../../harness/tools'
 import { stableStringify } from '../../workflows/canonical'
 import type { BotManifest } from './definition'
 import { BOT_AUTOMATION_ENABLE_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION, botGrantTool } from './manifest'
+import { fileAskAccessOf, type BotFileAsk } from './fileAccess'
 
 /**
  * Walls and escalations of personal bots (PR 6 §5). A wall ends the dispatch and asks the owner:
@@ -18,12 +19,15 @@ export const BOT_BUDGET_WALL_KEYS = ['maxTurns', 'maxToolCalls', 'maxInputTokens
 export type BotBudgetWallKey = (typeof BOT_BUDGET_WALL_KEYS)[number] | 'maxActiveMs'
 
 /**
- * What a wall asks the owner to allow. A `path` request ("use files on this computer") is only ever read from rows an
- * older build wrote: bots can no longer be given files outside their files folder, so no new one is made (`askProblem`
- * refuses it) and allowing an old one grants nothing (`withPermission`).
+ * What a wall asks the owner to allow. A `files` request is a folder ask (docs/bots.md "File access"): its Allow is the
+ * owner's change of the bot's file access on this computer (`bots.fileAccess.set` with the ask's id), never a change of the
+ * grant, so `withPermission` adds nothing for it and a plain Allow refuses it. A `path` request ("use files on this
+ * computer") is only ever read from rows an older build wrote: no new one is made (`askProblem` refuses it) and allowing
+ * an old one grants nothing.
  */
 export type BotPermissionRequest =
   | { tool: string; command?: BotCommandAsk }
+  | { files: BotFileAsk }
   | { path: string; access: 'read' | 'write' }
   | { skill: string }
   | { mcp: BotMcpAsk }
@@ -199,6 +203,7 @@ export function permissionText(permission: BotPermissionRequest): string {
   if ('tool' in permission && permission.tool === FULL_COMMANDS_TOOL) return 'Full commands'
   if ('tool' in permission && permission.tool === 'shell') return 'Run commands'
   if ('tool' in permission) return `Use the tool \`${permission.tool}\``
+  if ('files' in permission) return `${permission.files.access === 'readWrite' ? 'Read and change' : 'Read'} ${permission.files.folder}`
   if ('path' in permission) return 'Use files on this computer'
   if ('skill' in permission) return `Use the skill *${permission.skill}*`
   if ('mcp' in permission) {
@@ -211,8 +216,8 @@ export function permissionText(permission: BotPermissionRequest): string {
   return `${amount} more ${BUDGET_WORDS[key]}`
 }
 
-/** What a bot is told when it asks for a folder: it has only its files folder, and asking gives no more. */
-export const BOT_NO_FOLDER_ASK_TEXT = "A bot can't be given files outside its files folder, so there is nothing to ask for. Work in your files folder; if the owner needs a file from elsewhere, ask them to attach it or copy it there."
+/** What a bot is told when it asks for a folder the old way (`{path, access}`). */
+export const BOT_NO_FOLDER_ASK_TEXT = "Ask for a folder with permission: {files: {folder, access}}, its full path, and access read or readWrite."
 
 /** Why a value is not a permission request, or undefined when it is one. */
 export function permissionProblem(value: unknown): string | undefined {
@@ -222,6 +227,13 @@ export function permissionProblem(value: unknown): string | undefined {
   const text = (item: unknown) => typeof item === 'string' && item.length > 0 && item.length <= 1024
   if (keys.length === 1 && keys[0] === 'tool') return text(entry.tool) ? undefined : 'The tool name is invalid.'
   if (keys.length === 1 && keys[0] === 'skill') return text(entry.skill) ? undefined : 'The skill is invalid.'
+  if (keys.length === 1 && keys[0] === 'files') {
+    const files = entry.files as Record<string, unknown> | null
+    if (!files || typeof files !== 'object' || Array.isArray(files) || !text(files.folder)) return 'Name the folder by its full path.'
+    if (Object.keys(files).some((key) => key !== 'folder' && key !== 'access')) return 'Give only the folder and the access.'
+    if (!fileAskAccessOf(files.access ?? 'read')) return 'Give access as read or readWrite.'
+    return undefined
+  }
   // Files outside the bot's files folder are no longer something a bot can be given (an older build's ask).
   if ('path' in entry) return BOT_NO_FOLDER_ASK_TEXT
   if (keys.length === 1 && keys[0] === 'mcp') {
@@ -249,7 +261,7 @@ export function permissionProblem(value: unknown): string | undefined {
 }
 
 /** What a bot is told it may ask for, after an ask it wrote wrongly. */
-export const WHAT_TO_ASK_TEXT = "Ask for a tool, a limit, or to export your memory: your owner's MCP servers and skills need no asking."
+export const WHAT_TO_ASK_TEXT = "Ask for a tool, a folder ({files: {folder, access}}), a limit, or to export your memory: your owner's MCP servers and skills need no asking."
 export const WHAT_TO_ASK_ALONE_TEXT = " To let one automation act without asking, use permission: {ask:'let_alone', scheduleId, serverId, tool}."
 
 /** Why a value is not something `permission_ask` may ask for, or undefined when it is one. */
@@ -286,8 +298,9 @@ export function withPermission(manifest: BotManifest, permission: BotPermissionR
       // "Full commands" is "Run commands" without asking: it never comes alone.
       if (tool === FULL_COMMANDS_TOOL && !next.tools.includes('shell')) next.tools.push('shell')
     } else if (!next.appTools.includes(tool)) next.appTools.push(tool)
-  } else if ('path' in permission) {
-    // An older build's folder ask: files outside the files folder can no longer be given, so it adds nothing.
+  } else if ('files' in permission || 'path' in permission) {
+    // A folder ask is the bot's file access on this computer, never its grant (`bots.fileAccess.set`); an older build's
+    // `path` ask gives nothing.
   } else if ('skill' in permission) {
     if (!next.skills.includes(permission.skill)) next.skills.push(permission.skill)
   } else if ('mcp' in permission) {

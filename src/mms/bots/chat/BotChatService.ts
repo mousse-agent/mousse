@@ -1,4 +1,5 @@
 import type { BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
+import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
@@ -453,6 +454,18 @@ export class BotChatService {
   async sandboxInstall(botId: string, entry?: string): Promise<{ command?: string }> {
     this.engine.definitionOf(botId)
     return this.engine.sandboxInstallCommand(botId, entry)
+  }
+
+  /** `bots.fileAccess.get`: the bot's file access on this computer and what its commands reach (`BotEngine.fileAccessView`). */
+  fileAccessGet(botId: string): BotFileAccessView {
+    this.engine.definitionOf(botId)
+    return this.engine.fileAccessView(botId)
+  }
+
+  /** `bots.fileAccess.set`: the owner's change, or their answer to a folder ask's card (`BotEngine.setFileAccess`). */
+  async fileAccessSet(botId: string, change: BotFileAccessChange, expectedRevision: number, askId?: string): Promise<BotFileAccessView> {
+    this.engine.definitionOf(botId)
+    return this.engine.setFileAccess(botId, change, expectedRevision, askId)
   }
 
   /** `bots.personal.list`: every bot that is not deleted, oldest first. */

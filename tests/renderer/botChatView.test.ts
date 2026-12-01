@@ -249,6 +249,52 @@ describe('the transcript', () => {
     expect(answered.nextElementSibling?.textContent).toBe('You let Inbox helper use the browser')
   })
 
+  describe('a folder ask', () => {
+    const folderAsk = (askId: string, folder: string, access: 'read' | 'readWrite' = 'read') =>
+      ({ askId, title: `${access === 'read' ? 'read' : 'read and change'} ${folder} on Desktop`, note: '', status: 'open' as const, files: { folder, access, reason: 'The invoices you sent are filed there.' } })
+    beforeEach(() => {
+      fake.fileAccess.inbox = { computer: 'Desktop', platform: 'win32', setting: { scope: { kind: 'folders', folders: [] }, revision: 7 }, entries: [], commandLines: [] }
+    })
+
+    it('asks "Read F:\\Invoices on Desktop?" with its reason; Read and write, widened to the drive, answers it with the revision there now', async () => {
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'I need the invoices.', ask: folderAsk('k1', 'F:\\Invoices') })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      expect(ask.querySelector('.bot-bubble-ask')?.textContent).toBe('Read F:\\Invoices on Desktop?')
+      expect(ask.textContent).toContain('The invoices you sent are filed there.')
+      expect([...ask.querySelectorAll('[role="group"] button')].map((choice) => choice.textContent)).toEqual(['Read only', 'Read and write', "Don't allow"])
+      // How far: the folder to start, its drive, or the whole computer.
+      const scope = ask.querySelector<HTMLElement>('[role="combobox"]')!
+      expect(scope.textContent).toContain('F:\\Invoices')
+      await click(scope)
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      expect(options.map((option) => option.textContent)).toEqual(['F:\\Invoices', 'All of F:\\', 'Whole computer'])
+      await click(options[1])
+      // Another device changed the bot's file access since the chat opened: the answer reads the revision there now.
+      fake.fileAccess.inbox = { ...fake.fileAccess.inbox!, setting: { ...fake.fileAccess.inbox!.setting, revision: 9 } }
+      await click(button('Read and write', ask))
+      await settle()
+      expect(fake.calls.filter(([name]) => name === 'setFileAccess')).toEqual([['setFileAccess', 'inbox', { add: { path: 'F:\\Invoices', scope: 'drive', access: 'readWrite' } }, 9, 'k1']])
+      expect(fake.calls).not.toContainEqual(expect.arrayContaining(['answer']))
+      // Answered: the card is gone, as for any answered ask.
+      expect(transcript().querySelector('[data-message-id="a1"] [role="group"]')).toBeNull()
+    })
+
+    it("Don't allow is the ask's Not now; a refusal of Read only shows why and leaves the card", async () => {
+      fake.chats.inbox = [message(1, { id: 'a1', text: 'I need the invoices.', ask: folderAsk('k1', 'F:\\Invoices') })]
+      await open()
+      await settle()
+      const ask = transcript().querySelector('[data-message-id="a1"]')!
+      vi.mocked(fake.client.setFileAccess).mockRejectedValueOnce(Object.assign(new Error('Wait until the bot finishes its message.'), { code: 'ask_not_ready' }))
+      await click(button('Read only', ask))
+      await settle()
+      expect(ask.querySelector('[role="alert"]')?.textContent).toBe('Wait until the bot finishes its message.')
+      await click(button("Don't allow", ask))
+      expect(fake.calls).toContainEqual(['answer', 'inbox', 'k1', 'not_now'])
+    })
+  })
+
   it('a second ask of a turn, posted on its own, shows as the ask alone, as on a reply; answered, only its quiet line stays', async () => {
     fake.chats.inbox = [
       message(1, { id: 'a1', text: 'I need two things.', ask: { askId: 'k1', title: 'use files on this computer', note: 'Any file or folder.', status: 'open' } }),

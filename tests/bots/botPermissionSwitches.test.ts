@@ -369,10 +369,9 @@ describe('a bot\'s permission switches', () => {
     expect(line(text, 'Use the browser')).toMatch(/switched off by your owner/)
     // What is on is still offered.
     expect(text).toContain('You can ask for "run commands"')
-    // An ask written wrongly is answered with what can be asked for, which is never file access.
+    // An ask written wrongly is answered with what can be asked for: a tool, a folder (its file access here), a limit.
     const answer = turn.prepared.authority.escalate!({ permission: { nonsense: true } as never, reason: 'x' })
-    expect(answer).toMatch(/Ask for a tool, a limit/)
-    expect(answer).not.toMatch(/file access|folder path/)
+    expect(answer).toMatch(/Ask for a tool, a folder \(\{files: \{folder, access\}\}\), a limit/)
     await finish(f, turn.payload, 'completed', { text: 'Hi.' })
     // The control: with the browser on again, it is offered.
     f.bots.service.setPermission(botId, id, true)

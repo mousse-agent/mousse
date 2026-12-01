@@ -29,6 +29,7 @@ import { chipForCall, rollUpChips } from '../../src/shared/bots/personal/chips'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 
 const listIssues: BotMcpTool = {
   name: 'GitHub__list_issues', providerName: 'mcp__GitHub__list_issues__1234', server: 'srv-github', tool: 'list_issues', serverName: 'GitHub',
@@ -41,7 +42,7 @@ function bot(granted: string[], offered: BotMcpTool[] = [], options: { stopped?:
   const controller = new AbortController()
   if (options.stopped) controller.abort()
   const checks: unknown[] = []
-  const base = createBotAuthority({
+  const base = createBotAuthority({ files: NO_FILE_SCOPE,
     activationId: 'act-1', role: 'activation',
     permissions: { tools: [], appTools: [], mcp: granted as Array<`${string}::${string}`>, skills: [], workspace: null },
     waiting: () => false, counters: { charge: () => ({ ok: true as const, count: 1 }) } as never,
