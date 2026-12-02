@@ -2,6 +2,27 @@
   "version": 1,
   "claims": [
     {
+      "task": "antigravity-context-usage",
+      "session": "Animatrix-84299a",
+      "machine": "Animatrix",
+      "branch": "antigravity-context-usage",
+      "paths": [
+        "src/mms/harness/acp/session.ts",
+        "src/mms/harness/drivers/acp/adapter.ts",
+        "src/mms/harness/drivers/antigravity.ts",
+        "src/mms/harness/adapter.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/components/ComposerFooter.tsx",
+        "src/renderer/components/ContextUsagePopover.tsx",
+        "src/shared/types.ts",
+        "tests/antigravityOrchestrator.test.ts",
+        "tests/renderer/composerCompactNow.test.ts"
+      ],
+      "claimedAt": "2026-12-02T08:03:16.872Z",
+      "expiresAt": "2026-12-02T10:03:16.872Z"
+    },
+    {
       "task": "bot-chat-agent-sender",
       "session": "Animatrix-90aeeb",
       "machine": "Animatrix",
