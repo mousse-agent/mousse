@@ -18,37 +18,20 @@
       "expiresAt": "2026-12-01T08:15:08.137Z"
     },
     {
-      "task": "bot-file-access",
-      "session": "Animatrix-9ab3af",
+      "task": "cross-device-projects",
+      "session": "Animatrix-0c4001",
       "machine": "Animatrix",
-      "branch": "bot-file-access",
+      "branch": "master",
       "paths": [
-        "src/mms/bots/files",
-        "src/mms/bots/authority",
-        "src/shared/bots/personal/escalation.ts",
-        "src/shared/bots/personal/walls.ts",
-        "src/shared/bots/personal/askText.ts",
-        "src/mms/bots/instructions.ts",
-        "src/mms/bridge/remote/botFiles.ts",
-        "src/shared/bots/personal/fileAccess.ts"
+        "src/mms/sourceControl",
+        "src/mms/bridge/routed/mergedLists.ts",
+        "src/mms/data/ProjectManager.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/components/ThreadsContextMenu.tsx",
+        "src/renderer/lib/projectGroups.ts"
       ],
-      "claimedAt": "2026-12-01T03:33:13.797Z",
-      "expiresAt": "2026-12-01T05:33:13.797Z"
-    },
-    {
-      "task": "bot-sandbox-modal",
-      "session": "Animatrix-8b50c2",
-      "machine": "Animatrix",
-      "branch": "bot-sandbox-modal",
-      "paths": [
-        "src/renderer/components/bots/BotSandboxRows.tsx",
-        "src/renderer/components/bots/BotSandboxSettings.tsx",
-        "src/renderer/components/bots/NewBotDialog.tsx",
-        "src/shared/bots/personal/sandbox.ts",
-        "src/mms/bots/sandbox"
-      ],
-      "claimedAt": "2026-12-01T03:35:52.027Z",
-      "expiresAt": "2026-12-01T05:35:52.027Z"
+      "claimedAt": "2026-12-02T05:56:19.812Z",
+      "expiresAt": "2026-12-02T07:56:19.812Z"
     },
     {
       "task": "fix-bot-message-sender-look",
