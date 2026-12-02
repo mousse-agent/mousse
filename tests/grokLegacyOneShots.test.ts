@@ -12,8 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { GROK_LEFTOVER_AGE_MS, sweepLegacyGrokOneShots } from '../src/mms/harness/grok/legacyOneShots'
 
 /** The start of the `config.toml` the old route wrote into a request's home (its first line is what the sweep reads). */
-const GROK_ONE_SHOT_CONFIG = ['# Written by Mousse for one request with no tools.', '[permission]', 'rules = [ { action = "deny", tool = "any" } ]', ''].join('
-')
+const GROK_ONE_SHOT_CONFIG = ['# Written by Mousse for one request with no tools.', '[permission]', 'rules = [ { action = "deny", tool = "any" } ]', ''].join('\n')
 
 const dirs: string[] = []
 afterEach(() => {
