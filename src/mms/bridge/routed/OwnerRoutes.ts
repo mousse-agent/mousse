@@ -811,7 +811,7 @@ export class OwnerRoutes {
         marked = {
           node,
           mark: parseRoutedAgentMark(raw),
-          asPerson: async (asMethod, asParams) => mmsJson(await dispatchMethod(this.handlerContext(context), asMethod, asParams)),
+          asPerson: async (asMethod, asParams) => mmsJson(await dispatchMethod({ ...this.handlerContext(context), routedAgent: true }, asMethod, asParams)),
           createThread: (createParams, started) =>
             this.options.services.runOwnedRequest(routedNetMethod('threads.create'), () => this.backend.createThreadForAgent(createParams, { node }, started))
         }

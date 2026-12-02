@@ -20,6 +20,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_METHODS } from '../../../../src/shared/bridge/routed'
 import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
 import type { InstanceSnapshot } from '../../../../src/shared/harness/status'
+import { lastUsedChatModel } from '../../../../src/shared/settings'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
@@ -637,6 +638,7 @@ describe('the work model of a thread a personal bot starts', () => {
     const target = remote ? t.owner : t.caller
     const projectId = remote ? ownerProject : t.caller.projects.openProject(repo.path).id
     const instanceId = remote ? 'codex:other-computer' : worker.instanceId
+    const defaultModel = target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))
     t.caller.providerInstances.setEntry(worker.instanceId, { driver: 'codex', enabled: true })
     target.providerInstances.setEntry(instanceId, { driver: 'codex', enabled: true })
     const snapshot = {
@@ -647,6 +649,8 @@ describe('the work model of a thread a personal bot starts', () => {
     let listed = [snapshot]
     const snapshots = vi.spyOn(target.harness!.instances, 'snapshots').mockImplementation(async () => listed)
     standInForTurns(target)
+    // The stood-in turn does not report that its workspace is ready.
+    if (!remote) vi.spyOn(target.orchestrator, 'waitForSetup').mockResolvedValue({ status: 'ready' })
     const { tool } = await botCaller(undefined, undefined, botId)
     const create = async (key: string, extra: Record<string, unknown> = {}) => {
       const result = await tool('thread_create', {
@@ -669,9 +673,12 @@ describe('the work model of a thread a personal bot starts', () => {
       expect(thread.modelOverride).toMatchObject({ instanceId, model: worker.model })
     }
     listed = [{ ...snapshot, models: { ...snapshot.models, entries: snapshot.models.entries.filter((model) => model.id !== worker.model) } }]
-    expect((await create('worker-missing')).modelOverride).toBeUndefined()
+    const fallback = await create('worker-missing')
+    if (remote && defaultModel) expect(fallback.modelOverride).toMatchObject(defaultModel)
+    else expect(fallback.modelOverride).toBeUndefined()
+    expect(target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))).toEqual(defaultModel)
     expect((await create('worker-usual')).modelOverride).toMatchObject({ instanceId, model: worker.model, effort: 'high' })
-  }, 90_000)
+  })
 })
 
 /** Who the turns there were handed messages from (the sender each message there is stored with), for the bot's chat. */
