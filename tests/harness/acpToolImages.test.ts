@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it } from 'vitest'
+import { piDriver } from '../../src/mms/harness/drivers/pi'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import type { Harness } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
@@ -52,4 +53,28 @@ describe('tool result images for an ACP agent', () => {
     await silent.instances.recheck('acp:fake')
     expect(silent.catalog.toolImages('acp:fake', 'm')).toBe(false)
   })
+})
+
+it('Pi uses the selected model’s image capability for tool results', () => {
+  const home = mkdtempSync(join(tmpdir(), 'mousse-pi-images-'))
+  homes.push(home)
+  const instances = new ProviderInstanceService({
+    store: { read: () => ({ instances: { 'pi:openai': { driver: 'pi', enabled: true } }, seedVersion: 1 }), write: () => {} }
+  })
+  const harness = testHarness({
+    drivers: [piDriver({ credentials: () => ({
+      has: () => true,
+      getConfiguredProviders: () => [],
+      getConfiguredLlmProviders: () => [{
+        id: 'openai', label: 'OpenAI',
+        models: [{ id: 'fixture-vision', label: 'Vision', images: true }, { id: 'fixture-text', label: 'Text', images: false }]
+      }]
+    }) })],
+    instances,
+    profileHome: home
+  })
+  harnesses.push(harness)
+  expect(harness.catalog.toolImages('pi:openai', 'fixture-vision')).toBe(true)
+  expect(harness.catalog.toolImages('pi:openai', 'fixture-text')).toBe(false)
+  expect(harness.catalog.toolImages('pi:openai', 'unlisted')).toBe(false)
 })

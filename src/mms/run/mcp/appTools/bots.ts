@@ -25,6 +25,7 @@ import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, typ
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { checkMessage } from '../../../../shared/bots/personal/walls'
 import { botRunnerRoute } from '../../../bots/sandbox/commandRunner'
+import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../../shared/bots/personal/catalogue'
 
 /**
  * The personal-bot app tools (PR 6 §5, Bot Phase 1 §5.5, §5.6, §5.10). They exist only on bot
@@ -964,6 +965,27 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         return { text: 'Saved. Every bot will use it from its next turn.' }
       }
     }),
+    {
+      name: BOT_CHAT_ATTACHMENT_TOOL,
+      description: 'See a screenshot or other raster image your owner attached in this chat turn. Use the saved path shown in Attached files.',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false },
+      access: 'reads',
+      class: 'read',
+      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_CHAT_ATTACHMENT_TOOL)),
+      available: (turn) => turn.toolImages === true || 'This model cannot see images returned by tools.',
+      offered: (turn) => Boolean(turn.toolImages && turn.bot?.appTools.has(BOT_CHAT_ATTACHMENT_TOOL)),
+      describe: () => 'View chat attachment',
+      handler: async (args, ctx) => {
+        const call = botCall(deps, ctx)
+        if (isOutcome(call)) return call
+        const image = call.lane === 'chat' && typeof args.path === 'string'
+          ? await call.deps.host.viewChatAttachment?.(call.botId, call.activationId, args.path)
+          : undefined
+        return image
+          ? { text: image.name, images: [{ data: image.data, mimeType: image.mimeType }] }
+          : error('This image is unavailable. Use the saved path of a raster image your owner attached in this chat turn.')
+      }
+    },
     // Every lane reads it: it only reads the bot's own settings, and names its secrets, never their values.
     ownTool(byName.get(BOT_PROFILE_TOOL)!, deps, {
       class: 'read',

@@ -77,6 +77,7 @@ export interface BotRuntimeHold {
 
 /** The engine's side of the bot app tools. WP2 implements; WP3's and WP6's app tools call. */
 export interface BotToolHost {
+  viewChatAttachment?(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined>
   ownerAsks?: {
     save(botId: string, from: string, texts: readonly string[], memory: BotMemoryStore): Array<{ ask: string; item: string; text?: string }>
     reserve<T>(botId: string, from: string, caller: string, input: {

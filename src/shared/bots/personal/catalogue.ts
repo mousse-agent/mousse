@@ -20,6 +20,9 @@ export const BOT_CATALOGUE_TOOL = 'tool_catalogue'
 /** Calls a catalogued tool by name (Codex and Pi): the one fixed entry whose schema never changes. */
 export const BOT_USE_TOOL = 'use_tool'
 
+/** Opens an image the owner attached in the current bot chat turn. */
+export const BOT_CHAT_ATTACHMENT_TOOL = 'view_chat_attachment'
+
 /**
  * The tools a bot's main turn sees directly, when it holds them: memory, asks, work, reminders and wakes, the basics of
  * the owner's threads, the web and a run's own end. Chosen from the owner's real bot turns (November 2026): every tool
@@ -35,7 +38,7 @@ export const BOT_CORE_TOOLS: readonly string[] = [
   // A card under a message: listed only in a group, Codex asked the owner instead of showing one (§15).
   'show_card',
   // Saving what to call the owner (the chat's only): the base instructions name it, so it is never a lookup away.
-  'save_owner_name',
+  'save_owner_name', BOT_CHAT_ATTACHMENT_TOOL,
   // The chat's work is a variant of three of these (S7d4a): work_start, work_note and work_list before them.
   'thread_list', 'thread_read', 'thread_send', 'thread_create', 'thread_archive',
   // A run's own: its report, its wait, its schedule's end; and the web, which the chat calls too, for a quick lookup.
