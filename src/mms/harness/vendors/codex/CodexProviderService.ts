@@ -3441,9 +3441,10 @@ export class CodexProviderService {
         // Edits go ahead under Auto-accept edits and Full access.
         if (permissionModeAllows(run.permissionMode, 'edit')) return { decision: 'accept' } satisfies Result<'item/fileChange/requestApproval'>
         const changes = (itemOf(approval.itemId) as { changes?: Array<{ path: string; diff?: string; kind?: unknown }> } | undefined)?.changes ?? []
+        const preview = this.redact(changes.flatMap(({ path, diff }) => diff ? [`\n\n${path}\n${diff}`] : []).join(''))
         const decision = await this.approve(
           run,
-          `Allow Codex to edit ${changes.length ? changes.map((change) => change.path).join(', ') : 'files'}?${approval.reason ? `\n${approval.reason}` : ''}`,
+          `Allow Codex to edit ${changes.length ? changes.map((change) => change.path).join(', ') : 'files'}?${approval.reason ? `\n${approval.reason}` : ''}${preview}`,
           'edit',
           // Only a change set Codex described in full (every change with its diff) has a stable action; a
           // session-wide write root widens the approval, so it is part of it. Otherwise there is no grant.

@@ -942,6 +942,22 @@ html[data-theme] .bot-sysinstr-dialog textarea.bot-sysinstr-field:focus { backgr
 /* The composer: one flat pill as wide as the column, with attach, mic and send inside. It is one line high and grows
    with the words up to seven lines. Its edge light is the shared specular ring (specular.css). */
 .bot-conversation .chat-input-area.bot-input-area { width: var(--bot-column); padding: 0 0 18px; }
+.bot-thread-approvals:not(:empty) {
+  display: grid;
+  gap: 8px;
+  max-height: min(40vh, 340px);
+  margin-bottom: 8px;
+  overflow: auto;
+}
+.bot-thread-approval-group { display: grid; gap: 4px; min-width: 0; }
+.bot-thread-approval-title {
+  padding-inline: 10px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: var(--bot-meta);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .bot-conversation .chat-input-area.bot-input-area .composer {
   --bot-glint: rgba(255, 255, 255, 0.13);
   --bot-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
