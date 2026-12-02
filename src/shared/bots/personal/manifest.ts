@@ -7,7 +7,7 @@ import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
 import { BOT_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
-import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL } from './catalogue'
+import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolCall, canonicalToolName, isBotVariant, isRunningVariant, toolVariants } from '../../toolAliases'
 
 /**
@@ -397,6 +397,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_TASK_TOOLS,
   ...BOT_WORK_TOOLS,
   BOT_OWNER_NAME_TOOL,
+  BOT_CHAT_ATTACHMENT_TOOL,
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,

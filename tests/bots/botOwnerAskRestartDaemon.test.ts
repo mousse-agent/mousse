@@ -9,7 +9,7 @@
  * must never sign in to anyone's account. Everything past the provider is the shipped code.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,7 +22,7 @@ import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, 
 import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
-import { callTool, type Mcp, type ToolCallResult } from '../run/appToolVendorFixture'
+import { callTool, listTools, type Mcp, type ToolCallResult } from '../run/appToolVendorFixture'
 
 vi.setConfig({ testTimeout: 120_000 })
 
@@ -89,7 +89,7 @@ afterEach(async () => {
 
 interface Call { daemon: number; tool: string; result: ToolCallResult }
 
-async function world() {
+async function world(chatScript?: (input: TurnInput, mcp: Mcp) => Promise<Reply>, vision = false) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-owner-ask-restart-')))
   const previousHome = process.env.MOUSSE_HOME
   process.env.MOUSSE_HOME = home
@@ -156,7 +156,7 @@ async function world() {
     cleanup.push(stop)
     let instances: unknown = { [MODEL.instanceId]: { driver: 'pi', enabled: true } }
     const harness = testHarness({
-      drivers: [{ ...adapterDriver(new ScriptedRuntime(script(daemon)), { toolControl: 'exact', runtime: { configured: () => true } }), botAuthority: () => true }],
+      drivers: [{ ...adapterDriver(new ScriptedRuntime(chatScript ?? script(daemon)), { toolControl: 'exact', runtime: { configured: () => true } }), botAuthority: () => true, mcpImageResults: vision }],
       instances: new ProviderInstanceService({ store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } }),
       profileHome: home
     })
@@ -267,5 +267,56 @@ describe('a saved ask\'s work across a real restart (issue #2541)', () => {
     await afterNotice(w, before)
     expect(w.recovery!.isError).toBe(true)
     expect(JSON.parse(w.recovery!.text!)).toMatchObject({ refused: { code: 'not_granted' } })
+  })
+})
+
+describe('owner screenshots in bot chat', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j3ioAAAAASUVORK5CYII='
+
+  it.each([true, false])('answers an attached PNG with computer access off (image results: %s)', async (vision) => {
+    const results: ToolCallResult[] = []
+    const prompts: string[] = []
+    const tools: string[][] = []
+    const w = await world(async (input, mcp) => {
+      prompts.push(input.prompt)
+      tools.push(await listTools(mcp))
+      const path = input.prompt.match(/^- sample[.]png: (.+)$/m)?.[1]
+      if (!path) return 'Screenshot path missing.'
+      results.push(await callTool(mcp, 'view_chat_attachment', { path }))
+      const original = join(w.folder, 'sample.png')
+      results.push(await callTool(mcp, 'view_chat_attachment', { path: original }))
+      if (vision) {
+        // Even a path from the message cannot be used to read a different file linked into its place.
+        rmSync(path)
+        linkSync(original, path)
+        results.push(await callTool(mcp, 'view_chat_attachment', { path }))
+      }
+      return results[0]?.content?.some((part) => part.type === 'image') ? 'I see the screenshot.' : 'Image unavailable.'
+    }, vision)
+    const { mms } = await w.boot(1)
+    mms.settings.set({ agentAccess: { computerUse: false } })
+    const bots = mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+    const path = join(w.folder, 'sample.png')
+    writeFileSync(path, Buffer.from(png, 'base64'))
+    const { message: sent } = await bots.service.chatSend({ botId: BOT, text: 'What is in this screenshot?', attachments: [{ name: 'sample.png', path }], clientRequestId: randomUUID() })
+    const reply = vision ? 'I see the screenshot.' : 'Image unavailable.'
+    const answers = () => bots.service.chatList(BOT).messages.filter((message) => message.replyTo?.id === sent.id)
+    await vi.waitFor(() => expect(answers()).toHaveLength(1), { timeout: 30_000 })
+    expect(answers()[0]).toMatchObject({ author: 'bot', text: reply })
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('call view_chat_attachment')
+    expect(tools[0]?.includes('view_chat_attachment')).toBe(vision)
+    if (vision) expect(results[0]?.content).toContainEqual({ type: 'image', data: png, mimeType: 'image/png' })
+    else expect(results[0]?.content?.some((part) => part.type === 'image')).toBeFalsy()
+    expect(results).toHaveLength(vision ? 3 : 2)
+    for (const refused of results.slice(1)) {
+      expect(refused.isError).toBe(true)
+      expect(refused.content?.some((part) => part.type === 'image')).toBeFalsy()
+    }
+    expect(bots.service.chatList(BOT).messages.filter((message) => message.kind === 'ask')).toEqual([])
+    expect(bots.launchedThreads(BOT)).toEqual([])
   })
 })

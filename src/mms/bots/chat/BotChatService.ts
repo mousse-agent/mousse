@@ -9,7 +9,7 @@ import { botScheduleProblem } from '../../scheduled/botJobs'
 import { BOT_SETUP_REFUSALS, customSlotName, MODEL_UNAVAILABLE_TEXT, type BotSetupRefusal } from '../setupRefusals'
 import { BotActionChanged } from '../actions/BotActions'
 import { realpathSync } from 'node:fs'
-import { sep } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
@@ -20,9 +20,14 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
+import { openInside, sniffImage } from '../../bridge/remote/botFiles'
+import { readOpened } from '../../pictures/readOpened'
+import { thumbnail } from '../../pictures/pictureCodec'
+import { isImageFile } from '../../../shared/replyImages'
+import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
 import { BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
@@ -211,7 +216,10 @@ export function messageInput(
   quoted: (id: string) => ({ botId: string; questionId?: string } & QuotedMessage) | undefined,
   question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow'> | undefined
 ): string {
-  const body = chatInput(row.text, row.attachments ?? undefined)
+  const imageHint = row.attachments?.some((file) => isImageFile(file.name))
+    ? `\n\nTo inspect a picture attached here, call ${BOT_CHAT_ATTACHMENT_TOOL} with its saved path. If unavailable, say so in this chat. Never request computer access or start a thread just to inspect an attachment.`
+    : ''
+  const body = chatInput(row.text, row.attachments ?? undefined) + imageHint
   const reply = row.replyTo ? quoted(row.replyTo) : undefined
   if (!reply || reply.botId !== row.botId) return body
   if (!row.questionId || reply.author !== 'bot' || reply.questionId !== row.questionId) return `${replyLine(reply)}\n\n${body}`
@@ -1257,6 +1265,45 @@ export class BotChatService {
     if (isSpecialAsk(escalation.permission)) return escalation.permission.ask
     // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
     return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
+  }
+
+  /** Reads a saved owner attachment of this activation, using the same checked open as attachment downloads. */
+  async viewChatAttachment(botId: string, activationId: string, path: string): Promise<{ name: string; mimeType: string; data: string } | undefined> {
+    const rows = this.store.all("SELECT id FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' AND attachments_json IS NOT NULL", botId, activationId)
+    for (const row of rows) {
+      const messageId = row.id as string
+      const index = this.store.message(messageId)?.attachments?.findIndex((file) => file.path === path && !file.applet) ?? -1
+      if (index < 0) continue
+      try {
+        const file = this.attachmentFile(botId, messageId, index)
+        const savedPath = join(file.folder, relative(this.engine.filesFolder(botId), path))
+        if (file.path !== savedPath) return undefined
+        const opened = await openInside(file.folder, savedPath)
+        if (!opened) return undefined
+        try {
+          if (opened.size > MAX_BOT_CHAT_ATTACHMENT_BYTES) return undefined
+          const head = await readOpened(opened.handle, Math.min(opened.size, 12))
+          const mimeType = head && sniffImage(head)
+          if (!mimeType) return undefined
+          const bytes = await readOpened(opened.handle, opened.size)
+          if (!bytes) return undefined
+          // Keep large captures within the image budget of a single tool reply.
+          const maxBytes = 4 * 1024 * 1024
+          if (bytes.length <= maxBytes) return { name: file.name, mimeType, data: bytes.toString('base64') }
+          const smaller = await thumbnail(bytes, 2400)
+          if (smaller && smaller.data.length <= maxBytes) {
+            return { name: file.name, mimeType: 'image/webp', data: smaller.data.toString('base64') }
+          }
+        } finally {
+          await opened.handle.close()
+        }
+      } catch {
+        // The bot's own files may change while the model is deciding what to open.
+        return undefined
+      }
+      return undefined
+    }
+    return undefined
   }
 
   /**
