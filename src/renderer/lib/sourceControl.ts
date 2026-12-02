@@ -49,7 +49,7 @@ export const sourceControlClient = {
    * computer's project (a qualified id) is read there.
    */
   projectSource: (projectId: string) =>
-    request<{ repository?: string; branch?: string }>('sourceControl.projectSource', THIS_COMPUTER, { projectId }),
+    request<{ repository?: string; branch?: string; repositoryOrigin?: string | null }>('sourceControl.projectSource', THIS_COMPUTER, { projectId }),
   browse: (computer: string, path?: string) => request<BrowsedFolders>('folders.browse', computer, path ? { path } : {})
 }
 

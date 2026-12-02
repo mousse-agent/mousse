@@ -1,11 +1,8 @@
 import type { Project } from '../../shared/types'
-
-type Groupable = Pick<Project, 'id' | 'node' | 'sameAs'>
+import { projectGroupIds, projectOriginOf, type GroupableProject as Groupable } from '../../shared/projectGroups'
 
 /**
- * The projects of one repository, as the sidebar lists them. A project of another computer joins this
- * computer's project when the other computer says it holds the same repository (`sameAs`, a shared remote);
- * otherwise it is a group of its own. A weaker match (`similarTo`, the same first commit only) never groups.
+ * The checkouts of one repository, as the sidebar lists them. Older computers can still supply `sameAs`.
  */
 export interface ProjectGroup<P extends Groupable = Project> {
   /** Names the group: this computer's project when it has one, else the other computer's own id. */
@@ -23,17 +20,11 @@ export interface ProjectGroups<P extends Groupable = Project> {
   groupOf: ReadonlyMap<string, string>
 }
 
-/**
- * Groups the projects by `sameAs ?? id`. A `sameAs` that names no project of this computer (the project was
- * removed, or the match is out of date) is ignored: that project is a group of its own.
- */
 export function groupProjects<P extends Groupable>(projects: readonly P[]): ProjectGroups<P> {
-  const own = new Set(projects.filter((project) => !project.node).map((project) => project.id))
   const members = new Map<string, P[]>()
-  const groupOf = new Map<string, string>()
+  const groupOf = projectGroupIds(projects)
   for (const project of projects) {
-    const key = project.node && project.sameAs && own.has(project.sameAs) ? project.sameAs : project.id
-    groupOf.set(project.id, key)
+    const key = groupOf.get(project.id)!
     const list = members.get(key) ?? []
     list.push(project)
     members.set(key, list)
@@ -41,12 +32,20 @@ export function groupProjects<P extends Groupable>(projects: readonly P[]): Proj
   const groups: ProjectGroup<P>[] = []
   for (const [id, list] of members) {
     // This computer's project first; the others keep the order they were listed in.
-    const ordered = [...list.filter((project) => !project.node), ...list.filter((project) => project.node)]
+    const ordered = [list.find((project) => project.id === id)!, ...list.filter((project) => !project.node && project.id !== id), ...list.filter((project) => project.node && project.id !== id)]
     groups.push({ id, project: ordered[0]!, members: ordered })
   }
   const position = new Map(projects.map((project, index) => [project.id, index]))
   groups.sort((a, b) => position.get(a.project.id)! - position.get(b.project.id)!)
   return { groups, groupOf }
+}
+
+/** A clone reply can fill in the origin of an earlier row for the same checkout. */
+export function withProjectReplyOrigin(row: Project, reply: Pick<Project, 'path' | 'repositoryOrigin'>): Project {
+  const origin = projectOriginOf(reply.repositoryOrigin)
+  return row.path === reply.path && row.repositoryOrigin === undefined && origin !== undefined
+    ? { ...row, repositoryOrigin: origin }
+    : row
 }
 
 /** The computers other than this one that hold a project of the group, in the order their projects were listed. */

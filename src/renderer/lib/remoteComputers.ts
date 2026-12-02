@@ -7,6 +7,8 @@ import type { Project } from '../../shared/types'
 import type { ChatReference } from '../../shared/chatReferences'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { localProjectIdOf, workspaceOnOtherComputer, workspaceOnThisComputer, type ComposerWorkspace } from './newThread'
+import { projectGroupIds, type GroupableProject } from '../../shared/projectGroups'
+import { draftLocalProject } from './addToMachine'
 
 const request = <T>(method: Parameters<typeof window.mousse.platformRequest.request>[0], params: unknown) =>
   window.mousse.platformRequest.request<T>(method, params)
@@ -51,23 +53,21 @@ export function remoteErrorMessage(error: unknown, deviceName: string): string {
 
 /**
  * The draft after picking where the chat runs. Going to another computer carries the project over
- * only when that computer lists a project for the same Git repository (`sameAs` on its row, which
- * this computer worked out from root commits and remotes); going back restores the project the
+ * only when that computer lists a checkout of the same repository; going back restores the project the
  * draft had here, or this computer's project for the same repository as the one picked there. With
  * none, the chat starts without a project; it does not stop the pick.
  */
 export function workspaceOnDevice(
   workspace: ComposerWorkspace,
-  projects: readonly Pick<Project, 'id' | 'node' | 'sameAs'>[],
+  projects: readonly GroupableProject[],
   node: NodeId | undefined
 ): ComposerWorkspace {
-  // The project here the draft stands for, as `draftLocalProject` reads it: a project picked on another computer
-  // stands for this computer's project of the same repository.
-  const there = workspace.node && workspace.projectId ? projects.find((project) => project.id === workspace.projectId) : undefined
-  const source = there?.sameAs ?? localProjectIdOf(workspace)
-  const from = workspace.node && source ? { ...workspace, localProjectId: source } : workspace
+  const local = draftLocalProject(workspace, projects)?.id
+  const from = workspace.node && local ? { ...workspace, localProjectId: local } : workspace
   if (!node) return workspaceOnThisComputer(from, projects.filter((project) => !project.node))
-  const matched = source ? projects.find((project) => project.node === node && project.sameAs === source)?.id : undefined
+  const groups = projectGroupIds(projects)
+  const source = groups.get(workspace.projectId ?? '') ?? groups.get(local ?? localProjectIdOf(workspace) ?? '')
+  const matched = source ? projects.find((project) => project.node === node && groups.get(project.id) === source)?.id : undefined
   return workspaceOnOtherComputer(from, node, matched)
 }
 
