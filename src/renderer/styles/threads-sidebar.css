@@ -12,8 +12,10 @@
   max-width: 480px;
   min-height: 0;
   --threads-sidebar-row-height: 32px;
-  /* The extra height of a Projects tree thread row for its branch line under the title. */
+  /* The lower line and its gap also set the title-aligned gutter and actions. */
   --threads-sidebar-sub-line: 14px;
+  --threads-sidebar-line-gap: 4px;
+  --threads-sidebar-title-offset: calc((var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap)) / 2);
   /* Extra space between the last pinned thread and the first regular thread. */
   --threads-sidebar-pinned-gap: 8px;
   container-type: inline-size;
@@ -345,6 +347,10 @@
   white-space: nowrap;
 }
 
+.threads-sidebar-thread-name {
+  font-size: calc(1em + 1px);
+}
+
 /* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
    shimmer (.an-text-shimmer) until the model's title replaces it, or dimmed when shimmer motion is off. */
 .threads-sidebar-thread-name,
@@ -392,7 +398,8 @@
 /* A tree row has two lines: the title across the row's full width, and the thread's branch under it, compact. One
    with nothing of its own for the second line has one (below). */
 .threads-sidebar-thread:not(.threads-sidebar-card) {
-  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line));
+  /* Leave 2px more breathing room above and below the two lines. */
+  height: calc(var(--threads-sidebar-row-height) + var(--threads-sidebar-sub-line) + var(--threads-sidebar-line-gap) + 3px);
 }
 
 .threads-sidebar-thread-container {
@@ -417,9 +424,9 @@
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 18px 14px;
+  grid-template-rows: 18px var(--threads-sidebar-sub-line);
   align-content: center;
-  gap: 1px 6px;
+  gap: var(--threads-sidebar-line-gap) 6px;
   padding-left: calc(var(--ui-row-x, 9px) + var(--threads-sidebar-tree-indent, 0px));
   padding-right: var(--ui-row-x, 9px);
 }
@@ -454,7 +461,7 @@
 /* The gap's mark, centred on the title's line and under the project's 16px folder icon (which starts at the row inset). */
 .threads-sidebar-thread-gutter {
   position: absolute;
-  top: calc(50% - 7.5px - 9px);
+  top: calc(50% - var(--threads-sidebar-title-offset) - 9px);
   left: calc(var(--ui-row-x, 9px) + 8px - var(--threads-sidebar-tree-indent, 24px) / 2);
   display: flex;
   align-items: center;
@@ -501,7 +508,7 @@
 
 /* The actions sit on the title line: the middle of a two-line row's upper half, the middle of a one-line row. */
 .threads-sidebar-thread-container:not(:has(> .threads-sidebar-card)) > .threads-sidebar-thread-actions {
-  top: calc(50% - 7.5px);
+  top: calc(50% - var(--threads-sidebar-title-offset));
 }
 
 .threads-sidebar-thread-container:has(> .threads-sidebar-thread > .threads-sidebar-thread-text > .threads-sidebar-thread-sub[data-single]) > .threads-sidebar-thread-actions {
