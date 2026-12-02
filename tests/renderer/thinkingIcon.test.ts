@@ -56,7 +56,7 @@ describe('Running shimmer colours', () => {
   })
 
   it('holds the label still with motion off or reduced, as its icon', () => {
-    expect(agentCss).toMatch(/\[data-motion='off'\] \.an-text-shimmer--active\s*\{\s*animation: none !important;/)
-    expect(agentCss).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.an-text-shimmer--active\s*\{\s*animation: none !important;/)
+    expect(agentCss).toMatch(/\[data-motion='off'\] \.an-text-shimmer--active\s*\{[^}]*background-image: none;[^}]*animation: none !important;/)
+    expect(agentCss).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.an-text-shimmer--active\s*\{[^}]*background-image: none;[^}]*animation: none !important;/)
   })
 })
