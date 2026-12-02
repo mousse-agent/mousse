@@ -1634,7 +1634,7 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
   width: 220px;
 }
 
-/* Limits in the wide column: each plan in a light frame like the chart's, two to a row when there is room. */
+/* Provider groups sit two to a row when there is room. The group rows supply the surface. */
 .usage-limits {
   container-type: inline-size;
   display: grid;
@@ -1654,9 +1654,7 @@ html[data-theme='high-contrast'] .usage-bar-fill::after {
 }
 
 .usage-limits > .usage-provider {
-  padding: var(--space-16) var(--space-20, 20px) var(--space-8);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  padding: 0;
 }
 
 .usage-limits > .usage-section {
