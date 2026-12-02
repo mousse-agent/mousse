@@ -8,6 +8,7 @@ export interface QuickAction {
   kind: QuickActionKind
   payload: string
   isBuiltIn?: boolean
+  projectId?: string
   createdAt: string
   updatedAt: string
 }
@@ -38,6 +39,7 @@ export function createQuickAction(input: {
   kind: QuickActionKind
   payload: string
   isBuiltIn?: boolean
+  projectId?: string
 }): QuickAction {
   const timestamp = now()
   return {
@@ -46,6 +48,7 @@ export function createQuickAction(input: {
     kind: input.kind,
     payload: input.payload,
     isBuiltIn: input.isBuiltIn,
+    ...(input.projectId ? { projectId: input.projectId } : {}),
     createdAt: timestamp,
     updatedAt: timestamp
   }
@@ -87,6 +90,7 @@ export function sanitizeQuickAction(raw: unknown): QuickAction | null {
     kind: candidate.kind,
     payload: candidate.payload.slice(0, 4000),
     isBuiltIn: candidate.isBuiltIn === true,
+    ...(typeof candidate.projectId === 'string' && candidate.projectId ? { projectId: candidate.projectId } : {}),
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : timestamp,
     updatedAt: typeof candidate.updatedAt === 'string' ? candidate.updatedAt : timestamp
   }

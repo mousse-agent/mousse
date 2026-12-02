@@ -141,6 +141,7 @@ import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPending
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
+import { withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
@@ -360,6 +361,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     void window.mousse.threads.setWorktreeEnabled(activeThreadId, shownCheckout).catch(() => undefined)
   }, [activeThreadId, shownCheckout, threadCheckout])
   const remembered = createsThread && !workspace.node ? rememberedChoiceOf(projects, workspace.projectId) : undefined
+  const remoteProjectModel = createsThread && workspace.node && workspace.projectId
+    ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults?.model ?? undefined
+    : undefined
   const permissionMode = createsThread
     ? pickedMode ?? remembered?.permissionMode ?? defaultPermissionMode
     : activeThread?.permissionMode ?? defaultPermissionMode
@@ -1036,7 +1040,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteThreadModel = activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThreadModelOverride : undefined
   useEffect(() => {
     if (!remoteNode || !remoteOptions.loaded) return
-    const own = pickedModel ?? remoteThreadModel
+    const own = pickedModel ?? remoteThreadModel ?? remoteProjectModel
     const pick = remoteComposerSelection(own, remoteDefaultRef.current, providersRef.current)
     const context = `${remoteNode}\u0000${remoteDraft}\u0000${own ? JSON.stringify(own) : ''}`
     const applied = remoteAppliedRef.current
@@ -1048,7 +1052,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       context,
       shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
     }
-  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, pickedModel, providers])
+  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, remoteProjectModel, pickedModel, providers])
 
   useEffect(() => {
     // A read that fails changes nothing shown; one that leaves the profile's default unread is tried again (below).
@@ -2247,20 +2251,31 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Add project in an empty new chat on another computer: a folder of that computer.
   const [addingRemoteProject, setAddingRemoteProject] = useState(false)
   /** The project is on `node` now (`HERE`: this computer): the draft runs there, in it. */
-  const addedToMachine = (node: string, project: Project) => {
+  const addedToMachine = (node: string, project: Project, source?: Pick<Project, 'id' | 'path' | 'repositoryOrigin'>) => {
     const request = addingToMachine
     setAddingToMachine(null)
     const state = pane.getState()
     if (!request || state.profileId !== profileId) return
-    if (!state.projects.some((entry) => entry.id === project.id)) state.setProjects([...state.projects, project])
-    const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), state.projects)
+    const listed = state.projects.find((entry) => entry.id === project.id)
+    const rows = state.projects.map((entry) => {
+      if (entry.id === project.id) {
+        const updated = withProjectReplyOrigin(entry, project)
+        return project.checkoutOf && !updated.checkoutOf ? { ...updated, checkoutOf: project.checkoutOf } : updated
+      }
+      if (source && entry.id === source.id) return withProjectReplyOrigin(entry, source)
+      return entry
+    })
+    if (!listed) rows.push(project)
+    state.setProjects(rows)
+    const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), rows)
+    const worktreeEnabled = project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
     if (node === HERE) {
-      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled: Boolean(draft.worktreeEnabled), ...(draft.localOnly ? { localOnly: true } : {}) })
+      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
       return
     }
     // The project here it was added from is remembered, so going back to this computer restores it.
     const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), ...local })
+    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */

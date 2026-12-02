@@ -1,4 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
+import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -76,6 +78,8 @@ import { GoalError } from '../orchestrator/threadGoals'
 import type { ModelOverride } from '../../shared/providerInstances'
 import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSlots'
 import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
+import { readCheckoutLink, repositoryNames } from '../../shared/projectCheckoutLink'
+import { projectThreadChoices, type ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -302,7 +306,7 @@ export function prepareNewThreadCheckout(mms: HandlerContext['mms'], threadId: s
   const thread = mms.threads.getThread(threadId)
   if (!thread?.projectId || isThreadStarted(thread) || thread.archivedAt || thread.lineage || thread.runsOn || thread.native || thread.hidden || thread.scheduledJobId) return false
   const project = mms.projects.getProject(thread.projectId)
-  const worktree = thread.worktreeEnabled ?? project?.newThread?.worktreeEnabled ?? mms.settings.get().runs.newThreadWorktree
+  const worktree = thread.worktreeEnabled ?? projectThreadChoices(project)?.worktreeEnabled ?? mms.settings.get().runs.newThreadWorktree
   if (!project?.path || !worktree || mms.orchestrator.isActiveTurnRunning(threadId)) return false
   try {
     mms.orchestrator.prepareNewThreadWorkspace({
@@ -2780,7 +2784,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'projects.open': {
       const p = isObject(params) ? params : {}
       const path = asString(p.path, 'path', 4096)
-      const project = ctx.mms.projects.openProject(path)
+      const link = readCheckoutLink(p.checkoutLink)
+      if (p.checkoutLink !== undefined && !link) throw new DomainRpcError('invalid_params', 'Invalid checkout link')
+      const project = ctx.mms.projects.openProject(path, link)
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
       return { project, projects: listedProjectsFor(ctx, projects) }
@@ -2809,6 +2815,24 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const projectId = asString(p.projectId, 'projectId', 256)
       const name = asString(p.name, 'name', 512)
       const project = ctx.mms.projects.renameProject(projectId, name)
+      const projects = ctx.mms.projects.listProjects()
+      ctx.emitEvent?.('projects.updated', { projects })
+      return { project, projects: listedProjectsFor(ctx, projects) }
+    }
+    case 'projects.setSettings': {
+      const p = isObject(params) ? params : {}
+      const projectId = asString(p.projectId, 'projectId', 256)
+      const change: ProjectSettingsChange = {}
+      if (p.model !== undefined) change.model = p.model === null ? null : namedModel(ctx, p.model, projectId)
+      if (p.worktreeEnabled !== undefined) {
+        change.worktreeEnabled = p.worktreeEnabled === null ? null : asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
+      }
+      if (p.repositories !== undefined) {
+        const repositories = repositoryNames(p.repositories)
+        if (!repositories) throw new DomainRpcError('invalid_params', 'Enter up to 32 GitHub repositories as owner/repository')
+        change.repositories = repositories
+      }
+      const project = ctx.mms.projects.setSettings(projectId, change)
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
       return { project, projects: listedProjectsFor(ctx, projects) }
@@ -6259,9 +6283,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         destination: asString(p.destination, 'destination', 4096)
       }, gitUserAction(ctx, 'Clone repository'))
       const project = ctx.mms.projects.openProject(destination)
+      await refreshProjectOrigin(project, readProjectRemotes(project.path))
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
-      return { project, projects: listedProjectsFor(ctx, projects) }
+      return { project: withProjectOrigin(project), projects: listedProjectsFor(ctx, projects) }
     }
     case 'pullRequests.get': {
       const p = isObject(params) ? params : {}

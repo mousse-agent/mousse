@@ -5,6 +5,7 @@ import { useCommandOverlay } from '../commands/commandRegistry'
 import { useAppStore } from '../stores/appStore'
 import { useComputers, UNKNOWN_COMPUTER_NAME } from '../lib/computers'
 import { openRemoteProject, remoteErrorMessage, remoteReason } from '../lib/remoteComputers'
+import { withProjectReplyOrigin } from '../lib/projectGroups'
 import { noteGitHub, refreshGitHubRepositories, sourceControlClient, useComputerSourceControl, type BrowsedFolders } from '../lib/sourceControl'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import { listProjectAndStartThread } from '../lib/threadActions'
@@ -52,12 +53,15 @@ const PHASE_TEXT = { installing: 'Installing GitHub CLI…', starting: 'Starting
 /** A project New project added: a thread opens in it while the dialog is open; once hidden, a toast offers one. */
 async function finish(project: Project): Promise<void> {
   const app = useAppStore.getState()
+  const listed = app.projects.find((entry) => entry.id === project.id)
+  const enriched = listed && withProjectReplyOrigin(listed, project)
+  if (enriched && enriched !== listed) app.setProjects(app.projects.map((entry) => entry === listed ? enriched : entry))
   if (app.newProjectOpen) {
     app.setNewProjectOpen(false)
     await runWithToast('start a thread', () => listProjectAndStartThread(project), { retry: true })
     return
   }
-  if (!app.projects.some((entry) => entry.id === project.id)) app.setProjects([...app.projects, project])
+  if (!listed) app.setProjects([...app.projects, project])
   showToast({
     title: project.name,
     message: 'Project ready',
@@ -89,8 +93,9 @@ async function runTask(label: string | null, work: () => Promise<Project | null>
 }
 
 /** The full row of a project the service just listed; the summary a clone answers with until the list arrives. */
-function listedProject(summary: { id: string; name: string; path: string }): Project {
-  return useAppStore.getState().projects.find((project) => project.id === summary.id) ?? { ...summary, createdAt: new Date().toISOString(), order: 0 }
+function listedProject(summary: Pick<Project, 'id' | 'name' | 'path' | 'repositoryOrigin'>): Project {
+  const listed = useAppStore.getState().projects.find((project) => project.id === summary.id)
+  return listed ? withProjectReplyOrigin(listed, summary) : { ...summary, createdAt: new Date().toISOString(), order: 0 }
 }
 
 /**

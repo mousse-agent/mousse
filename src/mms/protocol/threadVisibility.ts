@@ -1,5 +1,6 @@
 import type { Project, Thread, ThreadActivitySnapshot } from '../../shared/types'
 import { isLocalOnlyThread, visibleThreads } from '../../shared/threadLineage'
+import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { RemoteListsPort } from './remoteListsPort'
 import type { ProtocolClientType, ProtocolEvent, ThreadRowEventData } from './types'
 
@@ -81,7 +82,7 @@ export function listedThreadsFor(
 export function listedProjectsFor(ctx: ListedContext, projects: readonly Project[]): Project[] {
   if (ctx.connection?.clientType !== 'gui') return [...projects]
   const remote = ctx.mms?.remoteLists?.projects()
-  return remote?.length ? [...projects, ...remote] : [...projects]
+  return [...projects.map(withProjectOrigin), ...(remote ?? [])]
 }
 
 /** Rows that are not another computer's: the ones an event or result of this computer wrote itself. */
@@ -107,7 +108,7 @@ function withRemoteLists(event: ProtocolEvent, remote: RemoteListsPort): Protoco
           ...event,
           data: {
             ...data,
-            projects: [...ownRows((data as { projects: Project[] }).projects), ...remote.projects()],
+            projects: [...ownRows((data as { projects: Project[] }).projects).map(withProjectOrigin), ...remote.projects()],
             // Where this computer is with each other computer's list, taken by the window with the rows.
             ...(remote.projectLists ? { computers: remote.projectLists() } : {})
           }

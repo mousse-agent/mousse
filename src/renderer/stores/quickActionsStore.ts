@@ -15,6 +15,7 @@ export interface QuickActionInput {
   label: string
   kind: QuickActionKind
   payload: string
+  projectId?: string
 }
 
 /** What the editor dialog is open for: a new action, or the action being edited. */

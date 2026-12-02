@@ -1,3 +1,4 @@
+import { projectGroupIds } from '../../shared/projectGroups'
 import type { QuickAction } from './quickActions'
 import { useAppStore } from '../stores/appStore'
 import { composerThreadActions } from './composerThreadActions'
@@ -260,10 +261,13 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   if (!trimmed) return
   // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
   const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
-  const node = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects).node
+  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
+  const node = workspace.node
+  const projectId = action.projectId ? workspace.projectId : undefined
+  if (action.projectId && !projectId) throw new Error('Open a thread in this project to run the action.')
   store.setLoading(true)
   try {
-    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), undefined, node ? { node } : undefined)
+    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), projectId, node ? { node } : projectId ? { rememberedChoices: true } : undefined)
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)
@@ -315,6 +319,20 @@ export async function executeBashInNewTerminal(action: QuickAction, profileId: s
 }
 
 export async function executeQuickAction(action: QuickAction, profileId: string): Promise<void> {
+  if (action.projectId) {
+    const store = requireActiveProfile(profileId)
+    const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
+    const draft = store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__']
+    const workspace = composerWorkspaceFor(draft, thread, store.projects)
+    const checkout = workspace.projectId
+    if (action.kind === 'bash' && workspace.node && (thread?.node !== workspace.node || thread.projectId !== checkout)) {
+      throw new Error('Start the thread on that computer before running a command.')
+    }
+    const groups = projectGroupIds(store.projects)
+    if (!checkout || (groups.get(checkout) ?? checkout) !== (groups.get(action.projectId) ?? action.projectId)) {
+      throw new Error('Open a thread in this project to run the action.')
+    }
+  }
   if (action.kind === 'send-new-chat') return executeSendInNewChat(action, profileId)
   if (action.kind === 'bash') return executeBashInNewTerminal(action, profileId)
   return executeSendInCurrentChat(action, profileId)

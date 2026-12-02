@@ -322,6 +322,7 @@ const PHRASES: Record<string, Phrase> = {
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
   'projects.setIcon': PROJECT,
+  'projects.setSettings': PROJECT,
   'projects.setPath': PROJECT_FOLDER,
   'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,

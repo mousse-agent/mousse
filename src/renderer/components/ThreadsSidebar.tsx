@@ -1,6 +1,7 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 
+import { attachCheckout } from '../lib/attachCheckout'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
@@ -66,10 +67,7 @@ import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectIconMenuActions } from '../lib/projectIconActions'
 import { projectTooltip, thisHomeFolder } from '../lib/projectTooltip'
-import { RemoteProjectDialog } from './RemoteProjectDialog'
-import { sourceControlClient } from '../lib/sourceControl'
-import { remoteReason } from '../lib/remoteComputers'
-import { ipcErrorLine } from '../lib/errorText'
+import { CheckoutPickerDialog, ProjectSettingsDialog } from './ProjectSettingsDialog'
 import { useThreadProjectColors } from '../lib/threadProjectColorsSetting'
 import { threadPullRequestsOf, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { ThreadReplyPreview } from './ThreadRowExtras'
@@ -107,6 +105,12 @@ interface DraggedSidebarItem {
   pinned?: boolean
   /** A row of the Threads tab, which can go anywhere in that tab's one list, across projects. */
   feed?: boolean
+}
+
+function reorderProjectOf(thread: Pick<Thread, 'projectId'>, group: ProjectGroup | undefined): string | undefined {
+  // The daemon stores order separately inside each local checkout. A cross-device group still interleaves
+  // remote rows with its local rows when it has only one local checkout.
+  return group && group.members.filter((member) => !member.node).length <= 1 ? group.id : thread.projectId
 }
 
 const PROJECT_THREAD_PREVIEW_LIMIT = 5
@@ -517,7 +521,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   const actionTabIndex = inTree ? -1 : undefined
   // Cards in the Threads tab can be dragged into an order of their own (archived and Needs me rows cannot).
   const feed = layout === 'card' && !isArchived && !inNeedsMe
-  const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: group?.id ?? thread.projectId, pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
+  const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: reorderProjectOf(thread, group), pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
   const treeKey = `thread:${thread.id}`
 
   return (
@@ -943,7 +947,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   } | null>(null)
 
 
-  const [changingRemoteFolder, setChangingRemoteFolder] = useState<{ id: string; node: string } | null>(null)
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null)
+  const [choosingCheckout, setChoosingCheckout] = useState<string | null>(null)
 
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
@@ -983,6 +988,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // match none of this computer's stay groups of their own, named with their computer.
   const { groups: projectGroups, groupOf } = useMemo(() => groupProjects(projects), [projects])
   const groupById = useMemo(() => new Map(projectGroups.map((group) => [group.id, group])), [projectGroups])
+  const settingsGroup = settingsProjectId ? groupById.get(groupOf.get(settingsProjectId) ?? settingsProjectId) : undefined
 
   // The filter row's (ThreadFilterBar): Show, a bot, a project, a computer, Archived and what is typed; the Projects
   // tab's unticked projects. Show and the unticked projects are this profile's.
@@ -994,7 +1000,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   useEffect(() => { useThreadFilterStore.getState().load(filterProfileId) }, [filterProfileId])
   const filterQuery = useThreadFilterStore((s) => s.query)
   const filterShow = useThreadFilterStore((s) => s.show)
-  const filterProjectId = useThreadFilterStore((s) => s.projectId)
+  const savedFilterProjectId = useThreadFilterStore((s) => s.projectId)
+  const filterProjectId = savedFilterProjectId === null ? null : groupOf.get(savedFilterProjectId) ?? savedFilterProjectId
   const filterBotId = useThreadFilterStore((s) => s.botId)
   const filterComputerIds = useThreadFilterStore((s) => s.computerIds)
   const hiddenProjectIds = useThreadFilterStore((s) => s.hiddenProjects)
@@ -1278,10 +1285,16 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   // `projectId` is the project that names its group, so it is also the group's id. A retry reuses the draft a
   // failed attempt may have made.
-  const createProjectThread = (projectId: string) => runWithToast('start a thread', async () => {
-    setExpandedProjects((prev) => new Set(prev).add(projectId))
+  const createCheckoutThread = (groupId: string, projectId: string) => runWithToast('start a thread', async () => {
+    setExpandedProjects((prev) => new Set(prev).add(groupId))
     await createAndSelectProjectThread(projectId)
   }, { retry: true })
+  const createProjectThread = (groupId: string) => {
+    const group = groupById.get(groupId)
+    if (group && group.members.length > 1) setChoosingCheckout(groupId)
+    else void createCheckoutThread(groupId, group?.project.id ?? groupId)
+  }
+  const checkoutChoices = choosingCheckout ? groupById.get(choosingCheckout) : undefined
 
   // The Projects tree's rows in order, as the keyboard walks them: each group (the projects, then "No project"
   // when it has threads), and the shown threads of an open one.
@@ -1426,12 +1439,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const ids = projectGroups.map((group) => group.id)
       ids.splice(ids.indexOf(dragged.id), 1)
       ids.splice(ids.indexOf(target.id) + (after ? 1 : 0), 0, dragged.id)
-      await window.mousse.projects.reorder(ids)
+      await window.mousse.projects.reorder(ids.flatMap((id) => groupById.get(id)!.members.map((member) => member.id)))
       return
     }
-    // Reorder must include every thread in the group (including hidden drafts), the other computers' threads
-    // of the same repository among them; the project is the one that names the group.
-    const group = threads.filter((thread) => groupIdOf(thread.projectId) === dragged.projectId && !isPendingRowId(thread.id))
+    const group = threads.filter((thread) =>
+      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !isPendingRowId(thread.id)
+    )
     const ids = group.map((thread) => thread.id)
     ids.splice(ids.indexOf(dragged.id), 1)
     ids.splice(ids.indexOf(target.id) + (after ? 1 : 0), 0, dragged.id)
@@ -1691,14 +1704,10 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     startRename({ type: target.type, id: target.id, name: target.name, inNeedsMe, returnFocus })
   }
 
-  // The folder picker, then the same project in the folder chosen. A refusal (no folder there, or another project's
-  // folder) is the failure toast; a project of another computer browses that computer's folders and says it in the dialog.
-  const handleChangeFolder = () => {
-    if (!contextMenu) return
-    const { target } = contextMenu
+  const openProjectSettings = () => {
+    if (contextMenu?.target.type !== 'project') return
+    setSettingsProjectId(contextMenu.target.id)
     closeContextMenu()
-    if (target.node) setChangingRemoteFolder({ id: target.id, node: target.node })
-    else void runWithToast('change the folder', () => window.mousse.projects.changeFolder(target.id, target.path))
   }
 
   // Only an archived thread is deleted, after its confirmation, on the computer that runs it; a project is removed at once.
@@ -2076,7 +2085,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
+        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
@@ -2482,7 +2491,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onRename={handleRename}
 
           onRemove={handleRemove}
-          onChangeFolder={contextMenu.target.type === 'project' ? handleChangeFolder : undefined}
+          onProjectSettings={contextMenu.target.type === 'project' ? openProjectSettings : undefined}
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
@@ -2503,25 +2512,19 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
 
-      {changingRemoteFolder && createPortal(<RemoteProjectDialog
-        deviceName={nameOfComputer(changingRemoteFolder.node)}
-        title="Choose the project folder"
-        submitLabel="Choose"
-        recents={[]}
-        browse={(path) => sourceControlClient.browse(changingRemoteFolder.node, path).catch((error: unknown) => {
-          // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
-          throw new Error(remoteReason(error, nameOfComputer(changingRemoteFolder.node)))
-        })}
-        onSubmit={async (path) => {
-          try {
-            await window.mousse.projects.setFolder(changingRemoteFolder.id, path)
-            return undefined
-          } catch (error) {
-            // That computer's words: another project's folder, or one it does not open from another computer.
-            return ipcErrorLine(error) || remoteReason(error, nameOfComputer(changingRemoteFolder.node))
-          }
+      {checkoutChoices && createPortal(<CheckoutPickerDialog
+        checkouts={checkoutChoices.members}
+        onPick={(projectId) => {
+          setChoosingCheckout(null)
+          void createCheckoutThread(checkoutChoices.id, projectId)
         }}
-        onClose={() => setChangingRemoteFolder(null)}
+        onClose={() => setChoosingCheckout(null)}
+      />, document.body)}
+
+      {settingsGroup && createPortal(<ProjectSettingsDialog
+        group={settingsGroup}
+        onAddCheckout={attachCheckout}
+        onClose={() => setSettingsProjectId(null)}
       />, document.body)}
 
       {pullRequestProject && (

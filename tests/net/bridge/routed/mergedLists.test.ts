@@ -33,6 +33,7 @@ import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAcce
 import { visibleThreads } from '../../../../src/shared/threadLineage'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
 import { launchedThreadsOf } from '../../../../src/renderer/components/sideCard/lineageLogic'
+import { originFingerprint, refreshProjectOrigins } from '../../../../src/mms/sourceControl/projectOrigin'
 
 const cleanups: Array<() => void> = []
 afterEach(() => {
@@ -1453,6 +1454,53 @@ describe('how projects are matched', () => {
     return { path, root: git(path, 'rev-list', '--max-parents=0', 'HEAD') }
   }
   const remoteProject = [{ id: 'rp', name: 'R', path: '/r', order: 0 }]
+
+  it('places threads of each same-origin checkout together from their first list, with their own project ids', async () => {
+    const h = harness()
+    const origin = 'https://github.com/acme/app.git'
+    const repositoryOrigin = originFingerprint(origin)!
+    const first = repository(origin)
+    const second = repository('git@github.com:ACME/App.git')
+    h.state.projects = [
+      { id: 'one', name: 'one', path: first.path, createdAt: iso(0), order: 0 },
+      { id: 'two', name: 'two', path: second.path, createdAt: iso(0), order: 1 }
+    ]
+    await refreshProjectOrigins(h.state.projects)
+    h.state.threads = [local('newer', 0, 50, { projectId: 'one' }), local('older', 1, 10, { projectId: 'two' })]
+    const projects = [
+      { id: 'r1', path: '/r1', repositoryOrigin },
+      { id: 'r2', path: '/r2', repositoryOrigin },
+      { id: 'fork', path: '/fork', repositoryOrigin: originFingerprint('https://github.com/fork/app.git')! }
+    ]
+    await h.feed(snapshot([
+      { id: 't1', projectId: 'r1', updatedAt: iso(40) },
+      { id: 't2', projectId: 'r2', updatedAt: iso(20) },
+      { id: 'ft', projectId: 'fork', updatedAt: iso(19) }
+    ], { projects }))
+    expect(h.lists.projectLists()).toMatchObject([{ node: h.node, kind: 'ready' }])
+    expect(h.client.call.mock.calls.filter(([, method]) => method === 'projects.match')).toHaveLength(0)
+    const rows = h.lists.threads({ projectId: 'one' })
+    expect(rows.map(({ projectId }) => projectId)).toEqual([h.q('r1'), h.q('r2')])
+    expect(rows[0]!.order).toBeGreaterThan(0)
+    expect(rows[1]!.order).toBeGreaterThan(rows[0]!.order)
+    expect(rows[1]!.order).toBeLessThan(1)
+    expect(h.lists.threads({ projectId: h.q('r2') }).map(({ id }) => id)).toEqual([h.q('t2')])
+  }, 30_000)
+
+  it('rechecks a cached legacy miss when a checkout arrives, even before the cache expires', async () => {
+    const h = harness()
+    const repo = repository('https://github.com/acme/app.git')
+    h.state.projects = [{ id: 'mine', name: 'mine', path: repo.path, createdAt: iso(0), order: 0 }]
+    await refreshProjectOrigins(h.state.projects)
+    await h.feed(snapshot([], { projects: remoteProject }))
+    await vi.waitFor(() => expect(h.lists.projectLists()[0]?.kind).toBe('ready'), { timeout: 20_000 })
+    expect(h.client.call).toHaveBeenCalledTimes(1)
+    await h.feed(snapshot([], { projects: [{ ...remoteProject[0]!, name: 'rename only' }] }))
+    h.client.call.mockResolvedValue({ projectId: 'new' })
+    await h.feed(snapshot([], { projects: [...remoteProject, { id: 'new', path: '/checkout' }] }))
+    await vi.waitFor(() => expect(h.lists.projects().find(({ id }) => id === h.q('new'))?.sameAs).toBe('mine'), { timeout: 20_000 })
+    expect(h.client.call).toHaveBeenCalledTimes(2)
+  }, 30_000)
 
   it('keeps a weak match (the root commit alone) apart from sameAs', async () => {
     const h = harness()

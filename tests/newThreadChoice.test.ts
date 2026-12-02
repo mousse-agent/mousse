@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseConfigStore } from '../src/mms/config/MousseConfigStore'
@@ -7,6 +7,7 @@ import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
 import { migrateWorktreeDefaultSetting } from '../src/mms/data/newThreadChoice'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
+import { checkoutLinkOf } from '../src/shared/projectCheckoutLink'
 import type { ModelOverride } from '../src/shared/providerInstances'
 import type { Thread } from '../src/shared/types'
 
@@ -70,6 +71,39 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
 }
 
 describe('new threads remember the choices last made in their project', () => {
+  it('uses the project defaults when starting a thread in a newly linked checkout', async () => {
+    const { call, create, project } = daemon()
+    await call('projects.setSettings', { projectId: project.id, model: OPUS, worktreeEnabled: false })
+    const path = join(home, 'second-checkout')
+    mkdirSync(path)
+    const opened = await call<{ project: { id: string } }>('projects.open', { path, checkoutLink: checkoutLinkOf(project) })
+    const thread = await create({ projectId: opened.project.id })
+    expect(thread).toMatchObject({ projectId: opened.project.id, modelOverride: OPUS, worktreeEnabled: false })
+
+    await call('projects.setSettings', { projectId: project.id, model: null, worktreeEnabled: true })
+    expect(await create({ projectId: opened.project.id })).toMatchObject({
+      projectId: opened.project.id, modelOverride: LAST_USED, worktreeEnabled: true
+    })
+  })
+
+  it('applies saved project defaults until they are reset to inherit', async () => {
+    const { call, create, project, remembered } = daemon()
+    await call('projects.setSettings', { projectId: project.id, model: OPUS, worktreeEnabled: false })
+    const selected = await create({ worktreeEnabled: true, model: LAST_USED, picked: ['worktreeEnabled', 'model'] })
+    expect(selected.worktreeEnabled).toBe(true)
+    expect(selected.modelOverride).toEqual(LAST_USED)
+    expect(remembered()?.worktreeEnabled).toBe(true)
+    const next = await create()
+    expect(next.worktreeEnabled).toBe(false)
+    expect(next.modelOverride).toEqual(OPUS)
+    expect(new ProjectManager(home).getProject(project.id)?.threadDefaults).toEqual({ model: OPUS, worktreeEnabled: false })
+
+    await call('projects.setSettings', { projectId: project.id, model: null, worktreeEnabled: null })
+    const inherited = await create()
+    expect(inherited.worktreeEnabled).toBeUndefined()
+    expect(inherited.modelOverride).toEqual(LAST_USED)
+  })
+
   it('a project with no choice starts on the profile defaults', async () => {
     const { create } = daemon()
     const thread = await create()
