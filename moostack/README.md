@@ -49,20 +49,19 @@ What the loop leaves out on purpose: review rounds that run until a score is rea
 
 ## Using them
 
-No harness finds this folder on its own. [`AGENTS.md`](../AGENTS.md) at the repository root says which skill applies when, by path, so an agent working in this repository reads the right one without installing anything.
+No harness scans `moostack/skills/` on its own. [`AGENTS.md`](../AGENTS.md) at the repository root (imported by [`CLAUDE.md`](../CLAUDE.md) for Claude Code) routes each request to its `SKILL.md` path so agents read the right skill without installing anything.
 
-To make them show up as skills in a harness, copy them to its skills folder:
+To also make them show up natively in harness skill pickers (`.claude/skills/`, `.agents/skills/`, `.codex/skills/`, `.mousse/skills/` — all gitignored in this repo so they stay scoped to Mousse instead of polluting your home folder), run:
 
 ```bash
-cp -R moostack/skills/* ~/.claude/skills/   # Claude Code
-cp -R moostack/skills/* ~/.codex/skills/    # Codex
+node scripts/install-skills.mjs
 ```
 
-The copies don't follow later changes here, so copy again after pulling.
+Re-run it after pulling to update or prune renamed skills (or pass `--check` to see if copies are stale, `--target claude,codex` to pick specific folders, `--clean` to remove managed copies, or `--global` to install into your home folder). Each managed copy carries a `.moostack-managed` stamp so unrelated local skills are never overwritten or deleted.
 
 ## Adding a skill
 
-Add `skills/<name>/SKILL.md` with `name` and `description` front matter, plus any scripts it runs in the same folder. Add it to the table above and, if an agent should use it without being asked, add a line to `AGENTS.md` that says when. Keep skills here rather than in a machine's home folder, so every computer and teammate gets the same version.
+Add `skills/<name>/SKILL.md` with `name` and trigger-first `description` front matter (harnesses show only `name` and `description` when deciding whether to load a skill), plus any scripts it runs in the same folder. Add it to the table above and to the matching section in `AGENTS.md`. Keep skills here rather than in a machine's home folder, so every computer and teammate gets the same version.
 
 ## Requirements
 

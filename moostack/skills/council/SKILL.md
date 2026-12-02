@@ -1,6 +1,6 @@
 ---
 name: council
-description: Several independent reviewers (two unless the human names more) for a design, plan or PR, run only after the human agrees. For heavy changes to core infrastructure that must not break (run engine, persistence and migrations, auth and permissions, daemon protocol, networking and security, anything that deletes data). Not for UI work, docs or small fixes. One round by default.
+description: Explicit human approval required — never run unasked. Multi-reviewer check (two model families unless more are named) for heavy core infrastructure (run engine, persistence/migrations, auth, daemon protocol, networking/security, data deletion).
 ---
 
 # Council

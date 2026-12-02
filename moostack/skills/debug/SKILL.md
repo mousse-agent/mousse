@@ -1,11 +1,11 @@
 ---
 name: debug
-description: Find the cause of a bug, a failing test or behavior nobody can explain, before fixing it. Use when the cause is not known after a first look, when a fix did not work, or when a failure comes and goes.
+description: Use before fixing a bug, failing test, or flaky failure whose cause is not obvious after a first look, or after a first fix fails. Reproduces, checks journal.md, narrows by halves, and finds the root cause first.
 ---
 
 # Debug
 
-A fix written before the cause is known is a guess. Guesses are how one bug takes five PRs. Find the cause first; the fix is usually small once it is known.
+A fix written before the cause is known is a guess. Guesses are how one bug takes five PRs. Find the cause first; the fix is usually small once it is known. Once you know the cause and are ready to edit code, follow [work](../work/SKILL.md).
 
 Read `journal.md` at the repository root first. It lists causes that already cost a long session, with the faster path to each.
 

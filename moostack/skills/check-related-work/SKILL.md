@@ -1,6 +1,6 @@
 ---
 name: check-related-work
-description: Before presenting a final plan or starting a substantial implementation, check open and closed PRs and issues, and recent remote branches without a PR, for work that already does part of it, conflicts with it, or will collide with it. Read-only; it writes nothing to GitHub.
+description: Use before presenting a final plan or starting substantial multi-module work. Searches open and closed PRs, issues, and recent remote branches for overlapping or duplicate work (read-only).
 ---
 
 # Check related work

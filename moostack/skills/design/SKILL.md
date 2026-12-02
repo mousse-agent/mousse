@@ -1,6 +1,6 @@
 ---
 name: design
-description: Turn a large goal with no plan yet into an architecture that lasts. Use before slice when the work is a new subsystem, a replacement for one, or a change to how parts of the system talk to each other. Three levels set how many independent proposals are made and who picks. It produces a design document and a decision; it does not implement.
+description: Use before slice or coding when planning a new subsystem, replacing one, or changing how major parts talk to each other. Produces a design document and decision; does not implement.
 ---
 
 # Design
