@@ -1,5 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { UsageHistorySection } from './UsageHistorySection'
+import { ALL_PROVIDERS, UsageFilters, usageHistoryAgent, usageProviderFamily, usageProviderLabel, useUsageFilters } from './UsageFilters'
+import { USAGE_AGENT_LABELS, type UsageAgentId } from '../../shared/usageHistory'
 import { UsageTabs, readUsageTab, rememberUsageTab, type UsageTab } from './UsageTabs'
 import { UsageLimitTrends } from './UsageLimitTrends'
 import { paceRemaining } from '../lib/usagePace'
@@ -86,6 +88,7 @@ function UsageReadAt({ provider, now }: { provider: ProviderUsage; now: number }
 }
 
 interface UsageProviderCardProps {
+  collapseAccounts?: boolean
   provider: ProviderUsage
   /** Another computer's reading: its name. */
   computerName?: string
@@ -116,7 +119,7 @@ interface UsageProviderCardProps {
  * One working plan's card: its limit windows, or its accounts' table. Memoized on its props, so one
  * provider's answer during a refresh re-renders that card only.
  */
-const UsageProviderCard = memo(function UsageProviderCard({ provider, computerName, waiting, local, now, canReset, flow, onRefresh, refreshable, refreshing, onManage, onSaveProxyKey, onClearProxyKey, onStartReset, onConfirmReset, onCancelReset }: UsageProviderCardProps) {
+const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = false, provider, computerName, waiting, local, now, canReset, flow, onRefresh, refreshable, refreshing, onManage, onSaveProxyKey, onClearProxyKey, onStartReset, onConfirmReset, onCancelReset }: UsageProviderCardProps) {
   // Several sign-ins (a proxy): a summary strip and a table instead of one bar per window.
   const multi = provider.accounts && provider.accounts.length > 1 ? provider.accounts : undefined
   const refreshThis = () => onRefresh(provider.id)
@@ -154,7 +157,7 @@ const UsageProviderCard = memo(function UsageProviderCard({ provider, computerNa
   >
     {waiting && !multi && <UsageCardSkeleton />}
     {multi
-      ? <UsageAccountsView accounts={multi} now={now} />
+      ? <UsageAccountsView accounts={multi} now={now} collapseAccounts={collapseAccounts} />
       : provider.windows.length > 0 && <div className="usage-windows">
           {orderUsageWindows(provider.windows).map((entry) => <UsageBarRow key={entry.id} entry={entry} now={now} />)}
         </div>}
@@ -214,13 +217,15 @@ export interface SubscriptionUsageViewProps {
   rowActions?: UsageRowActions
   /** Usage history over time. With it the page has two tabs: History shows it, Limits the limits. */
   history?: ReactNode
+  toolbar?: ReactNode
+  providerFamily?: string
   /** The 5-hour and weekly limits over time, at the top of the Limits tab. */
   limitTrends?: ReactNode
   tab?: UsageTab
   onTab?: (tab: UsageTab) => void
 }
 
-export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, tab = 'history', onTab }: SubscriptionUsageViewProps) {
+export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, toolbar, providerFamily, tab = 'history', onTab }: SubscriptionUsageViewProps) {
   // One provider read again when the page can, else all of them.
   const refreshOne = useCallback((providerId: string) => (onRefreshProvider ? onRefreshProvider(providerId) : onRefresh()), [onRefreshProvider, onRefresh])
   const [showHidden, setShowHidden] = useState(false)
@@ -265,7 +270,10 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const picked = computers ? usageSelection(selected ?? ALL_COMPUTERS, [THIS_COMPUTER, ...computers.others.map((other) => other.id)]) : THIS_COMPUTER
   const readings: ComputerUsage[] = usage ? [{ id: THIS_COMPUTER, name: computers?.selfName ?? '', providers: usage.providers }, ...(computers ? remote ?? [] : [])] : []
   // A provider still on its way keeps its placeholder: whether Claude has the proxy's numbers is known only once read.
-  const rows = usage ? usageRows(readings, picked).filter((row) => !hiddenClaude(row.provider) || !!loadingIds?.has(row.provider.id)) : []
+  const rows = usageRows(readings, picked).filter(({ provider }) =>
+    (!providerFamily || usageProviderFamily(provider.id) === providerFamily) &&
+    (!hiddenClaude(provider) || !!loadingIds?.has(provider.id))
+  )
   const pickedOther = picked !== ALL_COMPUTERS && picked !== THIS_COMPUTER
   const localRow = (row: { provider: ProviderUsage; computerName?: string }) =>
     !pickedOther && (!row.computerName || row.computerName === computers?.selfName) &&
@@ -299,17 +307,26 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const toggleAttention = () => { const next = !attentionOpen; setAttentionOpen(next); rememberSectionOpen('attention', next) }
   // With history, the limits are one of the page's tabs; without it they are the whole page.
   const showLimits = !history || tab === 'limits'
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const changeTab = (next: UsageTab) => {
+    if (next !== tab && bodyRef.current) bodyRef.current.scrollTop = 0
+    onTab?.(next)
+  }
+  const refreshAll = showLimits && !pickedOther && (usage || !loading) && <button type="button" className="settings-btn" data-testid="usage-refresh" onClick={onRefresh} disabled={loading} aria-busy={loading || undefined}>
+    <RefreshCw size={14} aria-hidden="true" className={loading ? 'icon-spin' : undefined} />
+    Refresh all
+  </button>
   const revealAttention = () => {
     setAttentionOpen(true)
     rememberSectionOpen('attention', true)
-    onTab?.('limits')
+    changeTab('limits')
     // On another tab the section is drawn first, then scrolled to.
     requestAnimationFrame(() => document.getElementById('usage-attention')?.scrollIntoView({ block: 'nearest', behavior: motionAllowed() ? 'smooth' : 'auto' }))
   }
   return <section className="subscription-usage-page settings-scope" aria-label="Usage">
     <header className={`rail-page-header usage-heading${history ? ' has-tabs' : ''}`}>
       <div className="usage-heading-start">
-        {computers && showLimits && <Select
+        {!toolbar && computers && showLimits && <Select
           className="usage-computer-select"
           variant="menu"
           size="small"
@@ -324,24 +341,22 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
           ]}
         />}
       </div>
-      {history && <UsageTabs tab={tab} onTab={(next) => onTab?.(next)} />}
+      {history && <UsageTabs tab={tab} onTab={changeTab} />}
       <div className="usage-heading-end">
         {attention.length > 0 && <button type="button" className="usage-attention-chip" data-testid="usage-attention-chip" onClick={revealAttention} title="Needs attention" aria-label={`${attention.length} need attention`}>
           <AlertTriangle size={12} aria-hidden="true" />{attention.length}
         </button>}
-        {/* Before the first reading there is nothing to refresh: only the loader shows. */}
-        {showLimits && !pickedOther && (usage || !loading) && <button type="button" className="settings-btn" data-testid="usage-refresh" onClick={onRefresh} disabled={loading} aria-busy={loading || undefined}>
-          <RefreshCw size={14} aria-hidden="true" className={loading ? 'icon-spin' : undefined} />
-          Refresh all
-        </button>}
+        {!toolbar && refreshAll}
       </div>
     </header>
-    <div className="subscription-usage-page-body">
+    <div className="subscription-usage-page-body" ref={bodyRef}>
       <div className={`usage-content${history ? ' has-history' : ''}`}>
+        {toolbar}
         {/* Kept while Limits shows, so coming back draws the last reading at once. */}
         {history && <div id="usage-history-panel" role="tabpanel" aria-labelledby="usage-history-tab" hidden={tab === 'limits'}>{history}</div>}
         {showLimits && <div id="usage-limits-panel" {...(history ? { role: 'tabpanel', 'aria-labelledby': 'usage-limits-tab', className: 'usage-limits' } : {})}>
           {history && limitTrends}
+          {toolbar && refreshAll && <div className="usage-limits-actions">{refreshAll}</div>}
           {failed && <p className="usage-error" role="alert" data-testid="usage-error">
             <span>
               <span className="settings-status-bad">Couldn&apos;t refresh usage.</span>
@@ -350,13 +365,14 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
             <button type="button" className="settings-btn" data-testid="usage-retry" onClick={onRefresh} disabled={loading}>Retry</button>
           </p>}
           {!usage && loading && <DelayedLoader label="Loading usage" className="usage-loader" data-testid="usage-loading" />}
-          {usage && rows.length === 0 && !loading && <p className="settings-muted usage-empty" data-testid="usage-empty">{pickedOther ? 'No usage shared yet.' : 'No subscription providers are connected.'}</p>}
+          {usage && rows.length === 0 && !loading && <p className="settings-muted usage-empty" data-testid="usage-empty">{pickedOther ? 'No usage shared yet.' : providerFamily ? 'No limits reported for this provider.' : 'No subscription providers are connected.'}</p>}
           {subscriptions.map((row) => {
             const { key, provider, computerName, loading: waiting } = row
             // Proxy controls act on this computer's Claude only.
             const local = localRow(row)
             return <UsageProviderCard
               key={key}
+              collapseAccounts={!!toolbar}
               provider={provider}
               {...(computerName ? { computerName } : {})}
               waiting={waiting}
@@ -419,19 +435,27 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   const [now, setNow] = useState(() => Date.now())
   const mounted = useRef(true)
   // The limits' trends, this computer's own readings: read when Limits shows, after each read of the usage.
-  const [trendRange, setTrendRange] = useState<LimitTrendRange>('7d')
-  // Null until the first answer, so an empty chart is never shown before the readings are known.
-  const [trends, setTrends] = useState<LimitTrend[] | null>(null)
+  const { filters, update: updateFilters } = useUsageFilters()
+  const trendRange = filters.range === '90d' ? '30d' : filters.range
+  const historyAgent = usageHistoryAgent(filters.provider)
+  const [historyAgents, setHistoryAgents] = useState<readonly UsageAgentId[]>([])
+  const rememberHistoryAgents = useCallback((agents: readonly UsageAgentId[]) => {
+    setHistoryAgents((current) => agents.every((agent) => current.includes(agent)) ? current : [...new Set([...current, ...agents])])
+  }, [])
+  const trendsHere = effective === THIS_COMPUTER || effective === ALL_COMPUTERS
+  const [trendRead, setTrendRead] = useState<{ range: LimitTrendRange; trends: LimitTrend[]; failed?: true } | null>(null)
   // A read of the usage keeps new limit readings: the trends are read again once none is running.
   const busy = loading || reading.size > 0
   useEffect(() => {
-    if (tab !== 'limits' || busy) return
+    if (tab !== 'limits' || !trendsHere || busy) return
     let current = true
-    void window.mousse.providers.limitTrends?.(trendRange)
-      .then((reply) => { if (current) setTrends(Array.isArray(reply?.trends) ? reply.trends : []) })
-      .catch(() => undefined)
+    void Promise.resolve(window.mousse.providers.limitTrends?.(trendRange))
+      .then((reply) => {
+        if (current) setTrendRead({ range: trendRange, trends: Array.isArray(reply?.trends) ? reply.trends : [] })
+      })
+      .catch(() => { if (current) setTrendRead({ range: trendRange, trends: [], failed: true }) })
     return () => { current = false }
-  }, [tab, trendRange, busy])
+  }, [tab, trendRange, trendsHere, busy])
   // Each provider's read belongs to the latest run that asked for it: a newer read of the same provider
   // (Refresh all, or its own Refresh) makes an older one's answer stale; other providers' reads carry on.
   const generation = useRef(0)
@@ -559,12 +583,36 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
     const stopListening = onProviderSignInChanged(() => void loadUsage())
     return () => { mounted.current = false; clearInterval(timer); stopListening() }
   }, [loadUsage])
+  const computers = others.length ? { selfName, others } : undefined
+  const providerFamily = filters.provider === ALL_PROVIDERS ? undefined : filters.provider
+  const providers = new Map<string, string>()
+  const addProvider = (id: string, label: string) => {
+    const family = usageProviderFamily(id)
+    providers.set(family, usageProviderLabel(family, label))
+  }
+  for (const agent of historyAgents) addProvider(agent, USAGE_AGENT_LABELS[agent])
+  for (const trend of trendRead?.trends ?? []) addProvider(trend.id, trend.label.split(' · ')[0]!)
+  for (const provider of usage?.providers ?? []) {
+    if (!hiddenClaude(provider)) addProvider(provider.id, provider.label)
+  }
+  if (providerFamily && !providers.has(providerFamily)) addProvider(providerFamily, providerFamily)
+  const currentTrends = trendsHere && trendRead?.range === trendRange ? trendRead.trends : []
+  const scopedTrends = currentTrends.filter((trend) => !providerFamily || usageProviderFamily(trend.id) === providerFamily)
+  const accountProviders = (usage?.providers ?? []).filter((provider) =>
+    provider.accounts?.some((account) => scopedTrends.some((trend) => trend.id === `${provider.id}#${account.id}` || trend.id.startsWith(`${provider.id}#${account.id}#`)))
+  )
+  // Once a provider reports its accounts individually, its older provider-level reading would double-count them.
+  const groupedTrends = scopedTrends.filter((trend) => !accountProviders.some((provider) => provider.id === trend.id))
+  const accountTrends = accountProviders.length > 0 && groupedTrends.every((trend) => usageProviderFamily(trend.id) === usageProviderFamily(accountProviders[0]!.id))
+  const unsupportedProvider = providerFamily && !historyAgent ? providers.get(providerFamily) : undefined
+  const emptyTrends = !trendsHere ? 'Limit trends are only available on the computer that recorded them'
+    : trendRead?.failed ? 'Couldn’t read limit trends' : 'No limit readings yet'
   return <SubscriptionUsageView
     usage={usage}
     loading={loading}
     failed={failed}
     now={now}
-    computers={linked ? { selfName, others } : undefined}
+    computers={computers}
     selected={effective}
     onSelect={pickComputer}
     onRefresh={refresh}
@@ -578,13 +626,33 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
     hidden={hidden}
     rowActions={rowActions}
     onUseReset={useReset}
-    history={<UsageHistorySection
-      {...(linked ? { devices: { selfName, others }, device: effective, onDevice: pickComputer } : {})}
+    toolbar={<UsageFilters
+      providers={providers}
+      filters={filters}
+      {...(computers ? { computers } : {})}
+      computer={effective}
+      tab={tab}
+      onChange={updateFilters}
+      onComputer={pickComputer}
     />}
-    // Another computer's limits have no trends here: the readings stay on each computer.
-    limitTrends={trends && (effective === THIS_COMPUTER || effective === ALL_COMPUTERS)
-      ? <UsageLimitTrends trends={trends} range={trendRange} onRange={setTrendRange} localOnly={linked && effective === ALL_COMPUTERS} />
-      : null}
+    {...(providerFamily ? { providerFamily } : {})}
+    history={<UsageHistorySection
+      {...(computers ? { devices: computers, device: effective } : {})}
+      {...(unsupportedProvider ? { unsupportedProvider } : {})}
+      range={filters.range}
+      agent={historyAgent}
+      hidden={filters.hidden}
+      onProviders={rememberHistoryAgents}
+      onToggle={(agent) => updateFilters({ hidden: filters.hidden.includes(agent) ? filters.hidden.filter((id) => id !== agent) : [...filters.hidden, agent] })}
+    />}
+    limitTrends={<UsageLimitTrends
+      trends={groupedTrends}
+      range={trendRange}
+      empty={emptyTrends}
+      loading={trendsHere && trendRead?.range !== trendRange}
+      accounts={!!accountTrends}
+      {...(computers && effective === ALL_COMPUTERS ? { source: selfName } : {})}
+    />}
     tab={tab}
     onTab={changeTab}
   />
