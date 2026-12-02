@@ -188,15 +188,21 @@ describe('rename', () => {
 })
 
 describe('a title being generated', () => {
-  it('shows the title taken from the message dimmed until the generated title replaces it', () => {
+  it('shows the title taken from the message shimmering until the generated title replaces it, and still when shimmer is off', () => {
     show([thread('a', 'Fix the OAuth callback loop', { titleSource: 'provisional' })])
     openProject()
     const title = () => host.querySelector('.threads-sidebar-thread-name')!
     expect(title().textContent).toBe('Fix the OAuth callback loop')
     expect(title().classList.contains('provisional')).toBe(true)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(true)
+    act(() => useAppStore.setState({ shimmerAnimations: false }))
+    expect(title().classList.contains('provisional')).toBe(true)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(false)
+    act(() => useAppStore.setState({ shimmerAnimations: true }))
     show([thread('a', 'OAuth callback loop', { titleSource: 'auto' })])
     expect(title().textContent).toBe('OAuth callback loop')
     expect(title().classList.contains('provisional')).toBe(false)
+    expect(title().classList.contains('an-text-shimmer--active')).toBe(false)
   })
 })
 

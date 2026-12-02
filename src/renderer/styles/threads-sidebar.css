@@ -345,13 +345,14 @@
   white-space: nowrap;
 }
 
-/* A title taken from the first message while the title model works: dimmed until the model's title
-   replaces it, which then fades in to full strength. */
-.threads-sidebar-thread-name {
+/* A title taken from the first message while the title model works: softly swept by the shared Soft Tide
+   shimmer (.an-text-shimmer) until the model's title replaces it, or dimmed when shimmer motion is off. */
+.threads-sidebar-thread-name,
+.threads-sidebar-card-title-text {
   transition: opacity 0.25s ease;
 }
 
-.threads-sidebar-thread-name.provisional {
+:is(.threads-sidebar-thread-name, .threads-sidebar-card-title-text).provisional:not(.an-text-shimmer--active) {
   opacity: 0.5;
 }
 
