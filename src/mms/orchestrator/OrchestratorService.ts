@@ -264,7 +264,8 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { resolveThreadTitleLinks } from './threadTitleLinks'
 import {
   buildPermissionModeChangeNotice,
   getLastUserPermissionMode,
@@ -1150,6 +1151,28 @@ interface TitleRequestOptions {
   maxChars: number
   signal?: AbortSignal
   namingOrigin?: NamingOrigin
+}
+
+/** Deterministic JSON serialization with sorted object keys and omitted `undefined` fields, for value equality checks. */
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined ? 'null' : stableJson(item))).join(',')}]`
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort()
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`).join(',')}}`
+}
+
+/** Normalizes a thread's model selection by value so key reordering from `upgradeSelection` never looks like a model change. */
+function canonicalModelOverride(override: ModelOverride | null | undefined): Record<string, unknown> | null {
+  if (!override) return null
+  const upgraded = upgradeSelection(override)
+  const normalized: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(upgraded)) {
+    if (value === undefined) continue
+    if (key === 'effort' && typeof value === 'string' && !value.trim()) continue
+    normalized[key] = value
+  }
+  return normalized
 }
 
 /** Rejects once `signal` aborts, with its reason; never settles otherwise. */
@@ -13451,7 +13474,7 @@ export class OrchestratorService extends EventEmitter {
    * briefly for those checks before falling back. With no model available or when the model fails or names nothing,
    * uses the best heuristic title from the conversation. Empty only when the thread has no message that names anything.
    */
-  async generateThreadTitle(messages: ChatMessage[], threadId?: string): Promise<string> {
+  async generateThreadTitle(messages: ChatMessage[], threadId?: string, options?: { allowLinkLookup?: boolean }): Promise<string> {
     const context = titleContextOf(messages)
     if (!context) {
       throw new Error('A user message is required to generate a title.')
@@ -13467,8 +13490,10 @@ export class OrchestratorService extends EventEmitter {
       availability = this.titleNamingAvailability(scope, threadId)
     }
     if (availability !== 'explicit' && availability !== 'automatic_ready') return heuristic
+    const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
+    const previousTitle = existing && !isDefaultThreadName(existing.name) ? existing.name : undefined
     try {
-      return (await this.generateTitleText(context, threadId, undefined, 'regenerate')) ?? heuristic
+      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', options)) ?? heuristic
     } catch (error) {
       this.warnTitleFailure(threadId, error)
       return heuristic
@@ -13581,8 +13606,31 @@ export class OrchestratorService extends EventEmitter {
    * runs. A disabled instance, a hidden model or an instance that cannot run a single request (an agent without
    * one-shots, a Bedrock model) is refused by its typed error, never swapped for another provider.
    */
-  private async generateTitleText(context: TitleContext, threadId: string | undefined, signal?: AbortSignal, namingOrigin?: NamingOrigin): Promise<string | null> {
-    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(context), {
+  private async generateTitleText(
+    context: TitleContext,
+    threadId: string | undefined,
+    signal?: AbortSignal,
+    namingOrigin?: NamingOrigin,
+    options?: { allowLinkLookup?: boolean }
+  ): Promise<string | null> {
+    const thread = threadId ? this.threadStore?.getThread(threadId) : undefined
+    const project = thread?.projectId ? this.projectManager?.getProject(thread.projectId) : undefined
+    const projectName = context.projectName ?? project?.name
+    // GitHub CLI link lookups use this computer's `gh` credentials and stay local-only (never for routed calls or remote-origin threads).
+    const allowLinks = options?.allowLinkLookup !== false && !thread?.sentFrom && !thread?.startedFrom
+    const linkedContext = context.linkedContext ?? (allowLinks
+      ? await resolveThreadTitleLinks(
+        [context.request, ...(context.later ?? [])],
+        { codeHost: this.gitService?.codeHost, cwd: project?.path, signal }
+      )
+      : [])
+    signal?.throwIfAborted()
+    const enriched: TitleContext = {
+      ...context,
+      ...(projectName ? { projectName } : {}),
+      ...(linkedContext.length ? { linkedContext } : {})
+    }
+    const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
@@ -13633,7 +13681,7 @@ export class OrchestratorService extends EventEmitter {
 
   private branchNamingSettingsKey(): string {
     const { branches, title } = this.settingsStore.get()
-    return JSON.stringify([normalizeBranchNamingSettings(branches), title])
+    return stableJson([normalizeBranchNamingSettings(branches), title])
   }
 
   /**
@@ -13990,11 +14038,16 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * What a naming pass was started under: the title setting (model, mode, prompt) and the model the thread's turn runs.
-   * Captured when the pass starts and compared, in the same step as the write, before its answer is applied.
+   * Captured when the pass starts and compared by canonical value, in the same step as the write, before its answer is
+   * applied (reloading `meta.json` through `upgradeSelection` can reorder fields without changing values).
    */
   private namingRevision(threadId: string): string {
     const thread = this.threadStore?.getThread(threadId)
-    return JSON.stringify([this.settingsStore.get().title, this.namingBindings().get(threadId) ?? null, thread?.modelOverride ?? null])
+    return stableJson([
+      this.settingsStore.get().title,
+      canonicalModelOverride(this.namingBindings().get(threadId)),
+      canonicalModelOverride(thread?.modelOverride)
+    ])
   }
 
   /** The selection a send's turn runs, as the turn resolves it (`turnSelection`); undefined when it cannot be read. */
@@ -14072,6 +14125,8 @@ export class OrchestratorService extends EventEmitter {
     shown = this.writeThreadTitle(threadId, thread, fromMessage || thread.name, 'provisional')
     if (restoreSignal?.aborted) restore()
     if (!shown || restoreSignal?.aborted || availability === 'automatic_pending') return
+    // A bare greeting, continuation, or image/paste-only message has no text signal for the text-only title model: wait for the reply or a later turn.
+    if (!hasNamingSignal(userContent)) return
     // The request starts once the send's own work has returned to the event loop: the provider reads its launch
     // settings then, not inside the turn's admission.
     const revision = this.namingRevision(threadId)
@@ -14156,17 +14211,25 @@ export class OrchestratorService extends EventEmitter {
    */
   private async refineTitle(threadId: string, thread: Thread, availability: TitleNamingAvailability): Promise<void> {
     const context = titleContextOf(this.getMessages(threadId))
+    const canAskModel = availability === 'explicit' || availability === 'automatic_ready'
     let title: string | null = null
-    if (context?.reply && (availability === 'explicit' || availability === 'automatic_ready')) {
+    if (context?.reply && canAskModel) {
       const revision = this.namingRevision(threadId)
+      const previousTitle = thread.titleSource === 'auto' && !isDefaultThreadName(thread.name) ? thread.name : undefined
       try {
-        title = await this.generateTitleText({ ...context, later: [] }, threadId)
+        title = await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId)
       } catch (error) {
         this.warnTitleFailure(threadId, error)
       }
       // An answer from a pass whose title model or binding has changed since is not applied: the thread is named once
       // more after its next finished reply.
       if (this.namingRevision(threadId) !== revision) return
+    }
+    // When a model is available and the thread still has no named topic (bare greeting, continuation, or unexplained image),
+    // keep "New Chat" pending (`auto`) rather than freezing "hi" as the final title.
+    if (canAskModel && !title && isDefaultThreadName(thread.name) && (!context || !hasNamingSignal(context.request))) {
+      this.writeThreadTitle(threadId, thread, thread.name, 'auto')
+      return
     }
     // No model named it and the first message's title rules named nothing ("hello there"): use the best fallback from
     // the conversation, rather than "New Chat" for good. Without words (attachments only) the name stays.

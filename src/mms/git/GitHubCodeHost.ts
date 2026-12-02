@@ -23,7 +23,7 @@ import {
   type RepositoryIdentity
 } from '../../shared/pullRequests'
 import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
-import type { CodeHost } from './CodeHost'
+import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
 import {
   classifyGhFailure,
   defaultRunner,
@@ -731,6 +731,7 @@ export class GitHubCodeHost implements CodeHost {
   private readonly details: ReadCache<PullRequestDetail>
   private readonly lists: ReadCache<PullRequestListItem[]>
   private readonly viewers: ReadCache<string>
+  private readonly linkSubjects: ReadCache<LinkSubject | null>
 
   constructor(
     private readonly runExecutable: ExecutableRunner = defaultRunner,
@@ -741,6 +742,52 @@ export class GitHubCodeHost implements CodeHost {
     this.details = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
+    this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
+  }
+
+  /**
+   * Reads the title and body of a GitHub pull request or issue by explicit repository identity.
+   * Bounded by `timeoutMs`, cached for 30 seconds per link, and returns null on any failure or missing `gh`.
+   */
+  async readLinkSubject(link: LinkSubjectQuery, options: { cwd?: string; timeoutMs?: number } = {}): Promise<LinkSubject | null> {
+    if (!Number.isSafeInteger(link.number) || link.number < 1) return null
+    const host = link.host.trim().toLowerCase()
+    const nameWithOwner = link.nameWithOwner.trim()
+    const parts = nameWithOwner.split('/')
+    if (
+      !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?$/i.test(host)
+      || parts.length !== 2
+      || parts.some((part) => !part || part.startsWith('-') || !/^[A-Za-z0-9._-]+$/.test(part))
+    ) {
+      return null
+    }
+    const probe = await this.probeGh()
+    if (!probe.ok) return null
+    const key = `${host}\u0000${nameWithOwner.toLowerCase()}\u0000${link.kind}\u0000${link.number}`
+    try {
+      return await this.linkSubjects.read(key, async () => {
+        const subcommand = link.kind === 'pull' ? 'pr' : 'issue'
+        const { stdout } = await this.runExecutable(
+          'gh',
+          [subcommand, 'view', String(link.number), '--repo', `${host}/${nameWithOwner}`, '--json', 'title,body'],
+          { ...(options.cwd ? { cwd: options.cwd } : {}), timeoutMs: options.timeoutMs ?? 3_000 }
+        )
+        const parsed = JSON.parse(stdout) as { title?: unknown; body?: unknown }
+        const title = typeof parsed?.title === 'string' ? parsed.title.trim() : ''
+        if (!title) return null
+        const body = typeof parsed?.body === 'string' ? parsed.body : ''
+        const segment = link.kind === 'pull' ? 'pull' : 'issues'
+        return {
+          url: `https://${host}/${nameWithOwner}/${segment}/${link.number}`,
+          kind: link.kind,
+          number: link.number,
+          title,
+          body
+        }
+      }, { cacheError: (error) => isLastingFailure(processMessage(error)) })
+    } catch {
+      return null
+    }
   }
 
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity> {
