@@ -298,8 +298,7 @@ export default function App() {
       useAppStore.setState({
         sidebarAnimations: settings?.experimental?.sidebarAnimations !== false,
         newChatAnimations: settings?.experimental?.newChatAnimations !== false,
-        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false,
-        hidePermissionsWhileRunning: settings?.experimental?.hidePermissionsWhileRunning !== false
+        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false
       })
     }
     const finishHydration = (): void => {

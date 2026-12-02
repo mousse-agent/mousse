@@ -27,7 +27,6 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
-  useAppStore.setState({ hidePermissionsWhileRunning: true })
 })
 
 const opus: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
@@ -42,7 +41,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; permissionDisabled?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -63,7 +62,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
       onContextOpenChange: vi.fn()
     },
     onAttachClick: vi.fn(),
-    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
+    ...(options.permission === false ? {} : { permission: { mode: options.mode ?? 'accept_edits', disabled: options.permissionDisabled, ...(options.ceiling ? { ceiling: options.ceiling, ceilingReason: 'This computer allows up to Auto-accept edits.' } : {}), onSelect: onPermission } })
   }
   act(() => root.render(createElement(ComposerFooter, props)))
   return { onModelMenuOpenChange, onModelSelect, onPermission }
@@ -677,33 +676,19 @@ describe('composer model picker', () => {
     expect(host.querySelector('.composer-permission-chip')).toBeNull()
   })
 
-  it('hides the permission chip and closes its menu while running or stoppable, then shows it again when idle', () => {
+  it('keeps the permission button in place and closes its menu while the first message starts', () => {
     render({ mode: 'ask', open: false })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    const chip = permissionButton()
     openPermissions()
     expect(permissionMenu()).not.toBeNull()
 
-    // Running: chip and open menu go away; the model button stays.
-    render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    render({ mode: 'ask', open: false, permissionDisabled: true })
+    expect(permissionButton()).toBe(chip)
+    expect(chip.disabled).toBe(true)
     expect(permissionMenu()).toBeNull()
-    expect(modelButton()).not.toBeNull()
 
-    // Waiting on an approval or question (stoppable without loading): still hidden.
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: true } })
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-
-    // Turning the Labs toggle off shows the chip even while running or stoppable.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: false }))
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
     render({ mode: 'ask', open: false, footer: { loading: true } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
-
-    // Turning it back on hides the chip again until the run stops or finishes.
-    act(() => useAppStore.setState({ hidePermissionsWhileRunning: true }))
-    expect(host.querySelector('.composer-permission-chip')).toBeNull()
-    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: false } })
-    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    expect(chip.disabled).toBe(false)
     expect(permissionMenu()).toBeNull()
   })
 })

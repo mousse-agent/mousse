@@ -2401,7 +2401,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // remembered) and that default is not read yet: the chip shows no mode rather than one the thread may not run in, and
   // a first message, which runs only in the mode shown, waits for it.
   const modeUnread = !remoteMode && !defaultModeKnown && (createsThread ? !pickedMode && !remembered?.permissionMode : !activeThread?.permissionMode)
-  const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendIsFirst(activeThread, turnState?.phase, activeThreadActivity))
+  const sendingFirst = sendIsFirst(activeThread, turnState?.phase, activeThreadActivity)
+  const firstSendWaits = (remoteModeUnread || modeUnread) && (newChat || sendingFirst)
+  const permissionPickDisabled = firstSendShown || workspacePending || (composerWorking && sendingFirst)
   const shownCeiling = remoteMode
     ? remotePermissionCeiling(activeThread?.lineage ? permissionCeiling : undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME)
     : { ceiling: activeThread?.lineage ? permissionCeiling : undefined }
@@ -2435,7 +2437,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // A thread whose transcript is still loading is not empty: it shows the plain chat (no headline, logo or glow) until it lands.
   // A subagent thread is never the new-chat empty screen either.
   const newChatAnimations = usePane((s) => s.newChatAnimations)
-  const hidePermissionsWhileRunning = usePane((s) => s.hidePermissionsWhileRunning)
   // A started thread of another computer with nothing to show (its computer offline) is that thread, not a new chat.
   const emptyThread = !sidePanel && !isSubagent && !isOtherComputersThread(activeThreadId, activeThread) && shownMessages.length === 0 && !transcriptPending && !openFailed && !turnActive && !loading && !showQuestions && !sendError && !connectionFailed
   // A new thread's settings (project above the composer, where it runs and Private / Archive after below) leave once the first send starts.
@@ -2730,7 +2731,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}
-              permission={(hidePermissionsWhileRunning && firstSendShown) || modeUnread ? undefined : { mode: shownPermissionMode, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
+              permission={modeUnread ? undefined : { mode: shownPermissionMode, disabled: permissionPickDisabled, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
               replyFocusKey={replyFocusKey}
               reply={composerReply && activeThreadId && !composerHeld ? {
