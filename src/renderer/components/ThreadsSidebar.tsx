@@ -2062,7 +2062,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
+        <ThreadFilterBar view={contentView} projectId={filterProjectId} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
