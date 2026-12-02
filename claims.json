@@ -39,6 +39,24 @@
       "expiresAt": "2026-12-02T10:07:49.246Z"
     },
     {
+      "task": "bot-thread-tools-no-project",
+      "session": "Animatrix-2eeda0",
+      "machine": "Animatrix",
+      "branch": "bot-thread-tools-no-project",
+      "paths": [
+        "src/mms/run/mcp/appTools/thread.ts",
+        "src/mms/run/mcp/appTools/threadCreate.ts",
+        "src/mms/run/mcp/appTools/botItems.ts",
+        "src/mms/orchestrator/agentThreadIntent.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/shared/bots/personal/catalogue.ts",
+        "src/mms/bots/instructions.ts",
+        "src/mms/bots/changelog.ts"
+      ],
+      "claimedAt": "2026-12-02T20:29:17.119Z",
+      "expiresAt": "2026-12-02T22:29:17.119Z"
+    },
+    {
       "task": "codex-request-usage-history",
       "session": "Animatrix-071d03",
       "machine": "Animatrix",
