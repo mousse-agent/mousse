@@ -13,6 +13,7 @@ import { ANTIGRAVITY_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import type { BotSandboxSupport } from '../../bots/sandbox/BotSandboxResolver'
 import { botSandboxOsName, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { telemetryOf } from '../telemetry'
 
 const ANTIGRAVITY_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'acp:antigravity' as const, facts: ANTIGRAVITY_FACTS }) })
 
@@ -68,6 +69,7 @@ function entryService(context: DriverContext, entry: AntigravityEntry): Antigrav
       ...(context.config.args?.length ? { args: [...context.config.args] } : {}),
       ...(context.config.env && Object.keys(context.config.env).length ? { env: { ...context.config.env } } : {})
     }),
+    telemetryArgs: () => telemetryOf(context).args,
     saveLaunch: (patch) => context.saveLaunch(patch)
   })
   service.hooks.changed = () => context.changed()
@@ -120,6 +122,8 @@ export function antigravityDriver(options: {
     botSandbox: () => antigravityBotSandbox(),
     nativeToolNames: (neutral) => ACP_NATIVE_TOOLS[neutral] ?? [],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+    // Listed by `agy acp --help`.
+    telemetryOff: () => ({ args: ['--disable-telemetry'] }),
     caps: () => ANTIGRAVITY_CAPS,
     // Google's installer's `agy` replaces itself in place; Mousse's own install updates one-click.
     updateCommand: (owner: InstallOwner) => (owner === 'standalone' ? 'agy update' : undefined),

@@ -169,6 +169,7 @@ export interface AntigravityLaunchOptions {
   /** The user's extra launch arguments and variables. */
   args(): string[]
   env(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv
+  telemetryArgs?(): readonly string[] | undefined
   /**
    * Starts a single request's agent in its place (`oneShot/places.ts` `spawnInPlace`), `cwd` being the place's `work`
    * folder: its tree is recorded before it runs and ends with proof. Without it a single request does not start.
@@ -294,6 +295,8 @@ function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pi
   const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
     : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
     : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
+  // The flag belongs to `agy acp`, and applies to bot and one-shot launches as well.
+  if (kind === 'native') args.push(...(options.telemetryArgs?.() ?? []))
   const launchEnv = request.bot || oneShot ? env : options.env(env)
   if (options.privateHome) privateSignInEnv(launchEnv, kind)
   return { binary, kind, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }

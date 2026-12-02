@@ -124,6 +124,7 @@ export interface AntigravityServiceOptions {
    * Without it the verified install runs with none.
    */
   launch?: () => StoredCliConfig
+  telemetryArgs?: () => readonly string[] | undefined
   /** Saves launch settings through the gateway's `configure` (an install drops a manual path). */
   saveLaunch?: (patch: CliProviderConfigPatch) => Promise<void>
   /**
@@ -279,6 +280,7 @@ export class AntigravityProviderService {
       ...(privateHome ? { privateHome } : {}),
       runtime: () => this.runtime(),
       args: () => storedCliArgs(this.launchSettings()),
+      telemetryArgs: this.options.telemetryArgs,
       env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
       spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
     }
