@@ -1549,7 +1549,9 @@ export interface Project {
   pinnedAt?: string
   /** Set on a project of another of the user's computers: the computer that holds it. Absent on this computer's own. */
   node?: string
-  /** On a project of another computer: the project of this computer with the same Git history, when there is one. */
+  /** Fingerprint of the checkout's primary Git remote. Null means it has no usable origin. Absent means unknown. */
+  repositoryOrigin?: string | null
+  /** On a project of another computer: a checkout of the same repository here, when there is one. */
   sameAs?: string
   /**
    * A weaker match than `sameAs`: a project of this computer that shares its root commit, where one side has no
@@ -1572,6 +1574,12 @@ export interface Project {
   iconDetector?: number
   /** What a new thread here starts with, as last picked in one of its threads; absent until a pick. */
   newThread?: NewThreadChoice
+  /** Defaults set explicitly in Project Settings. A one-off thread choice never changes them. */
+  threadDefaults?: import('./projectThreadDefaults').ProjectThreadDefaults
+  /** GitHub repositories associated with this project. Absent until configured. */
+  repositories?: string[]
+  /** The original project this folder was added as a checkout of. */
+  checkoutOf?: string
 }
 
 /**

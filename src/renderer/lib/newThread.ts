@@ -1,3 +1,4 @@
+import { projectThreadChoices } from '../../shared/projectThreadDefaults'
 import type { NodeId } from '../../shared/net'
 import { isSubagentThread } from '../../shared/threadLineage'
 import { isThreadStarted } from '../../shared/threadTitle'
@@ -74,11 +75,11 @@ export function isOtherComputersThread(
 }
 
 /** The projects a new thread's remembered choices are read from. */
-export type ProjectChoices = readonly Pick<Project, 'id' | 'newThread'>[]
+export type ProjectChoices = readonly Pick<Project, 'id' | 'newThread' | 'threadDefaults'>[]
 
 /** What a new thread in `projectId` starts with, as last picked in one of the project's threads (`Project.newThread`). */
 export function rememberedChoiceOf(projects: ProjectChoices, projectId: string | undefined): NewThreadChoice | undefined {
-  return projectId ? projects.find((project) => project.id === projectId)?.newThread : undefined
+  return projectThreadChoices(projectId ? projects.find((project) => project.id === projectId) : undefined)
 }
 
 /**

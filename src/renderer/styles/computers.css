@@ -16,8 +16,8 @@
   flex-shrink: 0;
 }
 
-/* A computer that cannot be reached: a stroke across its icon, cut out of what is behind it so it reads on any row. */
-.computer-badge:not([data-state='online']) .computer-badge-icon::after {
+/* A stroke across the icon. For projects it means the host is offline. */
+.computer-badge:is([data-state='offline'], [data-state='not-shared']:not([data-of='project'])) .computer-badge-icon::after {
   content: "";
   position: absolute;
   top: 50%;

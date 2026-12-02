@@ -279,7 +279,7 @@ export async function ensureProjectReferenceThread(projectId: string, stillCurre
   let thread = visibleThreads(store.threads).find((item) => item.projectId === projectId)
   if (!thread) {
     const listed = await window.mousse.projects.listThreads(projectId)
-    thread = visibleThreads(listed, [...store.threads, ...listed])[0]
+    thread = visibleThreads(listed, [...store.threads, ...listed]).find((item) => item.projectId === projectId)
     if (!stillCurrent()) return null
   }
   if (!thread) {

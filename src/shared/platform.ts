@@ -36,7 +36,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | RemoteDevicesMethod
   | SecretMethod
   | ComputerUseMethod
-  | SourceControlMethod
+  | SourceControlMethod | 'projects.setSettings' | 'projects.open'
   | BugReportMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'
   | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive' | 'workflows.unarchive'

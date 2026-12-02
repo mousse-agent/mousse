@@ -3439,6 +3439,20 @@ export class BotStore {
     return row ? reminderOf(row) : undefined
   }
 
+  /** Finished commands from the same turn whose output has yet to be shown on a reply. */
+  unreportedWatcherResults(botId: string, startedBy: string): BotReminderRow[] {
+    return this.all(`SELECT * FROM bot_reminders
+      WHERE bot_id = ? AND wake = 1 AND fired_json IS NOT NULL
+        AND status IN ('waiting', 'delivered') AND json_extract(event_json, '$.startedBy') = ?
+        AND json_extract(event_json, '$.resultMessageId') IS NULL
+      ORDER BY created_at, rowid`, botId, startedBy).map(reminderOf)
+  }
+
+  /** Give each result to one visible reply. A waiting wake keeps this link when it is delivered. */
+  attachWatcherResult(id: string, messageId: string): void {
+    this.run("UPDATE bot_reminders SET event_json = json_set(event_json, '$.resultMessageId', ?) WHERE id = ? AND json_extract(event_json, '$.resultMessageId') IS NULL", messageId, id)
+  }
+
   /** A bot's reminders still to come, soonest first. */
   waitingReminders(botId: string): BotReminderRow[] {
     return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND status = 'waiting' ORDER BY due_at, id", botId).map(reminderOf)

@@ -89,8 +89,19 @@ describe('the Projects view with a project on several computers', () => {
     setStores({ projects: projects.map((entry) => (entry.node ? { ...entry, offline: true as const } : entry)), threads, threadsSidebarView: 'projects' }, { online: false })
     const html = render()
     expect(groups(html)).toBe(3)
-    expect(html).toContain('title="Also on\n• Studio · Offline"')
+    // The local checkout is still online; the project only on Studio has no online checkout.
+    expect(html).toContain('data-state="online" title="Also on\n• Studio · Offline"')
     expect(html).toContain('title="On Studio · Offline"')
+    expect(html).toMatch(/data-state="offline"[^>]* title="On Studio · Offline"/)
+  })
+
+  it('clears the offline badge when the only computer reconnects before its project list refreshes', () => {
+    setStores({
+      projects: [project(`${B}:b2`, 'Studio only', { node: B, offline: true })],
+      threads: [],
+      threadsSidebarView: 'projects'
+    })
+    expect(render()).toMatch(/data-state="online"[^>]* title="On Studio"/)
   })
 
   it('does not group by a weak match, and says nothing of one', () => {

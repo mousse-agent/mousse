@@ -68,7 +68,7 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
  */
-export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUTERS, onSwapView }: { view: 'projects' | 'threads'; projects: readonly ProjectOption[]; bots: readonly BotOption[]; computers?: readonly ComputerOption[]; onSwapView?: () => void }) {
+export function ThreadFilterBar({ view, projectId, projects, bots, computers = EMPTY_COMPUTERS, onSwapView }: { view: 'projects' | 'threads'; projectId: string | null; projects: readonly ProjectOption[]; bots: readonly BotOption[]; computers?: readonly ComputerOption[]; onSwapView?: () => void }) {
   const filter = useThreadFilterStore()
   const fieldId = useId()
   const [menuOpen, setMenuOpen] = useState(false)
@@ -82,9 +82,9 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
     if (needBots && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
   }, [needBots])
 
-  const suggestions = useMemo(() => filterSuggestions(filter.query, filter, projects, bots, computers), [filter, projects, bots, computers])
+  const suggestions = useMemo(() => filterSuggestions(filter.query, { ...filter, projectId }, projects, bots, computers), [filter, projectId, projects, bots, computers])
   useEffect(() => setActive(0), [filter.query])
-  const projectOption = projects.find((option) => option.id === filter.projectId)
+  const projectOption = projects.find((option) => option.id === projectId)
   const botOption = bots.find((option) => option.id === filter.botId)
 
   const pick = (suggestion: FilterSuggestion) => {
@@ -302,7 +302,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       anyLabel: 'All projects',
       searchLabel: 'Search projects',
       options: projects,
-      selected: filter.projectId !== null ? [filter.projectId] : [],
+      selected: projectOption ? [projectOption.id] : [],
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
       pick: (id) => filter.setProject(id)
     },

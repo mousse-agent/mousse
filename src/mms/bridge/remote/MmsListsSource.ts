@@ -1,5 +1,6 @@
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
+import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
@@ -10,6 +11,7 @@ import type { BotReachPort } from '../../protocol/botReachPort'
 import { copyLimits } from '../copyLimits'
 import { TurnMarks, type ListsMarks, type TurnMarksServices } from './turnMarks'
 import type { ModelListRevisionPort } from './modelListRevision'
+import { cachedProjectOrigin, refreshProjectOrigins } from '../../sourceControl/projectOrigin'
 
 /**
  * The reserved display "thread" that carries a computer's sidebar lists. Real thread ids never
@@ -90,7 +92,7 @@ export type ListsBot = BotSummary & { activity?: BotChip }
 export interface ListsSnapshot {
   kind: 'mousse.lists'
   version: number
-  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt'>>
+  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'repositories' | 'iconOff' | 'iconPath'>>
   threads: Array<
     Pick<
       Thread,
@@ -425,7 +427,15 @@ export class MmsListsSource {
           name: project.name,
           path: project.path,
           order: project.order,
-          pinnedAt: project.pinnedAt
+          pinnedAt: project.pinnedAt,
+          ...(own ? {
+            repositoryOrigin: cachedProjectOrigin(project),
+            checkoutOf: project.checkoutOf,
+            threadDefaults: project.threadDefaults,
+            repositories: project.repositories,
+            iconOff: project.iconOff,
+            iconPath: checkoutIconPath(project.iconPath)
+          } : {})
         })),
         // A bot the reader may not see is "a bot" on its threads, with no launcher (`withHiddenBots`).
         threads: withHiddenBots(threads.map((thread) => ({
@@ -542,7 +552,13 @@ export class MmsListsSource {
     on(s.threads as unknown as Emitter, 'created')
     on(s.threads as unknown as Emitter, 'updated')
     on(s.events as unknown as Emitter, 'threads:updated')
-    on(s.events as unknown as Emitter, 'projects:updated')
+    const projectsChanged = (): void => {
+      poke()
+      if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
+    }
+    s.events.on('projects:updated', projectsChanged)
+    disposers.push(() => s.events.off('projects:updated', projectsChanged))
+    if (this.options.private) void refreshProjectOrigins(s.projects.listProjects()).then(poke, onError)
     for (const event of [
       'thread-started',
       'turn-state',
@@ -589,6 +605,7 @@ export class MmsListsSource {
     const reconcile = this.timers.setInterval(() => {
       this.botsStale = true
       chatsChanged()
+      projectsChanged()
     }, RECONCILE_MS)
     disposers.push(() => this.timers.clearInterval(reconcile))
     return () => {

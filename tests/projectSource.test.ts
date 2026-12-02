@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ExecutableRunner } from '../src/mms/git/ghRunner'
 import { githubRemote, projectSource } from '../src/mms/sourceControl/projectSource'
+import { originFingerprint } from '../src/mms/sourceControl/projectOrigin'
 
 /** A folder's Git as `git remote -v` and `git rev-parse --abbrev-ref HEAD` print it; a missing answer fails as Git does. */
 const git = (answers: { remotes?: string; head?: string }): ExecutableRunner => async (_git, args) => {
@@ -41,4 +42,15 @@ describe('where a project came from, to clone it on another computer', () => {
     }
     await expect(projectSource('/p', untrusted)).rejects.toMatchObject({ code: 'git_failed', message: expect.stringContaining('dubious ownership') })
   })
+})
+
+it('compares primary network remotes without exposing their URLs or treating disk paths as origins', () => {
+  const https = originFingerprint('https://user:fake-token@github.com/Acme/App.git')
+  expect(https).toMatch(/^origin_[a-f0-9]{64}$/)
+  expect(originFingerprint('git@github.com:acme/app')).toBe(https)
+  expect(originFingerprint('ssh://git@github.com:2222/acme/app')).not.toBe(https)
+  expect(originFingerprint('https://github.com/another-owner/app.git')).not.toBe(https)
+  for (const path of ['file:///srv/repos/app', '/srv/repos/app', '../repo', 'E:/code/app', 'E:\\code\\app', '\\\\server\\share\\app']) {
+    expect(originFingerprint(path), path).toBeUndefined()
+  }
 })

@@ -342,11 +342,14 @@ export async function createAndSelectProjectThread(projectId: string): Promise<v
   // Decided from the store as it is now, with nothing awaited first.
   const store = useAppStore.getState()
   store.setLastNewThreadProjectId(projectId)
-  const node = store.projects.find((project) => project.id === projectId)?.node
-  if (node) return openRemoteProjectDraft(projectId, node as NodeId)
+  const project = store.projects.find((entry) => entry.id === projectId)
+  if (project?.node) return openRemoteProjectDraft(projectId, project.node as NodeId)
   const empty = findUnstartedThread(draftCandidates(store).filter((entry) => !entry.localOnly), projectId)
   const remembered = usableRemembered(rememberedChoiceOf(store.projects, projectId), projectId)
-  if (empty && matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
+  const followsProfileModel = project?.threadDefaults?.model === null
+  const followsProfileCheckout = project?.threadDefaults?.worktreeEnabled === null
+  if (empty && !followsProfileModel && (!followsProfileCheckout || empty.worktreeEnabled === store.newThreadWorktree) &&
+      matchesRememberedChoices(empty, remembered)) return selectThread(empty.id)
   await openComposerDraft(
     { projectId, worktreeEnabled: newThreadWorktree(store.projects, projectId) },
     () => window.mousse.threads.create(undefined, projectId, { rememberedChoices: true })

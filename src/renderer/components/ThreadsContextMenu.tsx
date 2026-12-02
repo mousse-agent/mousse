@@ -12,7 +12,7 @@ import {
   Eye,
   EyeOff,
   Folder,
-  FolderOpen,
+  Settings,
   FolderSearch,
   GitBranch,
   GitPullRequest,
@@ -73,10 +73,11 @@ interface ThreadsContextMenuProps {
   onPin: () => void
   onArchive: () => void
   onRegenerateTitle: () => void
+  regeneratingTitle?: boolean
   onRename: () => void
   onRemove: () => void
-  /** Projects of this computer only: point the project at another folder. */
-  onChangeFolder?: () => void
+  /** Projects only: open settings for the project and its checkouts. */
+  onProjectSettings?: () => void
   /** Projects only: record the repository's own Git filters as the user's again. */
   onTrustGitSettings?: () => void
   /** Projects only: start a thread in the project. */
@@ -193,9 +194,10 @@ export function ThreadsContextMenu({
   onPin,
   onArchive,
   onRegenerateTitle,
+  regeneratingTitle,
   onRename,
   onRemove,
-  onChangeFolder,
+  onProjectSettings,
   onTrustGitSettings,
   onNewThread,
   onNewThreadFromPullRequest,
@@ -275,7 +277,14 @@ export function ThreadsContextMenu({
         </button>
       )}
       {target.type === 'thread' && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRegenerateTitle}>
+        <button
+          type="button"
+          className="threads-context-menu-item"
+          role="menuitem"
+          aria-disabled={regeneratingTitle || undefined}
+          title={regeneratingTitle ? 'Regenerating title' : undefined}
+          onClick={regeneratingTitle ? undefined : onRegenerateTitle}
+        >
           <ArrowSyncRegular />
           <span>Regenerate title</span>
         </button>
@@ -284,10 +293,10 @@ export function ThreadsContextMenu({
         <EditRegular />
         <span>Rename</span>
       </button>
-      {target.type === 'project' && onChangeFolder && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" title={target.path} onClick={onChangeFolder}>
-          <FolderOpen />
-          <span>Change folder…</span>
+      {target.type === 'project' && onProjectSettings && (
+        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onProjectSettings}>
+          <Settings />
+          <span>Project settings</span>
         </button>
       )}
       {target.type === 'thread' && onCopyReference && (

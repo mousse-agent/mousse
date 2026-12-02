@@ -430,8 +430,8 @@
     "security": "4f2aa5f92e3a87e6"
   },
   "projects.open": {
-    "version": 1,
-    "digest": "999e7395ea13b6e6",
+    "version": 2,
+    "digest": "96fafae69c28b75a",
     "security": "26bfa1eda1a22097"
   },
   "projects.pin": {
@@ -458,6 +458,11 @@
     "version": 1,
     "digest": "12954c638088693e",
     "security": "dd3394ef8e4f6b34"
+  },
+  "projects.setSettings": {
+    "version": 1,
+    "digest": "06a7f303fefb8b5a",
+    "security": "de3ef6c62fff7e7d"
   },
   "projects.trustGitSettings": {
     "version": 1,
@@ -935,8 +940,8 @@
     "security": "f6de1278fc74cc34"
   },
   "sourceControl.clone": {
-    "version": 1,
-    "digest": "1f9db127db196a15",
+    "version": 2,
+    "digest": "d253773489266cc1",
     "security": "d75e0295e334e6db"
   },
   "sourceControl.connect": {

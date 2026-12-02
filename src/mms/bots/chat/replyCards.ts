@@ -43,6 +43,12 @@ export function hasReplyCards(activationId: string | undefined): boolean {
   return Boolean(activationId && waiting.get(activationId)?.length)
 }
 
+/** A watcher start by itself is activity, so it does not quote the owner's message or send a notification. */
+export function onlyWatcherStartCards(activationId: string): boolean {
+  const cards = waiting.get(activationId)
+  return Boolean(cards?.length && cards.every((card) => card.type === 'watcher' && card.started))
+}
+
 /** The cards waiting for `activationId`'s next message, now taken by it. */
 export function takeReplyCards(activationId: string | undefined): BotCard[] {
   if (!activationId) return []

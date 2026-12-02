@@ -120,7 +120,6 @@
   white-space: nowrap;
 }
 
-/* A computer whose projects could not be read: picking its row reads them again. */
 .side-card-device-item-note {
   flex-shrink: 0;
   margin-left: auto;

@@ -1,6 +1,10 @@
-import { existsSync, readFileSync, statSync } from 'fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
+import { projectGroupIds } from '../../shared/projectGroups'
+import { withProjectOrigin } from '../sourceControl/projectOrigin'
+import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
+import type { ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
 import type { ThreadDataStore } from './ThreadDataStore'
 import { atomicWriteJsonSync, quarantineUnreadableFileSync } from './AtomicFs'
@@ -41,9 +45,23 @@ export class ProjectManager {
     return this.projects.find((p) => p.id === id)
   }
 
-  openProject(folderPath: string): Project {
-    const existing = this.projects.find((p) => p.path === folderPath)
+  openProject(folderPath: string, link?: ProjectCheckoutLink): Project {
+    if (link) {
+      try {
+        folderPath = realpathSync.native(folderPath)
+        if (!statSync(folderPath).isDirectory()) throw new Error('Not a directory')
+      } catch {
+        throw new DomainRpcError('project_refused', 'That checkout folder does not exist.')
+      }
+    }
+    const existing = this.projects.find((project) => samePath(project.path, folderPath))
     if (existing) {
+      if (link && existing.id !== link.id && existing.checkoutOf !== link.id) {
+        if (existing.checkoutOf || this.projects.some((project) => project.checkoutOf === existing.id))
+          throw new DomainRpcError('conflict', 'That folder is already linked to another project.')
+        this.applyCheckoutLink(existing, link)
+        return existing
+      }
       // Opening a project again looks for its icon again.
       if (existing.iconDetectedAt) {
         delete existing.iconDetectedAt
@@ -61,11 +79,64 @@ export class ProjectManager {
       order: this.projects.length
     }
 
+    if (link) this.inheritCheckout(project, link)
     this.projects.push(project)
-    this.persist()
+    try {
+      this.persist()
+    } catch (error) {
+      this.projects.pop()
+      throw error
+    }
     // The repository's own filters as the user has them now (git-crypt, a local LFS) are theirs.
     try { trustRepositoryPrograms(folderPath) } catch { /* not a repository yet: nothing to record */ }
     return project
+  }
+
+  private inheritCheckout(project: Project, link: ProjectCheckoutLink): void {
+    project.checkoutOf = link.id
+    project.name = link.name
+    delete project.iconOff
+    delete project.iconPath
+    if (link.iconOff) project.iconOff = true
+    if (link.iconPath) project.iconPath = link.iconPath
+    if (link.repositories) project.repositories = link.repositories
+    if (link.model !== undefined || link.worktreeEnabled !== undefined) {
+      project.threadDefaults = {
+        ...project.threadDefaults,
+        ...(link.model !== undefined ? { model: link.model } : {}),
+        ...(link.worktreeEnabled !== undefined ? { worktreeEnabled: link.worktreeEnabled } : {})
+      }
+    }
+  }
+
+  private applyCheckoutLink(project: Project, link: ProjectCheckoutLink): void {
+    this.saveProjectChanges([project], (entry) => {
+      this.inheritCheckout(entry, link)
+      delete entry.iconDetectedAt
+    })
+  }
+
+  private localCheckouts(project: Project): Project[] {
+    const groups = projectGroupIds(this.projects.map(withProjectOrigin))
+    const groupId = groups.get(project.id)
+    return this.projects.filter((entry) => groups.get(entry.id) === groupId)
+  }
+
+  private saveProjectChanges(projects: Project[], update: (project: Project) => void): void {
+    const before = projects.map((project) => ({ ...project }))
+    try {
+      projects.forEach(update)
+      this.persist()
+    } catch (error) {
+      projects.forEach((project, index) => {
+        const prior = before[index]!
+        for (const key of Object.keys(project) as Array<keyof Project>) {
+          if (!(key in prior)) delete project[key]
+        }
+        Object.assign(project, prior)
+      })
+      throw error
+    }
   }
 
   /**
@@ -99,8 +170,7 @@ export class ProjectManager {
       throw new Error('Project name cannot be empty')
     }
 
-    project.name = trimmed
-    this.persist()
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => { entry.name = trimmed })
     return project
   }
 
@@ -118,7 +188,8 @@ export class ProjectManager {
     let folder = false
     try { folder = statSync(folderPath).isDirectory() } catch { /* missing or unreadable: refused below */ }
     if (!folder) throw new DomainRpcError('invalid_params', `There is no folder at ${folderPath}.`)
-    if (project.name === basename(project.path)) project.name = basename(folderPath)
+    if (!project.checkoutOf && !this.projects.some((other) => other.checkoutOf === id) && project.name === basename(project.path))
+      project.name = basename(folderPath)
     project.path = folderPath
     delete project.detectedIconPath
     delete project.iconDetectedAt
@@ -149,11 +220,13 @@ export class ProjectManager {
   setProjectIcon(id: string, choice: ProjectIconChoice): Project {
     const project = this.getProject(id)
     if (!project) throw new Error(`Project not found: ${id}`)
-    delete project.iconPath
-    delete project.iconOff
-    if (choice.mode === 'off') project.iconOff = true
-    else if (choice.mode === 'custom') project.iconPath = toStoredIconPath(project.path, choice.path)
-    this.persist()
+    const path = choice.mode === 'custom' ? toStoredIconPath(project.path, choice.path) : undefined
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => {
+      delete entry.iconPath
+      delete entry.iconOff
+      if (choice.mode === 'off') entry.iconOff = true
+      else if (path) entry.iconPath = path
+    })
     return project
   }
 
@@ -179,6 +252,16 @@ export class ProjectManager {
     if (JSON.stringify(next) === JSON.stringify(project.newThread ?? {})) return undefined
     project.newThread = next
     this.persist()
+    return project
+  }
+
+  setSettings(id: string, { repositories, ...defaults }: ProjectSettingsChange): Project {
+    const project = this.getProject(id)
+    if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => {
+      if (Object.keys(defaults).length) entry.threadDefaults = { ...entry.threadDefaults, ...defaults }
+      if (repositories !== undefined) entry.repositories = repositories
+    })
     return project
   }
 

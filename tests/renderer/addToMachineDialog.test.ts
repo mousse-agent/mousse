@@ -9,6 +9,7 @@ import type { Device } from '../../src/renderer/lib/netDevices'
 const { AddToMachineDialog } = await import('../../src/renderer/components/AddToMachineDialog')
 const { useSourceControl } = await import('../../src/renderer/lib/sourceControl')
 const { qualifyId } = await import('../../src/shared/threadRef')
+const { newId } = await import('../../src/shared/net')
 const { withRows } = await import('../../src/renderer/lib/computerProjects')
 const { draftProjectPlaces } = await import('../../src/renderer/lib/addToMachine')
 type ComputerProjectList = import('../../src/shared/bridge/computerProjects').ComputerProjectList
@@ -33,7 +34,7 @@ const project = (id: string, path: string, extra: Partial<Project> = {}): Projec
 const device = (node: string, name: string, extra: Partial<Device> = {}): Device =>
   ({ node, name, caps: [], keyEpoch: 1, expiresAt: 0, self: false, revoked: false, state: 'open', kind: 'computer', ...extra }) as Device
 
-const MAC = 'nod_mac'
+const MAC = newId('node')
 /** Where browsing the Mac mini starts: its home folder and its disk. */
 const places = { path: null, parent: null, folders: [{ name: 'Home', path: '/Users/me' }, { name: 'Macintosh HD', path: '/' }] }
 const home = { path: '/Users/me', parent: '/Users', folders: [{ name: 'dev', path: '/Users/me/dev' }] }
@@ -54,6 +55,7 @@ const platform = vi.fn(async (method: string, params?: { node?: string; path?: s
     return view
   }
   if (method === 'sourceControl.clone') return await mac.clone()
+  if (method === 'projects.open') throw Object.assign(new Error('Update Mousse on Mac mini to do this.'), { code: 'computer_outdated' })
   throw new Error(`unexpected ${method}`)
 })
 
@@ -77,15 +79,15 @@ afterEach(() => {
 
 const local = project('web-app', 'C:\\dev\\web-app')
 /** The Mac mini has another project in ~/dev; the Studio already has web-app; the old laptop is offline. */
-const show = async (extra: Project[] = [], states: Record<string, Partial<ComputerProjectList>> = {}) => {
+const show = async (extra: Project[] = [], states: Record<string, Partial<ComputerProjectList>> = {}, source = local) => {
   const onAdded = vi.fn()
   const onClose = vi.fn()
-  const projects = [local, project(`${MAC}:api`, '/Users/me/dev/api', { node: MAC }), project('nod_studio:web', '/home/s/web-app', { node: 'nod_studio', sameAs: 'web-app' }), ...extra]
+  const projects = [source, project(`${MAC}:api`, '/Users/me/dev/api', { node: MAC }), project('nod_studio:web', '/home/s/web-app', { node: 'nod_studio', sameAs: source.id }), ...extra]
   await act(async () => root.render(createElement(AddToMachineDialog, {
-    project: local,
+    project: source,
     projects,
     devices: [device('nod_studio', 'Studio'), device('nod_old', 'Old laptop', { state: 'closed' }), device(MAC, 'Mac mini')],
-    ...where(local, projects, ['nod_studio', 'nod_old', MAC], states),
+    ...where(source, projects, ['nod_studio', 'nod_old', MAC], states),
     onAdded,
     onClose
   })))
@@ -108,6 +110,9 @@ const press = async (input: HTMLElement, key: string) => { await act(async () =>
 const hint = () => dialog().querySelector('[role="status"]')?.textContent ?? ''
 
 it('clones the project on a computer without it, on the branch here, into its projects folder; the composer gets that project', async () => {
+  const repositoryOrigin = `origin_${'a'.repeat(64)}`
+  // A routed clone already names the project by its qualified id.
+  mac.clone = async () => ({ project: project(qualifyId(MAC, 'p9'), '/Users/me/dev/web-app', { repositoryOrigin }) })
   const { onAdded } = await show()
   // Only computers without it, the connected one first; the Studio already has it.
   expect(dialog().querySelector('[aria-label="Computer"]')!.textContent).toContain('Mac mini')
@@ -119,7 +124,7 @@ it('clones the project on a computer without it, on the branch here, into its pr
   expect(dialog().textContent).toContain('Connected · me')
   await click(button('Clone'))
   expect(platform).toHaveBeenCalledWith('sourceControl.clone', { node: MAC, provider: 'github', repository: 'acme/web-app', path: '/Users/me/dev/web-app', branch: 'feature/login' })
-  expect(onAdded).toHaveBeenCalledWith(MAC, expect.objectContaining({ id: qualifyId(MAC, 'p9'), node: MAC, sameAs: 'web-app' }))
+  expect(onAdded).toHaveBeenCalledWith(MAC, expect.objectContaining({ id: qualifyId(MAC, 'p9'), node: MAC, repositoryOrigin }))
 })
 
 it("offers that computer's checkout of it first, and uses it without cloning", async () => {
@@ -128,6 +133,15 @@ it("offers that computer's checkout of it first, and uses it without cloning", a
   await click(button('Add'))
   expect(platform).not.toHaveBeenCalledWith('sourceControl.clone', expect.anything())
   expect(onAdded).toHaveBeenCalledWith(MAC, expect.objectContaining({ id: `${MAC}:old` }))
+})
+
+it('can still use an existing checkout on a computer that predates project links', async () => {
+  const source = { ...local, id: '652b2863-7759-4529-ab46-8dba0579d866' }
+  const existing = project(`${MAC}:old`, '/Users/me/dev/web-app-old', { node: MAC, similarTo: source.id })
+  const { onAdded } = await show([existing], {}, source)
+  await click(button('Add'))
+  expect(platform).toHaveBeenCalledWith('projects.open', expect.objectContaining({ path: existing.path }))
+  expect(onAdded).toHaveBeenCalledWith(MAC, existing)
 })
 
 it('picks where the clone goes by browsing that computer', async () => {

@@ -352,6 +352,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A project's icon is an image file of the computer, as a Files preview is.
     'projects.icon': 'work',
     'projects.setIcon': 'work',
+    'projects.setSettings': 'work',
     'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',

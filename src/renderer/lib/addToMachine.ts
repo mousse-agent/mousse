@@ -1,5 +1,6 @@
 import type { NodeId } from '../../shared/net'
 import type { Project } from '../../shared/types'
+import { projectGroupIds, type GroupableProject } from '../../shared/projectGroups'
 import { notSharingReason } from '../components/sideCard/deviceMenu'
 import { joinFolder, usualParent } from '../components/newProjectLogic'
 import { localProjectIdOf, type ComposerWorkspace } from './newThread'
@@ -8,17 +9,23 @@ import { computerProjectsOf, type ComputerListsView, type ComputerProjects } fro
 import type { Device } from './netDevices'
 import type { BrowsedFolders } from './sourceControl'
 
-type ProjectRow = Pick<Project, 'id' | 'node' | 'sameAs' | 'similarTo' | 'path' | 'name'>
+type ProjectRow = GroupableProject & Pick<Project, 'similarTo' | 'path' | 'name'>
 
 /**
  * The project of this computer a draft stands for: its own project here, or, on another computer, the one it was
  * picked from here (`localProjectId`) or the project there is the same repository as (`sameAs`). None for a draft
  * without a project, or with a project of another computer that this one does not have.
  */
-export function draftLocalProject<T extends Pick<Project, 'id' | 'node' | 'sameAs'>>(workspace: ComposerWorkspace, projects: readonly T[]): T | undefined {
+export function draftLocalProject<T extends GroupableProject>(workspace: ComposerWorkspace, projects: readonly T[]): T | undefined {
   const there = workspace.node && workspace.projectId ? projects.find((project) => project.id === workspace.projectId) : undefined
-  const id = there?.sameAs ?? localProjectIdOf(workspace)
-  return id ? projects.find((project) => !project.node && project.id === id) : undefined
+  const id = localProjectIdOf(workspace)
+  const remembered = id ? projects.find((project) => !project.node && project.id === id) : undefined
+  if (!there) return remembered
+  const groups = projectGroupIds(projects)
+  const group = groups.get(there.id)
+  if (remembered && groups.get(remembered.id) === group) return remembered
+  return projects.find((project) => !project.node && groups.get(project.id) === group)
+    ?? (there.repositoryOrigin === undefined && !there.sameAs ? remembered : undefined)
 }
 
 /**
@@ -28,14 +35,17 @@ export function draftLocalProject<T extends Pick<Project, 'id' | 'node' | 'sameA
 export type ProjectOnComputer = 'yes' | 'no' | 'loading' | 'failed'
 
 /** What a computer's list says of this computer's project `localProjectId`: a project there for the same repository (`sameAs`). */
-export function projectOnComputer(list: ComputerProjects, localProjectId: string): ProjectOnComputer {
-  if (list.kind === 'ready') return list.projects.some((project) => project.sameAs === localProjectId) ? 'yes' : 'no'
+export function projectOnComputer(list: ComputerProjects, projectId: string, groups?: ReadonlyMap<string, string>): ProjectOnComputer {
+  const group = groups?.get(projectId)
+  if (list.kind === 'ready') return list.projects.some((project) => group
+    ? groups?.get(project.id) === group
+    : project.sameAs === projectId) ? 'yes' : 'no'
   return list.kind === 'failed' ? 'failed' : 'loading'
 }
 
 /** Each listed computer's answer for this computer's project `localProjectId`. */
-export function computersWithProject(lists: ComputerListsView, localProjectId: string): Map<string, ProjectOnComputer> {
-  return new Map(Object.keys(lists.byNode).map((node) => [node, projectOnComputer(computerProjectsOf(lists, node), localProjectId)]))
+export function computersWithProject(lists: ComputerListsView, projectId: string, groups?: ReadonlyMap<string, string>): Map<string, ProjectOnComputer> {
+  return new Map(Object.keys(lists.byNode).map((node) => [node, projectOnComputer(computerProjectsOf(lists, node), projectId, groups)]))
 }
 
 /**
@@ -66,14 +76,16 @@ export function draftProjectPlaces(
   lists: ComputerListsView
 ): DraftProjectPlaces | undefined {
   const local = draftLocalProject(workspace, projects)
-  // A computer the service does not name answers as `computerProjectsOf` says: not known yet until the service answered.
-  if (local) return { source: local, here: true, computers: computersWithProject(lists, local.id), unlisted: projectOnComputer(computerProjectsOf(lists, ''), local.id) }
-  // A project of another computer that this one does not have. Computers are matched against this computer's
-  // projects only, so which others have it is not known here: only the computer that lists it.
   const there = workspace.node && workspace.projectId
     ? projects.find((project) => project.id === workspace.projectId && project.node === workspace.node)
     : undefined
-  return there ? { source: there, here: false, computers: new Map([[there.node!, 'yes']]), unlisted: 'no' } : undefined
+  const source = local ?? there
+  if (!source) return undefined
+  if (!local && !source.repositoryOrigin && !source.checkoutOf) return { source, here: false, computers: new Map([[source.node!, 'yes']]), unlisted: 'no' }
+  const groups = projectGroupIds(projects)
+  const computers = computersWithProject(lists, source.id, groups)
+  if (there?.node) computers.set(there.node, 'yes')
+  return { source, here: Boolean(local), computers, unlisted: projectOnComputer(computerProjectsOf(lists, ''), source.id, groups) }
 }
 
 /** A computer the project can be added to, and whether it can be picked now. */

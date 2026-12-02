@@ -1,3 +1,4 @@
+import { readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { dirname, isAbsolute, resolve } from 'node:path'
@@ -245,7 +246,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
-    if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller))
+    if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {
       // An expected refusal (another project's folder) reaches the device in words, as the folder checks' do.
       try {
@@ -307,6 +308,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const { startedFromProjectId, hidden, subagent: _subagent, readOnly: _readOnly, prepare, ...create } = params
     // A read-only subagent works in the project's own folder, never a worktree of its own.
     if (started?.readOnly) create.worktreeEnabled = false
+    const project = typeof create.projectId === 'string' ? this.services.projects.getProject(create.projectId) : undefined
+    if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
     const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
@@ -411,13 +414,20 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    * directory is never created. Refusals answer `{ ok: false, error }` so the reason survives a
    * mutating RPC.
    */
-  private openProject(path: unknown, caller?: { node: NodeId }): { ok: true; project: unknown } | { ok: false; error: string } {
+  private openProject(path: unknown, caller?: { node: NodeId }, rawLink?: unknown): { ok: true; project: unknown } | { ok: false; error: string } {
     const folder = this.allowedFolder(path, caller)
     if (!folder.ok) return folder
     const s = this.services
-    const project = s.projects.openProject(folder.real)
-    s.events.broadcast('projects:updated', s.projects.listProjects())
-    return { ok: true, project }
+    const link = readCheckoutLink(rawLink)
+    if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
+    try {
+      const project = s.projects.openProject(folder.real, link)
+      s.events.broadcast('projects:updated', s.projects.listProjects())
+      return { ok: true, project }
+    } catch (error) {
+      if (error instanceof DomainRpcError) return { ok: false, error: error.message }
+      throw error
+    }
   }
   /** A project's folder moved to another folder here, picked from another device: the folder `projects.open` would take. */
   private setProjectPath(projectId: string, path: unknown, caller?: { node: NodeId }): { ok: true; project: unknown } | { ok: false; error: string } {

@@ -140,6 +140,7 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 
 /** Optional behavior an older owner can omit while still providing its original answer. */
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'sourceControl.clone': ['checkoutLink'],
   // An owner from before `agentBot` labels a bot's message as any agent's.
   'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
@@ -900,6 +901,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
+  'projects.setSettings': write('project', ['projectId', 'model', 'worktreeEnabled', 'repositories']),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
@@ -913,10 +915,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // `projects.open` refuses.
   'projects.setPath': write('project', ['projectId', 'path'], { via: 'backend', required: ['path'], absolutePath: true }),
   // A call that names a path of the owner; the backend refuses what a device may not open.
-  'projects.open': write('computer', ['path'], {
+  'projects.open': write('computer', ['path', 'checkoutLink'], {
     via: 'backend',
     required: ['path'],
-    absolutePath: true
+    absolutePath: true,
+    version: 2,
+    since: { checkoutLink: 2 }
   }),
   'projects.match': read('computer', ['roots', 'remotes'], { via: 'backend', required: ['roots'] }),
   'composer.options': read('computer', ['threadId'], { via: 'backend' }),
@@ -983,10 +987,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'sourceControl.repositories': read('computer', ['provider', 'refresh'], { via: 'domain', required: ['provider'] }),
   'sourceControl.connect': write('computer', ['provider'], { via: 'domain', required: ['provider'] }),
   'sourceControl.cancel': write('computer', ['provider'], { via: 'domain', required: ['provider'] }),
-  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch'], {
+  'sourceControl.clone': write('computer', ['provider', 'repository', 'path', 'branch', 'checkoutLink'], {
     via: 'domain',
     required: ['provider', 'repository', 'path'],
-    absolutePath: true
+    absolutePath: true,
+    version: 2,
+    since: { checkoutLink: 2 }
   }),
   // The folders of the owner by name, to pick where a clone goes by browsing: never files, hidden folders, the Mousse
   // data folder or folders that hold credentials (`folderBrowse.ts`).
