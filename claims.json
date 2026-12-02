@@ -50,6 +50,28 @@
       "expiresAt": "2026-12-02T09:57:28.463Z"
     },
     {
+      "task": "feat-oneshot-multimodal-images",
+      "session": "Animatrix-cd3453",
+      "machine": "Animatrix",
+      "branch": "feat-oneshot-multimodal-images",
+      "paths": [
+        "src/mms/harness/oneShot",
+        "src/mms/harness/gateway.ts",
+        "src/mms/harness/driver.ts",
+        "src/mms/harness/vendors/claude",
+        "src/mms/harness/vendors/codex",
+        "src/mms/harness/drivers/pi",
+        "src/mms/harness/pi",
+        "src/mms/harness/acp",
+        "src/mms/harness/cursor",
+        "src/mms/harness/hosts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/shared/threadTitleText.ts"
+      ],
+      "claimedAt": "2026-12-02T20:04:05.765Z",
+      "expiresAt": "2026-12-02T22:04:05.765Z"
+    },
+    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
