@@ -18,6 +18,17 @@
       "expiresAt": "2026-12-01T08:15:08.137Z"
     },
     {
+      "task": "codex-request-usage-history",
+      "session": "Animatrix-071d03",
+      "machine": "Animatrix",
+      "branch": "codex-request-usage-history",
+      "paths": [
+        "src/mms/usageHistory/logParsers.ts"
+      ],
+      "claimedAt": "2026-12-02T07:57:28.463Z",
+      "expiresAt": "2026-12-02T09:57:28.463Z"
+    },
+    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
@@ -123,21 +134,6 @@
       ],
       "claimedAt": "2026-12-01T09:50:04.213Z",
       "expiresAt": "2026-12-01T11:50:04.213Z"
-    },
-    {
-      "task": "worktree-cleanup-on-merge-archive-idle",
-      "session": "Animatrix-9e6b0e",
-      "machine": "Animatrix",
-      "branch": "worktree-cleanup-on-merge-archive-idle",
-      "paths": [
-        "src/mms/lifecycle",
-        "src/mms/git",
-        "src/mms/worktree",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "docs"
-      ],
-      "claimedAt": "2026-12-01T05:54:47.004Z",
-      "expiresAt": "2026-12-01T07:54:47.004Z"
     }
   ]
 }
