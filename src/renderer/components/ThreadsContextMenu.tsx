@@ -504,17 +504,22 @@ function MenuFrame({ x, y, label, onClose, children }: { x: number; y: number; l
   useEffect(() => { focusInitialMenuItem(menuRef.current) }, [])
 
   useEffect(() => {
+    // Ignore events still bubbling in the same turn that opened the menu.
+    let armed = false
+    queueMicrotask(() => { armed = true })
+
     const handlePointerDown = (event: MouseEvent) => {
-      if (menuRef.current?.contains(event.target as Node)) return
+      if (!armed || menuRef.current?.contains(event.target as Node)) return
       onClose()
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!armed) return
       if (event.key === 'Escape') onClose()
     }
 
     const handleContextMenu = (event: MouseEvent) => {
-      if (menuRef.current?.contains(event.target as Node)) return
+      if (!armed || menuRef.current?.contains(event.target as Node)) return
       onClose()
     }
 

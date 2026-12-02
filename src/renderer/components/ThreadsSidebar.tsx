@@ -1492,6 +1492,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const openTabMenu = (tab: SidebarTabId, event: React.MouseEvent<HTMLButtonElement>) => {
     if (tab !== 'threads' || !shownBotThreads.length) return
     event.preventDefault()
+    event.stopPropagation()
     const anchor = event.currentTarget
     const rect = anchor.getBoundingClientRect()
     const fromKeyboard = event.clientX === 0 && event.clientY === 0

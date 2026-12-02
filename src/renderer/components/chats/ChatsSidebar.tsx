@@ -186,6 +186,7 @@ export function ChatsSidebar() {
   }, [])
   const openBotMenu = (bot: BotSummary) => (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
+    event.stopPropagation()
     const row = event.currentTarget
     // From the keyboard there is no pointer: the menu opens under the row.
     const rect = row.getBoundingClientRect()

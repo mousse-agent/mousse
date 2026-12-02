@@ -174,6 +174,30 @@ describe('hide, mute and marked unread', () => {
     expect(row('Inbox helper').hasAttribute('data-hidden')).toBe(false)
   })
 
+  it('stops row contextmenu propagation so the menu stays open to hide a bot, then closes on an outside right-click', async () => {
+    await show([desk, inbox()])
+    let bubbledToDocument = 0
+    const onDocumentContextMenu = () => { bubbledToDocument += 1 }
+    document.addEventListener('contextmenu', onDocumentContextMenu)
+    try {
+      await act(async () => {
+        row('Inbox helper').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+      })
+      expect(bubbledToDocument).toBe(0)
+      const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Inbox helper menu"]')
+      expect(menu).not.toBeNull()
+      await act(async () => {
+        document.body.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }))
+      })
+      expect(document.querySelector('[role="menu"][aria-label="Inbox helper menu"]')).toBeNull()
+
+      await pick('Inbox helper', 'Hide')
+      expect(names()).toEqual(['Desk helper'])
+    } finally {
+      document.removeEventListener('contextmenu', onDocumentContextMenu)
+    }
+  })
+
   it('says when every bot is hidden', async () => {
     await show([desk], { b_desk: { hidden: true } })
     expect(names()).toEqual([])
