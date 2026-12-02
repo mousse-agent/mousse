@@ -300,6 +300,69 @@ export class ThreadDbStore {
     this.remember(dir, this.entryFrom(dir, load))
   }
 
+  /**
+   * Brings the thread's entry up to what is committed, off the event loop: the read worker loads the thread, or says
+   * whether another writer moved it and reads what changed. Nothing here asks the write worker, so a save of another
+   * thread it is still writing does not hold this up. Returns the entry's revision for `loadAt` and `stateAt`, or
+   * undefined when the thread's own background save is on its way, or its entry changed (a save, a load, a drop) while
+   * the read worker answered; the caller then reads it the synchronous way, which settles that save first.
+   */
+  async refresh(dir: string): Promise<CacheRevision | undefined> {
+    if (this.inFlight.has(dir)) return undefined
+    const entry = this.entries.get(dir)
+    const before = entry?.info
+    // Nothing that changed the entry, or a save of it, ran while the read worker answered.
+    const unchanged = (): boolean => !this.inFlight.has(dir) && this.entries.get(dir) === entry && entry?.info === before
+    if (entry && before) {
+      const info = await this.client.call('info', dir)
+      if (!unchanged()) return undefined
+      if (info.dbId === before.dbId) {
+        if (info.seq !== before.seq || info.epoch !== before.epoch) {
+          const changes = await this.client.call('changes', dir, before.seq, before.epoch)
+          if (!unchanged()) return undefined
+          if (changes.reset) return this.revisionOf(dir, this.remember(dir, this.entryFrom(dir, changes)))
+          this.applyChanges(entry, changes)
+          this.resize(dir, entry, entryBytes(entry))
+        }
+        return this.revisionOf(dir, entry)
+      }
+    }
+    // Not in memory, or the database was replaced since.
+    const load = await this.client.call('load', dir)
+    if (!unchanged()) return undefined
+    return this.revisionOf(dir, this.remember(dir, this.entryFrom(dir, load)))
+  }
+
+  private revisionOf(dir: string, entry: Entry): CacheRevision {
+    entry.usedAt = this.now()
+    this.entries.delete(dir)
+    this.entries.set(dir, entry)
+    return { dir, entry, info: entry.info }
+  }
+
+  /** Whether the thread's entry is still at `revision`: nothing saved, loaded or dropped it since, and no save is on its way. */
+  isCurrent(revision: CacheRevision): boolean {
+    return !this.inFlight.has(revision.dir) && this.entries.get(revision.dir) === revision.entry && (revision.entry as Entry).info === revision.info
+  }
+
+  /** What `load` returns, from the entry at `revision` with no worker call; undefined once it is no longer there. */
+  loadAt(revision: CacheRevision): StoredThreadData | undefined {
+    if (!this.isCurrent(revision)) return undefined
+    return this.materialize(revision.dir, revision.entry as Entry)
+  }
+
+  /** What `readState` returns, from the entry at `revision` with no worker call; undefined once it is no longer there. */
+  stateAt(revision: CacheRevision): { agents: unknown[]; tasks: unknown[]; sessions: number } | undefined {
+    if (!this.isCurrent(revision)) return undefined
+    const { state } = revision.entry as Entry
+    const list = (key: string): unknown[] => {
+      const skel = state.get(key)
+      const value = skel === undefined ? undefined : fromSkeleton<unknown>(skel)
+      return Array.isArray(value) ? value : []
+    }
+    return { agents: list('agents'), tasks: list('tasks'), sessions: list('sessions').length }
+  }
+
   forget(dir: string): void {
     this.settleBackgroundSave(dir)
     this.drop(dir)
@@ -877,6 +940,9 @@ export class ThreadDbStore {
     if (!unseenLeft && entry.info.dbId === this.observed.get(dir)?.dbId) this.observed.set(dir, { dbId: entry.info.dbId, seq: info.seq })
   }
 }
+
+/** A thread's entry as `refresh` left it: a save, a load or a drop of the entry since moves it on. */
+export interface CacheRevision { readonly dir: string; readonly entry: object; readonly info: DbInfo }
 
 interface InFlightSave {
   entry: Entry
