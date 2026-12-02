@@ -3,7 +3,7 @@
  * `Harness.supportsOneShotImages` / `Harness.oneShot`, and wire encoding across `pi:direct`, `codex:direct`,
  * `claude:cli` (`OneShotInput`), and `runPlan`.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessageEventStream, type AssistantMessage, type Context, type Model } from '@earendil-works/pi-ai'
@@ -75,11 +75,15 @@ describe('runPlan and Harness.oneShot image gating', () => {
     expect(seen[1]!.images).toBeUndefined()
   })
 
-  it('Harness.oneShot sends bounded images on vision models and strips them on text-only models and OpenCode', async () => {
+  it('Harness.oneShot sends bounded images on vision models (including Antigravity and image-capable ACP) and strips them on text-only models, OpenCode, and non-image ACP', async () => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-oneshot-img-'))
     homes.push(home)
     const sent: Array<{ instance: string; wire: OneShotWireRequest }> = []
-    const makeDriver = (kind: 'pi' | 'claude' | 'opencode', models: Array<{ id: string; images?: boolean }>) => {
+    const makeDriver = (
+      kind: 'pi' | 'claude' | 'antigravity' | 'opencode' | 'acp',
+      models: Array<{ id: string; images?: boolean }>,
+      runtimeFacts?: () => { binary: { path: string; size: number; mtimeMs: number }; observedAt: number; agentCapabilities?: { promptCapabilities?: { image?: boolean } } }
+    ) => {
       const adapter = {
         driver: kind,
         configured: () => true,
@@ -90,6 +94,7 @@ describe('runPlan and Harness.oneShot image gating', () => {
           configured: () => true,
           auth: async () => ({ state: 'signed_in' as const }),
           models: () => models.map((m) => ({ id: m.id, name: m.id, ...(m.images !== undefined ? { images: m.images } : {}) })),
+          ...(runtimeFacts ? { runtimeFacts } : {}),
           oneShotTransport: () => ({
             send: async (wire: OneShotWireRequest, events: { sending(): void }) => {
               sent.push({ instance: kind, wire })
@@ -108,37 +113,61 @@ describe('runPlan and Harness.oneShot image gating', () => {
     let stored: unknown = {
       'pi:openai': { driver: 'pi', enabled: true },
       claude: { driver: 'claude', enabled: true },
-      opencode: { driver: 'opencode', enabled: true }
+      antigravity: { driver: 'antigravity', enabled: true },
+      opencode: { driver: 'opencode', enabled: true },
+      'acp:vision': { driver: 'acp', enabled: true }
     }
     const instances = new ProviderInstanceService({
       store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } }
     })
+    const binaryStat = statSync(process.execPath)
+    const binary = { path: process.execPath, size: binaryStat.size, mtimeMs: binaryStat.mtimeMs }
+    let acpImageCap = true
     const harness = testHarness({
       profileHome: home,
       instances,
       drivers: [
         makeDriver('pi', [{ id: 'vision-model', images: true }, { id: 'text-only', images: false }]),
         makeDriver('claude', [{ id: 'haiku' }]),
-        makeDriver('opencode', [{ id: 'oc-vision', images: true }])
+        makeDriver('antigravity', [{ id: 'gemini-3.8-flash' }]),
+        makeDriver('opencode', [{ id: 'oc-vision', images: true }]),
+        makeDriver('acp', [{ id: 'agent-default' }], () => ({
+          binary,
+          observedAt: Date.now(),
+          agentCapabilities: { promptCapabilities: { image: acpImageCap } }
+        }))
       ]
     })
     harnesses.push(harness)
     await harness.instances.snapshots({ kind: 'device' })
+    await harness.instances.refreshModels('acp:vision')
 
     expect(harness.supportsOneShotImages('pi:openai', 'vision-model')).toBe(true)
     expect(harness.supportsOneShotImages('pi:openai', 'text-only')).toBe(false)
     expect(harness.supportsOneShotImages('claude', 'haiku')).toBe(true)
+    expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash')).toBe(true)
     expect(harness.supportsOneShotImages('opencode', 'oc-vision')).toBe(false)
+    expect(harness.supportsOneShotImages('acp:vision', 'agent-default')).toBe(true)
 
     await harness.oneShot({ selection: { instanceId: 'pi:openai', llmProvider: '', model: 'vision-model' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [SVG, PNG, JPEG, WEBP] })
     await harness.oneShot({ selection: { instanceId: 'pi:openai', llmProvider: '', model: 'text-only' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'claude', llmProvider: '', model: 'haiku' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+    await harness.oneShot({ selection: { instanceId: 'antigravity', llmProvider: '', model: 'gemini-3.8-flash' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'opencode', llmProvider: '', model: 'oc-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+    await harness.oneShot({ selection: { instanceId: 'acp:vision', llmProvider: '', model: 'agent-default' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+
+    acpImageCap = false
+    await harness.instances.refreshModels('acp:vision')
+    expect(harness.supportsOneShotImages('acp:vision', 'agent-default')).toBe(false)
+    await harness.oneShot({ selection: { instanceId: 'acp:vision', llmProvider: '', model: 'agent-default' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
 
     expect(sent[0]!.wire.images).toEqual([PNG, JPEG])
     expect(sent[1]!.wire.images).toBeUndefined()
     expect(sent[2]!.wire.images).toEqual([PNG])
-    expect(sent[3]!.wire.images).toBeUndefined()
+    expect(sent[3]!.wire.images).toEqual([PNG])
+    expect(sent[4]!.wire.images).toBeUndefined()
+    expect(sent[5]!.wire.images).toEqual([PNG])
+    expect(sent[6]!.wire.images).toBeUndefined()
   })
 })
 

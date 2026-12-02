@@ -13660,7 +13660,7 @@ export class OrchestratorService extends EventEmitter {
       ...(linkedContext.length ? { linkedContext } : {})
     }
     const boundedImages = boundOneShotImages(options?.images)
-    const imagesOnly = boundedImages.length > 0 && !heuristicTitle(context.request) && !context.reply
+    const imagesOnly = boundedImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
     const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,

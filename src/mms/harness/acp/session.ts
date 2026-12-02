@@ -2543,8 +2543,8 @@ export class AcpSessions {
       }
       if (failed) throw failed
       const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
-      const supportsImages = (active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined)?.image === true
-      const imageBlocks = supportsImages ? (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? []) : []
+      const promptCaps = active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined
+      const imageBlocks = promptCaps?.image === false ? [] : (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? [])
       input.beforePrompt?.()
       prompting = true
       const outcome: unknown = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }, ...imageBlocks] })
