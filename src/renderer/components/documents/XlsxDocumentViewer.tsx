@@ -11,11 +11,13 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
   const [layout, setLayout] = useState<XlsxLayout | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [sheetNotice, setSheetNotice] = useState<string | null>(null)
   const [viewportSize, setViewportSize] = useState({ width: 640, height: 500 })
   const [scroll, setScroll] = useState({ x: 0, y: 0 })
 
   const viewportRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const clientRef = useRef<WorkerClient<XlsxWorkerMethods> | null>(null)
   const paintAbortRef = useRef<AbortController | null>(null)
   const rafRef = useRef<number>(0)
 
@@ -23,16 +25,19 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
     let cancelled = false
     setLoading(true)
     setError(null)
+    setSheetNotice(null)
     setTabs([])
     setLayout(null)
 
     const worker = new Worker(new URL('./xlsx.worker.ts', import.meta.url), { type: 'module' })
     const rpc = createWorkerClient<XlsxWorkerMethods>(worker)
+    clientRef.current = rpc
     setClient(rpc)
 
     const timeout = setTimeout(() => {
       if (cancelled) return
       cancelled = true
+      if (clientRef.current === rpc) clientRef.current = null
       rpc.dispose()
       setClient(null)
       setError('This spreadsheet took too long to preview.')
@@ -63,6 +68,7 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
       clearTimeout(timeout)
       paintAbortRef.current?.abort()
       cancelAnimationFrame(rafRef.current)
+      if (clientRef.current === rpc) clientRef.current = null
       rpc.dispose()
       setClient(null)
     }
@@ -114,9 +120,12 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
             ctx.drawImage(painted.bitmap, 0, 0)
           }
           painted.bitmap.close()
+          setSheetNotice(null)
         })
-        .catch(() => {
-          // Ignore aborted repaints during active scrolling.
+        .catch((cause: unknown) => {
+          if (controller.signal.aborted || clientRef.current !== client) return
+          if ((cause as { name?: string })?.name === 'AbortError') return
+          setSheetNotice(cause instanceof Error ? cause.message : 'Unable to render this sheet.')
         })
     },
     [client, layout]
@@ -131,9 +140,12 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
   }, [paintViewport, scroll.x, scroll.y, viewportSize.width, viewportSize.height])
 
   const selectSheet = async (index: number) => {
-    if (!client || layout?.activeSheet === index) return
+    const activeClient = client
+    if (!activeClient || layout?.activeSheet === index) return
+    setSheetNotice(null)
     try {
-      const next = await client.call('selectSheet', { index })
+      const next = await activeClient.call('selectSheet', { index })
+      if (clientRef.current !== activeClient) return
       setLayout(next)
       setScroll({ x: next.initialScrollX, y: next.initialScrollY })
       if (viewportRef.current) {
@@ -141,7 +153,9 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
         viewportRef.current.scrollTop = next.initialScrollY
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Unable to switch sheets.')
+      if (clientRef.current !== activeClient) return
+      if ((cause as { name?: string })?.name === 'AbortError') return
+      setSheetNotice(cause instanceof Error ? cause.message : 'Unable to switch sheets.')
     }
   }
 
@@ -174,6 +188,12 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
               <canvas ref={canvasRef} className="doc-sheet-canvas" />
             </div>
           </div>
+
+          {sheetNotice && (
+            <div className="doc-sheet-notice" role="alert">
+              {sheetNotice}
+            </div>
+          )}
 
           {tabs.length > 0 && (
             <div className="doc-sheet-tabs" role="tablist" aria-label="Sheets">

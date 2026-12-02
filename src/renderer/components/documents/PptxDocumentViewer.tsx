@@ -13,6 +13,7 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
   const [slideIndex, setSlideIndex] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [paintError, setPaintError] = useState<string | null>(null)
   const [zoom, setZoom] = useState<number | null>(null)
   const [stageSize, setStageSize] = useState({ width: 640, height: 420 })
 
@@ -102,6 +103,7 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
     if (!client || !activeSlide) return
     const controller = new AbortController()
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    setPaintError(null)
     void client
       .call('paint', { index: slideIndex, scale, dpr }, { signal: controller.signal })
       .then((painted) => {
@@ -119,9 +121,12 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
           ctx.drawImage(painted.bitmap, 0, 0)
         }
         painted.bitmap.close()
+        setPaintError(null)
       })
-      .catch(() => {
-        // Ignore cancelled paints on rapid slide switching.
+      .catch((cause: unknown) => {
+        if (controller.signal.aborted) return
+        if ((cause as { name?: string })?.name === 'AbortError') return
+        setPaintError(cause instanceof Error ? cause.message : 'Unable to render this slide.')
       })
     return () => controller.abort()
   }, [client, activeSlide, slideIndex, scale])
@@ -233,8 +238,9 @@ export default function PptxDocumentViewer({ data, compact = false }: { path: st
       ) : (
         <>
           <div ref={stageRef} className="doc-slide-stage">
-            <div className="doc-slide-frame" style={{ width: frameWidth, height: frameHeight }}>
+            <div className="doc-slide-frame" style={{ position: 'relative', width: frameWidth, height: frameHeight }}>
               <canvas ref={canvasRef} />
+              {paintError && <div className="doc-viewer-page-error" role="alert">{paintError}</div>}
             </div>
           </div>
           {activeSlide.notes && (

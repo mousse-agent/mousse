@@ -12,6 +12,7 @@ import {
   stepZoom,
   visiblePageIndices
 } from '../../src/renderer/components/documents/pdfLayout'
+import { createWorkerClient } from '../../src/renderer/components/documents/workerRpc'
 import { MAX_OFFICE_PREVIEW_BYTES } from '../../src/renderer/components/documents/DocumentViewer'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useFileWorkspaceStore } from '../../src/renderer/stores/filesStore'
@@ -83,12 +84,55 @@ describe('document pagination, zoom and find helpers', () => {
     expect(currentPageNumber(boxes, midScroll, 700)).toBe(11)
   })
 
-  it('finds case-insensitive non-overlapping matches', () => {
+  it('finds case-insensitive non-overlapping matches in original string coordinates', () => {
     expect(findMatchRanges('Alpha beta ALPHA', 'alpha')).toEqual([
       { start: 0, end: 5 },
       { start: 11, end: 16 }
     ])
     expect(findMatchRanges('nothing here', '   ')).toEqual([])
+    // `İ` expands to two code units under toLowerCase(); returned offsets must still slice the original string.
+    const turkish = 'İcat'
+    const hits = findMatchRanges(turkish, 'cat')
+    expect(hits).toEqual([{ start: 1, end: 4 }])
+    expect(turkish.slice(hits[0]!.start, hits[0]!.end)).toBe('cat')
+  })
+
+  it('closes ImageBitmap replies that arrive after a worker call is aborted', async () => {
+    const listeners = new Map<string, Set<(event: unknown) => void>>()
+    const fakeWorker = {
+      postMessage: vi.fn(),
+      terminate: vi.fn(),
+      addEventListener: (type: string, fn: (event: unknown) => void) => {
+        const set = listeners.get(type) ?? new Set()
+        set.add(fn)
+        listeners.set(type, set)
+      },
+      removeEventListener: (type: string, fn: (event: unknown) => void) => {
+        listeners.get(type)?.delete(fn)
+      }
+    } as unknown as Worker
+
+    class FakeImageBitmap {
+      close = vi.fn()
+    }
+    const prevBitmap = globalThis.ImageBitmap
+    globalThis.ImageBitmap = FakeImageBitmap as unknown as typeof ImageBitmap
+    try {
+      const client = createWorkerClient<{ paint: (n: number) => { bitmap: ImageBitmap } }>(fakeWorker)
+      const controller = new AbortController()
+      const promise = client.call('paint', 0, { signal: controller.signal })
+      controller.abort()
+      await expect(promise).rejects.toThrow(/Aborted/)
+
+      const bitmap = new FakeImageBitmap()
+      for (const fn of listeners.get('message') ?? []) {
+        fn({ data: { kind: 'ok', id: 1, value: { bitmap } } })
+      }
+      expect(bitmap.close).toHaveBeenCalledTimes(1)
+      client.dispose()
+    } finally {
+      globalThis.ImageBitmap = prevBitmap
+    }
   })
 })
 

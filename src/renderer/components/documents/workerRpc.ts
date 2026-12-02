@@ -88,6 +88,23 @@ export interface WorkerClient<M extends MethodMap> {
   dispose(): void
 }
 
+/** Recursively releases any transferred `ImageBitmap` values carried by a discarded worker reply. */
+function closeBitmaps(value: unknown, seen = new Set<unknown>()): void {
+  if (!value || typeof value !== 'object' || seen.has(value)) return
+  seen.add(value)
+  if (typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap) {
+    value.close()
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) closeBitmaps(item, seen)
+    return
+  }
+  for (const prop of Object.values(value as Record<string, unknown>)) {
+    closeBitmaps(prop, seen)
+  }
+}
+
 /** Main-thread client for a dedicated worker. */
 export function createWorkerClient<M extends MethodMap>(worker: Worker): WorkerClient<M> {
   let nextId = 1
@@ -97,7 +114,10 @@ export function createWorkerClient<M extends MethodMap>(worker: Worker): WorkerC
     const msg = event.data
     if (!msg) return
     const entry = pending.get(msg.id)
-    if (!entry) return
+    if (!entry) {
+      if (msg.kind === 'ok') closeBitmaps(msg.value)
+      return
+    }
     pending.delete(msg.id)
     entry.cleanup?.()
     if (msg.kind === 'ok') entry.resolve(msg.value)

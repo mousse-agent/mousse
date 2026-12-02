@@ -22,6 +22,7 @@ const MAX_PAGES = 2000
 const MAX_CANVAS_SIDE = 4096
 const MAX_FIND_TEXT = 4 * 1024 * 1024
 const MAX_SAVED_POSITIONS = 30
+const HTTP_URL = /^https?:\/\//i
 
 interface SavedPosition {
   page: number
@@ -64,35 +65,68 @@ async function resolveLinkDestination(pdf: PDFDocumentProxy, dest: unknown): Pro
   return null
 }
 
-function applyHighlights(container: HTMLElement, query: string, activeOffset: number | null): void {
-  const spans = container.querySelectorAll<HTMLSpanElement>('span')
+/**
+ * Applies find highlights across all spans in a PDF.js text layer using one joined-text coordinate space
+ * so matches split across adjacent spans highlight cleanly and match indices match the page index.
+ */
+function applyHighlights(container: HTMLElement, query: string, activeOffset: number | null, scrollActive: boolean): void {
+  const spans = [...container.querySelectorAll<HTMLSpanElement>('span')]
   const needle = query.trim()
-  let seen = 0
+
+  const entries: Array<{ span: HTMLSpanElement; raw: string; start: number; end: number }> = []
+  let joined = ''
   for (const span of spans) {
     const raw = span.dataset.rawText ?? span.textContent ?? ''
     if (span.dataset.rawText === undefined) span.dataset.rawText = raw
-    if (!needle) {
-      if (span.querySelector('mark')) span.textContent = raw
-      continue
+    const start = joined.length
+    joined += raw
+    entries.push({ span, raw, start, end: joined.length })
+  }
+
+  if (!needle) {
+    for (const entry of entries) {
+      if (entry.span.querySelector('mark')) entry.span.textContent = entry.raw
     }
-    const ranges = findMatchRanges(raw, needle)
-    if (ranges.length === 0) {
-      if (span.querySelector('mark')) span.textContent = raw
+    return
+  }
+
+  const ranges = findMatchRanges(joined, needle)
+  let activeMark: HTMLElement | null = null
+
+  for (const entry of entries) {
+    const overlapping: Array<{ localStart: number; localEnd: number; matchIndex: number }> = []
+    for (let matchIndex = 0; matchIndex < ranges.length; matchIndex += 1) {
+      const range = ranges[matchIndex]!
+      if (range.end <= entry.start) continue
+      if (range.start >= entry.end) break
+      overlapping.push({
+        localStart: Math.max(0, range.start - entry.start),
+        localEnd: Math.min(entry.raw.length, range.end - entry.start),
+        matchIndex
+      })
+    }
+    if (overlapping.length === 0) {
+      if (entry.span.querySelector('mark')) entry.span.textContent = entry.raw
       continue
     }
     const fragment = document.createDocumentFragment()
     let cursor = 0
-    for (const range of ranges) {
-      if (range.start > cursor) fragment.append(document.createTextNode(raw.slice(cursor, range.start)))
+    for (const part of overlapping) {
+      if (part.localStart > cursor) fragment.append(document.createTextNode(entry.raw.slice(cursor, part.localStart)))
       const mark = document.createElement('mark')
-      mark.className = `doc-viewer-hit${activeOffset === seen ? ' is-current' : ''}`
-      mark.textContent = raw.slice(range.start, range.end)
+      const isCurrent = activeOffset === part.matchIndex
+      mark.className = `doc-viewer-hit${isCurrent ? ' is-current' : ''}`
+      mark.textContent = entry.raw.slice(part.localStart, part.localEnd)
+      if (isCurrent && !activeMark) activeMark = mark
       fragment.append(mark)
-      seen += 1
-      cursor = range.end
+      cursor = part.localEnd
     }
-    if (cursor < raw.length) fragment.append(document.createTextNode(raw.slice(cursor)))
-    span.replaceChildren(fragment)
+    if (cursor < entry.raw.length) fragment.append(document.createTextNode(entry.raw.slice(cursor)))
+    entry.span.replaceChildren(fragment)
+  }
+
+  if (scrollActive && activeMark) {
+    activeMark.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }
 }
 
@@ -104,15 +138,29 @@ interface PdfPageProps {
   top: number
   findQuery: string
   activeMatchOnPage: number | null
+  activeMatchSeq: number
   onAspectRatio: (index: number, ratio: number, naturalWidth: number) => void
   onNavigatePage: (pageIndex: number) => void
 }
 
-function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnPage, onAspectRatio, onNavigatePage }: PdfPageProps) {
+function PdfPageView({
+  pdf,
+  index,
+  width,
+  height,
+  top,
+  findQuery,
+  activeMatchOnPage,
+  activeMatchSeq,
+  onAspectRatio,
+  onNavigatePage
+}: PdfPageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
   const [links, setLinks] = useState<PdfLinkBox[]>([])
-  const textReadyRef = useRef(false)
+  const [pageError, setPageError] = useState<string | null>(null)
+  const [textReadyVersion, setTextReadyVersion] = useState(0)
+  const lastScrolledSeqRef = useRef(-1)
 
   useEffect(() => {
     let cancelled = false
@@ -120,7 +168,7 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
     let renderTask: ReturnType<PDFPageProxy['render']> | undefined
     let textLayer: TextLayer | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    textReadyRef.current = false
+    setPageError(null)
 
     const renderPage = async () => {
       try {
@@ -160,14 +208,13 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
         const textHost = textLayerRef.current
         if (textHost) {
           textHost.replaceChildren()
-          textHost.style.setProperty('--scale-factor', String(viewport.scale))
+          textHost.style.setProperty('--total-scale-factor', String(viewport.scale))
           const textContent = await page.getTextContent()
           if (cancelled) return
           textLayer = new TextLayer({ textContentSource: textContent, container: textHost, viewport })
           await textLayer.render()
           if (cancelled) return
-          textReadyRef.current = true
-          if (findQuery.trim()) applyHighlights(textHost, findQuery, activeMatchOnPage)
+          setTextReadyVersion((version) => version + 1)
         }
 
         const annotations = await page.getAnnotations()
@@ -183,8 +230,8 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
           const rectWidth = Math.abs(p2[0] - p1[0])
           const rectHeight = Math.abs(p2[1] - p1[1])
           if (rectWidth < 1 || rectHeight < 1) continue
-          if (typeof annotation.url === 'string' && annotation.url) {
-            nextLinks.push({ left, top: rectTop, width: rectWidth, height: rectHeight, url: annotation.url })
+          if (typeof annotation.url === 'string' && HTTP_URL.test(annotation.url.trim())) {
+            nextLinks.push({ left, top: rectTop, width: rectWidth, height: rectHeight, url: annotation.url.trim() })
           } else if (annotation.dest) {
             const targetPage = await resolveLinkDestination(pdf, annotation.dest)
             if (cancelled) return
@@ -197,6 +244,7 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
       } catch (error) {
         if (cancelled) return
         if ((error as { name?: string })?.name === 'RenderingCancelledException') return
+        setPageError(error instanceof Error ? error.message : 'Unable to render this page.')
       }
     }
 
@@ -209,15 +257,15 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
       try { textLayer?.cancel() } catch { /* ignore */ }
       try { pageRef?.cleanup() } catch { /* ignore */ }
     }
-    // findQuery/activeMatchOnPage are updated by the lightweight effect below without re-rendering canvas.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdf, index, width, onAspectRatio])
 
   useEffect(() => {
     const textHost = textLayerRef.current
-    if (!textHost || !textReadyRef.current) return
-    applyHighlights(textHost, findQuery, activeMatchOnPage)
-  }, [findQuery, activeMatchOnPage])
+    if (!textHost || textReadyVersion === 0) return
+    const shouldScroll = activeMatchOnPage !== null && lastScrolledSeqRef.current !== activeMatchSeq
+    if (shouldScroll) lastScrolledSeqRef.current = activeMatchSeq
+    applyHighlights(textHost, findQuery, activeMatchOnPage, shouldScroll)
+  }, [findQuery, activeMatchOnPage, activeMatchSeq, textReadyVersion])
 
   return (
     <div
@@ -227,6 +275,7 @@ function PdfPageView({ pdf, index, width, height, top, findQuery, activeMatchOnP
     >
       <canvas ref={canvasRef} />
       <div ref={textLayerRef} className="doc-viewer-text-layer" />
+      {pageError && <div className="doc-viewer-page-error" role="alert">{pageError}</div>}
       {links.length > 0 && (
         <div className="doc-viewer-links">
           {links.map((link, linkIndex) => (
@@ -258,6 +307,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const initial = savedPositions.get(path)
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [pageCount, setPageCount] = useState(0)
+  const [totalPages, setTotalPages] = useState(0)
   const [aspectRatios, setAspectRatios] = useState<number[]>([])
   const [naturalWidths, setNaturalWidths] = useState<number[]>([])
   const [loading, setLoading] = useState(true)
@@ -275,6 +325,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const [findQuery, setFindQuery] = useState('')
   const [matches, setMatches] = useState<FindMatch[]>([])
   const [activeMatch, setActiveMatch] = useState(0)
+  const [activeMatchSeq, setActiveMatchSeq] = useState(0)
 
   const viewportRef = useRef<HTMLDivElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
@@ -282,7 +333,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const pendingRestoreRef = useRef<SavedPosition | null>(initial ?? null)
   const scrollStateRef = useRef({ scrollTop: initial?.scrollTop ?? 0, zoom: initial?.zoom ?? null, page: initial?.page ?? 1 })
 
-  // Load or reload the PDF document inside PDF.js's worker.
+  // Load or reload the PDF document inside PDF.js's worker with local offline CMap assets.
   useEffect(() => {
     let cancelled = false
     let doc: PDFDocumentProxy | null = null
@@ -292,10 +343,15 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     setMatches([])
     setActiveMatch(0)
 
+    const cMapUrl = typeof window !== 'undefined' && window.location?.href
+      ? new URL('./pdfjs/cmaps/', window.location.href).href
+      : undefined
+
     const loadingTask = getDocument({
       data: data.slice(),
       password: passwordAttempt,
-      useSystemFonts: true
+      useSystemFonts: true,
+      ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {})
     })
 
     loadingTask.promise
@@ -327,6 +383,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
         }
         setPasswordNeeded(null)
         setPdf(loaded)
+        setTotalPages(loaded.numPages)
         setPageCount(count)
         setAspectRatios(Array.from({ length: count }, () => firstRatio))
         setNaturalWidths(Array.from({ length: count }, () => firstWidth))
@@ -412,7 +469,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     pendingRestoreRef.current = null
     const targetScroll = Math.min(pending.scrollTop, Math.max(0, layout.totalHeight - viewportSize.height))
     node.scrollTop = targetScroll
-    setScrollTop(targetScroll)
+    setScrollTop(node.scrollTop)
   }, [layout.boxes.length, layout.totalHeight, viewportSize.height])
 
   const handleAspectRatio = useCallback((index: number, ratio: number, naturalWidth: number) => {
@@ -437,10 +494,13 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     if (!node || !box) return
     const nextTop = Math.max(0, box.top - DOC_PAGE_PADDING_TOP)
     node.scrollTop = nextTop
-    setScrollTop(nextTop)
+    setScrollTop(node.scrollTop)
   }, [layout.boxes])
 
-  // Lazy text indexing for find-in-document.
+  const scrollToPageRef = useRef(scrollToPage)
+  scrollToPageRef.current = scrollToPage
+
+  // Lazy text indexing for find-in-document; decoupled from layout/zoom changes so active match stays put.
   useEffect(() => {
     const query = findQuery.trim()
     if (!findOpen || !query || !pdf) {
@@ -483,17 +543,22 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
       if (cancelled) return
       setMatches(nextMatches)
       setActiveMatch(0)
-      if (nextMatches.length > 0) scrollToPage(nextMatches[0]!.pageIndex)
+      setActiveMatchSeq((seq) => seq + 1)
+      if (nextMatches.length > 0) scrollToPageRef.current(nextMatches[0]!.pageIndex)
     }
     void run()
     return () => { cancelled = true }
-  }, [findOpen, findQuery, pdf, pageCount, scrollToPage])
+  }, [findOpen, findQuery, pdf, pageCount])
 
   const stepMatch = (delta: 1 | -1) => {
     if (matches.length === 0) return
     const next = (activeMatch + delta + matches.length) % matches.length
+    const target = matches[next]!
     setActiveMatch(next)
-    scrollToPage(matches[next]!.pageIndex)
+    setActiveMatchSeq((seq) => seq + 1)
+    if (!visibleIndices.includes(target.pageIndex)) {
+      scrollToPage(target.pageIndex)
+    }
   }
 
   const effectiveZoom = useMemo(() => {
@@ -532,6 +597,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   }
 
   const activeMatchEntry = matches[activeMatch]
+  const truncated = totalPages > MAX_PAGES
 
   return (
     <div className={`doc-viewer${compact ? ' is-compact' : ''}`} data-doc-kind="pdf" tabIndex={-1} onKeyDown={handleKeyDown}>
@@ -545,7 +611,12 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             onBlur={() => setPageInput(String(currentPage))}
             disabled={pageCount === 0}
           />
-          <span className="doc-viewer-meta">/ {pageCount || '–'}</span>
+          <span className="doc-viewer-meta">/ {totalPages || '–'}</span>
+          {truncated && (
+            <span className="doc-viewer-note" title={`Preview limited to the first ${MAX_PAGES.toLocaleString()} of ${totalPages.toLocaleString()} pages. Open the original file to read the rest.`}>
+              (first {MAX_PAGES.toLocaleString()} shown)
+            </span>
+          )}
         </form>
 
         <div className="doc-viewer-group">
@@ -684,6 +755,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
                   top={box.top}
                   findQuery={findOpen ? findQuery : ''}
                   activeMatchOnPage={activeMatchEntry?.pageIndex === pageIndex ? activeMatchEntry.offsetInPage : null}
+                  activeMatchSeq={activeMatchSeq}
                   onAspectRatio={handleAspectRatio}
                   onNavigatePage={scrollToPage}
                 />

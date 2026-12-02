@@ -187,16 +187,40 @@
   height: 100%;
 }
 
-/* Minimal PDF.js text layer rules so text stays selectable without importing the 169 KB pdf_viewer.css. */
+/* PDF.js 6.5.x text-layer geometry & rotation rules so selection and find marks align with the painted canvas
+   without importing the 169 KB pdf_viewer.css into the startup stylesheet. */
 .doc-viewer-text-layer {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor, 1) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  color-scheme: only light;
   position: absolute;
+  text-align: initial;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  opacity: 1;
   line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
   text-size-adjust: none;
   forced-color-adjust: none;
   transform-origin: 0 0;
   user-select: text;
+  z-index: 0;
+}
+
+.doc-viewer-text-layer[data-main-rotation='90'] {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.doc-viewer-text-layer[data-main-rotation='180'] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.doc-viewer-text-layer[data-main-rotation='270'] {
+  transform: rotate(270deg) translateX(-100%);
 }
 
 .doc-viewer-text-layer :is(span, br) {
@@ -205,6 +229,21 @@
   white-space: pre;
   cursor: text;
   transform-origin: 0% 0%;
+  user-select: text;
+}
+
+.doc-viewer-text-layer > :not(.markedContent),
+.doc-viewer-text-layer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.doc-viewer-text-layer .markedContent {
+  display: contents;
 }
 
 .doc-viewer-text-layer ::selection {
@@ -219,6 +258,36 @@
 
 .doc-viewer-text-layer mark.doc-viewer-hit.is-current {
   background: rgba(255, 140, 48, 0.58);
+}
+
+.doc-viewer-page-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--danger);
+  background: rgba(255, 255, 255, 0.94);
+  z-index: 2;
+}
+
+.doc-viewer-note {
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.doc-sheet-notice {
+  flex: none;
+  padding: 4px 10px;
+  border-top: 1px solid var(--ui-line, rgba(var(--accent-pale-rgb), 0.1));
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-soft, var(--bg-secondary)));
+  font-size: 12px;
+  color: var(--danger);
 }
 
 .doc-viewer-links {

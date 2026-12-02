@@ -100,17 +100,31 @@ export function currentPageNumber(boxes: readonly PageBox[], scrollTop: number, 
   return boxes.length
 }
 
-/** Case-insensitive match ranges inside a string for highlighting PDF find hits. */
+/**
+ * Case-insensitive non-overlapping match ranges in the original string's UTF-16 code units.
+ * Maps folded indices back to original offsets so characters whose lowercase expands (e.g. `İ`) keep exact ranges.
+ */
 export function findMatchRanges(text: string, query: string): Array<{ start: number; end: number }> {
   const needle = query.trim().toLowerCase()
   if (!needle) return []
-  const haystack = text.toLowerCase()
+  let folded = ''
+  const originStart: number[] = []
+  const originEnd: number[] = []
+  for (let index = 0; index < text.length; index += 1) {
+    const piece = text[index]!.toLowerCase()
+    for (let offset = 0; offset < piece.length; offset += 1) {
+      folded += piece[offset]
+      originStart.push(index)
+      originEnd.push(index + 1)
+    }
+  }
   const ranges: Array<{ start: number; end: number }> = []
   let from = 0
-  while (from <= haystack.length - needle.length) {
-    const at = haystack.indexOf(needle, from)
+  while (from <= folded.length - needle.length) {
+    const at = folded.indexOf(needle, from)
     if (at < 0) break
-    ranges.push({ start: at, end: at + needle.length })
+    const last = at + needle.length - 1
+    ranges.push({ start: originStart[at]!, end: originEnd[last]! })
     from = at + Math.max(1, needle.length)
   }
   return ranges

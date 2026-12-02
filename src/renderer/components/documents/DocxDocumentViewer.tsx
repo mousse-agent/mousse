@@ -33,11 +33,13 @@ function DocxPageCanvas({
   top: number
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [paintError, setPaintError] = useState<string | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
     const scale = naturalWidth > 0 ? width / naturalWidth : 1
     const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    setPaintError(null)
     const timer = setTimeout(() => {
       void client
         .call('paint', { index, scale, dpr }, { signal: controller.signal })
@@ -56,9 +58,12 @@ function DocxPageCanvas({
             ctx.drawImage(painted.bitmap, 0, 0)
           }
           painted.bitmap.close()
+          setPaintError(null)
         })
-        .catch(() => {
-          // Ignore aborted paints when scrolling or zooming.
+        .catch((cause: unknown) => {
+          if (controller.signal.aborted) return
+          if ((cause as { name?: string })?.name === 'AbortError') return
+          setPaintError(cause instanceof Error ? cause.message : 'Unable to render this page.')
         })
     }, 16)
 
@@ -71,6 +76,7 @@ function DocxPageCanvas({
   return (
     <div className="doc-viewer-page" data-page-number={index + 1} style={{ top, width, height }}>
       <canvas ref={canvasRef} />
+      {paintError && <div className="doc-viewer-page-error" role="alert">{paintError}</div>}
     </div>
   )
 }
@@ -90,6 +96,8 @@ export default function DocxDocumentViewer({ data, compact = false }: { path: st
     setLoading(true)
     setError(null)
     setPages([])
+    setScrollTop(0)
+    if (viewportRef.current) viewportRef.current.scrollTop = 0
     const worker = new Worker(new URL('./docx.worker.ts', import.meta.url), { type: 'module' })
     const rpc = createWorkerClient<DocxWorkerMethods>(worker)
     setClient(rpc)

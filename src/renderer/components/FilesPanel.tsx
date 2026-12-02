@@ -608,12 +608,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
               if (!latest || !isCurrentPoll()) return
               const signature = assetSignature(asset.data, asset.mimeType)
               const updatedStamp = typeof asset.size === 'number' ? assetStampKey(asset) : nextStamp
-              if (latest.assetSignature === signature) {
-                patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
-                return
-              }
               if (isDocumentView(latest.kind)) {
                 patchFile(key, { assetData: assetBytes(asset.data), assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
+                return
+              }
+              if (latest.assetSignature === signature) {
+                patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
                 return
               }
               const url = assetBlobUrl(asset.data, asset.mimeType)
