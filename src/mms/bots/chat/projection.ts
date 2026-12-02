@@ -301,12 +301,13 @@ export class BotChatProjection {
       ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
     ]
     const kept = [...files, ...images]
-    // Its journal row holds the cards as text after its words, so the chat pack, search and Forget see them.
+    // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
-    const plain = plainCards(cards)
+    const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')
+    const journal = [words, workAppletNames, plainCards(cards)].filter(Boolean).join('\n\n')
     return {
       text: made?.text ?? input.text,
-      journal: plain ? (words ? `${words}\n\n${plain}` : plain) : words,
+      journal,
       attachments: [...kept, ...galleryFiles(cards, kept), ...[...(made?.applets ?? []), ...(workApplets ?? [])].map((applet) => ({ name: applet.reference.title, path: '', applet }))],
       cards
     }

@@ -13,7 +13,7 @@ import type { ClaudeLockedTurn } from '../src/mms/harness/claude/locked'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService, type ClaudeSubscriptionChatInput } from '../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import type { ClaudeSubscriptionMetrics } from '../src/mms/harness/vendors/claude/metrics'
-import { FakeClaudeCli, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
+import { FakeClaudeCli, messageStart, resultFrame, SESSION, textDelta } from './run/fakeClaudeCli'
 import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 
 const dirs: string[] = []
@@ -195,6 +195,39 @@ it('a resumed older Claude without prompt IDs still returns and shows its answer
     await expect(f.chat({ history: 'h1', prompt: 'continue', onText })).resolves.toBe('legacy answer')
     expect(onText.mock.calls).toEqual([['legacy answer']])
   } finally {
+    await f.service.stop()
+  }
+})
+
+it('keeps the first request timestamp while a resumed older Claude buffers its reply', async () => {
+  const f = fixture()
+  const now = vi.spyOn(Date, 'now')
+  try {
+    await f.chat({ history: '' })
+    f.service.commitConversation('thread', 'h1')
+    f.cli.processes[0].end()
+    const requestAt = Date.now()
+    now.mockReturnValue(requestAt)
+    f.cli.reply = (_message, process) => process.emit(
+      messageStart(),
+      { type: 'system', subtype: 'status', status: 'compacting', session_id: SESSION }
+    )
+    await f.chat({
+      history: 'h1', prompt: 'continue',
+      onCompaction: () => {
+        now.mockReturnValue(requestAt + 60_000)
+        f.cli.processes[1].emit({
+          type: 'assistant', session_id: SESSION, parent_tool_use_id: null,
+          message: {
+            id: 'msg-next', role: 'assistant', model: 'claude-sonnet', content: [],
+            usage: { input_tokens: 5, output_tokens: 10, cache_read_input_tokens: 100 }
+          }
+        }, resultFrame({ text: 'legacy answer' }))
+      }
+    })
+    expect(f.reports.at(-1)?.promptCache?.at).toBe(requestAt)
+  } finally {
+    now.mockRestore()
     await f.service.stop()
   }
 })

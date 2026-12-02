@@ -1,5 +1,5 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk'
-import { echoedIds, isTaskOrigin, lifecycleOf } from './liveSession'
+import { echoedIds, isTaskOrigin, lifecycleOf, mainTurnModelOutput } from './liveSession'
 
 /** A resumed Claude process can run a task notification before it answers the prompt we sent it. */
 export class OneShotTurnOutput {
@@ -8,11 +8,25 @@ export class OneShotTurnOutput {
 
   constructor(private readonly promptId: string, private readonly resumed: boolean) {}
 
+  /**
+   * At Stop there may be no result to identify legacy frames. A model frame still buffered after the drain
+   * is evidence the prompt was read. An identifiable foreign turn clears its own frames before this check.
+   */
+  get bufferedModelOutput(): boolean {
+    return this.pending.some(mainTurnModelOutput)
+  }
+
   /** Process notices still reach the caller. Only frames of the prompt can supply its answer or its result. */
   take(message: SDKMessage): SDKMessage[] {
     const lifecycle = lifecycleOf(message)
     if (lifecycle) {
-      if (lifecycle.id !== this.promptId) return []
+      if (lifecycle.id !== this.promptId) {
+        if (lifecycle.state === 'started' && this.root !== 'current') {
+          this.root = 'other'
+          this.pending = []
+        }
+        return []
+      }
       if (lifecycle.state === 'started') {
         this.root = 'current'
         this.pending = []

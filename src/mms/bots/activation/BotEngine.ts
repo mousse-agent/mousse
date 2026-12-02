@@ -1111,6 +1111,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Replies whose final message the executor still delivers, by `<activationId>:<n>`. */
   /** Present only after a main authority was prepared here; absent after restart means unknown. */
   private readonly deliveryWarnings = new Set<string>()
+  private readonly clearingChats = new Map<string, Promise<void>>()
   private readonly replyEffects = new Map<string, boolean>()
   private readonly pendingReplies = new Map<string, { post(text?: string): void; timer: { clear(): void } }>()
   /** The live chip of each working activation (`bots.chat.list`'s `live`). */
@@ -2881,8 +2882,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         AND json_extract(w.trigger_json, '$.from') = ? LIMIT 1`, row.botId, String(asks[0]!.ask_id), row.id))
   }
 
-  private workReplyKey(workId: string, dispatch: number): string {
-    return `job:work-reply:${workId}:${dispatch}`
+  private workReplyKey(work: BotActivationRow, dispatch: number): string {
+    const cleared = this.store.get("SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = 'cursor:work-reply-clear'", work.botId)?.value
+    return `job:work-reply:${work.id}:${dispatch}${cleared ? ':clear:' + cleared : ''}`
   }
 
   private workReplyCurrent(work: BotActivationRow, dispatch: number): boolean {
@@ -2894,14 +2896,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.ownerAsks.currentAttempt(work.trigger.managedAsk) === attempt &&
       Boolean(this.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', work.botId, `managed-work:${work.id}`)) &&
       this.store.activeGrant(work.botId)?.digest === work.grantDigest &&
-      Boolean(this.store.message(work.trigger.replyTo)) &&
+      // /clear deletes the message but keeps its journal entry. Forget must still prevent delivery.
+      Boolean(this.store.message(work.trigger.replyTo) || this.store.get(
+        "SELECT 1 FROM bot_journal WHERE bot_id = ? AND source_key = ? AND kind = 'owner_msg'",
+        work.botId, 'bm:' + work.trigger.replyTo
+      )) &&
       !this.store.messageForgotten(work.botId, work.trigger.replyTo) &&
       !this.store.get(`SELECT 1 FROM bot_work_notes n JOIN bot_journal j ON j.bot_id = n.bot_id AND j.source_key = 'bm:' || n.from_message
         WHERE n.activation_id = ? AND j.redacted_at IS NOT NULL LIMIT 1`, work.id)
   }
 
   private workReplyPosted(work: BotActivationRow, dispatch: number): boolean {
-    const key = this.workReplyKey(work.id, dispatch)
+    const key = this.workReplyKey(work, dispatch)
     return Boolean(this.store.get(`SELECT 1 FROM bot_activations a JOIN bot_messages m ON m.activation_id = a.id
       WHERE a.idempotency_key IN (?, ?) AND a.status IN ('done', 'failed', 'cancelled') AND m.author = 'bot'
         AND (m.id = 'bm_' || a.id || '_d' || (SELECT MAX(d.n) FROM bot_dispatches d WHERE d.activation_id = a.id AND d.kind IN ('start', 'continue'))
@@ -2914,21 +2920,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const work = this.store.activation(pointer.workId)
     if (!work || work.botId !== notice.botId || work.status !== 'done' || !this.workReplyCurrent(work, pointer.dispatch) ||
       this.store.unreadWorkNotes(work.id).length > 0) return undefined
+    const key = this.workReplyKey(work, pointer.dispatch)
+    if (notice.idempotencyKey !== key && notice.idempotencyKey !== key + ':retry') return undefined
     return work
   }
 
   /** Owner ingress wins while an owner turn is still deciding whether its message changes this request. */
   private workReplyHeld(work: BotActivationRow): boolean {
-    return Boolean(work.trigger.kind === 'work' && work.trigger.replyTo && this.store.get(
-      `SELECT 1 FROM bot_messages original JOIN bot_messages later ON later.bot_id = original.bot_id AND later.seq >= original.seq
-         JOIN bot_activations turn ON later.activation_id = turn.id
-       WHERE original.id = ? AND later.author = 'owner' AND turn.lane = 'chat'
-         AND turn.idempotency_key LIKE 'chat:%' AND turn.status IN ('queued', 'running', 'waiting_grant') LIMIT 1`, work.trigger.replyTo
+    if (this.clearingChats.has(work.botId)) return true
+    if (work.trigger.kind !== 'work' || !work.trigger.replyTo) return false
+    const since = this.store.message(work.trigger.replyTo)?.seq ?? 0
+    return Boolean(this.store.get(
+      `SELECT 1 FROM bot_messages later JOIN bot_activations turn ON later.activation_id = turn.id
+       WHERE later.bot_id = ? AND later.seq >= ? AND later.author = 'owner' AND turn.lane = 'chat'
+         AND turn.idempotency_key LIKE 'chat:%' AND turn.status IN ('queued', 'running', 'waiting_grant') LIMIT 1`, work.botId, since
     ))
   }
 
   private prepareWorkReplies(botId: string): void {
-    if (this.store.registry(botId)?.pausedReason) return
+    if (this.clearingChats.has(botId) || this.store.registry(botId)?.pausedReason) return
     const pending = this.store.all(`SELECT a.id, s.key FROM bot_memory_state s
       LEFT JOIN bot_activations a ON a.id = substr(s.key, 14) AND a.bot_id = s.bot_id
       WHERE s.bot_id = ? AND s.key GLOB 'managed-work:*' AND (a.id IS NULL OR a.status IN ('done', 'failed', 'cancelled'))`, botId)
@@ -2952,7 +2962,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         continue
       }
       if (this.workReplyHeld(work)) continue
-      const key = this.workReplyKey(work.id, last.n)
+      const key = this.workReplyKey(work, last.n)
       const original = this.store.activationByKey(key)
       const retryKey = `${key}:retry`
       const retry = original && this.store.activationByKey(retryKey)
@@ -4051,13 +4061,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const workerText = managedWorkFinding(workSource?.result)
     const workTrigger = workSource?.trigger.kind === 'work' ? workSource.trigger : undefined
     const originalDraft = workTrigger && this.store.activation(workTrigger.from)?.result?.trim()
+    const askItem = workTrigger?.managedAsk && this.ownerAsks.item(row.botId, workTrigger.managedAsk)
+    const askText = askItem && this.host.ownerAskMemory && botItem(this.host.ownerAskMemory, row.botId, askItem)?.text
     const input = managedReply ? `${dispatch.prompt.text}\n\n${mousseNotice({ kind: 'job_update' }, [
+      ...(askText ? [quoted('owner request', askText)] : []),
       workerText ? quoted('worker findings', workerText.slice(0, NOTICE_BATCH_MAX_CHARS)) : 'The work supplied no answer. Recover its findings before answering, or ask for the information or permission you need.',
       ...(originalDraft && !isSilentOutput(originalDraft) ? [
         quoted('your earlier draft, for any findings not already in the worker report', originalDraft.slice(0, 2_000))
       ] : []),
       ...(workSource?.threadId ? [`Read the work thread ${workSource.threadId} for any findings that are missing.`] : []),
-      'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.'
+      'Lead with the answer in your own words. You own this reply, so speak as yourself and omit the work handoff and routine status.',
+      'If your reply fully resolves the owner request, end it with [ASK_COMPLETE] on its own line. Leave that line out if work remains or you need anything further from the owner.'
     ])}` : dispatch.prompt.text
     const prompt = input.startsWith('/') ? ` ${input}` : input
     // What the turn costs and carries, kept with the dispatch (`bot_turn_usage`): measurements only.
@@ -7929,6 +7943,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       !this.store.messagesForAsk(ask.id).some((message) => message.activationId === row.id))
     // The runtime's placeholder never reaches the chat, whichever way the reply arrives (`withoutRuntimePlaceholder`).
     if (text) text = withoutRuntimePlaceholder(text).text
+    const completion = workReply && text?.match(/(?:^|\r?\n)\[ASK_COMPLETE\]\s*$/)
+    if (completion && text) text = text.slice(0, completion.index)
     // A chat turn that handed work off and says its one line twice (before the work_start call and after it) says it
     // once. Any other reply is posted as written.
     const handedOff = row.lane === 'chat' && chips.some((chip) => WORK_STARTED_CHIPS.has(chip.text))
@@ -8008,7 +8024,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const room = waiting ? this.roomAskOf(row) : undefined
     const [first, ...more] = room ? [room] : asks
     // What the message answers: the owner's message a chat turn holds and has read, or the one that asked for the work.
-    const replyTo = draftReplyTo ?? (source?.trigger.kind === 'work' ? source.trigger.replyTo : row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
+    const sourceMessage = source?.trigger.kind === 'work' ? source.trigger.replyTo : undefined
+    const replyTo = draftReplyTo ?? (source
+      ? (sourceMessage && this.store.message(sourceMessage) ? sourceMessage : undefined)
+      : row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
     try {
       this.store.db.transaction(() => {
         if (workReply && (!source || !this.workReplySource(row) || this.workReplyHeld(source) || this.workReplyPosted(source, workReply.dispatch))) return
@@ -8028,9 +8047,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           ...(body && source?.threadId ? { workMedia: { activationId: source.id, threadId: source.threadId, result: source.result ?? '' } } : {})
         })
         if (reply && row.lane === 'chat') this.clearChatDraft(row)
-        if (body && source?.trigger.kind === 'work' && source.trigger.managedAsk && (row.status === 'done' || recoveredFinding) &&
-          !asks.length && !questions.length && !handedOff) {
-          if (this.host.ownerAskMemory) this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, source.trigger.managedAsk)
+        if ((reply || questions.length) && source?.trigger.kind === 'work' && source.trigger.managedAsk && (row.status === 'done' || recoveredFinding)) {
+          if (completion && !recoveredFinding && body && !asks.length && !questions.length && !handedOff && this.host.ownerAskMemory)
+            this.ownerAsks.finishItem(this.host.ownerAskMemory, row.botId, source.trigger.managedAsk)
           this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `managed-work:${source.id}`)
         }
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
@@ -12023,6 +12042,23 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * remembers what was said. Other work goes on, and its report is posted into the cleared chat.
    */
   async clearChat(botId: string): Promise<void> {
+    await this.clearChatBeforeResume(botId)
+    await this.pump(botId)
+  }
+
+  private async clearChatBeforeResume(botId: string): Promise<void> {
+    const ongoing = this.clearingChats.get(botId)
+    if (ongoing) return ongoing
+    const clearing = Promise.resolve().then(() => this.clearChatRows(botId))
+    this.clearingChats.set(botId, clearing)
+    try {
+      await clearing
+    } finally {
+      this.clearingChats.delete(botId)
+    }
+  }
+
+  private async clearChatRows(botId: string): Promise<void> {
     this.entry(botId)
     const asking = new Set(this.store.openAsks(botId).map((ask) => ask.activationId))
     const waiting = this.store.laneActivations(botId, 'run', [...NOT_ENDED]).filter((row) =>
@@ -12035,7 +12071,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.run("DELETE FROM bot_messages WHERE bot_id = ? AND id IN (SELECT message_id FROM bot_actions WHERE bot_id = ?)", botId, botId)
     })
     // Deleted once the turns stopped, so a turn ending meanwhile adds no row to the cleared chat.
-    this.store.deleteMessages(botId)
+    this.store.db.transaction(() => {
+      this.store.deleteMessages(botId)
+      // Work carries on, but any pending reply is written in the new chat.
+      this.store.run(`INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, 'cursor:work-reply-clear', '1')
+        ON CONFLICT(bot_id, key) DO UPDATE SET value = CAST(value AS INTEGER) + 1`, botId)
+    })
     this.dropWebPictures(botId)
     // The chat's runtime conversation goes too: the next turn starts a new epoch from a cleared context.
     try {
@@ -12044,7 +12085,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       console.warn('the epoch of a cleared chat could not be ended', { botId, error: error instanceof Error ? error.message : String(error) })
     }
     this.changed({ botId })
-    await this.pump(botId)
   }
 
   /**
@@ -12068,13 +12108,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The answers of the owner's it relayed leave the threads they reached: their source, the history, is going.
     this.forgetAllRelayedAnswers(botId)
     // The chat turn is stopped first, so it copies nothing more into the history once it is gone.
-    await this.clearChat(botId)
+    await this.clearChatBeforeResume(botId)
     const removed = this.store.db.transaction(() => {
       const removed = memory.wipeHistory(botId)
       this.actions.forgetText(botId)
       return removed
     })
     this.changed({ botId })
+    await this.pump(botId)
     return removed
   }
 

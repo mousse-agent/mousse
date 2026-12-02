@@ -72,6 +72,20 @@ describe('a bot\'s applet', () => {
     expect(journaled.standsFor).toBe(`${payload.threadId}:msg-1`)
   })
 
+  it('keeps an applet from work under the bot reply and names it in the journal', async () => {
+    const reference = published()
+    f.bots.chat.setReplyParts({ published: (threadId) => threadId === 'work-thread' ? [reference] : [] })
+    const { botId, firstActivation } = await createBot(f)
+    const reply = f.bots.chat.post({
+      botId, author: 'bot', kind: 'text', text: 'Here is your budget.', activationId: firstActivation,
+      workMedia: { activationId: 'work-id', threadId: 'work-thread', result: fence(budget) }
+    })
+    expect(reply.applets).toEqual([{ threadId: 'work-thread', reference }])
+    const journaled = f.journal.find((row) => row.sourceKey === `bm:${reply.id}`)!
+    expect(journaled.text).toContain('[Applet: Budget]')
+    expect(journaled.text).not.toContain('textContent')
+  })
+
   it('can be replied to: the reply quotes it by name, and the bot is told which applet the owner means', async () => {
     const reference = published()
     f.bots.chat.setReplyParts({ published: () => [reference] })

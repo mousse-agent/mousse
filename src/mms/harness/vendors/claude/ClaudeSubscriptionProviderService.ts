@@ -3930,7 +3930,7 @@ export class ClaudeSubscriptionProviderService {
         this.mcpPolicyNoted.add(input.threadId)
         this.notifyHost(() => this.liveHost?.notice?.(input.threadId, claudeMcpPolicyText(names)))
       }
-      const observe = (message: SDKMessage): void => {
+      const observe = (message: SDKMessage, measure = true): void => {
         turnTimingMark(input.threadId, 'firstFrame')
         if (message.type === 'stream_event' && !message.parent_tool_use_id) {
           if (message.event.type === 'message_start') turnTimingMark(input.threadId, 'messageStart')
@@ -3940,7 +3940,7 @@ export class ClaudeSubscriptionProviderService {
           const left = claudeMcpLeftOut(message, userServers)
           if (left?.length) noteLeftOut(left)
         }
-        frames.observe(message)
+        frames.observe(message, measure)
       }
       const buildOptions = (sdkController: AbortController, turnOf: () => TurnContext, isLive: boolean): Options => {
         // Mousse's instructions first, then the user's own append text.
@@ -4240,13 +4240,17 @@ export class ClaudeSubscriptionProviderService {
               const next = await output.next()
               if (next.done) break
               const message = next.value
+              metrics.observe(message)
               const routed = turnOutput.take(message)
               // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
               if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
-              if (controller.signal.aborted || routed.length === 0) metrics.observe(message)
               controller.signal.throwIfAborted()
+              // A stopped older CLI may never release its buffered reply. A frame from the resumed session
+              // received before Stop is enough to keep that session without showing the frame.
+              if (!frames.sessionId && message.session_id === options.resume && turnOutput.bufferedModelOutput)
+                frames.sessionId = message.session_id
               // Buffered older-CLI frames are released together with the result that identifies their turn.
-              for (const frame of routed) observe(frame)
+              for (const frame of routed) observe(frame, false)
               if (message.type === 'result' && routed.includes(message)) {
                 if (
                   (message.subtype !== 'success' || message.is_error || frames.rateLimits.hold) &&
@@ -4275,6 +4279,8 @@ export class ClaudeSubscriptionProviderService {
             if (frames.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(frames.rateLimits)
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
             if (!(interruptRequested && steers.length) || controller.signal.aborted) throw error
+          } finally {
+            if (carried && turnOutput.bufferedModelOutput) carriedRead()
           }
           // The interrupt that ended a held turn may end the stream without a result.
           if (frames.rateLimits.hold && !success && !controller.signal.aborted) throw usageLimitFromWindows(frames.rateLimits)
