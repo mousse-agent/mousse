@@ -132,7 +132,7 @@ export function piInstanceRuntime(instanceId: string, providerId: string, creden
           }))
           return transport.send(wire, events, signal)
         }
-        const { text } = await runPiOneShot(models, providerId, { ...spec, system: wire.system, prompt: wire.prompt, onActivity: () => events.activity(), onText: (chunk) => events.text(chunk), beforeSend: () => events.sending() }, signal)
+        const { text } = await runPiOneShot(models, providerId, { ...spec, system: wire.system, prompt: wire.prompt, ...(wire.images?.length ? { images: wire.images } : {}), onActivity: () => events.activity(), onText: (chunk) => events.text(chunk), beforeSend: () => events.sending() }, signal)
         return text
       }
     }),

@@ -228,6 +228,8 @@ export interface OneShotSpec {
   customModel?: CustomModel
   system: string
   prompt: string
+  /** Bounded inline images, present only when the route and model support vision. */
+  images?: readonly import('../../shared/types').ChatImageAttachment[]
   /** Prompt-cache affinity, hashed before it reaches the provider (a thread id). */
   sessionKey?: string
   /** What the request is for, so a refusal can say so; absent reads as `title`. */

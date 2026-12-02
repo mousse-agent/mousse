@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import { harnessAppError } from '../../../../shared/harness/types'
+import { providerTakesImage } from '../../../../shared/imageLimits'
 import { sealedEnv } from '../../oneShot/launch'
 import { releasePlace, reservePlace, spawnInPlace, type PlaceProcess } from '../../oneShot/places'
 import type { OneShotRouteDecision, OneShotTransport } from '../../oneShot/route'
@@ -318,10 +319,14 @@ export function piWorkerTransport(options: PiWorkerOptions, spec: () => PiWorker
         let stderrTail = ''
         child.stderr.on('data', (chunk: Buffer) => { stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2_000) })
         const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+        const images = Array.isArray(model.input) && model.input.includes('image')
+          ? (wire.images ?? []).filter(providerTakesImage).map((image) => ({ data: image.data, mimeType: image.mimeType }))
+          : []
         const request: PiWorkerRequest = {
           model: model as unknown as Record<string, unknown>,
           system: wire.system,
           prompt: wire.prompt,
+          ...(images.length ? { images } : {}),
           ...(reasoning ? { reasoning } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(inputs.bearerToken ? { bearerToken: inputs.bearerToken } : {}),

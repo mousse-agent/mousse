@@ -165,6 +165,7 @@ function modelOption(model: ChatGptModel): LlmModelOption {
     id: model.id,
     label: model.label,
     ...(efforts?.length ? { efforts: [...efforts] } : {}),
+    ...(model.capabilities.images ? { images: true as const } : {}),
     // Its subagent tools cannot be turned off for a single request: never offered for titles.
     ...(codexOneShotRunsOn(model.multiAgentVersion) ? {} : { oneShot: false as const })
   }

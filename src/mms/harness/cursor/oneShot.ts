@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { harnessAppError } from '../../../shared/harness/types'
+import { providerTakesImage } from '../../../shared/imageLimits'
 import { CURSOR_ONE_SHOT_HOST, isCursorAuthFailure, redactCursorText, type CursorHostError, type CursorHostMessage, type CursorOneShotRequest } from '../hosts/cursorProtocol'
 import { sealedEnv } from '../oneShot/launch'
 import { releasePlace, reservePlace, spawnInPlace, type PlaceProcess } from '../oneShot/places'
@@ -115,10 +116,12 @@ export function cursorOneShotTransport(options: CursorOneShotOptions, spec: { mo
         let stderrTail = ''
         child.stderr.on('data', (chunk: Buffer) => { stderrTail = (stderrTail + chunk.toString('utf8')).slice(-2_000) })
         const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
+        const images = (wire.images ?? []).filter(providerTakesImage).map((image) => ({ data: image.data, mimeType: image.mimeType }))
         const request: CursorOneShotRequest = {
           apiKey,
           model: { id: spec.model || CURSOR_DEFAULT_MODEL },
           text: [wire.instruction, wire.system, wire.prompt].filter((part): part is string => Boolean(part?.trim())).join('\n\n'),
+          ...(images.length ? { images } : {}),
           cwd: work,
           storeDir: join(place.dir, STORE)
         }

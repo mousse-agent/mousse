@@ -19,6 +19,7 @@ import {
   TITLE_PROMPT_BUDGET,
   TITLE_SYSTEM_PROMPT,
   titleContextOf,
+  titleImagesOf,
   titleLength
 } from '../../src/shared/threadTitleText'
 import { agentMessage } from '../../src/mms/run/mcp/appTools/agentMessage'
@@ -392,5 +393,17 @@ describe('what a title is made from', () => {
     [{ request: 'hello there', later: [] }, 'hello there']
   ])('heuristicTitleFromContext picks the first substantive request before falling back to raw text: %o', (context, expected) => {
     expect(heuristicTitleFromContext(context)).toBe(expected)
+  })
+
+  it('titleImagesOf selects valid images from the primary request and drops stripped or unsupported ones', () => {
+    const png = { name: 'modal.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+    const stripped = { name: 'old.png', mimeType: 'image/png', data: '' }
+    const svg = { name: 'logo.svg', mimeType: 'image/svg+xml', data: 'PHN2Zz4=' }
+    expect(titleImagesOf([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hey!' },
+      { role: 'user', content: '', images: [stripped, svg, png] },
+      { role: 'assistant', content: 'The modal overlaps the header.' }
+    ])).toEqual([png])
   })
 })

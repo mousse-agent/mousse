@@ -1,5 +1,6 @@
 import type { Api, Model, Models, ThinkingLevel } from '@earendil-works/pi-ai'
 import { harnessAppError } from '../../../../shared/harness/types'
+import { providerTakesImage } from '../../../../shared/imageLimits'
 import { parseListedModelId } from '../../../../shared/modelVariants'
 import { customModelDefinition } from '../../catalog'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
@@ -47,9 +48,15 @@ export async function runPiOneShot(models: PiOneShotModels, providerId: string, 
   // Reading the credentials may refresh a sign-in over the network: the timeout and a stop bound it too.
   if (!(await untilAborted(() => models.getAuth(model), signal)))
     throw harnessAppError({ code: 'signed_out', message: 'This provider is not signed in. Sign in or choose another model.' })
+  const images = Array.isArray(model.input) && model.input.includes('image')
+    ? (spec.images ?? []).filter(providerTakesImage)
+    : []
+  const content = images.length
+    ? [{ type: 'text' as const, text: spec.prompt }, ...images.map((image) => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))]
+    : spec.prompt
   const context = {
     systemPrompt: spec.system,
-    messages: [{ role: 'user' as const, content: spec.prompt, timestamp: Date.now() }]
+    messages: [{ role: 'user' as const, content, timestamp: Date.now() }]
   }
   const reasoning = (spec.effort ?? effort ?? 'off') as ThinkingLevel
   // One request on the wire: no retry in the provider's SDK client, and Codex over plain HTTP (its WebSocket transport

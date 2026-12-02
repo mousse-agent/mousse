@@ -1389,13 +1389,13 @@ export class ClaudeSubscriptionProviderService {
     const spared = oneShotUsesSpare(spec.task)
     const controller = new AbortController()
     const options: Options = { ...this.oneShotOptions(controller), model, ...(effort ? { effort } : {}), systemPrompt: spared ? ONE_SHOT_SPARE_SYSTEM : wire.system }
-    if (!spared) return this.runOneShot(wire.prompt, options, controller, events, signal)
+    if (!spared) return this.runOneShot(oneShotContent(wire.prompt, wire.images), options, controller, events, signal)
     // The terminal can switch accounts between status checks without changing any launch setting.
     const account = this.accountSubject()
     if (!account) {
       this.latestOneShotKey = undefined
       this.dropOneShotSpare()
-      return this.runOneShot(wire.prompt, { ...options, systemPrompt: wire.system }, controller, events, signal)
+      return this.runOneShot(oneShotContent(wire.prompt, wire.images), { ...options, systemPrompt: wire.system }, controller, events, signal)
     }
     const requireSameAccount = (): void => {
       requireCurrent()
@@ -1403,7 +1403,7 @@ export class ClaudeSubscriptionProviderService {
         throw new Error('The Claude Code sign-in changed before it answered.')
       }
     }
-    const message = oneShotSpareMessage(wire.system, wire.prompt)
+    const message = oneShotContent(oneShotSpareMessage(wire.system, wire.prompt), wire.images)
     const key = oneShotLaunchKey(options, account)
     this.latestOneShotKey = key
     const spare = this.takeOneShotSpare(key)
@@ -1438,14 +1438,19 @@ export class ClaudeSubscriptionProviderService {
     const effort = level && CLAUDE_EFFORTS.has(level) ? level as Options['effort'] : undefined
     return { model: baseId, ...(effort ? { effort } : {}) }
   }
-  /** One request on a process of its own, started now, with `prompt` as its input. */
-  private async runOneShot(prompt: string, options: Options, controller: AbortController, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
+  /** One request on a process of its own, started now, with `prompt` (text or multimodal blocks) as its input. */
+  private async runOneShot(prompt: SDKUserMessage['message']['content'], options: Options, controller: AbortController, events: OneShotEvents, signal: AbortSignal): Promise<{ text: string }> {
     signal.throwIfAborted()
     // The entry is still the one admitted (the program its check read, its sign-in); the prompt is the process's input,
     // so it leaves as the process starts. The launch path is not compared: an npm install's script is not the program
     // its check read.
     events.sending()
-    const { query, close } = this.openOneShot(prompt, options, controller)
+    let input: OneShotInput | undefined
+    if (Array.isArray(prompt)) {
+      input = new OneShotInput()
+      input.push(prompt)
+    }
+    const { query, close } = this.openOneShot(input ?? (prompt as string), options, controller, input ? () => input.end() : undefined)
     const abort = (): void => close(signal.reason)
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort, { once: true })
@@ -1495,7 +1500,7 @@ export class ClaudeSubscriptionProviderService {
    * prompt (`OneShotInput.taken`) it may have sent it, so its failure is the request's (the handoff fence). The process
    * is closed afterwards either way.
    */
-  private async answerOnSpare(spare: OneShotSpare, message: string, events: OneShotEvents, signal: AbortSignal, requireSameAccount: () => void): Promise<{ text: string } | undefined> {
+  private async answerOnSpare(spare: OneShotSpare, message: SDKUserMessage['message']['content'], events: OneShotEvents, signal: AbortSignal, requireSameAccount: () => void): Promise<{ text: string } | undefined> {
     const abort = (): void => spare.close(signal.reason)
     if (signal.aborted) abort()
     else signal.addEventListener('abort', abort, { once: true })
@@ -4532,6 +4537,13 @@ function claudeImageBlocks(images: readonly ChatImageAttachment[]): Exclude<SDKU
     type: 'image' as const,
     source: { type: 'base64' as const, media_type: image.mimeType as 'image/png', data: image.data }
   }))
+}
+
+/** A one-shot request's user message: plain text, or text plus Claude base64 image blocks when images are attached. */
+function oneShotContent(text: string, images?: readonly ChatImageAttachment[]): SDKUserMessage['message']['content'] {
+  if (!images?.length) return text
+  const blocks = claudeImageBlocks(images)
+  return blocks.length ? [{ type: 'text', text }, ...blocks] : text
 }
 
 /**
