@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_METHODS } from '../../../../src/shared/bridge/routed'
 import type { BotAuthority, BotThreads } from '../../../../src/shared/bots/personal/authority'
+import type { InstanceSnapshot } from '../../../../src/shared/harness/status'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../../../src/mms/bots/ownerAsks'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
@@ -87,11 +88,11 @@ afterEach(() => {
 })
 
 /** What the owner's turns are handed is recorded; no turn runs. */
-function standInForTurns(): void {
+function standInForTurns(target = t.owner): void {
   startTurn = vi.fn().mockResolvedValue({ message: '', actions: [] })
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
+  vi.spyOn(target.orchestrator as unknown as Loose, 'startTurn').mockImplementation(((_session: unknown, request: Loose) =>
     startTurn({ input: request.input, permissionMode: request.permissionMode, agent: request.agent })) as never)
-  vi.spyOn(t.owner.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
+  vi.spyOn(target.orchestrator as unknown as Loose, 'runTurnOnSession').mockImplementation(((_session: unknown, input: Loose, _reuse: boolean, _display: boolean, opts: Loose) =>
     startTurn({ input, permissionMode: opts.permissionMode, agent: opts.agent })) as never)
 }
 
@@ -593,7 +594,7 @@ const PIP_LOOK = { colour: 'teal', accessory: 'crown' }
  * The owner's bot "Pip" on the caller, in a chat turn its owner's message started: its chat thread (no project), a live
  * run that holds the thread tools, and the tools it calls through the registry.
  */
-async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads, 'ownerAskLaunchAllowed' | 'ownerAskLaunchLimit' | 'ownerAskRemoteAllowed'>) {
+async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads, 'ownerAskLaunchAllowed' | 'ownerAskLaunchLimit' | 'ownerAskRemoteAllowed'>, configuredBotId?: string) {
   const chat = t.caller.threads.createThread(`Pip ${++seq}`, undefined, undefined, { permissionMode: 'auto' } as never)
   const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: chat.id, clientRequestId: `bot-send-${seq}`, source: 'gui' })
   if (sent.status !== 'accepted') throw new Error('bot run not accepted')
@@ -603,8 +604,9 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
   const bot = { activationId: `act-${seq}`, appTools: new Set(['thread_create', 'thread_send']), check: () => ({ ok: true }) } as unknown as BotAuthority
   t.caller.orchestrator.setBotThreads({
     roleOf: (threadId) => (threadId === chat.id ? 'activation' : undefined),
-    botOf: (threadId) => (threadId === chat.id ? { botId: 'bot-pip', name: 'Pip', look: PIP_LOOK } : undefined),
+    botOf: (threadId) => (threadId === chat.id ? { botId: configuredBotId ?? 'bot-pip', name: 'Pip', look: PIP_LOOK } : undefined),
     ownerTurn: () => ({ limit: ownerLimit }),
+    ...(configuredBotId ? { threadWorkModel: (id, work) => t.caller.personalBots!.threadWorkModel(id, work) } : {}),
     ...savedAsk
   })
   t.caller.orchestrator.appToolTurns.register(appTurn({ threadId: chat.id, runId: sent.runId, bot }))
@@ -617,6 +619,60 @@ async function botCaller(ownerLimit?: PermissionMode, savedAsk?: Pick<BotThreads
   }
   return { chat, host, runId: sent.runId, tool, create: (args: Record<string, unknown>) => tool('thread_create', { computer: t.node, projectId: ownerProject, title: 'Build', firstMessage: 'Build it.', ...args }) }
 }
+
+describe('the work model of a thread a personal bot starts', () => {
+  const worker = { instanceId: 'codex:worker', model: 'gpt-worker', effort: 'high' }
+  const models = ['gpt-worker', 'gpt-hard', 'gpt-custom', 'gpt-explicit']
+  let botId: string
+
+  beforeAll(async () => {
+    const bots = t.caller.personalBots!
+    const { bot } = await bots.service.create({ name: 'Worker test', look: PIP_LOOK, description: 'Work on projects.', clientRequestId: 'worker-model-test' })
+    botId = bot.id
+    bots.setOwnerSlots(botId, { medium: worker, hard: { ...worker, model: 'gpt-hard' }, talk: { ...worker, model: 'gpt-talk' } })
+    bots.setCustomSlot(botId, 'review', { ...worker, model: 'gpt-custom' })
+  })
+
+  it.each([false, true])('uses the configured model through thread_create (paired: %s)', async (remote) => {
+    const target = remote ? t.owner : t.caller
+    const projectId = remote ? ownerProject : t.caller.projects.openProject(repo.path).id
+    const instanceId = remote ? 'codex:other-computer' : worker.instanceId
+    t.caller.providerInstances.setEntry(worker.instanceId, { driver: 'codex', enabled: true })
+    target.providerInstances.setEntry(instanceId, { driver: 'codex', enabled: true })
+    const snapshot = {
+      instanceId, driver: 'codex', displayName: 'Codex for work', enabled: { effective: true },
+      install: { state: 'installed' }, runs: { state: 'yes' }, auth: { state: 'signed_in' }, caps: {},
+      models: { entries: models.map((id) => ({ id, label: id, capabilities: { efforts: ['high', 'low'] } })) }
+    } as InstanceSnapshot
+    let listed = [snapshot]
+    const snapshots = vi.spyOn(target.harness!.instances, 'snapshots').mockImplementation(async () => listed)
+    standInForTurns(target)
+    const { tool } = await botCaller(undefined, undefined, botId)
+    const create = async (key: string, extra: Record<string, unknown> = {}) => {
+      const result = await tool('thread_create', {
+        ...(remote ? { computer: t.node } : {}), projectId, title: 'Build', message: 'Build it.', clientRequestId: key, ...extra
+      })
+      expect(result.isError, JSON.stringify(result.body)).toBeUndefined()
+      if (remote) expect(result.body.firstMessage).toBe('sent')
+      else expect(result.body.firstMessage).toMatchObject({ sent: true })
+      const thread = target.threads.getThread(remote ? result.body.threadId.split(':').at(-1) : result.body.threadId)!
+      return thread
+    }
+    expect((await create('worker-usual')).modelOverride).toMatchObject({ instanceId, model: worker.model, effort: 'high' })
+    expect(snapshots).toHaveBeenCalledWith({ kind: 'project', projectId })
+    expect((await create('worker-level', { level: 'hard' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-hard' })
+    expect((await create('worker-custom', { level: 'hard', slot: 'review' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-custom' })
+    expect((await create('worker-explicit', { slot: 'review', instanceId, model: 'gpt-explicit', effort: 'low' })).modelOverride).toMatchObject({ instanceId, model: 'gpt-explicit', effort: 'low' })
+    if (remote) {
+      const thread = await create('worker-no-project', { projectId: null })
+      expect(thread.projectId).toBeFalsy()
+      expect(thread.modelOverride).toMatchObject({ instanceId, model: worker.model })
+    }
+    listed = [{ ...snapshot, models: { ...snapshot.models, entries: snapshot.models.entries.filter((model) => model.id !== worker.model) } }]
+    expect((await create('worker-missing')).modelOverride).toBeUndefined()
+    expect((await create('worker-usual')).modelOverride).toMatchObject({ instanceId, model: worker.model, effort: 'high' })
+  }, 90_000)
+})
 
 /** Who the turns there were handed messages from (the sender each message there is stored with), for the bot's chat. */
 const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => {

@@ -54,7 +54,8 @@ export function agentThreadFingerprint(request: AgentThreadRequest): string {
     // Only when set, so a creation stored before levels existed keeps its fingerprint.
     ...(request.effort ? [request.effort] : []),
     // The same for a bot's choice of `Thread.hidden`.
-    ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : [])
+    ...(request.hidden !== undefined ? [{ hidden: request.hidden }] : []),
+    ...(request.level || request.slot ? [{ level: request.level, slot: request.slot }] : [])
   ])
 }
 
