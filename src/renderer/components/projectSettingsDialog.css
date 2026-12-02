@@ -1,9 +1,11 @@
 .project-settings > .modal {
   width: min(620px, calc(100vw - 32px));
+  --settings-section-gap: var(--space-24);
+  --settings-row-y: var(--space-4);
 }
 
-.project-settings .settings-group + .settings-group {
-  margin-top: 24px;
+.project-settings > .modal > .modal-body > .settings-group:first-child {
+  padding-top: 0;
 }
 
 .project-settings .settings-group-rows > .settings-item {
@@ -14,11 +16,13 @@
   width: min(200px, 36vw);
 }
 
+.project-settings .settings-model-btn {
+  width: 100%;
+  justify-content: space-between;
+}
+
 .project-settings .settings-item-desc code {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .project-settings-icon {

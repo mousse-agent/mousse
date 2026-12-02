@@ -1,5 +1,6 @@
 import type { ChatSummary } from '../../../shared/chats'
 import type { BotChip, BotSummary } from '../../../shared/bots/personal/chat'
+import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
 import type { Project, Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { rollUpActivities, visibleThreads, isLocalOnlyThread } from '../../../shared/threadLineage'
@@ -91,7 +92,7 @@ export type ListsBot = BotSummary & { activity?: BotChip }
 export interface ListsSnapshot {
   kind: 'mousse.lists'
   version: number
-  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin'>>
+  projects: Array<Pick<Project, 'id' | 'name' | 'path' | 'order' | 'pinnedAt' | 'repositoryOrigin' | 'checkoutOf' | 'threadDefaults' | 'repositories' | 'iconOff' | 'iconPath'>>
   threads: Array<
     Pick<
       Thread,
@@ -427,7 +428,14 @@ export class MmsListsSource {
           path: project.path,
           order: project.order,
           pinnedAt: project.pinnedAt,
-          ...(own ? { repositoryOrigin: cachedProjectOrigin(project) } : {})
+          ...(own ? {
+            repositoryOrigin: cachedProjectOrigin(project),
+            checkoutOf: project.checkoutOf,
+            threadDefaults: project.threadDefaults,
+            repositories: project.repositories,
+            iconOff: project.iconOff,
+            iconPath: checkoutIconPath(project.iconPath)
+          } : {})
         })),
         // A bot the reader may not see is "a bot" on its threads, with no launcher (`withHiddenBots`).
         threads: withHiddenBots(threads.map((thread) => ({

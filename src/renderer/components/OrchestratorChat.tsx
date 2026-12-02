@@ -2258,20 +2258,24 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!request || state.profileId !== profileId) return
     const listed = state.projects.find((entry) => entry.id === project.id)
     const rows = state.projects.map((entry) => {
-      if (entry.id === project.id) return withProjectReplyOrigin(entry, project)
+      if (entry.id === project.id) {
+        const updated = withProjectReplyOrigin(entry, project)
+        return project.checkoutOf && !updated.checkoutOf ? { ...updated, checkoutOf: project.checkoutOf } : updated
+      }
       if (source && entry.id === source.id) return withProjectReplyOrigin(entry, source)
       return entry
     })
     if (!listed) rows.push(project)
     state.setProjects(rows)
     const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), rows)
+    const worktreeEnabled = project.threadDefaults?.worktreeEnabled ?? draft.worktreeEnabled
     if (node === HERE) {
-      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled: Boolean(draft.worktreeEnabled), ...(draft.localOnly ? { localOnly: true } : {}) })
+      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled, ...(draft.localOnly ? { localOnly: true } : {}) })
       return
     }
     // The project here it was added from is remembered, so going back to this computer restores it.
     const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), ...local })
+    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), worktreeEnabled, ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */

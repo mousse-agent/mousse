@@ -27,7 +27,9 @@ export function QuickActionKindIcon({ kind }: { kind: QuickActionKind }) {
 export function ActionsSection({ threadId }: SideCardSectionContext) {
   const { profileId, actions } = useQuickActions()
   const projects = useAppStore((state) => state.projects)
-  const projectId = useAppStore((state) => state.threads.find((thread) => thread.id === threadId)?.projectId)
+  const projectId = useAppStore((state) =>
+    state.composerWorkspaceDrafts[threadId ?? '__blank__']?.projectId ?? state.threads.find((thread) => thread.id === threadId)?.projectId
+  )
   const { groupOf } = useMemo(() => groupProjects(projects), [projects])
   const groupId = projectId ? groupOf.get(projectId) ?? projectId : undefined
   const visible = actions.filter((action) => !action.projectId || (groupId && (groupOf.get(action.projectId) ?? action.projectId) === groupId))

@@ -485,7 +485,7 @@ describe('Project settings → Checkouts', () => {
     expect(request).toHaveBeenCalledWith('projects.open', { path: second.path, checkoutLink: { id: first.id, name: first.name } })
     expect(settings.querySelector('[aria-label="Change folder for /p/Mousse"]')).toBeTruthy()
     expect(settings.querySelector('[aria-label="Change folder for /p/mousse-next"]')).toBeTruthy()
-    expect(host.querySelectorAll('.threads-sidebar-project-toggle')).toHaveLength(1)
+    expect([...host.querySelectorAll('.threads-sidebar-project-name')].filter((name) => name.textContent === 'Mousse')).toHaveLength(1)
   })
 
   it("asks for the project's new folder from its current one, and shows a refusal as a toast", async () => {

@@ -106,6 +106,12 @@ interface DraggedSidebarItem {
   feed?: boolean
 }
 
+function reorderProjectOf(thread: Pick<Thread, 'projectId'>, group: ProjectGroup | undefined): string | undefined {
+  // The daemon stores order separately inside each local checkout. A cross-device group still interleaves
+  // remote rows with its local rows when it has only one local checkout.
+  return group && group.members.filter((member) => !member.node).length <= 1 ? group.id : thread.projectId
+}
+
 const PROJECT_THREAD_PREVIEW_LIMIT = 5
 /** How long rows take to fold away on Show less (threads-sidebar.css, `.threads-sidebar-thread-list`). */
 const SHOW_LESS_MOTION_MS = 350
@@ -502,7 +508,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   const actionTabIndex = inTree ? -1 : undefined
   // Cards in the Threads tab can be dragged into an order of their own (archived and Needs me rows cannot).
   const feed = layout === 'card' && !isArchived && !inNeedsMe
-  const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: group?.id ?? thread.projectId, pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
+  const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: reorderProjectOf(thread, group), pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
   const treeKey = `thread:${thread.id}`
 
   return (
@@ -1418,9 +1424,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       await window.mousse.projects.reorder(ids.flatMap((id) => groupById.get(id)!.members.map((member) => member.id)))
       return
     }
-    // Reorder must include every thread in the group (including hidden drafts), the other computers' threads
-    // of the same repository among them; the project is the one that names the group.
-    const group = threads.filter((thread) => groupIdOf(thread.projectId) === dragged.projectId && !isPendingRowId(thread.id))
+    const group = threads.filter((thread) =>
+      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !isPendingRowId(thread.id)
+    )
     const ids = group.map((thread) => thread.id)
     ids.splice(ids.indexOf(dragged.id), 1)
     ids.splice(ids.indexOf(target.id) + (after ? 1 : 0), 0, dragged.id)

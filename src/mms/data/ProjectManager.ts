@@ -103,16 +103,30 @@ export class ProjectManager {
   }
 
   private applyCheckoutLink(project: Project, link: ProjectCheckoutLink): void {
-    const before = { ...project }
-    this.inheritCheckout(project, link)
-    delete project.iconDetectedAt
+    this.saveProjectChanges([project], (entry) => {
+      this.inheritCheckout(entry, link)
+      delete entry.iconDetectedAt
+    })
+  }
+
+  private localCheckouts(project: Project): Project[] {
+    const groupId = project.checkoutOf ?? project.id
+    return this.projects.filter((entry) => (entry.checkoutOf ?? entry.id) === groupId)
+  }
+
+  private saveProjectChanges(projects: Project[], update: (project: Project) => void): void {
+    const before = projects.map((project) => ({ ...project }))
     try {
+      projects.forEach(update)
       this.persist()
     } catch (error) {
-      for (const key of Object.keys(project) as Array<keyof Project>) {
-        if (!(key in before)) delete project[key]
-      }
-      Object.assign(project, before)
+      projects.forEach((project, index) => {
+        const prior = before[index]!
+        for (const key of Object.keys(project) as Array<keyof Project>) {
+          if (!(key in prior)) delete project[key]
+        }
+        Object.assign(project, prior)
+      })
       throw error
     }
   }
@@ -148,8 +162,7 @@ export class ProjectManager {
       throw new Error('Project name cannot be empty')
     }
 
-    project.name = trimmed
-    this.persist()
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => { entry.name = trimmed })
     return project
   }
 
@@ -199,11 +212,13 @@ export class ProjectManager {
   setProjectIcon(id: string, choice: ProjectIconChoice): Project {
     const project = this.getProject(id)
     if (!project) throw new Error(`Project not found: ${id}`)
-    delete project.iconPath
-    delete project.iconOff
-    if (choice.mode === 'off') project.iconOff = true
-    else if (choice.mode === 'custom') project.iconPath = toStoredIconPath(project.path, choice.path)
-    this.persist()
+    const path = choice.mode === 'custom' ? toStoredIconPath(project.path, choice.path) : undefined
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => {
+      delete entry.iconPath
+      delete entry.iconOff
+      if (choice.mode === 'off') entry.iconOff = true
+      else if (path) entry.iconPath = path
+    })
     return project
   }
 
@@ -235,15 +250,10 @@ export class ProjectManager {
   setSettings(id: string, { repositories, ...defaults }: ProjectSettingsChange): Project {
     const project = this.getProject(id)
     if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
-    const before = { threadDefaults: project.threadDefaults, repositories: project.repositories }
-    if (Object.keys(defaults).length) project.threadDefaults = { ...project.threadDefaults, ...defaults }
-    if (repositories !== undefined) project.repositories = repositories
-    try {
-      this.persist()
-    } catch (error) {
-      Object.assign(project, before)
-      throw error
-    }
+    this.saveProjectChanges(this.localCheckouts(project), (entry) => {
+      if (Object.keys(defaults).length) entry.threadDefaults = { ...entry.threadDefaults, ...defaults }
+      if (repositories !== undefined) entry.repositories = repositories
+    })
     return project
   }
 

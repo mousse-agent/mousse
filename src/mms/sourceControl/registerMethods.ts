@@ -1,3 +1,4 @@
+import { readCheckoutLink } from '../../shared/projectCheckoutLink'
 import { isSourceControlProvider, type SourceControlProviderStatus, type SourceControlStatus, type SourceRepositoryList } from '../../shared/sourceControl'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
@@ -122,18 +123,20 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
     method: 'sourceControl.clone',
     scope: 'profile',
     validate: (params) => {
-      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch'])
+      const raw = domainObject(params ?? {}, ['profileId', 'provider', 'repository', 'path', 'branch', 'checkoutLink'])
       const repository = raw.repository
       if (typeof repository !== 'string' || !repository || repository.length > 512) throw new DomainRpcError('invalid_params', 'repository is required')
       const branch = validBranch(raw.branch)
-      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), ...(branch ? { branch } : {}) }
+      const checkoutLink = readCheckoutLink(raw.checkoutLink)
+      if (raw.checkoutLink !== undefined && !checkoutLink) throw new DomainRpcError('invalid_params', 'Invalid checkout link')
+      return { provider: provider(raw.provider), repository, path: absolutePath(raw.path, 'path'), branch, checkoutLink }
     },
     handle: async (context: HandlerContext, params): Promise<CloneHereResult> => {
       const userRequested = requirePerson(context, 'Clone repository')
       const mms = context.mms
       const result = await cloneHere(params, {
         clone: (input, action) => mms.gitService.github.cloneRepository(input, action),
-        openProject: (path) => mms.projects.openProject(path),
+        openProject: (path) => mms.projects.openProject(path, params.checkoutLink),
         homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
         ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
       }, userRequested)

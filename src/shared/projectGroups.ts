@@ -1,6 +1,7 @@
 import type { Project } from './types'
+import { parseQualifiedId } from './threadRef'
 
-export type GroupableProject = Pick<Project, 'id' | 'node' | 'sameAs' | 'repositoryOrigin'>
+export type GroupableProject = Pick<Project, 'id' | 'node' | 'sameAs' | 'repositoryOrigin' | 'checkoutOf'>
 
 export function projectOriginOf(value: unknown): string | null | undefined {
   if (value === null) return null
@@ -38,5 +39,31 @@ export function projectGroupIds(projects: readonly GroupableProject[]): Map<stri
     const anchorOrigin = direct === undefined ? remembered.get(anchor.id) : direct
     groupOf.set(project.id, (anchorOrigin && byOrigin.get(anchorOrigin)?.id) || anchor.id)
   }
+  if (!projects.some((project) => project.checkoutOf)) return groupOf
+
+  // A deliberate link can join different repositories or folders without Git. Preserve inferred matches to
+  // those folders as well, while keeping every checkout's id available for thread creation.
+  const anchors = new Map<string, string>()
+  const joined = new Map<string, string>()
+  const root = (id: string) => {
+    while (joined.has(id)) id = joined.get(id)!
+    return id
+  }
+  for (const project of projects) {
+    const key = project.checkoutOf ?? parseQualifiedId(project.id)?.id ?? project.id
+    const group = root(groupOf.get(project.id)!)
+    const anchor = anchors.get(key)
+    if (anchor === undefined) anchors.set(key, group)
+    else if (root(anchor) !== group) joined.set(group, root(anchor))
+  }
+  const representative = new Map<string, GroupableProject>()
+  const candidates = new Set(groupOf.values())
+  for (const project of projects) {
+    if (!candidates.has(project.id)) continue
+    const key = root(project.id)
+    const first = representative.get(key)
+    if (!first || (first.node && !project.node)) representative.set(key, project)
+  }
+  for (const [id, group] of groupOf) groupOf.set(id, representative.get(root(group))!.id)
   return groupOf
 }

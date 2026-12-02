@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Project } from '../../shared/types'
+import { checkoutGroupId, checkoutLinkOf } from '../../shared/projectCheckoutLink'
+import { registerProjectCheckout } from '../lib/attachCheckout'
 import { projectOriginOf } from '../../shared/projectGroups'
 import { Folder, GitBranch, GitHub, RefreshCw } from '../lib/icons'
 import { addPlan, addTargets, cloneDestination, HERE, type AddTarget, type DraftProjectPlaces } from '../lib/addToMachine'
@@ -64,12 +66,20 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
     )
     return () => { live = false }
   }, [project.id, owner, reading])
-  const repository = source?.value
+  const from = projects.find((entry) => entry.id === project.id)
+  const link = from ? checkoutLinkOf(from) : undefined
+  const checkoutLink = checkoutGroupId(link?.id) ? link : undefined
+  const [pickedRepository, setPickedRepository] = useState<string>()
+  const repositories = from?.repositories
+  const selectedRepository = pickedRepository && repositories?.includes(pickedRepository) ? pickedRepository : repositories?.[0]
+  const repository = source?.value && selectedRepository && selectedRepository !== source.value.repository
+    ? { ...source.value, repository: selectedRepository, branch: undefined }
+    : source?.value
   // The projects of the computer picked: this computer's, or that computer's list once it is ready.
   const there: ComputerProjects | null = node === null ? null
     : node === HERE ? { kind: 'ready', revision: 0, live: true, projects: projects.filter((entry) => !entry.node) }
     : computerProjectsOf(lists, node)
-  const plan = node !== null && source?.value && there?.kind === 'ready' ? addPlan({ there: there.projects, node, from: project, source: source.value }) : null
+  const plan = node !== null && repository && there?.kind === 'ready' ? addPlan({ there: there.projects, node, from: project, source: repository }) : null
   const [useExisting, setUseExisting] = useState(true)
   // The clone's own folder on each computer: picked or typed there, else its projects folder and the repository's name.
   const [destinations, setDestinations] = useState<Record<string, string>>({})
@@ -86,7 +96,18 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
     setError('')
     if (plan.existing && useExisting) {
       const existing = projects.find((entry) => entry.id === plan.existing!.id)
-      if (existing) onAdded(node, existing)
+      if (!existing) return
+      if (!from || !checkoutLink) {
+        onAdded(node, existing)
+        return
+      }
+      setBusy(`Adding checkout on ${name}…`)
+      try {
+        onAdded(node, await registerProjectCheckout(from, node, existing.path))
+      } catch (failure) {
+        setError(remoteReason(failure, name))
+        setBusy(null)
+      }
       return
     }
     if (!plan.clone || !destination || folderProblem) return
@@ -95,7 +116,8 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
       const cloned = await sourceControlClient.clone(node, {
         repository: plan.clone.repository,
         path: destination,
-        ...(plan.clone.branch ? { branch: plan.clone.branch } : {})
+        ...(plan.clone.branch ? { branch: plan.clone.branch } : {}),
+        ...(checkoutLink ? { checkoutLink } : {})
       })
       const checkout = node === HERE ? cloned.project : { ...cloned.project, id: ensureQualified(node, cloned.project.id), node }
       const repositoryOrigin = projectOriginOf(source?.value?.repositoryOrigin)
@@ -188,6 +210,13 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
 
           {cloning && plan?.clone && (
             <>
+              {repositories && repositories.length > 1 && (
+                <Row title="Repository">
+                  <Select size="small" ariaLabel="Repository" value={repository?.repository} disabled={busy !== null}
+                    options={repositories.map((entry) => ({ value: entry, label: entry }))}
+                    onChange={(value) => { setPickedRepository(value); setDestinations({}); setError('') }} />
+                </Row>
+              )}
               {node !== null && (
                 <div className="settings-item add-machine-folder">
                   <span className="settings-item-title">Clone into</span>

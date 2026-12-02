@@ -10,10 +10,12 @@ import { FloatingPortal } from '../lib/floatingLayer'
 import { Folder, GitHub, Monitor, Pencil, Plus, Trash2 } from '../lib/icons'
 import { pickerProviders, projectScope, useProviderSnapshots } from '../lib/providerSnapshots'
 import type { ProjectGroup } from '../lib/projectGroups'
+import { shortenPathMiddle } from '../lib/projectTooltip'
 import { projectIconMenuActions } from '../lib/projectIconActions'
 import type { QuickAction } from '../lib/quickActions'
 import { remoteReason } from '../lib/remoteComputers'
 import { sourceControlClient } from '../lib/sourceControl'
+import { useAppStore } from '../stores/appStore'
 import { useQuickActions, useQuickActionsStore } from '../stores/quickActionsStore'
 import { ProjectIcon } from './ProjectIcon'
 import { QuickActionEditor } from './QuickActionEditor'
@@ -43,7 +45,7 @@ export function ProjectSettingsDialog({ group, onAddCheckout, onClose }: {
 }) {
   const { project, members } = group
   const { byNode, devices } = useComputers()
-  const localName = devices.find((device) => device.self)?.name ?? 'This computer'
+  const localName = useAppStore((state) => state.appInfo?.deviceName) ?? 'This computer'
   const computerName = (node?: string) => node ? byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : localName
   const { profileId, actions } = useQuickActions()
   const [editingAction, setEditingAction] = useState<{ action: QuickAction | null }>()
@@ -185,7 +187,7 @@ export function ProjectSettingsDialog({ group, onAddCheckout, onClose }: {
         }}><Plus size={14} /> Add checkout</button>
       }>
         {members.map((member) => <SettingsRow key={member.id} title={computerName(member.node)}
-          leading={<Monitor size={15} />} description={<code title={member.path}>{member.path}</code>}
+          leading={<Monitor size={15} />} description={<code title={member.path}>{shortenPathMiddle(member.path, 54)}</code>}
           control={
             <button type="button" className="settings-btn" disabled={member.offline || member.notShared}
               aria-label={`Change folder for ${member.path}`}
@@ -220,40 +222,40 @@ export function ProjectSettingsDialog({ group, onAddCheckout, onClose }: {
         onClose={() => setEditingAction(undefined)}
       />}
       <FloatingPortal>
-      {editingRepository && <RepositoryDialog
-        name={editingRepository.name}
-        onSave={(name) => updateSettings({ repositories: [...new Set([...repositories.filter((entry) => entry !== editingRepository.name), name])] })}
-        onDelete={editingRepository.name ? () => updateSettings({ repositories: repositories.filter((entry) => entry !== editingRepository.name) }) : undefined}
-        onClose={() => setEditingRepository(undefined)}
-      />}
-      {addingCheckout && <Modal open title="Add checkout" onClose={() => setAddingCheckout(false)} className="settings-scope">
-        <SettingsGroup>
-          {availableComputers.map((computer) => <SettingsRow key={computer.node} title={computer.name} leading={<Monitor size={15} />}
-            control={<button type="button" className="settings-btn" disabled={!computer.online} onClick={() => {
-              setAddingCheckout(false)
-              setFolder({ kind: 'add', node: computer.node })
-            }}>Choose folder</button>} />)}
-        </SettingsGroup>
-      </Modal>}
-      {folder && <RemoteProjectDialog
-        deviceName={folderComputer}
-        title={folder.kind === 'change' ? 'Change checkout folder' : 'Add checkout'}
-        submitLabel={folder.kind === 'change' ? 'Choose' : 'Add'}
-        recents={[]}
-        browse={(path) => sourceControlClient.browse(folderNode ?? '', path).catch((error: unknown) => {
-          throw new Error(remoteReason(error, folderComputer))
-        })}
-        onSubmit={async (path) => {
-          try {
-            if (folder.kind === 'change') await window.mousse.projects.setFolder(folder.project.id, path)
-            else await onAddCheckout(project, folder.node, path)
-          } catch (error) {
-            return ipcErrorLine(error) || remoteReason(error, folderComputer)
-          }
-          return undefined
-        }}
-        onClose={() => setFolder(undefined)}
-      />}
+        {editingRepository && <RepositoryDialog
+          name={editingRepository.name}
+          onSave={(name) => updateSettings({ repositories: [...new Set([...repositories.filter((entry) => entry !== editingRepository.name), name])] })}
+          onDelete={editingRepository.name ? () => updateSettings({ repositories: repositories.filter((entry) => entry !== editingRepository.name) }) : undefined}
+          onClose={() => setEditingRepository(undefined)}
+        />}
+        {addingCheckout && <Modal open title="Add checkout" onClose={() => setAddingCheckout(false)} className="settings-scope">
+          <SettingsGroup>
+            {availableComputers.map((computer) => <SettingsRow key={computer.node} title={computer.name} leading={<Monitor size={15} />}
+              control={<button type="button" className="settings-btn" disabled={!computer.online} onClick={() => {
+                setAddingCheckout(false)
+                setFolder({ kind: 'add', node: computer.node })
+              }}>Choose folder</button>} />)}
+          </SettingsGroup>
+        </Modal>}
+        {folder && <RemoteProjectDialog
+          deviceName={folderComputer}
+          title={folder.kind === 'change' ? 'Change checkout folder' : 'Add checkout'}
+          submitLabel={folder.kind === 'change' ? 'Choose' : 'Add'}
+          recents={[]}
+          browse={(path) => sourceControlClient.browse(folderNode ?? '', path).catch((error: unknown) => {
+            throw new Error(remoteReason(error, folderComputer))
+          })}
+          onSubmit={async (path) => {
+            try {
+              if (folder.kind === 'change') await window.mousse.projects.setFolder(folder.project.id, path)
+              else await onAddCheckout(project, folder.node, path)
+            } catch (error) {
+              return ipcErrorLine(error) || remoteReason(error, folderComputer)
+            }
+            return undefined
+          }}
+          onClose={() => setFolder(undefined)}
+        />}
       </FloatingPortal>
     </Modal>
   )
@@ -264,14 +266,14 @@ export function CheckoutPickerDialog({ checkouts, onPick, onClose }: {
   onPick: (id: string) => void
   onClose: () => void
 }) {
-  const { byNode, devices } = useComputers()
-  const localName = devices.find((device) => device.self)?.name ?? 'This computer'
+  const { byNode } = useComputers()
+  const localName = useAppStore((state) => state.appInfo?.deviceName) ?? 'This computer'
   return (
     <Modal open className="settings-scope project-settings" title="Choose checkout" onClose={onClose}>
       <SettingsGroup>
         {checkouts.map((checkout) => <SettingsRow key={checkout.id}
           title={checkout.node ? byNode[checkout.node]?.name ?? UNKNOWN_COMPUTER_NAME : localName}
-          description={<code title={checkout.path}>{checkout.path}</code>}
+          description={<code title={checkout.path}>{shortenPathMiddle(checkout.path, 54)}</code>}
           leading={<Monitor size={15} />}
           control={<button type="button" className="settings-btn" disabled={checkout.offline || checkout.notShared}
             aria-label={`Start thread in ${checkout.path}`} onClick={() => onPick(checkout.id)}>Start thread</button>} />)}

@@ -81,7 +81,7 @@ export function draftProjectPlaces(
     : undefined
   const source = local ?? there
   if (!source) return undefined
-  if (!local && !source.repositoryOrigin) return { source, here: false, computers: new Map([[source.node!, 'yes']]), unlisted: 'no' }
+  if (!local && !source.repositoryOrigin && !source.checkoutOf) return { source, here: false, computers: new Map([[source.node!, 'yes']]), unlisted: 'no' }
   const groups = projectGroupIds(projects)
   const computers = computersWithProject(lists, source.id, groups)
   if (there?.node) computers.set(there.node, 'yes')

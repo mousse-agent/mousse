@@ -1,3 +1,4 @@
+import { projectGroupIds } from '../../shared/projectGroups'
 import type { QuickAction } from './quickActions'
 import { useAppStore } from '../stores/appStore'
 import { composerThreadActions } from './composerThreadActions'
@@ -318,6 +319,16 @@ export async function executeBashInNewTerminal(action: QuickAction, profileId: s
 }
 
 export async function executeQuickAction(action: QuickAction, profileId: string): Promise<void> {
+  if (action.projectId) {
+    const store = requireActiveProfile(profileId)
+    const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
+    const draft = store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__']
+    const checkout = composerWorkspaceFor(draft, thread, store.projects).projectId
+    const groups = projectGroupIds(store.projects)
+    if (!checkout || (groups.get(checkout) ?? checkout) !== (groups.get(action.projectId) ?? action.projectId)) {
+      throw new Error('Open a thread in this project to run the action.')
+    }
+  }
   if (action.kind === 'send-new-chat') return executeSendInNewChat(action, profileId)
   if (action.kind === 'bash') return executeBashInNewTerminal(action, profileId)
   return executeSendInCurrentChat(action, profileId)

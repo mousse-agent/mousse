@@ -1,3 +1,4 @@
+import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type {
@@ -42,7 +43,7 @@ export const sourceControlClient = {
   signOut: (provider: SourceControlProviderId) => request<SourceControlProviderStatus>('sourceControl.signOut', THIS_COMPUTER, { provider }),
   repositories: (provider: SourceControlProviderId, refresh = false, computer = THIS_COMPUTER) =>
     request<SourceRepositoryList>('sourceControl.repositories', computer, refresh ? { provider, refresh: true } : { provider }),
-  clone: (computer: string, input: { repository: string; path: string; branch?: string }) =>
+  clone: (computer: string, input: { repository: string; path: string; branch?: string; checkoutLink?: ProjectCheckoutLink }) =>
     request<RemoteClone>('sourceControl.clone', computer, { provider: 'github', ...input }),
   /**
    * A project's GitHub repository and branch, for a clone on another computer: read where the project is, so another

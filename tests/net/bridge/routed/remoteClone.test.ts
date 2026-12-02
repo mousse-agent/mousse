@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { projectGroupIds } from '../../../../src/shared/projectGroups'
 import { GitHubService } from '../../../../src/mms/git/GitHubService'
 import { GitHubAccount } from '../../../../src/mms/git/GitHubAccount'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
@@ -102,6 +103,26 @@ describe('Clone on another computer', () => {
     expect(source).toEqual({ repository: 'acme/web-app', branch: 'feature/login', repositoryOrigin: expect.stringMatching(/^origin_[a-f0-9]{64}$/) })
     // The caller has no such project: a read of it here is not found, so the answer above came from the owner.
     expect((await t.refused(t.dispatch('sourceControl.projectSource', { projectId: project.id }))).code).toBe('not_found')
+  }, 60_000)
+
+  it('registers a linked checkout with its project name in the reply and in the list, without a Git match', async () => {
+    const sourcePath = join(folder, 'linked-project-source')
+    const path = join(folder, 'linked-project-checkout')
+    mkdirSync(sourcePath)
+    mkdirSync(path)
+    const source = t.caller.projects.openProject(sourcePath)
+    const checkoutLink = { id: source.id, name: 'Customer portal', iconOff: true, worktreeEnabled: false }
+    const { project } = await t.dispatch('projects.open', { node: t.node, path, checkoutLink })
+    expect(project).toMatchObject({ checkoutOf: source.id, name: checkoutLink.name, path })
+    expect(projectGroupIds([source, project]).get(project.id)).toBe(source.id)
+    await vi.waitFor(async () => {
+      const { projects } = await t.dispatch('projects.list', {})
+      const listed = projects.find((entry: { id: string }) => entry.id === project.id)
+      expect(listed).toMatchObject({
+        checkoutOf: source.id, name: checkoutLink.name, path, iconOff: true, threadDefaults: { worktreeEnabled: false }
+      })
+      expect(projectGroupIds(projects).get(project.id)).toBe(source.id)
+    }, { timeout: 15_000 })
   }, 60_000)
 
   it('identifies the actual checkout in the first clone reply and their private lists', async () => {
