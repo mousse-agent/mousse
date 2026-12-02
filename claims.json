@@ -18,6 +18,22 @@
       "expiresAt": "2026-12-01T08:15:08.137Z"
     },
     {
+      "task": "bot-command-history",
+      "session": "Animatrix-146263",
+      "machine": "Animatrix",
+      "branch": "bot-command-history",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/renderer/components/BackgroundWorkRow.tsx",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/store/BotStore.ts",
+        "src/shared/bots/personal/cards.ts",
+        "src/shared/bots/personal/wakes.ts"
+      ],
+      "claimedAt": "2026-12-02T06:06:56.916Z",
+      "expiresAt": "2026-12-02T08:06:56.916Z"
+    },
+    {
       "task": "cross-device-projects",
       "session": "Animatrix-0c4001",
       "machine": "Animatrix",
