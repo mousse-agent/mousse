@@ -56,6 +56,30 @@ describe('reversible lifecycle moves and recovery', () => {
     expect(store.require('task').operations).toEqual([])
   })
 
+  it('keeps a completed in-place trash receipt after restore and does not fence the restored task on replay', async () => {
+    const { coordinator, store } = fixture()
+    const request = { taskId: 'task', operationId: 'trash-chat', expectedGeneration: 1, chatOnly: true }
+    await coordinator.trash(request)
+    const receipt = coordinator.getOperationResult('task', request.operationId)
+    await coordinator.restore({ taskId: 'task', operationId: 'restore-chat', expectedGeneration: 2 })
+    expect(coordinator.getOperationResult('task', request.operationId)).toEqual(receipt)
+    expect(receipt).toMatchObject({ state: 'trashed', generation: 2 })
+    await coordinator.trash(request)
+    expect(store.require('task')).toMatchObject({ state: 'active', generation: 3 })
+  })
+
+  it('installs an in-place fence after a rejected move even when the clock went backward', async () => {
+    let first = true
+    const { coordinator, store, location } = fixture({ drain: async () => {
+      if (first) { first = false; throw new Error('rejected move') }
+    } })
+    await expect(coordinator.trash({ taskId: 'task', operationId: 'older-request' })).rejects.toThrow('rejected move')
+    store.update('task', (record) => { record.operations[0]!.startedAt = '2099-01-01T00:00:00.000Z' })
+    const trashed = await coordinator.trash({ taskId: 'task', operationId: 'newer-request', chatOnly: true, expectedGeneration: 1 })
+    expect(trashed).toMatchObject({ state: 'trashed', generation: 2, location })
+    expect(coordinator.getOperationResult('task', 'newer-request')).toMatchObject({ state: 'trashed', generation: 2 })
+  })
+
   it('does not carry unsettled lock files or clear queued input on a failed move', async () => {
     const { location, store, coordinator } = fixture()
     atomicWriteJsonSync(join(location, 'queue.json'), [{ id: 'queued-user-input' }])

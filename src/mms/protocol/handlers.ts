@@ -27,7 +27,7 @@ import { appletJsonBytes, APPLET_STATE_LIMIT } from '../../shared/applets'
 import { ConversationActionService } from '../actions/ConversationActionService'
 import { assertHeldThreadLease, withGitMutationLocks } from '../actions/GitOperationCoordinator'
 import { tryAcquireExecutionLease, waitAcquireExecutionLease, type ThreadLeaseHandle, heartbeatExecutionLease, releaseExecutionLeaseHandle, getExecutionLeasePath, isExecutionLeaseHeld, leaseBusyMessage, readLeaseOwner } from '../queue/ThreadExecutionLease'
-import { clearCleanupMarker, readCleanupMarker } from '../lifecycle/StorageCleanupService'
+import { clearCleanupMarker, DELETED_CHAT_CLEANUP_KEY_PREFIX, readCleanupMarker } from '../lifecycle/StorageCleanupService'
 import { WorktreeRetirementService } from '../lifecycle/WorktreeRetirementService'
 import { enableVersionedLifecycleWriter, withThreadLifecyclePath } from '../queue/ThreadLifecycleAdmission'
 import { ThreadTerminalWriters } from '../terminals/threadTerminalWriter'
@@ -6658,7 +6658,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       // After the start's lifecycle pass, which finishes and checks the same records.
       await ctx.mms.untilStartupLifecycleDone()
-      return { report: await ctx.mms.storageCleanup.run('manual', p.token === undefined ? undefined : { plan: asPlanToken(p.token) }) }
+      const plan = p.token === undefined ? undefined : asPlanToken(p.token)
+      if (plan?.keys.some((key) => key.startsWith(DELETED_CHAT_CLEANUP_KEY_PREFIX)) && !deleteByPerson(ctx))
+        throw new DomainRpcError('forbidden', 'Confirm cleanup of deleted threads in the Mousse app.')
+      return { report: await ctx.mms.storageCleanup.run('manual', plan ? { plan } : undefined) }
     }
     // Dry run: what a run would remove or keep now. Changes nothing, so it is open to any local client too.
     // The token is what a confirmed run is bounded by.

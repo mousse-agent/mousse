@@ -32,7 +32,7 @@ export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
   if (request.kind === 'one') {
     return {
       title: `Delete “${request.thread.name}”?`,
-      body: `Deletes it and its subagent threads for good. ${WORKTREES_STAY}`,
+      body: `Deletes this chat, its attachments and subagent chats. ${WORKTREES_STAY}`,
       confirm: 'Delete'
     }
   }
@@ -40,7 +40,9 @@ export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
   const threads = count === 1 ? 'thread' : 'threads'
   return {
     title: `Delete ${count} archived ${threads}?`,
-    body: `Deletes ${count === 1 ? 'it and its' : 'them and their'} subagent threads for good. ${WORKTREES_STAY}`,
+    body: count === 1
+      ? 'Deletes this chat, its attachments and subagent chats. ' + WORKTREES_STAY
+      : 'Deletes these chats, their attachments and subagent chats. ' + WORKTREES_STAY,
     confirm: count === 1 ? 'Delete' : `Delete ${count}`
   }
 }

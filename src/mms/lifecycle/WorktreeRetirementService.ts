@@ -1774,7 +1774,7 @@ export class WorktreeRetirementService {
   private registered(manifest: WorktreeReconstructionManifest): Promise<boolean> { return worktreeRegisteredAsync(manifest.commonDir, manifest.worktreePath) }
   private verifySource(input: RetirementInput, purging = false): { baseSha?: string; resultSha?: string } {
     const task = this.store.require(input.taskId)
-    if (['purged', 'blocked'].includes(task.state) || task.state === 'purge-started' && (!purging || !task.purge?.items.some((item) => item.kind === 'worktree' && item.identity === input.worktreePath && item.status === 'pending'))) throw new Error('Workspace owner is unavailable for retirement or recall')
+    if ((task.state === 'purged' && !task.conversationDeleted) || task.state === 'blocked' || task.state === 'purge-started' && (!purging || !task.purge?.items.some((item) => item.kind === 'worktree' && item.identity === input.worktreePath && item.status === 'pending'))) throw new Error('Workspace owner is unavailable for retirement or recall')
     // Locate a moved source by its relative position in the stable owner history.
     let sourcePath = input.sourcePath
     for (const location of task.locations) { const rel = relative(location, sourcePath); if (rel && !rel.startsWith('..') && !isAbsolute(rel)) { sourcePath = join(task.location, rel); break } }
@@ -1986,7 +1986,8 @@ export class WorktreeRetirementService {
     }
     if (!ownership.cleanupTaskId) throw new Error('Retirement requires task execution ownership or an exact cleanup reservation')
     const cleanup = this.store.require(ownership.cleanupTaskId)
-    if (!['trashed', 'purge-started'].includes(cleanup.state) || cleanup.generation !== ownership.cleanupGeneration || cleanup.cleanupOwner?.token !== ownership.cleanupToken || cleanup.cleanupOwner?.pid !== process.pid || cleanup.cleanupOwner?.processInstanceId !== PROCESS_INSTANCE_ID) throw new Error('Retirement cleanup ownership was lost')
+    const reservedState = cleanup.state === 'trashed' || cleanup.state === 'purge-started' || cleanup.state === 'purged' && cleanup.conversationDeleted
+    if (!reservedState || cleanup.generation !== ownership.cleanupGeneration || cleanup.cleanupOwner?.token !== ownership.cleanupToken || cleanup.cleanupOwner?.pid !== process.pid || cleanup.cleanupOwner?.processInstanceId !== PROCESS_INSTANCE_ID) throw new Error('Retirement cleanup ownership was lost')
     let owner = task
     const seen = new Set<string>()
     while (owner.taskId !== cleanup.taskId) {

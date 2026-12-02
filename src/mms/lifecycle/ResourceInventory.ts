@@ -30,6 +30,8 @@ const digest = (value: string): string => createHash('sha256').update(value).dig
 export interface ResourceInventoryOptions {
   /** Additional known source containers; never walk browser caches or repository files. */
   sourceRoots?: string[]
+  /** The caller removes only private chat data. Shared profile records are outside that operation. */
+  threadLocal?: boolean
   /**
    * The caller leaves the task's worktrees where they are (a delete that keeps the work): they are listed but not
    * verified, so a missing checkout, a drive that is not connected or a broken `.git` blocks nothing.
@@ -821,8 +823,8 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     yield
     yield* inventoryTask(task)
   }
-  const config = source(join(store.profileHome, 'mousse.conf'), false, true)
-  const scheduledRuntime = source(join(store.profileHome, 'scheduled', 'jobs-runtime.json'), false, true)
+  const config = options.threadLocal ? undefined : source(join(store.profileHome, 'mousse.conf'), false, true)
+  const scheduledRuntime = options.threadLocal ? undefined : source(join(store.profileHome, 'scheduled', 'jobs-runtime.json'), false, true)
   if (config) {
     if (pass) {
       if (!pass.scheduledJobs) {
@@ -855,7 +857,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
       }
     }
   }
-  const sourceRoots = options.sourceRoots ?? [join(store.profileHome, 'workflow-agent-bindings'), join(store.profileHome, 'workflow-admissions'), join(store.profileHome, 'platform', 'workflows'), join(store.profileHome, 'workflow-runs'), join(store.profileHome, 'agent-runs'), join(store.profileHome, 'scheduled'), join(store.profileHome, 'browser', 'artifact-index')]
+  const sourceRoots = options.threadLocal ? [] : options.sourceRoots ?? [join(store.profileHome, 'workflow-agent-bindings'), join(store.profileHome, 'workflow-admissions'), join(store.profileHome, 'platform', 'workflows'), join(store.profileHome, 'workflow-runs'), join(store.profileHome, 'agent-runs'), join(store.profileHome, 'scheduled'), join(store.profileHome, 'browser', 'artifact-index')]
   const processSourceRecord = (path: string, data: JsonObject, owner: string, precomputed?: { raw: string; digest: string }): void => {
     try {
       let found: { source: ResourceSource; data: unknown } | undefined
@@ -933,7 +935,7 @@ export function* inventorySteps(store: ResourceLifecycleStore, record: TaskLifec
     } catch (error) { result.blockers.push(`Cannot verify source container ${relative(store.profileHome, path)}: ${(error as Error).message}`) }
   }
   const artifactIndexRoot = join(store.profileHome, 'browser', 'artifact-index')
-  if (pass && !options.sourceRoots) {
+  if (pass && !options.threadLocal && !options.sourceRoots) {
     if (!pass.sourceIndex) {
       const globalBlockers: string[] = []
       const byOwner = new Map<string, IndexedSourceRecord[]>()

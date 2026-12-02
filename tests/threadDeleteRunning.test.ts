@@ -268,7 +268,7 @@ describe('deleting a thread while its turn runs', () => {
     }
   })
 
-  it('keeps a thread unarchived while the delete waited for a busy profile', async () => {
+  it.each([false, true])('keeps a thread unarchived while Delete waits for a busy profile (confirmed: %s)', async (discard) => {
     const p = await profile()
     let release = () => {}
     let poll: Promise<unknown> | undefined
@@ -292,7 +292,7 @@ describe('deleting a thread while its turn runs', () => {
         }
         return trash(...args)
       })
-      await expect(p.f.rpc.request('threads.delete', { threadId: target.id })).rejects.toThrow('Archive the thread before deleting it')
+      await expect(p.f.rpc.request('threads.delete', { threadId: target.id, discard })).rejects.toThrow('Archive the thread before deleting it')
       expect(tries).toBe(1)
       expect(p.f.services.threads.getThread(target.id)?.archivedAt).toBeUndefined()
       expect(p.f.services.threads.lifecycleStore.get(target.id)?.state ?? 'active').toBe('active')
