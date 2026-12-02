@@ -173,7 +173,7 @@ import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLa
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
-import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
@@ -6841,7 +6841,17 @@ export class OrchestratorService extends EventEmitter {
       selection = { instanceId: input.instanceId!, model: input.model, effort: input.effort }
     } else if (bot) {
       const pick = this.botThreads?.threadWorkModel?.(bot.botId, input)
+      let versions: Record<string, number> | undefined
       if (pick) {
+        try {
+          versions = await this.remoteComputers.versions?.(computer.node)
+        } catch (error) {
+          const failed = remoteThreadRefusal(error, computer.name)
+          return refuse(failed.code, failed.message, at)
+        }
+      }
+      // Earlier versions also save the pick as the owner's default.
+      if (pick && (versions?.['threads.setModel'] ?? 0) >= ROUTED_AGENT_THREAD_MODEL_SINCE) {
         const scope: ProviderScope = project.projectId ? { kind: 'project', projectId: project.projectId } : { kind: 'device' }
         const listed = await this.remoteModelSnapshots(computer, scope)
         if (!listed.ok) return refuse(listed.code, listed.message, at)

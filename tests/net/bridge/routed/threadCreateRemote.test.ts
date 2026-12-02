@@ -671,6 +671,21 @@ describe('the work model of a thread a personal bot starts', () => {
       const thread = await create('worker-no-project', { projectId: null })
       expect(thread.projectId).toBeFalsy()
       expect(thread.modelOverride).toMatchObject({ instanceId, model: worker.model })
+
+      // A version 3 owner accepts the agent mark, but a model write would also change its default.
+      const client = t.client()
+      const versions = client.versions.bind(client)
+      const older = vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
+        ...await versions(node, session),
+        'threads.setModel': 3
+      }))
+      try {
+        const olderThread = await create('worker-older-target')
+        expect(olderThread.modelOverride).toEqual(defaultModel)
+        expect(target.providerInstances.migrate(lastUsedChatModel(target.settings.get()))).toEqual(defaultModel)
+      } finally {
+        older.mockRestore()
+      }
     }
     listed = [{ ...snapshot, models: { ...snapshot.models, entries: snapshot.models.entries.filter((model) => model.id !== worker.model) } }]
     const fallback = await create('worker-missing')

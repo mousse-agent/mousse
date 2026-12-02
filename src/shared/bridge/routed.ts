@@ -178,6 +178,9 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
  */
 export const ROUTED_AGENT_KEY = 'agent'
 
+/** From this version a marked model change applies to the thread without saving a profile default. */
+export const ROUTED_AGENT_THREAD_MODEL_SINCE = 4
+
 /**
  * The rows of a remote subagent's calls that take `agent`, and the version of each that added it: a computer that has them
  * all takes a subagent's calls marked (`takesAgentMark`). `threads.archive` takes it too, apart (`ROUTED_AGENT_ARCHIVE_SINCE`).
@@ -609,8 +612,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   ),
   // `ifRevision` (version 2): applied only while the thread's settings revision is that one. An owner from before it is
   // never sent the call without it: the caller refuses it as outdated (`RoutedClient.unsupportedKey`).
-  // Version 3: `agent` (`ROUTED_AGENT_KEY`).
-  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], { version: 3, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
+  // Version 3: `agent` (`ROUTED_AGENT_KEY`). Version 4 keeps the profile default on a marked call.
+  'threads.setModel': chat('thread', ['threadId', 'model', 'ifRevision', ROUTED_AGENT_KEY], { version: ROUTED_AGENT_THREAD_MODEL_SINCE, since: { ifRevision: 2, [ROUTED_AGENT_KEY]: 3 } }),
   // Version 2 accepts `mode: 'auto'` (issue #419); a caller sends an older owner `accept_edits` instead
   // (`routedParamsForOwner`).
   // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
