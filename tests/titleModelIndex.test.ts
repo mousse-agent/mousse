@@ -63,10 +63,9 @@ function rank(snapshots: InstanceSnapshot[], options: { models?: Record<string, 
 const ids = (candidates: Array<{ instanceId: string; model: string }>) => candidates.map((candidate) => `${candidate.instanceId}/${candidate.model}`)
 
 describe('ranking', () => {
-  it('held routes first (Claude, Codex, Pi by provider, Bedrock, Cursor, OpenCode), then Grok, Antigravity and any ACP agent; small models first within each', () => {
+  it('held routes first (Claude, Codex, Pi by provider, Bedrock, Grok Build, OpenCode), then Antigravity and any ACP agent; small models first within each', () => {
     const ranked = rank([
       snapshot({ instanceId: 'acp:other', driver: 'acp' as InstanceSnapshot['driver'] }),
-      snapshot({ instanceId: 'grok', driver: 'grok' as InstanceSnapshot['driver'] }),
       snapshot({ instanceId: 'opencode:opencode', driver: 'opencode' as InstanceSnapshot['driver'] }),
       snapshot({ instanceId: 'cursor', driver: 'cursor' as InstanceSnapshot['driver'] }),
       piSnapshot('pi:amazon-bedrock'),
@@ -87,7 +86,6 @@ describe('ranking', () => {
       'pi:amazon-bedrock/bedrock-model',
       'cursor/cursor-model',
       'opencode:opencode/opencode/big-pickle',
-      'grok/grok-model',
       'antigravity/gemini-3.8-flash', 'antigravity/gemini-4-hydrogen', 'antigravity/gemini-4-neon',
       'acp:other/other-model'
     ])

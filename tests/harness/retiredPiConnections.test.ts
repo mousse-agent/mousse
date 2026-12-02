@@ -314,7 +314,7 @@ describe('retired legacy-only Pi connections', () => {
     await expect(profile.harness.instances.signIn('pi:cursor', 'api_key')).rejects.toMatchObject({ code: 'provider_retired' })
     expect(await profile.providerAuth.runApiKeyLogin(new LoginSession('retired-key'), 'openai-codex')).toMatchObject({ success: false, error: expect.stringContaining('Move it to Codex') })
     expect(await profile.providerAuth.runOAuthLogin(new LoginSession('retired-oauth'), 'openai-codex')).toMatchObject({ success: false })
-    await expect(profile.providerAuth.setApiKey('cursor', 'typed-key')).rejects.toThrow('Move it to Cursor')
+    await expect(profile.providerAuth.setApiKey('cursor', 'typed-key')).rejects.toThrow('Move it to Grok Build')
     expect(profile.authUnchanged()).toBe(true)
     expect(requests).toEqual([])
   })

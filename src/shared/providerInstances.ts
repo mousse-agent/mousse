@@ -362,7 +362,9 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
 const RETIRED_DEFAULT_NAMES: Partial<Record<ProviderDriverKind, { old: string; now: string }>> = {
   codex: { old: 'ChatGPT subscription', now: 'Codex' },
   // Cursor is now Grok Build: "Cursor 2" reads "Grok Build 2".
-  cursor: { old: 'Cursor', now: 'Grok Build' }
+  cursor: { old: 'Cursor', now: 'Grok Build' },
+  // A saved Grok CLI entry ("Grok 2") reads "Grok CLI 2", never as Grok Build beside it.
+  grok: { old: 'Grok', now: 'Grok CLI' }
 }
 
 /** `name` with a retired default replaced by the current one (`RETIRED_DEFAULT_NAMES`). */

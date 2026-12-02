@@ -481,10 +481,10 @@ describe('Add provider choices', () => {
     expect(buttons(html)).toEqual(['Use a different executable', 'Add'])
   })
 
-  it('adds Cursor without an executable to find: it ships with Mousse', () => {
+  it('adds Grok Build without an executable to find: it ships with Mousse', () => {
     const choice = addChoices([claude, codex, antigravity], []).find((entry) => entry.key === 'new:cursor')
     const html = connect(choice)
-    expect(html).toContain('Cursor ships with Mousse. Sign in after adding.')
+    expect(html).toContain('Grok Build ships with Mousse. Sign in after adding.')
     expect(buttons(html)).toEqual(['Add'])
   })
 

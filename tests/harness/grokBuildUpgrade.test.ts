@@ -57,6 +57,8 @@ describe('a saved Grok CLI entry', () => {
     const status = describeStatus(grok)
     expect(status.nextStep).toBeNull()
     expect(status.detail).toContain('Grok Build')
+    // Its name is the one the person gave it; a default "Grok" would read "Grok CLI".
+    expect(grok.displayName).toBe('Grok work')
     // Grok Build itself is listed and on.
     const build = (await harness.instances.snapshots(DEVICE)).find((snapshot) => snapshot.instanceId === 'cursor')!
     expect(build.displayName).toMatch(/^Grok Build/)
@@ -110,16 +112,19 @@ describe('an existing Cursor entry', () => {
     const stored = {
       cursor: { driver: 'cursor', enabled: true, config: { displayName: 'Cursor', home: 'default' } },
       'cursor:two': { driver: 'cursor', enabled: true, config: { displayName: 'Cursor 2', home: 'default' } },
-      'cursor:mine': { driver: 'cursor', enabled: false, config: { displayName: 'Cursor at work', home: 'default' } }
+      'cursor:mine': { driver: 'cursor', enabled: false, config: { displayName: 'Cursor at work', home: 'default' } },
+      // A Grok CLI entry under its old default name never reads like Grok Build beside it.
+      'grok:old': { driver: 'grok', enabled: true, config: { displayName: 'Grok 2', home: 'private' } }
     }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: () => { throw new Error('nothing is rewritten') } } })
-    const harness = testHarness({ drivers: [cursorDriver()], instances, profileHome })
+    const harness = testHarness({ drivers: [cursorDriver(), replacedGrokDriver()], instances, profileHome })
     harnesses.push(harness)
     const shown = (await harness.instances.snapshots(DEVICE)).map((snapshot) => [snapshot.instanceId, snapshot.driver, snapshot.displayName, snapshot.enabled.device])
     expect(shown).toEqual([
       ['cursor', 'cursor', 'Grok Build', true],
       ['cursor:two', 'cursor', 'Grok Build 2', true],
-      ['cursor:mine', 'cursor', 'Cursor at work', false]
+      ['cursor:mine', 'cursor', 'Cursor at work', false],
+      ['grok:old', 'grok', 'Grok CLI 2', false]
     ])
   })
 })
