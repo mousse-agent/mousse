@@ -170,9 +170,9 @@ html[data-theme='high-contrast'] :is(.settings-page, .settings-scope) {
 
 /* ---------- Nav ---------- */
 .settings-nav {
-  flex: 0 0 216px;
-  width: 216px;
-  padding: var(--space-12) var(--space-16);
+  flex: 0 0 264px;
+  width: 264px;
+  padding: var(--space-16) var(--space-32);
   border-right: 1px solid var(--ui-line);
   overflow-y: auto;
   display: flex;
