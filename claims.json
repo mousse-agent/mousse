@@ -126,6 +126,21 @@
       "expiresAt": "2026-12-02T19:54:51.189Z"
     },
     {
+      "task": "keep-composer-shield-visible",
+      "session": "Animatrix-bdee52",
+      "machine": "Animatrix",
+      "branch": "keep-composer-shield-visible",
+      "paths": [
+        "src/renderer/components/ComposerFooter.tsx",
+        "src/renderer/components/ComposerEffortPicker.tsx",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/components/settings/LabsSettings.tsx",
+        "src/shared/settings.ts"
+      ],
+      "claimedAt": "2026-12-02T19:15:54.491Z",
+      "expiresAt": "2026-12-02T21:15:54.491Z"
+    },
+    {
       "task": "pr-size-labels",
       "session": "Avarnics-Mac-mini.local-d4ca35",
       "machine": "Avarnics-Mac-mini.local",
