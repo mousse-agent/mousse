@@ -102,10 +102,13 @@
       "machine": "Animatrix",
       "branch": "fix-local-bot-thread-link",
       "paths": [
-        "src/renderer/lib/computers.ts"
+        "src/renderer/components/ThreadChip.tsx",
+        "src/renderer/lib/computers.ts",
+        "src/renderer/utils/chatLinks.ts",
+        "tests/renderer/threadLinks.test.ts"
       ],
       "claimedAt": "2026-12-01T19:19:06.110Z",
-      "expiresAt": "2026-12-01T21:19:06.110Z"
+      "expiresAt": "2026-12-02T04:11:49.540Z"
     },
     {
       "task": "fix-quota-resume-bot-chat",
