@@ -50,22 +50,6 @@
       "expiresAt": "2026-12-02T09:57:28.463Z"
     },
     {
-      "task": "feat/document-viewers",
-      "session": "Animatrix-a2fcba",
-      "machine": "Animatrix",
-      "branch": "feat/document-viewers",
-      "paths": [
-        "src/mms/files/FileService.ts",
-        "src/renderer/utils/fileEditor.ts",
-        "src/renderer/components/FilesPanel.tsx",
-        "src/renderer/components/bots/BotFiles.tsx",
-        "src/renderer/styles/bots.css",
-        "src/renderer/components/documents"
-      ],
-      "claimedAt": "2026-12-02T17:58:18.895Z",
-      "expiresAt": "2026-12-02T19:58:18.895Z"
-    },
-    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
