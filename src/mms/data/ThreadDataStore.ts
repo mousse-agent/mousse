@@ -420,7 +420,7 @@ export class ThreadDataStore extends EventEmitter {
     for (const record of legacy.records) {
       try {
         const managed = this.lifecycleStore.get(record.threadId)
-        // A successful new restore supersedes the retained, immutable legacy index.
+        // A registered lifecycle record supersedes the immutable legacy index, including after restore or purge.
         if (managed?.locations.some((location) => pathsEqual(location, record.trashPath)) && pathsEqual(managed.originalLocation, record.originalPath)) continue
         this.lifecycleStore.adoptTrashedTask({ taskId: record.threadId, originalLocation: record.originalPath, location: record.trashPath })
       } catch (error) { diagnostics.push({ threadId: record.threadId, reason: (error as Error).message }) }
@@ -2262,12 +2262,6 @@ export class ThreadDataStore extends EventEmitter {
     }
     this.removeFromStandaloneIndex(record.taskId)
     if (this.getActiveThreadId() === record.taskId) this.setActiveThreadId(null)
-    const legacyIndex = join(this.homeDir, 'trash', 'threads', 'index.json')
-    if (existsSync(legacyIndex)) {
-      const entries = JSON.parse(readFileSync(legacyIndex, 'utf8')) as Array<{ threadId: string }>
-      if (!Array.isArray(entries)) throw new Error('Invalid legacy trash index')
-      atomicWriteJsonSync(legacyIndex, entries.filter((entry) => entry.threadId !== record.taskId))
-    }
     this.invalidateListCache()
     this.emit('list-changed', { id: record.taskId, wholeList: true })
   }

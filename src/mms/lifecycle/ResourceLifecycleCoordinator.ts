@@ -66,8 +66,13 @@ export class ResourceLifecycleCoordinator {
     return this.cleanup.purge(input)
   }
   getOperationResult(taskId: string, operationId: string) {
-    const record = this.store.require(taskId)
-    return (record.chatDelete?.id === operationId ? record.chatDelete : record.operations.find((operation) => operation.id === operationId))?.result
+    return this.findOperation(this.store.require(taskId), operationId)?.result
+  }
+
+  private findOperation(record: TaskLifecycleRecord, id: string): LifecycleOperation | undefined {
+    if (record.chatDelete?.id === id) return record.chatDelete
+    return record.operations.find((operation) => operation.id === id)
+      ?? record.chatDeleteHistory?.find((operation) => operation.id === id)
   }
 
   async recover(taskId: string): Promise<TaskLifecycleRecord> {
@@ -95,7 +100,7 @@ export class ResourceLifecycleCoordinator {
     let terminalReplay = false
     this.store.update(request.taskId, (record) => {
       if (record.pendingFork) throw new ResourceLifecycleError('unavailable', 'Fork acceptance is pending')
-      const old = record.chatDelete?.id === request.operationId ? record.chatDelete : record.operations.find((item) => item.id === request.operationId)
+      const old = this.findOperation(record, request.operationId)
       if (old) {
         if (old.kind !== kind || (request.chatOnly === true && !old.chatOnly) || (request.expectedGeneration !== undefined && request.expectedGeneration !== old.expectedGeneration)) throw new ResourceLifecycleError('stale', 'Lifecycle operation identity was reused with different input')
         if (old.phase === 'rejected') throw new ResourceLifecycleError('unavailable', 'Lifecycle operation was rejected; submit a new operation')
@@ -114,11 +119,12 @@ export class ResourceLifecycleCoordinator {
           : join(this.store.profileHome, 'trash', 'threads', `${record.taskId}-${createHash('sha256').update(request.operationId).digest('hex').slice(0, 20)}`)
         const keepWork = chatOnly || (kind === 'trash' ? request.keepWork === true : lastTrash?.keepWork === true)
         const operation: LifecycleOperation = { id: request.operationId, kind, expectedGeneration: record.generation, phase: 'fenced', from: record.location, to, startedAt: new Date().toISOString(), ...(keepWork ? { keepWork: true } : {}) }
-        if (chatOnly) record.chatDelete = { ...operation, chatOnly: true }
-        else {
+        if (record.chatDelete) {
+          (record.chatDeleteHistory ??= []).push(record.chatDelete)
           delete record.chatDelete
-          record.operations.push(operation)
         }
+        if (chatOnly) record.chatDelete = { ...operation, chatOnly: true }
+        else record.operations.push(operation)
         if (!record.locations.some((path) => pathsEqual(path, to))) record.locations.push(to)
         record.state = kind === 'trash' ? 'draining' : 'restore-moving'
       }

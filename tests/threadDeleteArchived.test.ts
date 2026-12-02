@@ -19,6 +19,9 @@ import { canonicalJson } from '../src/mms/net/sync/codec'
 import { lifecycleForReply, type TaskLifecycleRecord } from '../src/shared/resourceLifecycle'
 import { CUT_SHORT_TRIES } from '../src/mms/lifecycle/threadDelete'
 import { QUEUE_IMAGES_DIR, storeQueueImages } from '../src/mms/queue/queueImageFiles'
+import { ANSWER_IMAGES_FOLDER, saveAnswerImages } from '../src/mms/orchestrator/questionAttachments'
+import { AgentEpisodeStore } from '../src/mms/agents/AgentEpisodeStore'
+import { seedLegacyNamedEpisode } from './fixtures/legacy-named-agent'
 import * as claims from '../src/mms/lifecycle/LifecycleClaims'
 import * as gitSpawn from '../src/mms/git/gitSpawn'
 
@@ -42,7 +45,7 @@ function writeConversation(services: MmsProfileServices, threadId: string): stri
   return path
 }
 function expectConversationRemoved(path: string): void {
-  for (const name of ['thread.db', 'thread.db-wal', 'thread.db-shm', 'blobs', 'messages.json', 'conversation-contexts', 'lifecycle-cancelled-queue.json', QUEUE_IMAGES_DIR])
+  for (const name of ['thread.db', 'thread.db-wal', 'thread.db-shm', 'blobs', 'messages.json', 'conversation-contexts', 'agent-contexts', 'lifecycle-cancelled-queue.json', QUEUE_IMAGES_DIR, ANSWER_IMAGES_FOLDER])
     expect(existsSync(join(path, name)), name).toBe(false)
 }
 
@@ -235,6 +238,20 @@ describe('threads.delete', () => {
         images: [{ name: 'queued.png', mimeType: 'image/png', data: Buffer.alloc(2048, 7).toString('base64') }]
       }])
       expect(existsSync(join(directory, QUEUE_IMAGES_DIR, [...files][0]!))).toBe(true)
+      const question = { id: 'which', prompt: 'Which picture?', options: [] }
+      const answerImage = saveAnswerImages(directory, 'request', [question], {
+        which: [{ name: 'answer.png', mimeType: 'image/png', data: Buffer.alloc(2048, 9).toString('base64') }]
+      }).which![0]!
+      expect(existsSync(answerImage)).toBe(true)
+      const { agentId, episode } = seedLegacyNamedEpisode(directory, { worktreePath: f.root, resultSha: 'a'.repeat(40) })
+      const agentContexts = join(directory, 'agent-contexts', agentId)
+      mkdirSync(agentContexts, { recursive: true })
+      writeFileSync(join(agentContexts, episode.id + '.json'), JSON.stringify({
+        schemaVersion: 1, agentId, episodeId: episode.id, expectedContextGeneration: episode.contextGeneration,
+        status: 'completed', result: episode.result,
+        snapshot: { agentId, runState: 'completed', messages: [{ content: 'Legacy conversation text' }] }
+      }))
+      expect(f.services.threads.setThreadLastReply(thread.id, 'Last reply from this conversation')).toBe(true)
 
       await f.rpc.request('threads.archive', { threadId: thread.id, archived: true })
       const deleted = await f.rpc.request<{ lifecycle: TaskLifecycleRecord }>('threads.delete', { threadId: thread.id, discard: true })
@@ -242,6 +259,84 @@ describe('threads.delete', () => {
       expectConversationRemoved(directory)
       expect(existsSync(imported)).toBe(false)
       expect(indexedRows()).toBe(0)
+      const metadata = JSON.parse(readFileSync(join(directory, 'meta.json'), 'utf8'))
+      expect(metadata).toMatchObject({ id: thread.id })
+      expect(metadata).not.toHaveProperty('lastReply')
+      expect(new AgentEpisodeStore(directory).read().episodes[0]).toMatchObject({
+        id: episode.id, binding: episode.binding, result: episode.result, task: ''
+      })
+    } finally { await f.close() }
+  })
+
+  it('deletes already-trashed subagent chats and keeps their work in the old trash folders', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const parent = f.services.threads.createThread('Parent of two moved subagents')
+      const children = [
+        f.services.threads.createThread('Lineage only', undefined, undefined, { lineage: subagentOf(parent.id) }),
+        f.services.threads.createThread('Lifecycle owner only', undefined, undefined, { ownerThreadId: parent.id })
+      ]
+      const locations: string[] = []
+      for (const child of children) {
+        const original = writeConversation(f.services, child.id)
+        soleCopy(f.services, child.id)
+        const trashed = await f.services.trashThread(child.id, undefined, undefined, true)
+        expect(trashed.location).not.toBe(original)
+        locations.push(trashed.location)
+      }
+      const legacyId = randomUUID()
+      const trash = join(f.services.threads.lifecycleStore.profileHome, 'trash', 'threads')
+      const legacy = join(trash, legacyId + '-old')
+      const legacyOriginal = join(f.services.threads.lifecycleStore.profileHome, 'thread-data', 'standalone', legacyId)
+      mkdirSync(legacy)
+      writeFileSync(join(legacy, 'meta.json'), JSON.stringify({ id: legacyId, name: 'Old subagent', lineage: subagentOf(parent.id) }))
+      writeFileSync(join(legacy, 'messages.json'), '[{"content":"Legacy child conversation text"}]')
+      writeFileSync(join(trash, 'index.json'), JSON.stringify([{
+        threadId: legacyId, originalPath: legacyOriginal, trashPath: legacy, tombstonedAt: new Date().toISOString()
+      }]))
+      await f.services.threads.lifecycleStore.adoptTrashedTask({ taskId: legacyId, originalLocation: legacyOriginal, location: legacy })
+      await f.rpc.request('threads.archive', { threadId: parent.id, archived: true })
+      const request = { threadId: parent.id, discard: true }
+      const cleanup = f.services.lifecycle.cleanup as unknown as { removeFrozen(path: string, ...args: unknown[]): Promise<void> }
+      const remove = cleanup.removeFrozen.bind(cleanup)
+      const lock = vi.spyOn(cleanup, 'removeFrozen').mockImplementation((path, ...args) => {
+        if (path === join(locations[0]!, 'thread.db')) throw Object.assign(new Error('database in use'), { code: 'EBUSY' })
+        return remove(path, ...args)
+      })
+      try {
+        await expect(f.rpc.request('threads.delete', request)).rejects.toMatchObject({ code: 'thread_delete_pending' })
+        expect(f.services.threads.lifecycleStore.require(children[0]!.id)).toMatchObject({ state: 'purge-started', purge: { chatOnly: true } })
+      } finally { lock.mockRestore() }
+      const reply = await f.rpc.request<{ lifecycle: TaskLifecycleRecord }>('threads.delete', request)
+      expect(reply.lifecycle.state).toBe('purged')
+      for (const [index, child] of children.entries()) {
+        const location = locations[index]!
+        expect(f.services.threads.lifecycleStore.require(child.id)).toMatchObject({ state: 'purged', location, conversationDeleted: true })
+        expectConversationRemoved(location)
+        expect(readFileSync(join(location, 'terminal-workspace', 'sole-copy.txt'), 'utf8')).toBe('retained output')
+      }
+      expect(f.services.threads.lifecycleStore.require(legacyId)).toMatchObject({ state: 'purged', location: legacy, conversationDeleted: true })
+      expectConversationRemoved(legacy)
+      expect(f.services.threads.refreshLegacyTrash()).toEqual([])
+      expect(f.services.threads.getThread(legacyId)).toBeUndefined()
+    } finally { await f.close() }
+  }, 60_000)
+
+  it('checks all fenced conversations for blockers before it removes any family member', async () => {
+    const f = await lifecycleHarness()
+    try {
+      const parent = f.services.threads.createThread('Blocked parent')
+      const child = f.services.threads.createThread('Separate subagent chat', undefined, undefined, { lineage: subagentOf(parent.id) })
+      const parentDir = writeConversation(f.services, parent.id)
+      const childDir = writeConversation(f.services, child.id)
+      const gitDir = join(parentDir, 'conversation-contexts', '.git')
+      mkdirSync(gitDir, { recursive: true })
+      writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n')
+      await f.rpc.request('threads.archive', { threadId: parent.id, archived: true })
+      await expect(f.rpc.request('threads.delete', { threadId: parent.id, discard: true })).rejects.toMatchObject({ code: 'thread_delete_blocked' })
+      for (const thread of [parent, child]) expect(f.services.threads.lifecycleStore.require(thread.id).state).toBe('active')
+      for (const directory of [parentDir, childDir]) expect(existsSync(join(directory, 'thread.db'))).toBe(true)
+      expect(existsSync(join(gitDir, 'HEAD'))).toBe(true)
     } finally { await f.close() }
   })
 

@@ -99,6 +99,8 @@ export interface TaskLifecycleRecord {
   operations: LifecycleOperation[]
   /** An in-place delete fence. Folder-move writers only read operations. */
   chatDelete?: LifecycleOperation
+  /** Terminal in-place operations, kept for exact request replays. */
+  chatDeleteHistory?: LifecycleOperation[]
   /** Purge removed the conversation and left the work records for Storage Cleanup. */
   conversationDeleted?: true
   createdAt: string
@@ -115,7 +117,7 @@ export function currentLifecycleOperation(record: TaskLifecycleRecord): Lifecycl
   const chat = record.chatDelete
   if (!move) return chat
   if (!chat || chat.expectedGeneration < move.expectedGeneration) return move
-  if (chat.expectedGeneration === move.expectedGeneration && chat.startedAt < move.startedAt) return move
+  // A folder move clears chatDelete before appending its operation. At the same generation, the chat fence came last.
   return chat
 }
 
@@ -186,6 +188,8 @@ export interface LifecyclePurgePreview {
   exclusiveBytes: number
   /** A preview of a delete that keeps the thread's work; signed with the rest, so it authorizes only such a purge. */
   keepWork?: true
+  /** An exact plan that removes only the conversation, including one fenced in an older trash folder. */
+  chatOnly?: true
 }
 
 /**

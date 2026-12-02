@@ -659,12 +659,17 @@ export class ResourceLifecycleStore {
       }
       if (purge.receiptReleasesSettled !== undefined && purge.receiptReleasesSettled !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid purge reservation progress')
       if (purge.worktreeMoves !== undefined && (!Array.isArray(purge.worktreeMoves) || purge.worktreeMoves.some((id) => !purge.items.some((item) => item.id === id && item.kind === 'worktree' && item.manifestPath)))) throw new ResourceLifecycleError('ambiguous', 'Invalid purge worktree relocation')
-      const original = { schemaVersion: purge.schemaVersion, taskId: purge.taskId, generation: purge.generation, digest: '', items: purge.items.map(({ retainedReason: _retainedReason, ...item }) => ({ ...item, status: 'pending', ...(item.discardState ? { discardState: 'pending' } : {}) })), ownedTaskIds: purge.ownedTaskIds, blockers: purge.blockers, retained: purge.retained, exclusiveBytes: purge.exclusiveBytes, ...(purge.keepWork ? { keepWork: true } : {}) }
+      if (purge.chatOnly !== undefined && (purge.chatOnly !== true || !purge.keepWork || purge.expired || purge.items.some((item) => item.kind !== 'path')))
+        throw new ResourceLifecycleError('ambiguous', 'Invalid conversation purge plan')
+      const original = { schemaVersion: purge.schemaVersion, taskId: purge.taskId, generation: purge.generation, digest: '', items: purge.items.map(({ retainedReason: _retainedReason, ...item }) => ({ ...item, status: 'pending', ...(item.discardState ? { discardState: 'pending' } : {}) })), ownedTaskIds: purge.ownedTaskIds, blockers: purge.blockers, retained: purge.retained, exclusiveBytes: purge.exclusiveBytes, ...(purge.keepWork ? { keepWork: true } : {}), ...(purge.chatOnly ? { chatOnly: true } : {}) }
       if (createHash('sha256').update(JSON.stringify(original)).digest('hex') !== purge.digest) throw new ResourceLifecycleError('ambiguous', 'Purge intent digest does not match its immutable resource plan')
     }
     const ids = new Set<string>()
     if (record.chatDelete && record.chatDelete.chatOnly !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
-    for (const operation of record.chatDelete ? [...record.operations, record.chatDelete] : record.operations) {
+    if (record.chatDeleteHistory !== undefined && (!Array.isArray(record.chatDeleteHistory)
+      || record.chatDeleteHistory.some((operation) => operation?.chatOnly !== true || !['completed', 'rejected'].includes(operation.phase))))
+      throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion history')
+    for (const operation of [...record.operations, ...(record.chatDeleteHistory ?? []), ...(record.chatDelete ? [record.chatDelete] : [])]) {
       if (!operation.id || ids.has(operation.id) || !['trash', 'restore'].includes(operation.kind) || !['fenced', 'drained', 'move-prepared', 'moved', 'indexed', 'completed', 'rejected'].includes(operation.phase) || !Number.isSafeInteger(operation.expectedGeneration)) throw new ResourceLifecycleError('unsupported', 'Unknown lifecycle operation')
       ids.add(operation.id)
       if (operation.chatOnly !== undefined && (operation.chatOnly !== true || !operation.keepWork || !pathsEqual(operation.from, operation.to)))

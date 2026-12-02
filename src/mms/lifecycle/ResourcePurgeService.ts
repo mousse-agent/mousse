@@ -24,6 +24,8 @@ import { branchReflogIdentity } from '../git/branchReflogIdentity'
 import { assertFrozenEntryUnchanged, lockedText, proveFrozenContentEntryAsync, walkOwnedContentAsync } from './verifiedDelete'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { QUEUE_IMAGES_DIR } from '../queue/queueImageFiles'
+import { ANSWER_IMAGES_FOLDER } from '../orchestrator/questionAttachments'
+import { AgentEpisodeStore } from '../agents/AgentEpisodeStore'
 import { claimOverlapsPath, getExternalResourceClaims, getExternalResourceClaimsFromFacts, repositoryTargetAsync, unverifiedOwnerOver, type ClaimTarget } from './LifecycleClaims'
 import { withFileLock } from '../scheduled/fileLock'
 import { isAgentBranchName, isMousseOwnedRef } from '../../shared/mousseBranches'
@@ -45,7 +47,7 @@ const active = new Set<string>()
 const CHAT_STORE_ENTRIES = new Set<string>([
   ...LEGACY_DATA_FILES, THREAD_DB_FILE, THREAD_DB_FILE + '-wal', THREAD_DB_FILE + '-shm', THREAD_DB_FILE + '-journal',
   'thread-db-exported.json', 'thread-db-import-error.json', 'generations', 'legacy-json', 'blobs',
-  'conversation-contexts', 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
+  'conversation-contexts', 'agent-contexts', ANSWER_IMAGES_FOLDER, 'queue.json', QUEUE_IMAGES_DIR, 'lifecycle-cancelled-queue.json'
 ])
 // The DB publisher can leave two names for the same inode after an interrupted import.
 const CHAT_WALK_OPTIONS = { otherLinks: true, limits: { fileBytes: Number.MAX_SAFE_INTEGER, bytes: Number.MAX_SAFE_INTEGER } }
@@ -191,7 +193,7 @@ async function registrationOf(commonDir: string, worktree: string): Promise<Work
  * A purge's input. `keepWork` leaves the thread's worktrees (with their branches and uncommitted files) and its Git refs
  * where they are (`keptOnDelete`): a delete removes only the thread. It never applies to an expiry.
  */
-export interface PurgeInput { taskId: string; operationId: string; expectedGeneration?: number; previewDigest?: string; discard?: boolean; human?: boolean; authorization?: 'expiry'; keepWork?: boolean }
+export interface PurgeInput { taskId: string; operationId: string; expectedGeneration?: number; previewDigest?: string; discard?: boolean; human?: boolean; authorization?: 'expiry'; keepWork?: boolean; chatOnly?: true }
 
 /**
  * Turns a delete's purge ledger into one that keeps the work: its worktree and ref items not yet removed stay, and so do
@@ -470,8 +472,8 @@ export class ResourcePurgeService {
    * and its Git refs where they are. Only the thread's own data, scratch folders and scheduled rows are items.
    * A prepared Undo release still needs its repository to clear the reservation before the journal can be removed.
    */
-  async preview(taskId: string, options: { keepWork?: boolean } = {}): Promise<LifecyclePurgePreview> {
-    return this.withOwnership(taskId, () => this.previewOwned(taskId, false, options.keepWork === true))
+  async preview(taskId: string, options: { keepWork?: boolean; chatOnly?: true } = {}): Promise<LifecyclePurgePreview> {
+    return this.withOwnership(taskId, () => this.previewOwned(taskId, false, options.keepWork === true, false, options.chatOnly))
   }
   private async withOwnership<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
     const token = randomUUID()
@@ -496,7 +498,7 @@ export class ResourcePurgeService {
   async previewReadOnly(taskId: string): Promise<LifecyclePurgePreview> {
     return this.previewOwned(taskId, true)
   }
-  private async previewOwned(taskId: string, readOnly = false, keepWork = false, retireDeletedCheckout = false): Promise<LifecyclePurgePreview> {
+  private async previewOwned(taskId: string, readOnly = false, keepWork = false, retireDeletedCheckout = false, chatOnly = false): Promise<LifecyclePurgePreview> {
     const record = this.store.require(taskId)
     const reservation = record.cleanupOwner?.token ?? ''
     if (!readOnly && !reservation) throw new Error('Cleanup reservation is missing')
@@ -508,8 +510,9 @@ export class ResourcePurgeService {
     if (record.state !== 'trashed' && !(retireDeletedCheckout && record.state === 'purged' && record.conversationDeleted))
       throw new Error('Only a trashed task can be permanently deleted')
     // A dry run does not hydrate runtimes; the caller asks the cheap idle lookup instead.
-    if (!readOnly) this.hooks.assertIdle(taskId, { keepWork })
-    if (!retireDeletedCheckout && currentLifecycleOperation(record)?.chatOnly) return this.previewChatData(record)
+    const conversationOnly = !retireDeletedCheckout && (chatOnly || currentLifecycleOperation(record)?.chatOnly === true)
+    if (!readOnly) this.hooks.assertIdle(taskId, { keepWork: keepWork || conversationOnly })
+    if (conversationOnly) return this.previewChatData(record)
     const tasks = this.owned(taskId), ownedIds = new Set(tasks.map((task) => task.taskId))
     // The mode is signed with the rest: a preview that keeps the work authorizes only a purge that keeps it.
     const preview: LifecyclePurgePreview = { schemaVersion: 1, taskId, generation: record.generation, digest: '', items: [], ownedTaskIds: [...ownedIds].sort(), blockers: [], retained: [], exclusiveBytes: 0, ...(keepWork ? { keepWork: true as const } : {}) }
@@ -763,12 +766,39 @@ export class ResourcePurgeService {
   }
 
   private assertChatDirectory(record: TaskLifecycleRecord): void {
-    const parts = relative(join(this.store.profileHome, 'thread-data'), record.location).split(/[\\/]/)
+    const parts = relative(join(this.store.profileHome, 'thread-data'), record.originalLocation).split(/[\\/]/)
     const matchesLayout = (parts[0] === 'standalone' && parts.length === 2 || parts[0] === 'repositories' && parts.length === 3)
       && parts.at(-1) === record.taskId
-    if (!matchesLayout || !pathsEqual(record.location, record.originalLocation) || this.store.findByLocation(record.location)?.taskId !== record.taskId)
+    // Both lifecycle moves and adopted legacy trash are registered under this owned container.
+    const ownedLocation = pathsEqual(record.location, record.originalLocation)
+      || pathsEqual(dirname(record.location), join(this.store.profileHome, 'trash', 'threads'))
+    if (!matchesLayout || !ownedLocation || this.store.findByLocation(record.location)?.taskId !== record.taskId)
       throw knownAppError({ code: 'thread_delete_blocked', message: 'Cannot verify this thread’s conversation directory.' }, { category: 'conflict', retryable: false })
     this.store.assertTaskIdentity(record.location, record.taskId)
+  }
+
+  /** Retain the metadata used to identify work while removing the chat text it carried. */
+  private conversationMetadataUpdates(location: string): Array<{ path: string; value: unknown }> {
+    const updates: Array<{ path: string; value: unknown }> = []
+    const metaPath = join(location, 'meta.json')
+    assertLifecyclePath(location, metaPath)
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as { lastReply?: string }
+    if (Object.hasOwn(meta, 'lastReply')) {
+      delete meta.lastReply
+      updates.push({ path: metaPath, value: meta })
+    }
+    const episodes = new AgentEpisodeStore(location)
+    assertLifecyclePath(location, episodes.path)
+    const state = episodes.read()
+    let changed = false
+    for (const episode of state.episodes) {
+      if (!episode.task && episode.result?.reason === undefined) continue
+      episode.task = ''
+      if (episode.result) delete episode.result.reason
+      changed = true
+    }
+    if (changed) updates.push({ path: episodes.path, value: state })
+    return updates
   }
 
   private async previewChatData(root: TaskLifecycleRecord): Promise<LifecyclePurgePreview> {
@@ -776,10 +806,11 @@ export class ResourcePurgeService {
     const preview: LifecyclePurgePreview = {
       schemaVersion: 1, taskId: root.taskId, generation: root.generation, digest: '',
       items: [], ownedTaskIds: tasks.map((task) => task.taskId).sort(), blockers: [], retained: [],
-      exclusiveBytes: 0, keepWork: true
+      exclusiveBytes: 0, keepWork: true, chatOnly: true
     }
     for (const task of tasks) {
       this.assertChatDirectory(task)
+      this.conversationMetadataUpdates(task.location)
       this.hooks.quiesceThreadStorage?.(task.location)
       for (const name of (await readdir(task.location)).sort().filter(isChatStoreEntry)) {
         const identity = join(task.location, name)
@@ -909,10 +940,11 @@ export class ResourcePurgeService {
       if (record.state !== 'purge-started') {
         const expiry = input.authorization === 'expiry'
         // An expiry takes the worktree; every other delete keeps it when asked.
-        const chatOnly = currentLifecycleOperation(record)?.chatOnly === true
+        if (input.chatOnly && !input.human) throw new Error('A conversation purge requires confirmation.')
+        const chatOnly = input.chatOnly === true || currentLifecycleOperation(record)?.chatOnly === true
         if (chatOnly && expiry) throw new Error('A confirmed chat deletion keeps its work.')
         const keepWork = chatOnly || (input.keepWork === true && !expiry)
-        const preview = await this.previewOwned(input.taskId, false, keepWork)
+        const preview = await this.previewOwned(input.taskId, false, keepWork, false, chatOnly)
         if (preview.blockers.length) throw new Error(preview.blockers.join('; '))
         // A preview made in the other mode (keeping the work, or not) has another digest, and is refused here too.
         const requiresPreviewDigest = !chatOnly || input.previewDigest !== undefined
@@ -942,6 +974,7 @@ export class ResourcePurgeService {
         record = this.store.update(input.taskId, (current) => { keepPendingWork(current) })
       }
       if (!record.purge) throw new Error('Purge recovery ledger is absent')
+      const chatOnly = record.purge.chatOnly === true || currentLifecycleOperation(record)?.chatOnly === true
       // Older, interrupted purges may still have prepared reservations to settle.
       if (!record.purge.receiptReleasesSettled) {
         for (const id of record.purge.ownedTaskIds) await cancelPreparedReceiptRefReleases(this.store.require(id).location)
@@ -963,7 +996,7 @@ export class ResourcePurgeService {
           retain('The purge recorded no proof of branch ownership; the branch stays')
           continue
         }
-        if (currentLifecycleOperation(record)?.chatOnly) {
+        if (chatOnly) {
           const owner = this.store.require(item.ownerTaskId)
           this.assertChatDirectory(owner)
           if (item.kind !== 'path' || !pathsEqual(dirname(item.identity), owner.location) || !isChatStoreEntry(basename(item.identity)))
@@ -1005,10 +1038,18 @@ export class ResourcePurgeService {
       }
       for (const taskId of record.purge!.ownedTaskIds) {
         const child = this.store.require(taskId)
+        if (chatOnly && child.state !== 'purged') {
+          this.assertChatDirectory(child)
+          this.store.withCleanupSettlement(input.taskId, () => {
+            this.assertReservation(input.taskId, reservation, record.generation)
+            for (const { path, value } of this.conversationMetadataUpdates(child.location)) atomicWriteJsonSync(path, value)
+          })
+        }
         await this.hooks.projectPurged(child)
         if (taskId !== input.taskId) this.store.update(taskId, (current) => {
+          if (current.state === 'purged') return
           current.state = 'purged'; current.generation++
-          if (currentLifecycleOperation(record)?.chatOnly) current.conversationDeleted = true
+          if (chatOnly) current.conversationDeleted = true
         })
       }
       for (const child of this.store.list().filter((child) => child.parentTaskId && record.purge!.ownedTaskIds.includes(child.parentTaskId) && !record.purge!.ownedTaskIds.includes(child.taskId))) {
@@ -1019,7 +1060,7 @@ export class ResourcePurgeService {
       }
       return this.store.update(input.taskId, (current) => {
         current.state = 'purged'; current.purge!.completedAt = new Date().toISOString()
-        if (currentLifecycleOperation(current)?.chatOnly) current.conversationDeleted = true
+        if (chatOnly) current.conversationDeleted = true
         delete current.blockedReason; delete current.purge!.error
       })
     } catch (error) {
