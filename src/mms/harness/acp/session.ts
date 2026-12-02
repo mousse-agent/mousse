@@ -357,7 +357,7 @@ export interface OneShotInput {
   model: string
   system: string
   prompt: string
-  /** Bounded inline images; sent only when the agent advertises `promptCapabilities.image`. */
+  /** Bounded inline images; sent unless the agent explicitly reports `promptCapabilities.image === false` (generic ACP is gated on `=== true` in `Harness.supportsOneShotImages`). */
   images?: readonly ChatImageAttachment[]
   signal: AbortSignal
   onActivity(): void

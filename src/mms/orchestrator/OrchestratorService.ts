@@ -13615,7 +13615,7 @@ export class OrchestratorService extends EventEmitter {
    * Whether the title model that would run in `scope` can take inline images (so an image-only message can be named
    * on first send rather than waiting for the main agent's reply).
    */
-  private supportsTitleImages(scope: ProviderScope | undefined, threadId?: string): boolean {
+  private supportsTitleImages(scope: ProviderScope | undefined, threadId: string | undefined, images?: readonly ChatImageAttachment[]): boolean {
     const local = threadId ? this.localTitleModel(threadId) : undefined
     if (local) return this.providerAuth?.local?.facts(local.providerId, local.model)?.images === true
     const supports = this.harness.supportsOneShotImages?.bind(this.harness)
@@ -13624,15 +13624,15 @@ export class OrchestratorService extends EventEmitter {
       const { prompt: _p, mode: _m, ...selection } = this.settingsStore.get().title
       try {
         const resolved = this.harness.resolveStored?.(selection, { purpose: 'title', ...(scope ? { scope } : {}) })
-        if (resolved) return supports(resolved.instanceId, resolved.model)
+        if (resolved) return supports(resolved.instanceId, resolved.model, images)
       } catch {
         return false
       }
-      return selection.instanceId ? supports(selection.instanceId, selection.model) : false
+      return selection.instanceId ? supports(selection.instanceId, selection.model, images) : false
     }
     const candidates = this.titleModels().candidates(scope ?? DEVICE_SCOPE)
     if (!candidates.length) return false
-    return supports ? candidates.some((candidate) => supports(candidate.instanceId, candidate.model)) : true
+    return supports ? candidates.some((candidate) => supports(candidate.instanceId, candidate.model, images)) : true
   }
 
   private async generateTitleText(
@@ -13798,7 +13798,7 @@ export class OrchestratorService extends EventEmitter {
         const supports = this.harness.supportsOneShotImages?.bind(this.harness)
         let candidate: (typeof remaining)[number] | undefined = remaining[0]
         if (options.images?.length && supports) {
-          const vision = remaining.find((each) => supports(each.instanceId, each.model))
+          const vision = remaining.find((each) => supports(each.instanceId, each.model, options.images))
           candidate = vision ?? (options.imagesOnly ? undefined : remaining[0])
         }
         if (!candidate) break
@@ -13806,7 +13806,7 @@ export class OrchestratorService extends EventEmitter {
         const budgetMs = timer ? candidateDeadlineMs(AUTOMATIC_TITLE_DEADLINE_MS - (Date.now() - started)) : undefined
         if (budgetMs !== undefined && budgetMs <= 0) break
         sent++
-        const passImages = options.images?.length && (!supports || supports(candidate.instanceId, candidate.model))
+        const passImages = options.images?.length && (!supports || supports(candidate.instanceId, candidate.model, options.images))
         try {
           const call = this.harness.oneShot({
             selection: { instanceId: candidate.instanceId, llmProvider: '', model: candidate.model, ...(candidate.effort ? { effort: candidate.effort } : {}) },
@@ -14173,7 +14173,7 @@ export class OrchestratorService extends EventEmitter {
     if (!shown || restoreSignal?.aborted || availability === 'automatic_pending') return
     // A bare greeting, continuation, or paste-only message has no text signal for the title model; an image-only or
     // vague message with attached images can still be named on first send when the title model sees those images.
-    if (!hasNamingSignal(userContent) && !(attachedImages.length > 0 && this.supportsTitleImages(scope, threadId))) return
+    if (!hasNamingSignal(userContent) && !(attachedImages.length > 0 && this.supportsTitleImages(scope, threadId, attachedImages))) return
     // The request starts once the send's own work has returned to the event loop: the provider reads its launch
     // settings then, not inside the turn's admission.
     const revision = this.namingRevision(threadId)

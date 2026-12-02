@@ -159,10 +159,10 @@ export interface HarnessGateway {
   oneShot(request: OneShotRequest): Promise<{ text: string }>
   /**
    * Whether single requests (`oneShot`) on `(instanceId, modelId)` accept inline image attachments:
-   * false for text-only routes (OpenCode `/generate`), text-only Pi/custom models, or ACP agents without
-   * `promptCapabilities.image`.
+   * false for text-only routes (OpenCode `/generate`), text-only Pi/Codex/custom models, ACP agents without
+   * `promptCapabilities.image`, or when `images` contains only formats the transport drops (e.g. GIF on ACP/Antigravity).
    */
-  supportsOneShotImages?(instanceId: string, modelId: string): boolean
+  supportsOneShotImages?(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean
   /**
    * Thread titles' listing per model, from cached state only (no check is started or awaited): every entry, turned
    * off and signed out ones included, each model admitted (held or best-effort) or unavailable with its reason, and
@@ -1880,11 +1880,15 @@ export class Harness implements HarnessGateway {
     return runtime.oneShotTransport(spec)
   }
 
-  supportsOneShotImages(instanceId: string, modelId: string): boolean {
+  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
     const record = this.recordOrUndefined(instanceId)
     if (!record) return false
     // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
     if (record.driver.kind === 'opencode') return false
+    // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => image.mimeType.toLowerCase() !== 'image/gif')) {
+      return false
+    }
     const baseId = parseThinkingSuffixFromModelId(modelId).baseId
     const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
     if (custom) return custom.capabilities.images
@@ -1928,8 +1932,11 @@ export class Harness implements HarnessGateway {
     const record = this.record(resolved.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
-    const images = request.images?.length && this.supportsOneShotImages(plan.instanceId, plan.model)
-      ? boundOneShotImages(request.images)
+    const candidateImages = record.driver.kind === 'acp' || record.driver.kind === 'antigravity'
+      ? request.images?.filter((image) => image.mimeType.toLowerCase() !== 'image/gif')
+      : request.images
+    const images = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
+      ? boundOneShotImages(candidateImages)
       : []
     const text = await runPlan({
       plan,
