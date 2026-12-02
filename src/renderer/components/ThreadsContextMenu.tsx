@@ -73,6 +73,7 @@ interface ThreadsContextMenuProps {
   onPin: () => void
   onArchive: () => void
   onRegenerateTitle: () => void
+  regeneratingTitle?: boolean
   onRename: () => void
   onRemove: () => void
   /** Projects only: open settings for the project and its checkouts. */
@@ -193,6 +194,7 @@ export function ThreadsContextMenu({
   onPin,
   onArchive,
   onRegenerateTitle,
+  regeneratingTitle,
   onRename,
   onRemove,
   onProjectSettings,
@@ -275,7 +277,14 @@ export function ThreadsContextMenu({
         </button>
       )}
       {target.type === 'thread' && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onRegenerateTitle}>
+        <button
+          type="button"
+          className="threads-context-menu-item"
+          role="menuitem"
+          aria-disabled={regeneratingTitle || undefined}
+          title={regeneratingTitle ? 'Regenerating title' : undefined}
+          onClick={regeneratingTitle ? undefined : onRegenerateTitle}
+        >
           <ArrowSyncRegular />
           <span>Regenerate title</span>
         </button>
