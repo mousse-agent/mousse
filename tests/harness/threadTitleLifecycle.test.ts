@@ -446,6 +446,27 @@ describe('naming a thread', () => {
     expect(h.requests()[2]!.images).toEqual([SCREENSHOT])
   })
 
+  it('keeps a PNG past two leading GIFs available for ACP/Antigravity vision gating and requests', async () => {
+    const gif: ChatImageAttachment = { name: 'anim.gif', mimeType: 'image/gif', data: 'R0lGODlhAQABAAAAACw=' }
+    const attachments = [gif, gif, SCREENSHOT]
+    const h = setup({
+      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Fix modal header overlap on mobile'],
+      supportsImages: (_id, _model, images) => !images?.length || images.some((image) => image.mimeType !== 'image/gif')
+    })
+    h.orch.nameThreadOnFirstSend('t1', '', attachments)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap', titleSource: 'auto' })
+    expect(h.requests()[0]!.images).toEqual(attachments)
+
+    h.messages.push({ id: 'u1', role: 'user', content: '', images: attachments, timestamp: '' }, assistant('The modal overlaps the header.'))
+    h.orch.nameThreadAfterTurn('t1', true)
+    await h.settle()
+    expect(h.requests()[1]!.images).toEqual(attachments)
+
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Fix modal header overlap on mobile')
+    expect(h.requests()[2]!.images).toEqual(attachments)
+  })
+
   it('skips a blind first-send call on an image-only prompt when the title model is text-only, and names from the first reply', async () => {
     const h = setup({
       answers: ['Fix modal header overlap'],

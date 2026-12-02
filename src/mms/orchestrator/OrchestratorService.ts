@@ -266,7 +266,7 @@ import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import { resolveThreadTitleLinks } from './threadTitleLinks'
-import { boundOneShotImages } from '../harness/oneShot/route'
+import { validOneShotImages } from '../harness/oneShot/route'
 import {
   buildPermissionModeChangeNotice,
   getLastUserPermissionMode,
@@ -13659,15 +13659,15 @@ export class OrchestratorService extends EventEmitter {
       ...(projectName ? { projectName } : {}),
       ...(linkedContext.length ? { linkedContext } : {})
     }
-    const boundedImages = boundOneShotImages(options?.images)
-    const imagesOnly = boundedImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
+    const candidateImages = validOneShotImages(options?.images)
+    const imagesOnly = candidateImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
     const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
       sessionKey: threadId ?? `title:${context.request.slice(0, 200)}`,
       maxChars: 120,
-      ...(boundedImages.length ? { images: boundedImages, imagesOnly } : {}),
+      ...(candidateImages.length ? { images: candidateImages, imagesOnly } : {}),
       signal,
       namingOrigin
     })
@@ -14156,7 +14156,7 @@ export class OrchestratorService extends EventEmitter {
       if (shown) this.writeThreadTitle(threadId, shown, thread.name, thread.titleSource)
     }
     restoreSignal?.addEventListener('abort', restore, { once: true })
-    const attachedImages = typeof images === 'number' ? [] : boundOneShotImages(images)
+    const attachedImages = typeof images === 'number' ? [] : validOneShotImages(images)
     const imageCount = typeof images === 'number' ? images : images.length
     const fromMessage = heuristicTitle(userContent)
     const scope = this.threadScope(threadId)

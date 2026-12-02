@@ -1886,7 +1886,7 @@ export class Harness implements HarnessGateway {
     // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
     if (record.driver.kind === 'opencode') return false
     // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
-    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => image.mimeType.toLowerCase() !== 'image/gif')) {
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')) {
       return false
     }
     const baseId = parseThinkingSuffixFromModelId(modelId).baseId
@@ -1933,7 +1933,7 @@ export class Harness implements HarnessGateway {
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
     const candidateImages = record.driver.kind === 'acp' || record.driver.kind === 'antigravity'
-      ? request.images?.filter((image) => image.mimeType.toLowerCase() !== 'image/gif')
+      ? request.images?.filter((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')
       : request.images
     const images = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
       ? boundOneShotImages(candidateImages)

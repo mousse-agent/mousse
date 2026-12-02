@@ -518,7 +518,7 @@ export function titleImagesOf(messages: readonly TitleMessage[]): ChatImageAttac
   if (!requests.length) return []
   const requestTexts = requests.map((message) => agentMessageWords(message.content, message.origin))
   const primary = requests[primaryRequestIndex(requests, requestTexts)]
-  return primary?.images?.filter(providerTakesImage) ?? []
+  return primary?.images?.filter((image) => Boolean(image && typeof image.mimeType === 'string' && typeof image.data === 'string' && providerTakesImage(image))) ?? []
 }
 
 export const TITLE_SYSTEM_PROMPT = [

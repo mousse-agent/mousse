@@ -181,9 +181,12 @@ describe('runPlan and Harness.oneShot image gating', () => {
     const gif: ChatImageAttachment = { name: 'anim.gif', mimeType: 'image/gif', data: 'R0lGODlhAQABAAAAACw=' }
     expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash', [gif])).toBe(false)
     expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash', [gif, PNG])).toBe(true)
+    expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash', [gif, gif, PNG])).toBe(true)
     expect(harness.supportsOneShotImages('claude', 'haiku', [gif])).toBe(true)
     await harness.oneShot({ selection: { instanceId: 'antigravity', llmProvider: '', model: 'gemini-3.8-flash' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [gif] })
     expect(sent[9]!.wire.images).toBeUndefined()
+    await harness.oneShot({ selection: { instanceId: 'antigravity', llmProvider: '', model: 'gemini-3.8-flash' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [gif, gif, PNG] })
+    expect(sent[10]!.wire.images).toEqual([PNG])
 
     expect(codexModelOption({
       id: 'gpt-text', model: 'gpt-text', displayName: 'GPT Text', description: '', hidden: false,

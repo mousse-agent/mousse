@@ -15,6 +15,22 @@ export const ONE_SHOT_IMAGE_MAX_DATA_CHARS = 5 * 1024 * 1024
 export const ONE_SHOT_IMAGES_MAX_DATA_CHARS = 8 * 1024 * 1024
 
 /**
+ * Keeps valid inline images within the per-image size cap without applying the request count cap yet,
+ * so transport-specific format filtering (such as excluding GIF on ACP/Antigravity) runs before slicing.
+ */
+export function validOneShotImages(images: readonly ChatImageAttachment[] | undefined): ChatImageAttachment[] {
+  if (!images?.length) return []
+  const kept: ChatImageAttachment[] = []
+  for (const image of images) {
+    if (!image || typeof image.mimeType !== 'string' || typeof image.data !== 'string') continue
+    if (!providerTakesImage(image)) continue
+    if (image.data.length > ONE_SHOT_IMAGE_MAX_DATA_CHARS) continue
+    kept.push({ name: image.name, mimeType: image.mimeType, data: image.data })
+  }
+  return kept
+}
+
+/**
  * Selects up to {@link ONE_SHOT_MAX_IMAGES} valid inline images within the single-request size caps.
  * Invalid MIME types, stripped/empty payloads, and images past the per-image or total cap are left out.
  */
@@ -22,11 +38,9 @@ export function boundOneShotImages(images: readonly ChatImageAttachment[] | unde
   if (!images?.length) return []
   const kept: ChatImageAttachment[] = []
   let totalChars = 0
-  for (const image of images) {
-    if (!providerTakesImage(image)) continue
-    if (image.data.length > ONE_SHOT_IMAGE_MAX_DATA_CHARS) continue
+  for (const image of validOneShotImages(images)) {
     if (totalChars + image.data.length > ONE_SHOT_IMAGES_MAX_DATA_CHARS) continue
-    kept.push({ name: image.name, mimeType: image.mimeType, data: image.data })
+    kept.push(image)
     totalChars += image.data.length
     if (kept.length >= ONE_SHOT_MAX_IMAGES) break
   }
