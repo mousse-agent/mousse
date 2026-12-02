@@ -4,7 +4,7 @@
  * GitHub is never reached: the owner's `gh repo clone` is replaced by a local folder, and its GitHub sign-in by a stub.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -40,10 +40,24 @@ describe('Clone on another computer', () => {
     const cloned = cloneMakesFolder()
     const destination = join(folder, 'web-app')
     const result = await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path: destination })
-    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination }, expect.objectContaining({ via: 'device' }))
+    expect(cloned).toHaveBeenCalledWith({ repository: 'acme/web-app', destination: expect.any(String) }, expect.objectContaining({ via: 'device' }))
+    expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('cloned')
     expect(result.project.id).toBe(t.qualified(result.project.id.split(':').pop()))
     expect(t.owner.projects.listProjects().map((project) => project.path)).toContain(destination)
     expect(t.caller.projects.listProjects().map((project) => project.path)).not.toContain(destination)
+  }, 60_000)
+
+  it('returns the useful Git failure to the caller with credentials removed', async () => {
+    const credential = 'fixture-private-token'
+    const cloned = vi.spyOn(GitHubService.prototype, 'cloneRepository').mockRejectedValueOnce(new Error(
+      `fatal: unable to access 'https://${credential}@github.com/acme/web-app': The requested URL returned error: 403`
+    ))
+    const path = join(folder, 'clone-failed')
+    const refused = await t.refused(t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/web-app', path }))
+    expect(refused).toMatchObject({ code: 'clone_failed', message: expect.stringContaining('The requested URL returned error: 403') })
+    expect(refused.message).not.toContain(credential)
+    expect(existsSync(path)).toBe(false)
+    expect(cloned).toHaveBeenCalledOnce()
   }, 60_000)
 
   it("refuses a folder in the owner's data folder or one that is not empty, and makes nothing", async () => {
