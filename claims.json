@@ -109,22 +109,6 @@
       "expiresAt": "2026-12-02T21:31:20.694Z"
     },
     {
-      "task": "issue-2345-test-audit-fixes",
-      "session": "Animatrix-f3a00f",
-      "machine": "Animatrix",
-      "branch": "issue-2345-test-audit-fixes",
-      "paths": [
-        "tests/renderer/composerModelPickerHover.test.ts",
-        "tests/renderer/openQuestionsCard.test.ts",
-        "tests/test-lanes.json",
-        "tests/renderer/sidebarAffordances.test.ts",
-        "tests/renderer/archiveMotion.test.ts",
-        "tests/known-failures.json"
-      ],
-      "claimedAt": "2026-12-02T17:54:51.189Z",
-      "expiresAt": "2026-12-02T19:54:51.189Z"
-    },
-    {
       "task": "keep-composer-shield-visible",
       "session": "Animatrix-bdee52",
       "machine": "Animatrix",
