@@ -37,13 +37,13 @@ function gainTooltip(gain: UsageResetGain): string {
   }).join('\n')
 }
 
-function SummaryColumn({ summary, now }: { summary: UsageLimitSummary; now: number }) {
+function SummaryColumn({ summary, now, showAverage }: { summary: UsageLimitSummary; now: number; showAverage: boolean }) {
   const gain = summary.gain
   const minutes = minutesUntil(gain?.at, now)
   return <div className="usage-summary-col" data-testid="usage-summary-col" data-remaining={summary.remaining ?? 'unknown'} title={gain ? gainTooltip(gain) : undefined}>
     <span className="usage-summary-label settings-muted">{summary.label}</span>
     <span className="usage-summary-value">
-      {summary.remaining === undefined ? <span className="settings-muted">Unknown</span> : <><span className="usage-level-text" data-usage-level={usageLevel(summary.remaining)}>{summary.remaining}%</span> <span className="settings-muted">left</span></>}
+      {summary.remaining === undefined ? <span className="settings-muted">Unknown</span> : <><span className="usage-level-text" data-usage-level={usageLevel(summary.remaining)}>{summary.remaining}%</span> <span className="settings-muted">{showAverage ? 'left on average' : 'left'}</span></>}
     </span>
     <UsageBar remaining={summary.remaining} label={summary.heading} size="summary" />
     {gain && minutes !== undefined
@@ -93,16 +93,30 @@ function AccountName({ account, now }: { account: UsageAccount; now: number }) {
  * active accounts and its soonest reset), then a table of every account by limit. An account that
  * cannot be read says why across its limit columns.
  */
-export function UsageAccountsView({ accounts, now }: { accounts: readonly UsageAccount[]; now: number }) {
+export function UsageAccountsView({ accounts, now, collapseAccounts }: { accounts: readonly UsageAccount[]; now: number; collapseAccounts?: boolean }) {
   const summaries = summarizeAccounts(accounts, now)
   // Sign-ins still being read: their cells wait as skeletons, under the usual columns until one arrives.
   const pendingAny = accounts.some((account) => account.pending && account.windows.length === 0)
   const columns: ReadonlyArray<Pick<UsageLimitSummary, 'id' | 'heading'>> = summaries.length ? summaries : pendingAny ? FIRST_COLUMNS : []
   const grid = { '--usage-limit-columns': Math.max(1, columns.length) } as CSSProperties
+  const table = <div className="usage-table" role="table" aria-label="Limits by account" style={grid}>
+    <div className="usage-table-row is-head" role="row">
+      <span className="usage-table-heading" role="columnheader">Account</span>
+      {columns.map((column) => <span key={column.id} className="usage-table-heading" role="columnheader">{column.heading}</span>)}
+    </div>
+    {accounts.map((account) => <div key={account.id} className="usage-table-row" role="row" data-testid="usage-account">
+      <AccountName account={account} now={now} />
+      {account.pending && account.windows.length === 0
+        ? columns.map((column) => <PendingCell key={column.id} summary={column} />)
+        : accountActive(account)
+        ? summaries.map((summary) => <LimitCell key={summary.id} account={account} summary={summary} now={now} />)
+        : <div className={`usage-table-problem${accountProblemIsInfo(account.problem) ? ' is-info' : ''}`} role="cell" data-testid="usage-account-problem">{accountProblemText(account.problem)}</div>}
+    </div>)}
+  </div>
   return <div className="usage-multi" data-testid="usage-accounts">
     {summaries.length > 0
       ? <div className="usage-summary" data-testid="usage-summary">
-          {summaries.map((summary) => <SummaryColumn key={summary.id} summary={summary} now={now} />)}
+          {summaries.map((summary) => <SummaryColumn key={summary.id} summary={summary} now={now} showAverage={!!collapseAccounts} />)}
         </div>
       : pendingAny && <div className="usage-summary" data-testid="usage-summary-loading" aria-busy="true">
           {columns.map((column) => <div key={column.id} className="usage-summary-col" aria-hidden="true">
@@ -111,19 +125,6 @@ export function UsageAccountsView({ accounts, now }: { accounts: readonly UsageA
             <span className="usage-skeleton usage-skeleton-bar" />
           </div>)}
         </div>}
-    <div className="usage-table" role="table" aria-label="Limits by account" style={grid}>
-      <div className="usage-table-row is-head" role="row">
-        <span className="usage-table-heading" role="columnheader">Account</span>
-        {columns.map((column) => <span key={column.id} className="usage-table-heading" role="columnheader">{column.heading}</span>)}
-      </div>
-      {accounts.map((account) => <div key={account.id} className="usage-table-row" role="row" data-testid="usage-account">
-        <AccountName account={account} now={now} />
-        {account.pending && account.windows.length === 0
-          ? columns.map((column) => <PendingCell key={column.id} summary={column} />)
-          : accountActive(account)
-          ? summaries.map((summary) => <LimitCell key={summary.id} account={account} summary={summary} now={now} />)
-          : <div className={`usage-table-problem${accountProblemIsInfo(account.problem) ? ' is-info' : ''}`} role="cell" data-testid="usage-account-problem">{accountProblemText(account.problem)}</div>}
-      </div>)}
-    </div>
+    {collapseAccounts ? <details className="usage-account-details"><summary>Account details</summary>{table}</details> : table}
   </div>
 }

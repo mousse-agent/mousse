@@ -70,7 +70,7 @@ beforeEach(() => {
   sessionStorage.clear()
   usageHistory.mockReset()
   usageHistory.mockImplementation(defaultUsageHistory)
-  limitTrends.mockClear()
+  limitTrends.mockReset().mockImplementation(async () => ({ trends: kept(30) }))
   platformRequest.mockClear()
   useAppStore.setState({ profileId: 'prf_work' })
   useComputersStore.setState(NO_COMPUTERS)
@@ -135,12 +135,12 @@ describe('the Usage page tabs', () => {
     await render()
     expect(limitTrends).not.toHaveBeenCalled()
     await click(tab('Limits'))
-    expect(limitTrends).toHaveBeenLastCalledWith('7d')
+    expect(limitTrends).toHaveBeenLastCalledWith('30d')
     const trends = q('[data-testid="usage-limit-trends"]')!
     expect(visible(trends)).toBe(true)
     expect(trends.textContent).toContain('5-hour')
     expect(trends.textContent).toContain('Weekly')
-    await click([...trends.querySelectorAll<HTMLElement>('[role="radio"]')].find((element) => element.textContent === '24h')!)
+    await pick('usage-range', 'Last 24 hours')
     expect(limitTrends).toHaveBeenLastCalledWith('24h')
 
     act(() => root!.unmount())
@@ -149,6 +149,50 @@ describe('the Usage page tabs', () => {
     expect(limitTrends).toHaveBeenCalled()
     expect(q('[data-testid="usage-limit-trends-empty"]')?.textContent).toBe('No limit readings yet')
     expect(visible(q('[data-testid="usage-window"]'))).toBe(true)
+  })
+
+  it('keeps the provider and range across tabs and shows sign-ins together under Claude', async () => {
+    const claude = providers[0]!
+    const accounts = ['work', 'personal'].map((id) => ({ id, label: id, windows: claude.windows }))
+    vi.spyOn(window.mousse.providers, 'getUsageFor').mockImplementation(async ({ providerId, preview }) =>
+      preview ? {} : { provider: providerId === claude.id ? { ...claude, accounts } : providers[1]! })
+    limitTrends.mockResolvedValue({ trends: [
+      ...accounts.map((account) => ({ ...kept(45)[0]!, id: `${claude.id}#${account.id}`, label: `Claude · ${account.label}` })),
+      { ...kept(20)[0]!, id: 'codex', label: 'Codex' }
+    ] })
+    await render()
+    await pick('usage-provider-filter', 'Claude')
+    await pick('usage-range', 'Last 7 days')
+    expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'claude-code', range: '7d' }))
+
+    const toolbar = q('[aria-label="Usage filters"]')
+    await click(tab('Limits'))
+    expect(q('[aria-label="Usage filters"]')).toBe(toolbar)
+    expect(limitTrends).toHaveBeenLastCalledWith('7d')
+    expect(q('[data-testid="usage-provider-filter"]')?.textContent).toContain('Claude')
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).toContain('Reported accounts with room')
+    expect(q('#usage-attention')).toBeNull()
+    const details = q('details')!
+    expect(details.hasAttribute('open')).toBe(false)
+    await click(details.querySelector('summary')!)
+    expect(details.hasAttribute('open')).toBe(true)
+
+    await click(q('[data-testid="usage-provider-filter"]')!)
+    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'ChatGPT', 'Claude', 'Grok'])
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent === 'ChatGPT')!)
+    expect(q('[data-testid="usage-limit-trends"]')?.textContent).not.toContain('Reported accounts with room')
+    await click(tab('History'))
+    expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'codex', range: '7d' }))
+  })
+
+  it('uses 30 days for Limits when History is on 90 days and restores 90 days on return', async () => {
+    await render()
+    await pick('usage-range', 'Last 90 days')
+    await click(tab('Limits'))
+    expect(limitTrends).toHaveBeenLastCalledWith('30d')
+    expect(q('[data-testid="usage-range"]')?.textContent).toContain('30d')
+    await click(tab('History'))
+    expect(q('[data-testid="usage-range"]')?.textContent).toContain('90d')
   })
 
   it('the needs-attention chip opens Limits at its section', async () => {
@@ -176,11 +220,11 @@ describe('the history', () => {
 
   it('the provider filter reads that provider only, and still offers the others', async () => {
     await render()
-    await pick('usage-history-agent', 'Codex')
+    await pick('usage-provider-filter', 'ChatGPT')
     expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'codex' }))
     expect(total()).toBe('500K')
-    await click(q('[data-testid="usage-history-agent"]')!)
-    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'Claude Code', 'Codex'])
+    await click(q('[data-testid="usage-provider-filter"]')!)
+    expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)).toEqual(['All providers', 'ChatGPT', 'Claude', 'Grok'])
   })
 
   it('lists this computer\'s projects and priciest sessions, a session opening the thread that ran it', async () => {
@@ -208,14 +252,14 @@ describe('the history', () => {
     expect(q('[data-testid="usage-history-table"]')!.textContent).toContain('no price')
     expect(q('[data-testid="usage-history-sessions"]')!.textContent).toContain('Antigravity session')
 
-    await pick('usage-history-agent', 'Antigravity')
+    await pick('usage-provider-filter', 'Antigravity')
     expect(usageHistory).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'antigravity' }))
     expect(total()).toBe('600K')
   })
 
   it('shows no computer filter on a computer with no others', async () => {
     await render()
-    expect(q('[data-testid="usage-history-device"]')).toBeNull()
+    expect(q('[data-testid="usage-computer"]')).toBeNull()
     expect(platformRequest).not.toHaveBeenCalledWith('bridge.hub.usageHistory', expect.anything())
   })
 })
@@ -247,10 +291,14 @@ describe('history across computers', () => {
     computers(['nod_laptop', 'Laptop'])
     await render()
     usageHistory.mockClear()
-    await pick('usage-history-device', 'Laptop')
+    await pick('usage-computer', 'Laptop')
     expect(usageHistory).not.toHaveBeenCalled()
     expect(total()).toBe('1.2M')
     expect(q('[data-testid="usage-history-projects"]')!.textContent).toContain('Project names stay on each device')
     expect(q('[data-testid="usage-history-sessions"]')).toBeNull()
+    await click(tab('Limits'))
+    expect(q('[data-testid="usage-computer"]')?.textContent).toContain('Laptop')
+    expect(q('[data-testid="usage-limit-trends-empty"]')?.textContent).toContain('only available on the computer that recorded them')
+    expect(limitTrends).not.toHaveBeenCalled()
   })
 })

@@ -1,15 +1,8 @@
-import { useState } from 'react'
 import { LIMIT_WINDOW_MS, type LimitTrend, type LimitTrendRange, type LimitTrendWindowId } from '../../shared/limitTrends'
 import { TREND_BUCKETS, trendBucketStarts, trendValues } from '../lib/limitTrends'
-import { Segmented, type SegmentedOption } from './settings/SettingsRow'
+import { DelayedLoader } from './ui/DelayedLoader'
 import { UsageAreaChart, type ChartGeometry } from './UsageAreaChart'
-import { Select } from './ui/Select'
 
-const RANGES: ReadonlyArray<SegmentedOption<LimitTrendRange>> = [
-  { value: '24h', label: '24h', title: 'Last 24 hours' },
-  { value: '7d', label: '7d', title: 'Last 7 days' },
-  { value: '30d', label: '30d', title: 'Last 30 days' }
-]
 const COLOR: Record<LimitTrendWindowId, string> = {
   five_hour: 'var(--accent)',
   seven_day: 'var(--hue-5)'
@@ -29,33 +22,59 @@ function stepLabel(ms: number, range: LimitTrendRange): string {
 export interface UsageLimitTrendsProps {
   trends: readonly LimitTrend[]
   range: LimitTrendRange
-  onRange: (range: LimitTrendRange) => void
-  /** Across the person's computers the trends are still this computer's, and say so. */
-  localOnly?: boolean
+  source?: string
+  empty: string
+  loading?: boolean
+  accounts?: boolean
   now?: number
 }
 
-/**
- * The 5-hour and weekly limits over time, in the history's chart: one smooth area each, with faint marks where a
- * window reset and where even use would have put it. Hovering shows both at that moment.
- */
-export function UsageLimitTrends({ trends, range, onRange, localOnly, now = Date.now() }: UsageLimitTrendsProps) {
-  const [picked, setPicked] = useState(trends[0]?.id ?? '')
-  const trend = trends.find((entry) => entry.id === picked) ?? trends[0]
+/** Accounts and separate model limits can have different sizes. Count how many reported limits still have room. */
+function availability(windows: ReadonlyArray<{ values: Array<number | null>; weekly?: Array<number | null> }>, count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    let total = 0
+    let available = 0
+    for (const window of windows) {
+      const used = window.values[index]
+      if (used == null) continue
+      total++
+      if (used < 100 && (window.weekly?.[index] ?? 0) < 100) available++
+    }
+    return total ? { available, total } : null
+  })
+}
+
+/** The 5-hour and weekly limits over time for the selected provider. */
+export function UsageLimitTrends({ trends, range, source, empty, loading, accounts, now = Date.now() }: UsageLimitTrendsProps) {
+  const combined = trends.length > 1
+  const unit = accounts ? 'accounts' : 'limits'
   const starts = trendBucketStarts(range, now)
   const from = starts[0]!
   const span = TREND_BUCKETS[range].count * TREND_BUCKETS[range].ms
-  // Across a month the 5-hour line is each day's peak: its many windows would be a wall of spikes.
-  const windows = (trend?.windows ?? []).map((window) => ({
+  const readings = trends.map((trend) => trend.windows.map((window) => ({
     ...window,
-    label: range === '30d' && window.id === 'five_hour' ? '5-hour, daily peak' : window.label,
     values: trendValues(window, starts, now)
-  }))
-  // The weekly area underneath, the 5-hour one over it.
-  const series = [...windows].sort((a, b) => (a.id === 'seven_day' ? -1 : 0) - (b.id === 'seven_day' ? -1 : 0))
-    .map((window) => ({ id: window.id, label: window.label, color: COLOR[window.id], values: window.values }))
-  // The 5-hour window's resets and even pace only across a day: across longer ranges they would crowd the chart.
-  const marked = windows.filter((window) => window.id === 'seven_day' || range === '24h')
+  })))
+  const windows = readings.flat()
+  // Put the weekly area under the 5-hour area.
+  const series = (['seven_day', 'five_hour'] as const).flatMap((id) => {
+    const matching = windows.filter((window) => window.id === id)
+    const first = matching[0]
+    if (!first) return []
+    const counts = combined ? availability(readings.flatMap((entry) => {
+      const window = entry.find((window) => window.id === id)
+      const weekly = id === 'five_hour' ? entry.find((window) => window.id === 'seven_day')?.values : undefined
+      return window ? [{ values: window.values, ...(weekly ? { weekly } : {}) }] : []
+    }), starts.length) : undefined
+    return [{
+      id,
+      label: range === '30d' && id === 'five_hour' ? '5-hour, daily peak' : first.label,
+      color: COLOR[id],
+      values: counts ? counts.map((count) => count ? count.available / count.total * 100 : null) : first.values,
+      counts
+    }]
+  })
+  const marked = combined ? [] : windows.filter((window) => window.id === 'seven_day' || range === '24h')
 
   const overlay = ({ xOfShare, yOf }: ChartGeometry) => {
     const xOf = (ms: number) => xOfShare((ms - from) / span)
@@ -76,50 +95,42 @@ export function UsageLimitTrends({ trends, range, onRange, localOnly, now = Date
     </g>
   }
 
-  return <section className="settings-group usage-limit-trends" aria-labelledby="usage-limit-trends-title" data-testid="usage-limit-trends">
-    <div className="settings-group-head">
-      <h2 id="usage-limit-trends-title" className="settings-group-title">Trends</h2>
-      {localOnly && <span className="usage-history-scope settings-muted" title="Limit readings stay on each device">This device only</span>}
-      <div className="settings-group-action">
-        {trends.length > 1 && <Select
-          className="usage-history-filter"
-          variant="menu"
-          size="small"
-          ariaLabel="Subscription"
-          value={trend?.id ?? ''}
-          onChange={setPicked}
-          options={trends.map((entry) => ({ value: entry.id, label: entry.label }))}
+  return <section className="usage-limit-trends" aria-label="Limit trends" data-testid="usage-limit-trends">
+    <div className={`usage-history-card${series.length ? '' : ' usage-chart-empty'}`}>
+      {series.length === 0
+        ? loading
+          ? <DelayedLoader label="Reading limit trends" />
+          : <p className="settings-muted" data-testid="usage-limit-trends-empty">{empty}</p>
+        : <UsageAreaChart
+          count={starts.length}
+          series={series}
+          stacked={false}
+          scale={SCALE}
+          ariaLabel={`${combined ? `Share of reported ${unit} with room` : 'Share of the 5-hour and weekly limits used'}, last ${range}`}
+          xLabel={(index) => (index === starts.length - 1 ? 'Now' : range === '24h' ? clock(new Date(starts[index]!)) : day(new Date(starts[index]!)))}
+          tipAt={(index) => ({
+            head: <span>{stepLabel(starts[index]!, range)}</span>,
+            rows: series.flatMap((entry) => {
+              const value = entry.values[index]
+              if (value == null) return []
+              const count = entry.counts?.[index]
+              return [{ key: entry.id, color: entry.color, name: entry.label, cells: <span>{count
+                ? `${count.available} of ${count.total} with room`
+                : `${Math.round(value)}% used`}</span> }]
+            }),
+            empty: 'No reading yet'
+          })}
+          overlay={overlay}
+          readout={<span className="usage-limit-trends-legend">
+            {combined && <span>Reported {unit} with room</span>}
+            {series.map((entry) => <span key={entry.id} className="usage-limit-legend-item">
+              <span className="usage-limit-legend-line" style={{ background: entry.color }} aria-hidden="true" />{entry.label}
+            </span>)}
+            {marked.length > 0 && <span className="usage-limit-legend-item"><span className="usage-limit-legend-pace" aria-hidden="true" />Even pace</span>}
+            {marked.length > 0 && <span className="usage-limit-legend-item"><span className="usage-limit-legend-reset" aria-hidden="true" />Reset</span>}
+            {source && <span>{source} only</span>}
+          </span>}
         />}
-        <Segmented value={range} options={RANGES} onChange={onRange} ariaLabel="Trend range" />
-      </div>
     </div>
-    {!trend
-      ? <p className="settings-muted usage-empty" data-testid="usage-limit-trends-empty">No limit readings yet</p>
-      : <div className="usage-history-card">
-      <UsageAreaChart
-        count={starts.length}
-        series={series}
-        stacked={false}
-        scale={SCALE}
-        ariaLabel={`${trend?.label ?? 'Limits'}: share of the 5-hour and weekly limits used, last ${range}`}
-        xLabel={(index) => (index === starts.length - 1 ? 'Now' : range === '24h' ? clock(new Date(starts[index]!)) : day(new Date(starts[index]!)))}
-        tipAt={(index) => ({
-          head: <span>{stepLabel(starts[index]!, range)}</span>,
-          rows: windows.flatMap((window) => {
-            const value = window.values[index]
-            return value === null || value === undefined ? [] : [{ key: window.id, color: COLOR[window.id], name: window.label, cells: <span>{Math.round(value)}% used</span> }]
-          }),
-          empty: 'No reading yet'
-        })}
-        overlay={overlay}
-        readout={<span className="usage-limit-trends-legend">
-          {windows.map((window) => <span key={window.id} className="usage-limit-legend-item">
-            <span className="usage-limit-legend-line" style={{ background: COLOR[window.id] }} aria-hidden="true" />{window.label}
-          </span>)}
-          {marked.length > 0 && <span className="usage-limit-legend-item"><span className="usage-limit-legend-pace" aria-hidden="true" />Even pace</span>}
-          {marked.length > 0 && <span className="usage-limit-legend-item"><span className="usage-limit-legend-reset" aria-hidden="true" />Reset</span>}
-        </span>}
-      />
-    </div>}
   </section>
 }
