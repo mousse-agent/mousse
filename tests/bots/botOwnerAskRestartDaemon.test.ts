@@ -320,3 +320,127 @@ describe('owner screenshots in bot chat', () => {
     expect(bots.launchedThreads(BOT)).toEqual([])
   })
 })
+
+
+describe('a saved local work result reaches its owner through the bot chat', () => {
+  const request = 'Find the install folder and check that the game launches.'
+  const brief = 'Check the synthetic install folder.'
+  const correction = 'That path is wrong. Use the new install folder.'
+  const oldFinding = 'Worker found C:/old-install.'
+  const newFinding = 'Worker verified D:/new-install.'
+  const answer = 'The install folder is D:/new-install, and the game launches.'
+
+  const partial = 'I found D:/new-install. I still need to check that the game launches.'
+  it.each(['delivery', 'correction', 'empty reply', 'two empty replies', 'partial', 'stop', 'clear during work', 'clear during reply', 'forget history'] as const)('handles %s', async (scenario) => {
+    let workId: string | undefined
+    let ask: string | undefined
+    let item: string | undefined
+    let noticed = 0
+    let workerStarted = false
+    let releasesOld!: () => void
+    let releasesCorrection!: () => void
+    const oldWait = new Promise<void>((resolve) => { releasesOld = resolve })
+    const correctionWait = new Promise<void>((resolve) => { releasesCorrection = resolve })
+    held.add(releasesOld)
+    held.add(releasesCorrection)
+    const run = await world(async (input, mcp) => {
+      if (input.prompt.includes('Its findings follow.') || input.prompt.includes('The prior reply did not supply an answer.')) {
+        noticed++
+        if ((scenario === 'correction' || scenario === 'stop') && noticed === 1) {
+          expect(input.prompt).toContain(scenario === 'correction' ? oldFinding : newFinding)
+          await oldWait
+          return 'The old install folder is C:/old-install.'
+        }
+        if ((scenario === 'clear during reply' || scenario === 'forget history') && noticed === 1) {
+          await new Promise<void>((resolve) => input.signal.addEventListener('abort', () => resolve(), { once: true }))
+          return 'This reply was cancelled by the chat clear.'
+        }
+        if (scenario === 'empty reply' && noticed === 1) return 'Done.'
+        expect(input.prompt).toContain(newFinding)
+        if (scenario === 'two empty replies') return ''
+        const premature = await callTool(mcp, 'item_save', { id: item, state: 'done' })
+        expect(premature.text).toContain('closes this item when it delivers the answer')
+        expect(input.prompt).toContain(request)
+        return scenario === 'partial' ? partial : `${answer}\n[ASK_COMPLETE]`
+      }
+      if (input.prompt.includes('The owner added while you worked:')) {
+        expect(input.prompt).toContain(correction)
+        return newFinding
+      }
+      if (input.prompt.includes(brief)) {
+        workerStarted = true
+        if (scenario === 'clear during work') await oldWait
+        return scenario === 'correction' ? oldFinding : newFinding
+      }
+      if (input.prompt.includes(correction)) {
+        await correctionWait
+        const note = await callTool(mcp, 'thread_send', { runId: workId, intent: 'note', content: correction })
+        expect(note.isError).toBeFalsy()
+        return '[SILENT]'
+      }
+      if (input.prompt.includes(request) && !workId) {
+        const saved = await callTool(mcp, 'asks_save', { asks: [request] })
+        ;({ ask, item } = (JSON.parse(saved.text!) as { asks: Array<{ ask: string; item: string }> }).asks[0]!)
+        const created = await callTool(mcp, 'thread_create', { kind: 'subagent', ask, title: 'Install folder', brief })
+        workId = (JSON.parse(created.text!) as { workId: string }).workId
+        return 'I started the Work item. I will send the result when it comes back.'
+      }
+      return 'Noted.'
+    })
+    const daemon = await run.boot(1)
+    const bots = daemon.mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(BOT, draft.draftHash)
+    bots.approve(BOT, botManifestDigest(definition.permissions))
+    const { message } = await bots.service.chatSend({ botId: BOT, text: request, clientRequestId: randomUUID() })
+    const replies = () => bots.service.chatList(BOT).messages.filter((entry) => entry.author === 'bot')
+    if (scenario === 'correction') {
+      await vi.waitFor(() => expect(noticed).toBe(1), { timeout: 30_000 })
+      await bots.service.chatSend({ botId: BOT, text: correction, clientRequestId: randomUUID() })
+      releasesOld()
+      await vi.waitFor(() => {
+        const notice = daemon.store.activationByKey(`job:work-reply:${workId}:1`)
+        expect(notice?.status).toBe('done')
+      }, { timeout: 30_000 })
+      expect(replies().map((entry) => entry.text)).not.toContain('The old install folder is C:/old-install.')
+      releasesCorrection()
+    }
+    if (scenario === 'stop') {
+      await vi.waitFor(() => expect(noticed).toBe(1), { timeout: 30_000 })
+      expect(bots.service.get(BOT).summary.work?.map((entry) => entry.id)).toContain(workId)
+      expect(await bots.service.workStop(BOT, workId!)).toEqual({ stopped: true })
+      releasesOld()
+      await vi.waitFor(() => expect(daemon.store.activationByKey(`job:work-reply:${workId}:1`)?.status).toBe('done'), { timeout: 30_000 })
+      expect(replies().map((entry) => entry.text)).not.toContain('The old install folder is C:/old-install.')
+      expect(daemon.store.activation(workId!)?.status).toBe('cancelled')
+      return
+    }
+    if (scenario === 'forget history') {
+      await vi.waitFor(() => expect(noticed).toBe(1), { timeout: 30_000 })
+      await bots.service.memoryWipe(BOT, 'saved')
+      expect(replies()).toEqual([])
+      expect(bots.service.get(BOT).summary.work?.map((entry) => entry.id) ?? []).not.toContain(workId)
+      expect(noticed).toBe(1)
+      return
+    }
+    const cleared = scenario === 'clear during work' || scenario === 'clear during reply'
+    if (cleared) {
+      await vi.waitFor(() => expect(scenario === 'clear during work' ? workerStarted : noticed > 0).toBe(true), { timeout: 30_000 })
+      await bots.service.chatClear(BOT)
+      releasesOld()
+    }
+    const expected = scenario === 'two empty replies' ? newFinding : scenario === 'partial' ? partial : answer
+    await vi.waitFor(() => expect(replies().filter((entry) => entry.text === expected)).toHaveLength(1), { timeout: 30_000 })
+    expect(replies().find((entry) => entry.text === expected)?.replyTo?.id).toBe(cleared ? undefined : message.id)
+    if (cleared) expect(replies().map((entry) => entry.text)).toEqual([answer])
+    expect(replies().some((entry) => entry.text.includes('I started the Work item.'))).toBe(false)
+    expect(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `managed-work:${workId}`)).toBeUndefined()
+    const itemState = JSON.parse(String(daemon.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', BOT, `item:${item!.slice(1)}`)?.value)).state
+    if (scenario === 'partial' || scenario === 'two empty replies') expect(itemState).not.toBe('done')
+    else expect(itemState).toBe('done')
+    expect(replies().some((entry) => entry.kind === 'run_report' || entry.text === 'Done.' || entry.text === oldFinding)).toBe(false)
+    if (expected !== newFinding) expect(replies().some((entry) => entry.text === newFinding)).toBe(false)
+    const extraTurn = ['correction', 'empty reply', 'two empty replies', 'clear during reply'].includes(scenario)
+    expect(noticed).toBe(extraTurn ? 2 : 1)
+  })
+})

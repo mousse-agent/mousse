@@ -1918,6 +1918,12 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND status IN (${marks}) ORDER BY created_at, id`, botId, ...statuses).map(activationOf)
   }
 
+  /** Managed jobs stay in activity until the bot publishes its reply, so the owner can still stop delivery. */
+  workAwaitingReply(botId: string): BotActivationRow[] {
+    return this.all(`SELECT a.* FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, 14) AND a.bot_id = s.bot_id
+      WHERE s.bot_id = ? AND s.key GLOB 'managed-work:*' AND a.status = 'done'`, botId).map(activationOf)
+  }
+
   /** Activations of a bot's lane in `statuses`, oldest first (two made in the same millisecond in the order they were made). */
   laneActivations(botId: string, lane: BotLane, statuses: readonly BotActivationStatus[]): BotActivationRow[] {
     const marks = statuses.map(() => '?').join(', ')

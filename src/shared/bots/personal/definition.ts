@@ -429,7 +429,7 @@ export type BotActivationTrigger =
    * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; workReply?: { workId: string; dispatch: number } }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
@@ -441,7 +441,7 @@ export type BotActivationTrigger =
    * (`BotCustomSlot.name`) the bot routed this work to; it runs on that slot's pick while the slot exists, else on its
    * level's row.
    */
-  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
+  | { kind: 'work'; input: string; title: string; replyTo?: string; from: string; managedAsk?: string; level?: BotWorkLevel; model?: BotWorkModelName; slot?: string }
 
 /** The model one piece of work was asked to run on, for the work line: its name, its entry's, and a reasoning level. */
 export interface BotWorkModelName {

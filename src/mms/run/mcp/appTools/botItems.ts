@@ -122,7 +122,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       let id = str(args.id)
       if (host.ownerAsks) {
         try {
-          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source) })
+          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source), state: str(args.state) })
         } catch (failure) {
           return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
         }

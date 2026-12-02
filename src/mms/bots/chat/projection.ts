@@ -130,6 +130,8 @@ export interface PostInput {
    * message too; the chat row stands for it, so the journal holds the reply once, and a Forget of it holds.
    */
   transcriptMessageId?: string
+  /** Media the work produced, shown with the bot's answer instead of in a separate work report. */
+  workMedia?: { activationId: string; threadId: string; result: string }
   /** The message this one answers. */
   replyTo?: string
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
@@ -309,16 +311,23 @@ export class BotChatProjection {
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
+    const work = input.workMedia
     const images = input.threadId || input.toolImages ? takeToolImages(input.activationId) : []
-    const cards = [...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])]
+    if (work) images.push(...takeToolImages(work.activationId))
+    const workApplets = work && parts ? replyApplets(work.result, work.threadId, () => parts.published(work.threadId))?.applets : undefined
+    const cards = [
+      ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
+      ...(work ? takeReplyCards(work.activationId) : []), ...(question?.spec.card ? [question.spec.card] : [])
+    ]
     const kept = [...files, ...images]
-    // Its journal row holds the cards as text after its words, so the chat pack, search and Forget see them.
+    // The journal names delivered applets and cards so the chat pack, search and Forget see them.
     const words = made?.journal ?? input.text
-    const plain = plainCards(cards)
+    const workAppletNames = (workApplets ?? []).map(({ reference }) => `[Applet: ${reference.title}]`).join('\n')
+    const journal = [words, workAppletNames, plainCards(cards)].filter(Boolean).join('\n\n')
     return {
       text: made?.text ?? input.text,
-      journal: plain ? (words ? `${words}\n\n${plain}` : plain) : words,
-      attachments: [...kept, ...galleryFiles(cards, kept), ...(made?.applets ?? []).map((applet) => ({ name: applet.reference.title, path: '', applet }))],
+      journal,
+      attachments: [...kept, ...galleryFiles(cards, kept), ...[...(made?.applets ?? []), ...(workApplets ?? [])].map((applet) => ({ name: applet.reference.title, path: '', applet }))],
       cards
     }
   }
@@ -675,6 +684,7 @@ export class BotChatProjection {
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
+      .concat(this.store.workAwaitingReply(definition.id))
       .sort((a, b) => (a.status === 'queued' ? 1 : 0) - (b.status === 'queued' ? 1 : 0) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
     const work: BotWorkItem[] = workRows
       .map((row) => ({

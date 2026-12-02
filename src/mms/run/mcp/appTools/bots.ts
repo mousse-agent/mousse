@@ -230,7 +230,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'work_start',
-    description: 'Use the saved ask to start work for your owner. Longer work runs beside your chat: the browser, running commands, research, writing a document, several steps, or a call that ran out of time here. You do it beside this chat, and when you finish, your report reaches the owner by itself, as a reply to their message. Separate saved asks can run at once. Check an uncertain start with its existing ask. While you work on it you see your memory but not this chat, so the brief must stand on its own: what to do, everything the owner told you that matters, and what the report should contain. Then tell the owner in one short line that you are on it.',
+    description: "Use the saved ask to start the remaining work beside the chat. Pass what is already known, the owner's constraints, what still needs doing, and what the final answer needs. Work sees your memory but not this chat. Separate saved asks can run at once. Check an uncertain start with its existing ask. The owner can see work in activity.",
     parameters: Type.Object({
       title: Type.String({ description: 'A few words the owner will recognise, like "Vacuum comparison".' }),
       brief: Type.String({ description: 'The whole task, standing on its own.' }),
@@ -1092,10 +1092,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           const note = started.status === 'ended'
             ? 'This work already ended; nothing new was started. thread_list with scope "bot_work" has its result.'
             : started.status === 'queued'
-              ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. Tell the owner you'll get to it after that.`
+              ? `${started.replayed ? 'This work is already queued; nothing new was started. ' : ''}You start on it when there is room, after: ${started.ahead.join('; ')}. It appears in the activity view.`
               : started.replayed
-                ? 'This work is already in progress; nothing new was started. Tell the owner you are already on it; its report reaches them by itself.'
-                : 'You are on it now, beside anything else you are working on. Tell the owner in one short line that you are on it; when you finish, your report reaches them by itself.'
+                ? 'This work is already in progress; nothing new was started. It appears in the activity view.'
+                : 'Work started beside the chat and its result will come back when ready. If you have no separate answer or question for the owner, end this turn with exactly [SILENT]. The activity view already shows the work.'
           const result = { ...withRunId(started), ...(launch ? { ask: launch.ask, attempt: launch.key } : {}), note: note + where }
           call.deps.activity?.onAppResult(call.activity, 'work_start', started)
           return json(result)

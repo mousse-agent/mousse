@@ -523,6 +523,14 @@ export class OwnerAsks {
     ) !== 0
   }
 
+  finishItem(memory: BotMemoryStore, botId: string, ask: string) {
+    const id = this.item(botId, ask)
+    const item = id && botItem(memory, botId, id)
+    if (!item || item.closedAt) return
+    const result = saveBotItem(memory, botId, { id: item.id, state: 'done', lane: 'chat' })
+    if ('error' in result) throw new Error(result.reason)
+  }
+
   linkItem(memory: BotMemoryStore, botId: string, ask: string, threadId?: string) {
     const id = this.item(botId, ask)
     const item = id && botItem(memory, botId, id)
