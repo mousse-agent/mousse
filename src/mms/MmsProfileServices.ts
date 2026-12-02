@@ -192,7 +192,7 @@ import { threadDescendants, threadHasPendingWork } from './lifecycle/threadIdle'
 import { listPendingQueue } from './queue/ThreadMessageQueue'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { settleThreadMutationOwnership } from './queue/ThreadExecutionLease'
-import type { TaskLifecycleRecord } from '../shared/resourceLifecycle'
+import { currentLifecycleOperation, type TaskLifecycleRecord } from '../shared/resourceLifecycle'
 import { UndoRetentionSweeper } from './actions/UndoRetentionSweeper'
 import { releaseThreadSnapshots } from './actions/SnapshotRefReleaseService'
 import { PullRequestWatchService, type PullRequestWatchRead, type PullRequestWatchUpdate } from './git/PullRequestWatchService'
@@ -1798,7 +1798,7 @@ export class MmsProfileServices {
       purge: { preview: (taskId, options) => this.lifecycle.cleanup.preview(taskId, options), purge: (input) => this.lifecycle.cleanup.purge(input) },
       getThread: (threadId) => this.threads.getThread(threadId),
       listThreads: () => this.threads.listAllThreads(),
-      trash: (threadId, operationId, expectedGeneration, keepWork) => this.trashThread(threadId, operationId, expectedGeneration, keepWork),
+      trash: (threadId, operationId, expectedGeneration, keepWork, chatOnly) => this.trashThread(threadId, operationId, expectedGeneration, keepWork, chatOnly),
       restore: (threadId) => this.restoreThread(threadId),
       archive: (threadId) => this.archiveIfStartedByPerson(threadId),
       stopRuns: (threadIds) => this.stopRunsForDelete(threadIds),
@@ -1835,8 +1835,10 @@ export class MmsProfileServices {
             'Cannot trash thread: an owned workflow is still active or waiting'
           )
         }
-        // A delete that keeps the work does not verify the worktrees it keeps.
-        const inventory = await buildResourceInventory(this.threads.lifecycleStore, record, { keepWork: record.operations.at(-1)?.keepWork === true })
+        const operation = currentLifecycleOperation(record)
+        const inventory = await buildResourceInventory(this.threads.lifecycleStore, record, {
+          keepWork: operation?.keepWork === true, threadLocal: operation?.chatOnly === true
+        })
         if (inventory.blockers.length)
           throw new ResourceLifecycleError('ambiguous', `Resource ownership is not established: ${inventory.blockers.join('; ')}`)
         // The trash was accepted for exactly these threads (fresh operation, current generation) and
@@ -1863,6 +1865,7 @@ export class MmsProfileServices {
             await new Promise((resolve) => setTimeout(resolve, 50))
           }
         }
+        if (operation?.chatOnly) return inventory
       },
       settleMutationOwnership: async (record) => {
         const owned = this.lifecycleOwnedTasks(record.taskId)
@@ -1870,19 +1873,22 @@ export class MmsProfileServices {
       },
       projectIndex: (record) => {
         this.threads.projectLifecycleIndex(record)
-        for (const task of this.lifecycleOwnedTasks(record.taskId)) {
-          this.threads.cancelLifecycleQueue(task, record.operations.at(-1)!.id)
+        const restoring = currentLifecycleOperation(record)?.kind === 'restore'
+        const owned = this.lifecycleOwnedTasks(record.taskId)
+        for (const task of owned) {
+          this.threads.cancelLifecycleQueue(task, currentLifecycleOperation(record)!.id)
           this.threadRuntimes.disposeRuntime(task.taskId)
-          if (record.location === record.originalLocation)
+          if (restoring)
             this.orchestrator.markThreadRestored(task.taskId)
           else this.orchestrator.markThreadDeleted(task.taskId)
         }
         // A second, idempotent pass once the threads moved; restoring never revives an activation.
-        if (record.location !== record.originalLocation) {
-          try { this.personalBots?.afterTrash(this.lifecycleOwnedTasks(record.taskId).map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
+        if (!restoring) {
+          try { this.personalBots?.afterTrash(owned.map((task) => task.taskId)) } catch (error) { console.warn('bot activations could not be ended after the trash', { error: error instanceof Error ? error.message : String(error) }) }
         }
       },
       quiesceDisk: () => { this.threads.quiesceAllThreadStorage(); return this.storageUsage.pause() },
+      quiesceThreadStorage: (location) => this.threads.quiesceThreadStorage(location),
       beforePurgeRemoval: async (record) => {
         // A delete that keeps the thread's work keeps its snapshots too: nothing is released, and no store is collected.
         if (record.purge?.keptWork) return
@@ -1896,11 +1902,11 @@ export class MmsProfileServices {
         }
         if (failures.length) throw new Error(`The snapshots of a deleted thread could not be released yet; the delete will try again. ${failures.join('; ')}`)
       },
-      projectPurged: (record) => {
+      projectPurged: async (record) => {
         // A permanent delete freed space.
         this.storageUsage.rescanSoon()
         clearCleanupMarker(this.threads.lifecycleStore, record.taskId)
-        this.threads.projectPurgedIndex(record)
+        await this.threads.projectPurgedIndex(record)
         this.threadRuntimes.disposeRuntime(record.taskId)
         this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
         // The copies of web pictures its replies showed go with it (each thread of the family, also a purge finished at
@@ -2032,7 +2038,9 @@ export class MmsProfileServices {
     for (const task of owned) this.threadRuntimes.assertDeletable(task.taskId, { ignoreTurn: botThreads.has(task.taskId) })
     this.platform.chats.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
     this.platform.workflowRuns.assertLifecycleIdle(new Set(owned.map((task) => task.taskId)))
-    const blocks = this.deleteGuard([taskId, ...owned.map((task) => task.taskId)], { removesWork: options.keepWork !== true })
+    let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
+    const blocks = (scope: WorkScope | null) =>
+      (guard ??= this.deleteGuard([taskId, ...owned.map((task) => task.taskId)], { removesWork: options.keepWork !== true }))(scope)
     const execution = this.lifecycleExecution().filter(({ label }) => !(label.startsWith('bot-turn:') && botThreads.has(label.slice('bot-turn:'.length))))
     const blocked = execution.flatMap((entry) => { const why = blocks(entry.scope); return why ? [{ label: entry.label, why }] : [] })
     if (blocked.length) throw deleteBusy(blocked)
@@ -2050,7 +2058,7 @@ export class MmsProfileServices {
         if (existsSync(task.location)) settleThreadMutationOwnership(task.location)
       }
     }
-    if (['trashed', 'purge-started'].includes(root.state))
+    if (['trashed', 'purge-started'].includes(root.state) || root.state === 'purged' && root.conversationDeleted)
       this.threads.lifecycleStore.withCleanupSettlement(taskId, settle)
     else settle()
   }
@@ -2231,8 +2239,10 @@ export class MmsProfileServices {
    * profile or of unknown reach, and requests of the threads it touches. Lifecycle calls are not waited for.
    */
   private waitForDeleteRequests(threadId: string, budgetMs: number, options: { keepWork?: boolean } = {}): Promise<void> {
-    const blocks = this.deleteGuard([threadId], { removesWork: options.keepWork === false })
-    return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) => !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, '')) && blocks(scope) !== undefined)
+    let guard: ReturnType<MmsProfileServices['deleteGuard']> | undefined
+    return this.requests.waitForIdle(Math.max(1, Math.round(budgetMs)), (label, scope) =>
+      !LIFECYCLE_EXEMPT_METHODS.has(label.replace(/^rpc:/, ''))
+      && (guard ??= this.deleteGuard([threadId], { removesWork: options.keepWork === false }))(scope) !== undefined)
   }
 
   private lifecycleOwnedTasks(taskId: string): TaskLifecycleRecord[] {
@@ -2328,7 +2338,8 @@ export class MmsProfileServices {
     taskId: string,
     operationId?: string,
     expectedGeneration?: number,
-    keepWork?: boolean
+    keepWork?: boolean,
+    chatOnly?: boolean
   ): Promise<TaskLifecycleRecord> {
     this.threads.assertLifecycleMutationAvailable()
     if (!this.threads.lifecycleStore.get(taskId)) this.threads.getThreadDir(taskId)
@@ -2340,7 +2351,8 @@ export class MmsProfileServices {
       taskId,
       operationId: this.resolveLifecycleOperationId(taskId, 'trash', operationId),
       expectedGeneration,
-      ...(keepWork ? { keepWork: true } : {})
+      ...(keepWork ? { keepWork: true } : {}),
+      ...(chatOnly ? { chatOnly: true } : {})
     })
     return this.threads.lifecycleStore.require(taskId)
   }

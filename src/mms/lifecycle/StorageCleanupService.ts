@@ -1,4 +1,7 @@
 import { knownAppError } from '../../shared/errors'
+import { getMousseHomeDir } from '../data/paths'
+import { createInstallationPaths } from '../profiles/paths'
+import { ProfileManager } from '../profiles/ProfileManager'
 import { chosenFolderPlace, disconnectedWorktreeFolder, driveNotConnectedText, isThreadWorktreePlace, worktreeContainers } from '../worktree/worktreeLayout'
 import { appendFileSync, existsSync, lstatSync, readFileSync, readdirSync, realpath as realpathCallback, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, type Dirent } from 'node:fs'
 import { access, lstat, readdir, stat } from 'node:fs/promises'
@@ -23,12 +26,12 @@ import { measureTree, type Measurement } from './diskMeasure'
 import { claimOverlapsPath, getExternalResourceClaims, repositoryTargetAsync, unverifiedOwnerOver } from './LifecycleClaims'
 import { canonicalPathAsync, gitCommonDirAsync, pathsOverlap } from './canonicalPath'
 import type { ResourcePurgeService, TrashSweepOutcome } from './ResourcePurgeService'
-import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { assertLifecyclePath, ResourceLifecycleStore } from './ResourceLifecycleStore'
 import type { PolicySnapshot, StoragePolicyStore } from './StoragePolicyStore'
 import type { StorageSweepClock } from './sweepClock'
 import { WORKTREE_TRASH_QUIET_MS, WorktreeRetirementService } from './WorktreeRetirementService'
-import { expireSnapshotTrash } from '../workspace/SnapshotWorkspace'
-import { expireTrashedSnapshotRefs, trashRemovedProjectStores } from '../actions/SnapshotRefReleaseService'
+import { expireSnapshotTrash, readSnapshotWorkspaceRecord, removeThreadSnapshots, snapshotWorkspacePath, threadStorePath } from '../workspace/SnapshotWorkspace'
+import { expireTrashedSnapshotRefs, threadStoreKeptFilesAsync, trashRemovedProjectStores } from '../actions/SnapshotRefReleaseService'
 import { WorktreeManager } from '../worktree/WorktreeManager'
 import { CLEANUP_QUIET_MS, cleanupRecordFor, DELETING_NAME, listCleanupRecords, onlyInFolderAsync, resumeCleanupAsync, type CleanupRecord } from '../worktree/verifiedCleanup'
 import { forgetKeptWorktree, listKeptWorktrees, type KeptWorktree } from './keptWorktrees'
@@ -168,6 +171,10 @@ type CheckoutFacts = { head: string; beyondBase: number; integrated: boolean; un
 export type PlannedCleanup = StorageCleanupPlanItem
 
 const worktreeKey = (taskId: string): string => `worktree:${taskId}`
+export const DELETED_CHAT_CLEANUP_KEY_PREFIX = 'deleted-chat-'
+const deletedChatWorktreeKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}worktree:${taskId}`
+const deletedChatSnapshotKey = (taskId: string): string => `${DELETED_CHAT_CLEANUP_KEY_PREFIX}snapshots:${taskId}`
+const deletedThreadWorktreeKey = (record: TaskLifecycleRecord): string => record.conversationDeleted ? deletedChatWorktreeKey(record.taskId) : worktreeKey(record.taskId)
 const trashKey = (taskId: string): string => `trash:${taskId}`
 const captureKey = (sessionId: string): string => `capture:${sessionId}`
 const dispatchWorktreeKey = (dispatchId: string): string => `dispatch-worktree:${dispatchId}`
@@ -404,7 +411,7 @@ export class StorageCleanupService {
     const clock = this.deps.clock.peek()
     const planned: PlannedCleanup[] = []
     if (clock.suspended) planned.push({ rule: 'worktree-inactive', label: 'Time-based rules', action: 'keep', reason: clock.reason ?? 'Paused after the system clock moved backwards', bytes: 0 })
-    if (snapshot.policy.worktrees.removeWithDeletedThreads) planned.push(...await this.planDeletedThreadWorktrees(snapshot))
+    planned.push(...await this.planDeletedThreadWorktrees(snapshot), ...await this.planDeletedChatSnapshots())
     for (const entry of await this.evaluateWorktrees(snapshot, !clock.suspended, now, false)) {
       const base = { threadId: entry.record.taskId, projectId: entry.projectId, label: entry.label }
       planned.push('rule' in entry.verdict
@@ -423,7 +430,7 @@ export class StorageCleanupService {
 
   private async planDeletedThreadWorktrees(snapshot: PolicySnapshot): Promise<PlannedCleanup[]> {
     const planned: PlannedCleanup[] = []
-    for (const record of this.deletedRoots()) {
+    for (const record of this.deletedRoots(snapshot, true)) {
       const { label, projectId } = this.labelFor(record.taskId)
       const base = { rule: 'worktree-deleted' as const, threadId: record.taskId, projectId, label }
       let verdict: DeletedVerdict
@@ -432,10 +439,70 @@ export class StorageCleanupService {
       if ('skip' in verdict) continue
       planned.push('keep' in verdict
         ? { ...base, action: 'keep', reason: verdict.keep, bytes: 0 }
-        : { ...base, key: worktreeKey(record.taskId), action: 'remove', reason: 'Thread was deleted', bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
+        : { ...base, key: deletedThreadWorktreeKey(record), action: 'remove', reason: 'Thread was deleted', bytes: verdict.measurement.bytes, ...approximate(verdict.measurement) })
       await yieldToLoop()
     }
     return planned
+  }
+
+  private async inspectDeletedChatSnapshots(record: TaskLifecycleRecord): Promise<PlannedCleanup | undefined> {
+    const key = deletedChatSnapshotKey(record.taskId)
+    const base = { rule: 'trash' as const, threadId: record.taskId, label: `Snapshots for ${this.labelFor(record.taskId).label}`, bytes: 0 }
+    try {
+      this.deps.store.assertTaskIdentity(record.location, record.taskId)
+      assertLifecyclePath(record.location, snapshotWorkspacePath(record.location))
+      const workspace = readSnapshotWorkspaceRecord(record.location)
+      if (workspace?.kind !== 'standalone' || workspace.threadId !== record.taskId) return undefined
+      const home = getMousseHomeDir()
+      const gitDir = threadStorePath(record.taskId, home)
+      assertLifecyclePath(home, gitDir)
+      const snapshots = await threadStoreKeptFilesAsync(record.location)
+      if (!snapshots) return undefined
+      const installation = createInstallationPaths(home)
+      const profiles = existsSync(installation.installationManifest) ? ProfileManager.open(installation).list() : []
+      // Standalone Git stores are keyed by thread ID in the installation home.
+      for (const profile of profiles) {
+        if (profile.id === this.deps.store.profileId) continue
+        const peer = new ResourceLifecycleStore({ profileId: profile.id, profileHome: join(home, 'profiles', profile.id) }).get(record.taskId)
+        if (peer && peer.state !== 'purged')
+          return { ...base, action: 'keep', reason: 'Another profile still has this thread.' }
+      }
+      if (snapshots.refs.some((ref) => ref.discardReason))
+        return { ...base, action: 'keep', reason: 'A snapshot may contain the only copy of files.' }
+      return { ...base, key, action: 'remove', reason: 'Move this thread’s snapshot store to Trash.' }
+    } catch (error) {
+      return { ...base, action: 'keep', reason: (error as Error).message }
+    }
+  }
+
+  private async planDeletedChatSnapshots(): Promise<PlannedCleanup[]> {
+    const planned: PlannedCleanup[] = []
+    for (const record of this.deps.store.list()) {
+      if (record.state !== 'purged' || !record.conversationDeleted) continue
+      const item = await this.inspectDeletedChatSnapshots(record)
+      if (item) planned.push(item)
+    }
+    return planned
+  }
+
+  private async cleanupDeletedChatSnapshots(allowed: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
+    const items: StorageCleanupItem[] = []
+    for (const record of this.deps.store.list()) {
+      if (record.state !== 'purged' || !record.conversationDeleted || !allowed.has(deletedChatSnapshotKey(record.taskId))) continue
+      const item = await this.inspectDeletedChatSnapshots(record)
+      if (!item) continue
+      const { action, ...base } = item
+      if (action === 'keep') { items.push({ ...base, outcome: 'kept' }); continue }
+      try {
+        const home = getMousseHomeDir()
+        assertLifecyclePath(home, threadStorePath(record.taskId, home))
+        removeThreadSnapshots(record.taskId, home)
+        items.push({ ...base, outcome: 'removed', reason: 'Snapshot store moved to Trash.' })
+      } catch (error) {
+        items.push({ ...base, outcome: 'kept', reason: (error as Error).message })
+      }
+    }
+    return items
   }
 
   /** The capture rule's rows for the dry run: the same decisions as a run, with nothing deleted. */
@@ -537,6 +604,7 @@ export class StorageCleanupService {
     if (snapshot && (hasRule || trigger === 'manual')) {
       try { items.push(...await this.worktreePhase(snapshot, !clock.suspended, startedMs, trigger, allowed)) }
       catch (error) { items.push({ rule: 'worktree-inactive', label: 'Worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
+      if (allowed) items.push(...await this.cleanupDeletedChatSnapshots(allowed))
       try { items.push(...await this.dispatchWorktreeItems(allowed)) }
       catch (error) { items.push({ rule: 'dispatch-worktree', label: 'Dispatch worktrees', bytes: 0, outcome: 'failed', reason: (error as Error).message }) }
     }
@@ -616,7 +684,7 @@ export class StorageCleanupService {
 
   private async worktreePhase(snapshot: PolicySnapshot, timeRulesEnabled: boolean, now: number, trigger: StorageCleanupReport['trigger'], allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    if (snapshot.policy.worktrees.removeWithDeletedThreads) items.push(...await this.deletedThreadWorktrees(snapshot, allowed))
+    if (snapshot.policy.worktrees.removeWithDeletedThreads || allowed) items.push(...await this.deletedThreadWorktrees(snapshot, allowed))
     const evaluations = await this.evaluateWorktrees(snapshot, timeRulesEnabled, now, trigger === 'schedule', allowed)
     for (const entry of evaluations) {
       if (this.stopping) break
@@ -629,16 +697,18 @@ export class StorageCleanupService {
     return items
   }
 
-  private deletedRoots(): TaskLifecycleRecord[] {
-    return this.deps.store.list().filter((entry) => entry.state === 'trashed' && !entry.parentTaskId)
+  private deletedRoots(snapshot: PolicySnapshot, includeDeletedChats: boolean): TaskLifecycleRecord[] {
+    return this.deps.store.list().filter((entry) =>
+      (includeDeletedChats && entry.state === 'purged' && entry.conversationDeleted === true)
+      || (snapshot.policy.worktrees.removeWithDeletedThreads && entry.state === 'trashed' && !entry.chatDelete && !entry.parentTaskId))
   }
 
   /** Worktrees of threads already in the trash, for a policy turned on after the thread was deleted. */
   private async deletedThreadWorktrees(snapshot: PolicySnapshot, allowed?: ReadonlySet<string>): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    for (const record of this.deletedRoots()) {
+    for (const record of this.deletedRoots(snapshot, allowed !== undefined)) {
       if (this.stopping) break
-      if (allowed && !allowed.has(worktreeKey(record.taskId))) continue
+      if (allowed && !allowed.has(deletedThreadWorktreeKey(record))) continue
       // A policy saved while this loop was waiting on an earlier thread no longer authorizes the rest of it.
       if (this.deps.policy.digest() !== snapshot.digest) {
         items.push({ rule: 'worktree-deleted', label: 'Worktrees of deleted threads', bytes: 0, outcome: 'kept', reason: 'Settings changed since check' })

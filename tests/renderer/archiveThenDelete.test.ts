@@ -132,7 +132,7 @@ describe('the Archived section', () => {
     expect(remove.getAttribute('aria-label')).toBe('Delete Old one…')
     await click(remove)
     expect(dialog()?.textContent).toContain('Delete “Old one”?')
-    expect(dialog()?.textContent).toContain('subagent threads for good')
+    expect(dialog()?.textContent).toContain('attachments and subagent chats')
     // Focus is in the dialog, never on Delete: a stray Enter deletes nothing.
     expect(dialog()?.contains(document.activeElement)).toBe(true)
     expect(document.activeElement?.getAttribute('data-testid')).not.toBe('archived-delete-confirm')
@@ -208,13 +208,13 @@ describe('the words and the loop', () => {
   it('names one thread, or how many, and says the subagent threads go too and the worktrees stay', () => {
     expect(deleteDialogCopy({ kind: 'one', thread: { id: 'a', name: 'Fix login' } })).toEqual({
       title: 'Delete “Fix login”?',
-      body: 'Deletes it and its subagent threads for good. Worktrees stay.',
+      body: 'Deletes this chat, its attachments and subagent chats. Worktrees stay.',
       confirm: 'Delete'
     })
     const all = deleteDialogCopy({ kind: 'all', threads: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] })
     expect(all.title).toBe('Delete 2 archived threads?')
     expect(all.confirm).toBe('Delete 2')
-    expect(all.body).toBe('Deletes them and their subagent threads for good. Worktrees stay.')
+    expect(all.body).toBe('Deletes these chats, their attachments and subagent chats. Worktrees stay.')
   })
 
   it('goes on after a failure and says which thread stayed', async () => {

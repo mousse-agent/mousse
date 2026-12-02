@@ -8,7 +8,7 @@ import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { cacheSignature, sameFileIdentity, type FileIdentityStats } from '../data/FileSignature'
 import { isOwnerLive, PROCESS_INSTANCE_ID } from '../queue/processLiveness'
 import { canonicalizeAbsolutePath } from '../profiles/pathSafety'
-import { RESOURCE_LIFECYCLE_VERSION, RETENTION_CLAIM_KINDS, type LifecycleAdmission, type ResourceInventorySnapshot, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation, RESOURCE_LIFECYCLE_VERSION, RETENTION_CLAIM_KINDS, type LifecycleAdmission, type ResourceInventorySnapshot, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { isAcceptableThreadBranchName, isMousseOwnedRef } from '../../shared/mousseBranches'
 import { withCopiedUndoClaims } from './threadUndoClaims'
 
@@ -426,7 +426,7 @@ export class ResourceLifecycleStore {
   /** Internal completion scope only; no serializable permit is issued to protocol callers. */
   withDrainWrites<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (record.state !== 'draining' || operation?.id !== operationId || operation.phase !== 'fenced') throw new ResourceLifecycleError('stale', 'Drain operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId }, fn)
   }
@@ -434,7 +434,7 @@ export class ResourceLifecycleStore {
   /** Only the coordinator's quiescence hook may momentarily acquire movable locks while fenced. */
   withMutationSettlement<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (operation?.id !== operationId || !['fenced', 'drained', 'move-prepared'].includes(operation.phase)) throw new ResourceLifecycleError('stale', 'Settlement operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId, settlement: true }, fn)
   }
@@ -442,7 +442,7 @@ export class ResourceLifecycleStore {
   /** Idempotent post-move persistence (for idle restore), while ordinary admission remains fenced. */
   withProjectionWrites<T>(taskId: string, operationId: string, fn: () => T): T {
     const record = this.require(taskId)
-    const operation = record.operations.at(-1)
+    const operation = currentLifecycleOperation(record)
     if (operation?.id !== operationId || !['moved', 'indexed'].includes(operation.phase)) throw new ResourceLifecycleError('stale', 'Projection operation is no longer current')
     return drainScope.run({ root: this.root, taskId, operationId, projection: true }, fn)
   }
@@ -450,7 +450,8 @@ export class ResourceLifecycleStore {
   /** Daemon-only settlement while an existing trash/purge fence rejects ordinary admission. */
   withCleanupSettlement<T>(taskId: string, fn: () => T): T {
     const record = this.require(taskId)
-    if (!['trashed', 'purge-started'].includes(record.state)) throw new ResourceLifecycleError('unavailable', 'Cleanup requires an existing durable trash fence')
+    if (!['trashed', 'purge-started'].includes(record.state) && !(record.state === 'purged' && record.conversationDeleted && record.cleanupOwner))
+      throw new ResourceLifecycleError('unavailable', 'Cleanup requires an existing durable trash fence')
     return drainScope.run({ root: this.root, taskId, operationId: record.purge?.operationId ?? '', cleanup: true }, fn)
   }
 
@@ -616,10 +617,10 @@ export class ResourceLifecycleStore {
       return
     }
     const scope = drainScope.getStore()
-    if (scope?.cleanup && scope.root === this.root && scope.taskId === record.taskId && ['trashed', 'purge-started'].includes(record.state)) return
-    if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && ['moved', 'indexed'].includes(record.operations.at(-1)!.phase)) return
-    if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && ['fenced', 'drained', 'move-prepared'].includes(record.operations.at(-1)!.phase)) return
-    if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === record.operations.at(-1)?.id && record.operations.at(-1)?.phase === 'fenced') return
+    if (scope?.cleanup && scope.root === this.root && scope.taskId === record.taskId && (['trashed', 'purge-started'].includes(record.state) || record.state === 'purged' && record.conversationDeleted && record.cleanupOwner)) return
+    if (kind === 'write' && scope?.projection && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['moved', 'indexed'].includes(currentLifecycleOperation(record)!.phase)) return
+    if (scope?.settlement && scope.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && ['fenced', 'drained', 'move-prepared'].includes(currentLifecycleOperation(record)!.phase)) return
+    if (kind === 'write' && record.state === 'draining' && scope?.root === this.root && scope.taskId === record.taskId && scope.operationId === currentLifecycleOperation(record)?.id && currentLifecycleOperation(record)?.phase === 'fenced') return
     throw new ResourceLifecycleError('unavailable', `Task is ${record.state}; admission is fenced`)
   }
   private validateRecord(record: TaskLifecycleRecord, taskId: string, checkPath = assertLifecyclePath): void {
@@ -628,6 +629,8 @@ export class ResourceLifecycleStore {
     if (record.profileId !== this.profileId || record.taskId !== taskId || !Number.isSafeInteger(record.generation) || record.generation < 1 || !Array.isArray(record.locations) || !Array.isArray(record.operations) || !['active', 'draining', 'trash-moving', 'trashed', 'restore-moving', 'blocked', 'purge-started', 'purged'].includes(record.state)) throw new ResourceLifecycleError('ambiguous', 'Invalid task lifecycle owner')
     if (!record.locations.some((path) => pathsEqual(path, record.location))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle location is not registered')
     for (const location of new Set([record.originalLocation, ...record.locations])) checkTaskPath(location)
+    if (record.conversationDeleted !== undefined && (record.conversationDeleted !== true || record.state !== 'purged'))
+      throw new ResourceLifecycleError('ambiguous', 'Invalid deleted conversation record')
     if (record.pendingFork !== undefined && (record.pendingFork !== true || record.state !== 'active' || record.generation !== 1 || record.operations.length || record.locations.length !== 1)) throw new ResourceLifecycleError('ambiguous', 'Invalid pending fork ownership')
     if (record.parentTaskId === taskId) throw new ResourceLifecycleError('ambiguous', 'Task cannot own itself')
     if (record.cleanupOwner && (!Number.isSafeInteger(record.cleanupOwner.pid) || record.cleanupOwner.pid <= 0 || typeof record.cleanupOwner.processInstanceId !== 'string' || !/^[a-f0-9-]{36}$/i.test(record.cleanupOwner.token))) throw new ResourceLifecycleError('ambiguous', 'Invalid cleanup ownership reservation')
@@ -660,11 +663,14 @@ export class ResourceLifecycleStore {
       if (createHash('sha256').update(JSON.stringify(original)).digest('hex') !== purge.digest) throw new ResourceLifecycleError('ambiguous', 'Purge intent digest does not match its immutable resource plan')
     }
     const ids = new Set<string>()
-    for (const operation of record.operations) {
+    if (record.chatDelete && record.chatDelete.chatOnly !== true) throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
+    for (const operation of record.chatDelete ? [...record.operations, record.chatDelete] : record.operations) {
       if (!operation.id || ids.has(operation.id) || !['trash', 'restore'].includes(operation.kind) || !['fenced', 'drained', 'move-prepared', 'moved', 'indexed', 'completed', 'rejected'].includes(operation.phase) || !Number.isSafeInteger(operation.expectedGeneration)) throw new ResourceLifecycleError('unsupported', 'Unknown lifecycle operation')
       ids.add(operation.id)
+      if (operation.chatOnly !== undefined && (operation.chatOnly !== true || !operation.keepWork || !pathsEqual(operation.from, operation.to)))
+        throw new ResourceLifecycleError('ambiguous', 'Invalid chat deletion fence')
       checkTaskPath(operation.from); checkTaskPath(operation.to)
-      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || pathsEqual(operation.from, operation.to)) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
+      if (!record.locations.some((path) => pathsEqual(path, operation.from)) || !record.locations.some((path) => pathsEqual(path, operation.to)) || operation.expectedGeneration < 1 || operation.expectedGeneration > record.generation || (!operation.chatOnly && pathsEqual(operation.from, operation.to))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation location or generation is not owned')
       if ((operation.kind === 'trash' && !pathsEqual(operation.from, record.originalLocation)) || (operation.kind === 'restore' && !pathsEqual(operation.to, record.originalLocation))) throw new ResourceLifecycleError('ambiguous', 'Lifecycle operation direction is invalid')
       if (operation.phase === 'completed') {
         const result = operation.result

@@ -77,6 +77,8 @@ export interface LifecycleOperation {
    * not verify the thread's worktrees, which stay where they are, so one that can't be checked never stops it.
    */
   keepWork?: true
+  /** The thread is fenced in its managed folder while its conversation is deleted. */
+  chatOnly?: true
 }
 export interface TaskLifecycleRecord {
   schemaVersion: 1
@@ -95,12 +97,26 @@ export interface TaskLifecycleRecord {
   /** Historical paths remain fenced after moves; IDs are never recycled. */
   locations: string[]
   operations: LifecycleOperation[]
+  /** An in-place delete fence. Folder-move writers only read operations. */
+  chatDelete?: LifecycleOperation
+  /** Purge removed the conversation and left the work records for Storage Cleanup. */
+  conversationDeleted?: true
   createdAt: string
   updatedAt: string
   trashedAt?: string
   blockedReason?: string
   purge?: LifecyclePurgeProgress
   cleanupOwner?: { pid: number; processInstanceId: string; token: string }
+}
+
+/** The newest operation across folder moves and in-place chat deletion. */
+export function currentLifecycleOperation(record: TaskLifecycleRecord): LifecycleOperation | undefined {
+  const move = record.operations.at(-1)
+  const chat = record.chatDelete
+  if (!move) return chat
+  if (!chat || chat.expectedGeneration < move.expectedGeneration) return move
+  if (chat.expectedGeneration === move.expectedGeneration && chat.startedAt < move.startedAt) return move
+  return chat
 }
 
 /** Where Mousse keeps files a restore or an abort set aside before writing over them. */

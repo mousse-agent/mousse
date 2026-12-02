@@ -55,7 +55,7 @@ import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ThreadStorageMigration } from './ThreadStorageMigration'
 import { ThreadTrashService, type LegacyTrashDiagnostic } from './ThreadTrashService'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
-import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation, type TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type GitPullRequestInfo, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
@@ -74,6 +74,7 @@ import {
   type FileStamp
 } from './legacyThreadData'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
+import { INDEX_FILE } from './threadDb/threadIndex'
 import type { MessageEstimate } from '../orchestrator/contextEstimate'
 import { ThreadDbStore, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { THREAD_DB_FILE } from './threadDb/threadDbEngine'
@@ -2235,7 +2236,8 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (projectId) this.projectListWrite(projectId, () => undefined)
     this.removeFromStandaloneIndex(record.taskId)
-    if (record.location === record.originalLocation) {
+    const restoring = record.chatDelete ? currentLifecycleOperation(record)?.kind === 'restore' : record.location === record.originalLocation
+    if (restoring) {
       const meta = readThreadMeta<ThreadMeta>(join(record.location, 'meta.json'))
       if (meta.id !== record.taskId) throw new Error('Lifecycle thread identity mismatch')
       if (!meta.projectId) this.addToStandaloneIndex(meta)
@@ -2246,13 +2248,18 @@ export class ThreadDataStore extends EventEmitter {
     // A thread in `thread.db` has search rows, kept while this process keeps the index (`startSearchIndexSweep`):
     // dropped while it is in the trash, indexed again when it is back. (A purge needs nothing: its rows went at its
     // trash, or at the next start's reconcile.)
-    if (this.firstSweep && ThreadDbStore.usesDb(record.location)) this.noteIndexChange(record.taskId, record.location, { drop: record.location !== record.originalLocation })
+    if (this.firstSweep && ThreadDbStore.usesDb(record.location)) this.noteIndexChange(record.taskId, record.location, { drop: !restoring })
     // The threads it owns leave or come back with it: windows are sent the whole list, not this one row.
     this.emit('list-changed', { id: record.taskId, wholeList: true })
   }
 
   /** Purge projection uses only stable IDs; it never reads already removed conversation data. */
-  projectPurgedIndex(record: TaskLifecycleRecord): void {
+  async projectPurgedIndex(record: TaskLifecycleRecord): Promise<void> {
+    this.indexDirty.delete(record.taskId)
+    if (this.threadDbStore || existsSync(join(this.homeDir, INDEX_FILE))) {
+      // The durable purge receipt is written only after the index confirms the drop.
+      await this.threadDb().client.callIndex('indexUpdate', this.homeDir, [{ threadId: record.taskId, dir: record.location, drop: true }])
+    }
     this.removeFromStandaloneIndex(record.taskId)
     if (this.getActiveThreadId() === record.taskId) this.setActiveThreadId(null)
     const legacyIndex = join(this.homeDir, 'trash', 'threads', 'index.json')

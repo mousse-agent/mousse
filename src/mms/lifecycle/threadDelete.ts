@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
+import { currentLifecycleOperation } from '../../shared/resourceLifecycle'
 import type { Thread } from '../../shared/types'
-import { assertLifecyclePath, type ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { assertLifecyclePath, isLifecycleIdentity, type ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { withArchivedAt } from '../../shared/archivedAt'
 import type { ResourcePurgeService } from './ResourcePurgeService'
 
@@ -30,6 +31,7 @@ export interface DeleteIntent {
    * expiry's authority (`ResourcePurgeService.purge`), which holds only while that expiry has passed.
    */
   expiry?: true
+  chatOnly?: true
   /** Starts that tried to finish this delete and could not: after {@link CUT_SHORT_TRIES} it goes back to Archived. */
   triedAtStart?: number
 }
@@ -41,13 +43,16 @@ export interface DeleteIntent {
  */
 export const CUT_SHORT_TRIES = 3
 
+interface ChatDeleteMember { id: string; operationId: string; expectedGeneration?: number }
+interface ChatDeleteIntent { members: ChatDeleteMember[]; at: string }
+
 export interface ThreadDeleteDeps {
   store: ResourceLifecycleStore
   purge: Pick<ResourcePurgeService, 'preview' | 'purge'>
   getThread(threadId: string): Thread | undefined
   listThreads(): Thread[]
   /** `keepWork`: the trash's inventory does not verify the worktrees the delete keeps. */
-  trash(threadId: string, operationId?: string, expectedGeneration?: number, keepWork?: boolean): Promise<TaskLifecycleRecord>
+  trash(threadId: string, operationId?: string, expectedGeneration?: number, keepWork?: boolean, chatOnly?: boolean): Promise<TaskLifecycleRecord>
   restore(threadId: string): Promise<unknown>
   /** Archives a thread a person started; a subagent thread or an owned thread is left as it is. */
   archive(threadId: string): void
@@ -124,6 +129,7 @@ export class ThreadDeleter {
 
   /** Threads whose delete `stopBeforeDelete` already checked and stopped, with when: the delete does not stop them again. */
   private readonly prepared = new Map<string, number>()
+  private readonly chatDeletesRunning = new Set<string>()
 
   /**
    * Runs a step that refuses while the profile is busy once other requests settled, and again while it is refused for a
@@ -146,7 +152,7 @@ export class ThreadDeleter {
 
   /** The members of `threadId`'s delete that are still listed (the thread first). */
   private liveMembers(threadId: string): string[] {
-    return [threadId, ...this.subagentsOf(threadId)].filter((id) => this.deps.getThread(id))
+    return [threadId, ...this.subagentsOf(threadId, false)].filter((id) => this.deps.getThread(id))
   }
 
   /**
@@ -163,7 +169,7 @@ export class ThreadDeleter {
       this.deps.assertCanStop?.(members, { keepWork: keepsWork(intent) })
     }
     // An expiry takes the thread's files with it as asked; a delete that keeps the work checks what would refuse it.
-    if (!intent.expiry && this.deps.precheck) {
+    if (!intent.expiry && !intent.chatOnly && this.deps.precheck) {
       const precheck = this.deps.precheck
       // Files that may be the only copy refuse only a delete that may not discard them.
       const soleCopies = !(intent.human && intent.discard)
@@ -239,10 +245,10 @@ export class ThreadDeleter {
    * The subagent threads under `threadId`, deepest first, each deleted on its own: listed ones and ones a delete
    * cut short left in the trash. One whose lifecycle owner is in the family goes with its owner.
    */
-  subagentsOf(threadId: string): string[] {
+  subagentsOf(threadId: string, includeTrashed = true): string[] {
     const metas: ThreadMeta[] = [...this.deps.listThreads()]
     const listed = new Set(metas.map((thread) => thread.id))
-    for (const record of this.deps.store.list()) {
+    for (const record of includeTrashed ? this.deps.store.list() : []) {
       if (listed.has(record.taskId) || (record.state !== 'trashed' && record.state !== 'purge-started')) continue
       const meta = this.metaOf(record.taskId)
       if (meta) metas.push(meta)
@@ -277,7 +283,8 @@ export class ThreadDeleter {
     const listed = this.deps.getThread(threadId)
     if (!listed || !this.isArchived(listed)) return
     // A refusal is the delete's answer, with nothing stopped.
-    await this.checkThenStop(this.liveMembers(threadId), { human: options.human, discard: options.human && options.discard, at: new Date().toISOString() })
+    const chatOnly = options.human && options.discard
+    await this.checkThenStop(this.liveMembers(threadId), { human: options.human, discard: chatOnly, at: new Date().toISOString(), ...(chatOnly ? { chatOnly: true as const } : {}) })
     this.prepared.set(threadId, Date.now())
   }
 
@@ -291,11 +298,19 @@ export class ThreadDeleter {
     const record = this.deps.store.get(threadId)
     const listed = this.deps.getThread(threadId)
     const continuing = !listed && (record?.state === 'trashed' || record?.state === 'purge-started')
-    if (!listed && !continuing) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     if (listed && options.internal && !options.expiry && !listed.archivedAt) this.deps.archive(threadId)
     // An expired thread is deleted where it is: it is never archived on its way out.
     if (listed && !options.expiry && !this.isArchived(this.deps.getThread(threadId) ?? listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+    const pendingChats = this.readChatIntents()
+    const pendingRoot = Object.entries(pendingChats).find(([, pending]) => pending.members.some((member) => member.id === threadId))?.[0]
+    if (pendingRoot) {
+      if (pendingRoot !== threadId) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted with its parent.')
+      return this.finishChatDelete(threadId, pendingChats[pendingRoot]!)
+    }
+    if (!listed && !continuing) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const intent: DeleteIntent = { human: options.human, discard: options.human && options.discard, at: new Date().toISOString(), ...(options.expiry ? { expiry: true as const } : {}) }
+    if (listed && intent.discard && !options.expiry && !options.internal)
+      return this.startChatDelete(threadId, options, intent)
     const members = [threadId, ...this.subagentsOf(threadId)]
     const preparedAt = this.prepared.get(threadId)
     this.prepared.delete(threadId)
@@ -339,6 +354,97 @@ export class ThreadDeleter {
     return this.deps.store.require(threadId)
   }
 
+  private get chatIntentsPath(): string { return join(this.deps.store.root, 'chat-delete-intents.json') }
+
+  private readChatIntents(): Record<string, ChatDeleteIntent> {
+    assertLifecyclePath(this.deps.store.root, this.chatIntentsPath)
+    if (!existsSync(this.chatIntentsPath)) return Object.create(null) as Record<string, ChatDeleteIntent>
+    const intents = JSON.parse(readFileSync(this.chatIntentsPath, 'utf8')) as Record<string, ChatDeleteIntent>
+    if (!intents || typeof intents !== 'object' || Array.isArray(intents)) throw new Error('Invalid pending chat deletion record.')
+    for (const [root, intent] of Object.entries(intents)) {
+      if (!isLifecycleIdentity(root) || !Array.isArray(intent?.members) || intent.members[0]?.id !== root
+          || intent.members.some((member) => !isLifecycleIdentity(member?.id) || typeof member.operationId !== 'string')
+          || new Set(intent.members.map((member) => member.id)).size !== intent.members.length
+          || !Number.isFinite(Date.parse(intent.at))) throw new Error('Invalid pending chat deletion record.')
+    }
+    return Object.assign(Object.create(null), intents) as Record<string, ChatDeleteIntent>
+  }
+
+  private storeChatIntent(root: string, intent?: ChatDeleteIntent): void {
+    this.deps.store.withGate('_chat-delete', () => {
+      const intents = this.readChatIntents()
+      if (intent) {
+        const ids = new Set(intent.members.map((member) => member.id))
+        if (Object.values(intents).some((pending) => pending.members.some((member) => ids.has(member.id))))
+          throw new DomainRpcError('thread_delete_pending', 'One of these threads is already being deleted.')
+        intents[root] = intent
+      } else delete intents[root]
+      atomicWriteJsonSync(this.chatIntentsPath, intents)
+    })
+  }
+
+  private async startChatDelete(threadId: string, options: DeleteOptions, intent: DeleteIntent): Promise<TaskLifecycleRecord> {
+    const ids = [threadId, ...this.subagentsOf(threadId, false)]
+    const preparedAt = this.prepared.get(threadId)
+    this.prepared.delete(threadId)
+    if (!(preparedAt !== undefined && Date.now() - preparedAt < PREPARED_FOR_MS))
+      await this.checkThenStop(ids, { ...intent, chatOnly: true })
+    const listed = this.deps.getThread(threadId)
+    if (!listed || !this.isArchived(listed)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
+    const members = ids.map((id) => ({
+      id, operationId: id === threadId && options.operationId ? options.operationId : randomUUID(),
+      expectedGeneration: (id === threadId ? options.expectedGeneration : undefined) ?? this.deps.store.get(id)?.generation
+    }))
+    const plan = { members, at: intent.at }
+    // Record the whole family before fencing any member, including descendants whose only link is lineage.
+    this.storeChatIntent(threadId, plan)
+    return this.finishChatDelete(threadId, plan)
+  }
+
+  private async finishChatDelete(root: string, plan: ChatDeleteIntent): Promise<TaskLifecycleRecord> {
+    if (this.chatDeletesRunning.has(root)) throw new DomainRpcError('thread_delete_pending', 'This thread is already being deleted.')
+    this.chatDeletesRunning.add(root)
+    const intent: DeleteIntent = { human: true, discard: true, chatOnly: true, at: plan.at }
+    let allFenced = false
+    try {
+      for (const member of plan.members) {
+        const record = this.deps.store.get(member.id)
+        if (record?.state === 'purged') continue
+        if (record?.state === 'trashed' || record?.state === 'purge-started') {
+          const operation = currentLifecycleOperation(record)
+          if (!operation?.chatOnly || operation.id !== member.operationId) throw new Error('Another deletion owns this thread.')
+          continue
+        }
+        await this.whenSettled(member.id, intent, () => {
+          if (member.id === root && (!record || record.state === 'active')) {
+            const thread = this.deps.getThread(root)
+            if (!thread || !this.isArchived(thread)) throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId: root })
+          }
+          return this.deps.trash(member.id, member.operationId, member.expectedGeneration, true, true)
+        })
+      }
+      allFenced = true
+      for (const { id } of [...plan.members.slice(1), plan.members[0]!]) await this.finish(id, intent)
+      const result = this.deps.store.require(root)
+      this.storeChatIntent(root)
+      return result
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error ? error.code : undefined
+      const records = plan.members.map(({ id }) => this.deps.store.get(id))
+      if ((!allFenced || code === 'thread_delete_blocked') && records.every((record) => !record || record.state === 'active' || record.state === 'trashed')) {
+        // A refusal before removal returns the fenced conversations to Archived.
+        const here = records.filter((record): record is TaskLifecycleRecord =>
+          record?.state === 'trashed' && currentLifecycleOperation(record)?.chatOnly === true
+          && currentLifecycleOperation(record)?.id === plan.members.find(({ id }) => id === record.taskId)?.operationId)
+        await this.putBack(here.map((record) => record.taskId))
+        if (here.every((record) => this.deps.store.get(record.taskId)?.state === 'active')) this.storeChatIntent(root)
+      }
+      if (allFenced && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES' || code === 'resource_purge_io_error'))
+        throw new DomainRpcError('thread_delete_pending', 'Some conversation files are in use. Close any apps using them and retry, or Mousse will retry after restart.', { threadId: root })
+      throw error
+    } finally { this.chatDeletesRunning.delete(root) }
+  }
+
   /** Refuses what this delete may not do; the preview is read again right before the purge. */
   private async check(taskId: string, intent: DeleteIntent): Promise<Awaited<ReturnType<ThreadDeleteDeps['purge']['preview']>>> {
     const preview = await this.deps.purge.preview(taskId, { keepWork: keepsWork(intent) })
@@ -349,17 +455,24 @@ export class ThreadDeleter {
   /** Purges one trashed thread, or resumes a purge that started. */
   private async finish(taskId: string, intent: DeleteIntent): Promise<void> {
     const record = this.deps.store.get(taskId)
-    if (!record || record.state === 'purged') { this.setIntent(taskId, undefined); return }
+    if (!record || record.state === 'purged') {
+      if (!intent.chatOnly) this.setIntent(taskId, undefined)
+      return
+    }
     if (record.state === 'purge-started' && record.purge) {
       const purge = record.purge
       await this.whenSettled(taskId, intent, () => this.deps.purge.purge({ taskId, operationId: purge.operationId, keepWork: keepsWork(intent), ...(intent.expiry ? { authorization: 'expiry' as const } : {}) }))
+    } else if (intent.chatOnly) {
+      await this.whenSettled(taskId, intent, () => this.deps.purge.purge({
+        taskId, operationId: randomUUID(), expectedGeneration: record.generation, human: true, keepWork: true
+      }))
     } else {
       await this.whenSettled(taskId, intent, async () => {
         const preview = await this.check(taskId, intent)
         await this.deps.purge.purge({ taskId, operationId: randomUUID(), expectedGeneration: preview.generation, previewDigest: preview.digest, discard: intent.discard, human: intent.human, keepWork: keepsWork(intent), ...(intent.expiry ? { authorization: 'expiry' as const } : {}) })
       })
     }
-    this.setIntent(taskId, undefined)
+    if (!intent.chatOnly) this.setIntent(taskId, undefined)
   }
 
   /**
@@ -386,6 +499,9 @@ export class ThreadDeleter {
   /** A restored thread's delete is over: its recorded consent can never be used again. */
   forgetIntent(taskId: string): void {
     if (this.readIntents()[taskId]) this.setIntent(taskId, undefined)
+    const chat = this.readChatIntents()[taskId]
+    if (chat && !this.chatDeletesRunning.has(taskId) && chat.members.every(({ id }) => this.deps.store.get(id)?.state === 'active'))
+      this.storeChatIntent(taskId)
   }
 
   private dropIntentUnlessTrashed(taskId: string): void {
@@ -422,10 +538,21 @@ export class ThreadDeleter {
    */
   async finishCutShort(skip: ReadonlySet<string> = new Set()): Promise<Array<{ taskId: string; outcome: 'purged' | 'archived' | 'kept'; reason?: string }>> {
     const results: Array<{ taskId: string; outcome: 'purged' | 'archived' | 'kept'; reason?: string }> = []
+    const pendingChats = this.readChatIntents()
+    const chatMembers = new Set(Object.values(pendingChats).flatMap(({ members }) => members.map(({ id }) => id)))
+    for (const [taskId, plan] of Object.entries(pendingChats)) {
+      if (plan.members.some(({ id }) => skip.has(id))) continue
+      try {
+        await this.finishChatDelete(taskId, plan)
+        results.push({ taskId, outcome: 'purged' })
+      } catch (error) {
+        results.push({ taskId, outcome: this.deps.store.get(taskId)?.state === 'active' ? 'archived' : 'kept', reason: (error as Error).message })
+      }
+    }
     // Consent recorded for a delete that is over (the thread was restored, or is gone) is dropped.
     const intents = this.readIntents()
     for (const taskId of Object.keys(intents)) this.dropIntentUnlessTrashed(taskId)
-    const tried = new Set<string>(skip)
+    const tried = new Set<string>([...skip, ...chatMembers])
     for (let progress = true; progress;) {
       progress = false
       const records = this.deps.store.list()
