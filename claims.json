@@ -39,22 +39,6 @@
       "expiresAt": "2026-12-02T10:07:49.246Z"
     },
     {
-      "task": "bot-chat-agent-sender",
-      "session": "Animatrix-90aeeb",
-      "machine": "Animatrix",
-      "branch": "bot-chat-agent-sender",
-      "paths": [
-        "src/shared/bots/personal/chat.ts",
-        "src/mms/bots/chat/projection.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/MmsProfileServices.ts",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/styles/bots.css"
-      ],
-      "claimedAt": "2026-12-01T06:15:08.137Z",
-      "expiresAt": "2026-12-01T08:15:08.137Z"
-    },
-    {
       "task": "codex-request-usage-history",
       "session": "Animatrix-071d03",
       "machine": "Animatrix",
@@ -110,25 +94,6 @@
       "expiresAt": "2026-12-01T21:23:43.469Z"
     },
     {
-      "task": "grok-build-provider",
-      "session": "Animatrix-d36b13",
-      "machine": "Animatrix",
-      "branch": "grok-build-provider",
-      "paths": [
-        "src/mms/harness/drivers/grok.ts",
-        "src/mms/harness/grok",
-        "src/mms/harness/acp",
-        "src/mms/harness/drivers/cursor.ts",
-        "src/renderer/components/providers",
-        "src/shared/providerInstances.ts",
-        "src/shared/harness",
-        "docs/GLOSSARY.md",
-        "docs/providers"
-      ],
-      "claimedAt": "2026-12-02T07:33:38.533Z",
-      "expiresAt": "2026-12-02T09:33:38.533Z"
-    },
-    {
       "task": "pr-size-labels",
       "session": "Avarnics-Mac-mini.local-d4ca35",
       "machine": "Avarnics-Mac-mini.local",
@@ -154,23 +119,6 @@
       ],
       "claimedAt": "2026-12-01T19:23:59.248Z",
       "expiresAt": "2026-12-01T21:28:22.869Z"
-    },
-    {
-      "task": "secform-remote-bot",
-      "session": "Animatrix-ae23e9",
-      "machine": "Animatrix",
-      "branch": "secform-remote-bot",
-      "paths": [
-        "src/shared/bots/personal",
-        "src/mms/bots",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/secrets",
-        "src/renderer/components/bots/BotChatView.tsx",
-        "src/renderer/lib",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-12-01T09:50:04.213Z",
-      "expiresAt": "2026-12-01T11:50:04.213Z"
     }
   ]
 }
