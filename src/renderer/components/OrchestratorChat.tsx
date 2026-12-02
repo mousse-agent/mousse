@@ -549,10 +549,13 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const contextKey = contextUsageKey(profileId, activeThreadId)
   const contextVersion = usePane((s) => (s.activeThreadId ? s.threads.find((thread) => thread.id === s.activeThreadId)?.updatedAt : undefined))
   const [measuredContext, setMeasuredContext] = useState<{ key: string; usage: ContextUsageSnapshot }>()
-  const contextUsage = useMemo(
-    () => (measuredContext?.key === contextKey ? measuredContext.usage : cachedContextUsage(contextKey, contextVersion) ?? EMPTY_CONTEXT_USAGE),
-    [measuredContext, contextKey, contextVersion]
-  )
+  const contextUsage = useMemo(() => {
+    const usage = (measuredContext?.key === contextKey ? measuredContext.usage : cachedContextUsage(contextKey, contextVersion)) ?? EMPTY_CONTEXT_USAGE
+    const report = usage.providerContext
+    if (report && (report.turnId !== turnRunId || report.instanceId !== (selectedInstanceId ?? selectedProviderId) ||
+      usage.modelName !== pickedSelection(selectedModelId).model)) return EMPTY_CONTEXT_USAGE
+    return usage
+  }, [measuredContext, contextKey, contextVersion, turnRunId, selectedInstanceId, selectedProviderId, selectedModelId])
   // Only the newest measurement asked for is shown: an older one that answers later is dropped.
   const contextRequest = useRef(0)
   const measureContext = useCallback((threadId: string | null, key: string, version: string | undefined, draftInput: string) => {
@@ -1157,6 +1160,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     voiceMessages,
     selectedProviderId,
     selectedModelId,
+    turnRunId,
     chatMode,
     loading,
     buildMessageContent

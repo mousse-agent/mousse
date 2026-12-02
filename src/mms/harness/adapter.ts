@@ -258,6 +258,8 @@ export interface TurnSink {
   steerAccepted(text: string, token?: string): void
   /** Turn-level measurements from a runtime that reports them (may arrive on failure too). */
   providerMetrics(metrics: ProviderMetrics): void
+  /** Live occupancy of the provider's context window. An empty report starts a new attempt. */
+  contextWindow?(sample?: { used: number; size: number }): void
   /** Lines the runtime edited in the workspace. */
   lineEdits(lines: number): void
 }
@@ -534,7 +536,7 @@ export interface AdapterHost {
 /** Per-model facts the orchestrator needs outside a turn (SPEC §13.1 `describe`). */
 export interface ModelInfo {
   /**
-   * `reported`: the runtime reports its context size and window (`ProviderMetrics.context`), so
+   * `reported`: the runtime reports its context size and window, so
    * Mousse shows a measured context gauge. `none`: the runtime owns its context and publishes no
    * window; Mousse shows no measurement rather than a fabricated one.
    */

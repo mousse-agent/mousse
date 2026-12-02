@@ -23,10 +23,9 @@ const ANTIGRAVITY_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.fr
  */
 const SIGN_IN_SUBJECT = 'mousse-google-sign-in'
 
-/** Antigravity publishes no context window. */
 export const ANTIGRAVITY_CAPS: HarnessCaps = Object.freeze({
   ...ANTIGRAVITY_CAPABILITIES,
-  contextUsage: 'none',
+  contextUsage: 'reported',
   // The agent asks Mousse for every tool permission and file write.
   toolControl: 'approval_only',
   autoPermissionMode: false,

@@ -77,9 +77,8 @@ export class AcpAdapter implements ProviderAdapter {
     this.capabilities = options.capabilities
   }
 
-  /** The agent publishes no context window or usage. */
   describe(_model: string): ModelInfo {
-    return { contextUsage: 'none' }
+    return { contextUsage: this.driver === 'antigravity' ? 'reported' : 'none' }
   }
 
   configured(): boolean {
@@ -96,6 +95,8 @@ export class AcpAdapter implements ProviderAdapter {
     ctl: TurnControl,
     host: AdapterHost
   ): Promise<TurnResult> {
+    const reportsContext = this.driver === 'antigravity'
+    if (reportsContext) sink.contextWindow?.()
     const client = this.client()
     const cwd = input.cwd ?? client?.standaloneWorkspace?.(input.threadId)
     if (!client || !cwd) throw new Error(`${input.llmProvider || this.options.label} requires a project workspace`)
@@ -116,6 +117,7 @@ export class AcpAdapter implements ProviderAdapter {
     // the agent started must reach a completed update (none failed, none left open).
     const toolCalls = new Map<string, 'running' | 'completed' | 'failed'>()
     let reportedUsage: AcpTurnUsage | undefined
+    let acceptingContext = true
     let text: string
     try {
       text = await client.chat({
@@ -193,6 +195,11 @@ export class AcpAdapter implements ProviderAdapter {
         },
         // The ref names the agent's session once there is one, so stop and terminate find it.
         ...(client.interrupt ? { onSession: (sessionId: string) => sink.providerRef({ ...providerRef, sessionId }) } : {}),
+        ...(reportsContext && sink.contextWindow ? {
+          onContextWindow: (sample: { used: number; size: number }) => {
+            if (acceptingContext && !input.signal.aborted) sink.contextWindow?.(sample)
+          }
+        } : {}),
         onUsage: (usage) => {
           reportedUsage = usage
         }
@@ -202,6 +209,8 @@ export class AcpAdapter implements ProviderAdapter {
       // turn resumes the agent's session where the runtime judged that safe, instead of handing the history over again.
       if (host.context.nativeHistoryNow) client.commitInterrupted?.(input.threadId, host.context.nativeHistoryNow())
       throw error
+    } finally {
+      acceptingContext = false
     }
     const totalResponseTimeMs = Math.max(0, Date.now() - startedAt)
     const usage = reportedUsage
