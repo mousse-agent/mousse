@@ -30,12 +30,13 @@
       "paths": [
         "src/mms/run/mcp/MousseMcpServer.ts",
         "src/mms/run/mcp/antigravityToolDiscovery.ts",
+        "src/mms/run/mcp/instructions.ts",
         "src/mms/run/mcp/appTools/registry.ts",
-        "src/mms/harness/drivers/acp/adapter.ts",
+        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
         "tests/run/mousseMcpServer.test.ts"
       ],
       "claimedAt": "2026-12-02T08:03:40.575Z",
-      "expiresAt": "2026-12-02T10:03:40.575Z"
+      "expiresAt": "2026-12-02T10:07:49.246Z"
     },
     {
       "task": "bot-chat-agent-sender",
