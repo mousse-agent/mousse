@@ -103,7 +103,7 @@ Legacy theme ids `dark-acrylic`, `light-acrylic`, and `system-acrylic` are migra
 | `integrations.mcp.enabledServers` | `string[]` | `[]` | MCP server IDs/names enabled for orchestrator/agents |
 | `integrations.mcp.enableForMainAgent` | `boolean` | `true` | Expose MCP tools to the orchestrator |
 | `integrations.mcp.enableForAgents` | `Record<AgentTypeId, boolean>` | all `true` | Per CLI agent type |
-| `integrations.mcp.relay.runtimes` | `Partial<Record<'claude' \| 'codex' \| 'cursor' \| 'acp' \| 'antigravity' \| 'grok', boolean>>` | `{}` (on for all) | Which runtimes reach the MCP servers through the MCP relay (`mousse-relay`). A runtime is on unless set to `false`; MCP must be on. Settings, Skills & MCP, Advanced, "Share with other agents" |
+| `integrations.mcp.relay.runtimes` | `Partial<Record<'claude' \| 'codex' \| 'cursor' \| 'acp' \| 'antigravity' \| 'opencode', boolean>>` | `{}` (on for all) | Which runtimes reach the MCP servers through the MCP relay (`mousse-relay`). A runtime is on unless set to `false`; MCP must be on. Settings, Skills & MCP, Advanced, "Share with other agents" |
 | `integrations.skills.enabled` | `boolean` | `true` | Master switch for skills |
 | `integrations.skills.enabledSkills` | `string[]` | `[]` | Skill IDs to materialize |
 | `integrations.skills.enableForMainAgent` | `boolean` | `true` | Skills in orchestrator prompt |
@@ -158,7 +158,7 @@ The agents you connect may send their own usage and error reports (telemetry) to
 | Claude Code | `DISABLE_TELEMETRY=1` and `DISABLE_ERROR_REPORTING=1`, on every Claude Code process Mousse starts for it |
 | Codex | `-c analytics.enabled=false` on every Codex process Mousse starts for it (chats, sign-in checks, sign-in and sign-out); only the version check (`codex --version`) runs without it |
 | Model APIs (the Mousse agent, Pi) | `PI_TELEMETRY=0`, on every Pi process |
-| Grok, Cursor, Antigravity, other ACP agents | Nothing: they document no switch, and their row shows "No switch" |
+| Grok Build, Antigravity, other ACP agents | Nothing: they document no switch, and their row shows "No switch" |
 
 **Defaults.** Off for the agents Mousse sets up: an entry with a home of its own, an agent Mousse installed (such as Codex set up by Mousse), and the Mousse agent. Agent's own setting for your own CLIs on their usual home (`~/.claude`, `~/.codex`), so nothing changes for them until you choose Off.
 

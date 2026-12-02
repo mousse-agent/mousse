@@ -73,7 +73,7 @@ describe('subagent provider icons', () => {
       ['claude', 'claude'],
       ['claude:work', 'claude'],
       ['codex', 'openai'],
-      ['cursor', 'cursor'],
+      ['cursor', 'xai'],
       ['opencode', 'opencode'],
       ['antigravity', 'antigravity'],
       ['pi:openai', 'openai']
@@ -147,7 +147,7 @@ describe('ACP agent logos', () => {
     ['acp:mistral-vibe', 'mistral'],
     ['acp:glm-acp-agent', 'zhipu'],
     ['acp:grok-build', 'xai'],
-    ['acp:cursor', 'cursor']
+    ['acp:cursor', 'xai']
   ])('%s shows the %s logo Mousse ships', (providerId, brand) => {
     expect(normalizeProviderId(providerId)).toBe(brand)
     expect(render(providerId)).toBe(render(brand))

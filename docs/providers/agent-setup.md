@@ -37,123 +37,36 @@ now, into the installation (shared by every profile), and runs it from its insta
   replaced for Roll back; the one kept before that is deleted once nothing runs from it, and one Windows
   still locks is retried at the next start.
 
-## Cursor
+## Grok Build
 
-Cursor runs through `@cursor/sdk`, bundled with Mousse and hosted in a process of its own per
-Cursor entry. There is nothing to install or find on PATH.
+Grok Build (formerly Cursor) runs through `@cursor/sdk`, bundled with Mousse and hosted in a
+process of its own per Grok Build entry. There is nothing to install or find on PATH. The SDK keeps
+its `cursor` names: the entry's kind is `cursor`, and its key is a `CURSOR_API_KEY`.
 
-- Each Cursor entry keeps its own key in Mousse's vault and its agents in its own store. Mousse
+- Each Grok Build entry keeps its own key in Mousse's vault and its agents in its own store. Mousse
   never reads `~/.cursor/sdk/auth.json` or an ambient `CURSOR_API_KEY`.
-- Cursor approves its tools itself (Auto-review on), so it runs only chats a person drives.
+- Grok Build approves its tools itself (Auto-review on), so it runs only chats a person drives.
 - **Single requests** (titles, branch names, pull request drafts, commit messages, a bot's name and
-  digest) run on a Cursor host of their own, started for the request in an empty place and ended
-  with it, never the host that runs chats. Its agent is offered no tool, loads no rule, skill, hook
-  or MCP server, and has the SDK's retries off: one model request each. They are held.
-- Signing out forgets the key in Mousse. A key minted by an account sign-in stays valid on Cursor's
-  side until it expires (90 days) unless revoked at cursor.com/dashboard.
+  digest) run on a Grok Build host of their own, started for the request in an empty place and
+  ended with it, never the host that runs chats. Its agent is offered no tool, loads no rule,
+  skill, hook or MCP server, and has the SDK's retries off: one model request each. They are held.
+- Signing out forgets the key in Mousse. A key minted by an account sign-in stays valid on Grok
+  Build's side until it expires (90 days) unless revoked at cursor.com/dashboard.
 - A model API entry `pi:cursor` keeps working on the Mousse agent until the user moves it to a
-  Cursor entry (Move…, optionally with the same API key).
+  Grok Build entry (Move…, optionally with the same API key).
 
-## Grok
+## Grok CLI (replaced by Grok Build)
 
-Grok runs xAI's `grok` CLI over ACP. Every process (version check, start-up check, model refresh,
-sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdio`, so a home
-`config.toml` that sets always-approve still asks Mousse before each tool.
+Mousse used to run xAI's `grok` CLI over ACP. Grok Build replaced it, and Mousse no longer runs it
+or offers it in Add provider; the ACP registry's `grok-build` entry is not offered either.
 
-- **Held launch.** Every chat, model refresh and start-up check runs on a home Mousse owns
-  (`held-home` in the entry's state folder), whatever the thread's mode. Its `config.toml` holds an
-  ask rule for every tool, `remember_tool_approvals = false` and
-  `worktree_inherits_main_approvals = false`; Mousse writes it back if it changes. Grok ranks rules
-  deny, then ask, then allow, across every source, so the ask rule outranks the allow rules Grok
-  also reads from Claude Code's settings and the project, and a saved "always allow" answer no
-  longer stands in for asking. The sign-in stays in the entry's own home: `GROK_AUTH_PATH` points
-  at its `auth.json`, which Grok reads and refreshes in place under that file's own locks (two
-  processes refreshing at once refresh once, with no refused token). Mousse answers a read, a
-  folder listing or a search confined to the thread's folder, and Grok's plan list, itself: the
-  path is checked when Mousse answers, and one that is missing, leaves the folder or its drive,
-  passes through a link or a junction, or (for a search) has a link anywhere under it asks
-  instead; a run that refuses approvals refuses these too. Everything else follows the thread's
-  mode. Sign-in and sign-out run on the entry's own home. An entry whose sign-in Mousse cannot
-  read (below) runs on its own home and holds nothing.
-- **Startup sources.** A held process starts nothing on its own: the hooks, MCP servers, agents,
-  skills and sessions Grok would read from Claude Code, Cursor and Codex are switched off
-  (`GROK_{CLAUDE,CURSOR,CODEX}_*_ENABLED=0`; their rules stay), the held home trusts no folder, so
-  a project's own hooks and MCP servers never load, and it keeps no hook or plugin. An
-  organisation's policy (`requirements.toml` or `managed_config.toml` in `/etc/grok`,
-  `%ProgramData%grok` or the held home, or macOS device management) can add hooks Mousse cannot
-  turn off: then Grok runs only in Full access, and the card names the file.
-- **Bound to one executable.** The proof holds for the executable the last check read. A turn
-  on another one (a self-update, a replaced file) is refused until Grok is checked again,
-  and held processes never update Grok. A check no one asked for (the periodic one) starts the
-  held check a minute later, never at app start, and the startup model listing starts none; Stop
-  cancels a waiting or running check.
-  What runs there is the user's Grok config minus what the held home replaces: MCP servers set up
-  in Mousse still reach Grok through the relay, but servers, plugins and skills set only in Grok's
-  own `config.toml` do not load in Mousse's chats.
-- **Proof per version.** Mousse claims that Grok asks before every tool only for a version and
-  platform with a passing held check (`src/mms/harness/grok/heldCheck.ts`): shipped records for
-  1.0.89 and 1.0.92 on Windows, else a check Mousse runs in the background after a check of the
-  entry finds a new version. The check runs the real `grok` against a stub model on the loopback
-  with a dummy key. Each item must get a permission request for that very tool before any effect,
-  and the effect must not happen (no secret in a later request, no file written or changed, no MCP
-  call, no model request of its own): a read, a listing, a search, a read-only and a writing shell
-  command, a monitor, a write, an edit, an MCP tool, a subagent, a schedule, a workflow, image
-  generation and feedback. It runs them with a Claude Code allow rule for every tool and a saved
-  "always allow" answer present, with inert hooks and MCP servers in every startup source (none
-  may start), in a trusted project whose own config allows everything, and in a worktree whose
-  main checkout has a saved answer. Every tool the version offers must be an item, internal to
-  Grok, or hosted by xAI (`web_search` and `x_search` run on xAI's side, touch nothing on this
-  computer, and are not held). Until a version passes, Grok runs
-  only chats you drive, in Full access, and the entry's Permissions row and every refusal say why.
-  A check that cannot finish keeps the last record and runs again after ten minutes.
-- **Thread titles** and Mousse's other single requests (branch names, pull request drafts, commit
-  messages, a bot's name and digest) take one of two routes, by how the entry signs in:
-  - **An xAI API key** (`grok:direct`, held): one request with no tools straight to xAI's API, in
-    Mousse's process, with the key Grok would use. Nothing of Grok's setup is read, and a failed
-    request is not sent again. xAI's API needs a model name, so "Agent default" runs as the default
-    in Grok's own config (`[models] default` in its home's `config.toml`) when the entry lists that
-    model or lists none yet, else as the first model the entry lists. The picker's tooltip names
-    it ("Runs as grok-4.7"). With no model listed and no default configured, it names no thread.
-  - **Leftovers of the older route.** Before this, a Grok single request ran headless in
-    `<profile>/harness/<entry>/one-shot/<request id>/`. The places sweep removes such a folder
-    once it and its contents are 30 minutes old, when it holds only that route's `home/`, `user/`,
-    `cwd/` and `prompt.txt` and its `home/config.toml` is the one that route wrote. It never
-    follows a link or junction. That route recorded no process, so age is what tells it ended.
-  - **The Grok account** (`acp:grok`, best-effort): Grok over ACP on a home of the request's own,
-    whose config denies every tool and sends nothing again (`models.max_retries = 0`), with Grok's
-    own session title sent to port 0, memory, turn summaries and every source from Claude Code,
-    Cursor and Codex off, and the entry's own `auth.json` read in place (never copied). Grok still
-    offers its own tools: a tool it reports, or a question it asks, ends the request.
-  An entry whose sign-in Mousse cannot tell, or one under an organisation policy, names no thread.
-  Automatic tries Grok after the providers whose routes are all held, and before Antigravity and
-  other ACP agents.
-
-- **Status without a process.** Mousse reads the credential Grok would use: an `XAI_API_KEY` (the
-  entry's own key wins over an inherited one), else the home's `auth.json`. Any of `GROK_AUTH*`,
-  `GROK_OAUTH2_*`, `GROK_OIDC_*`, `GROK_CONFIG`, `GROK_CONFIG_PATH`, `GROK_LOCAL_AUTH`,
-  `GROK_CLI_CHAT_PROXY_BASE_URL`, `GROK_MODELS_BASE_URL`, or an `[auth]`, `[grok_com_config]` or
-  `[endpoints]` table in the home's or the system's (`/etc/grok`, `%ProgramData%\grok`)
-  `config.toml`, `managed_config.toml` or `requirements.toml` makes the account unknown: chats then
-  hand their history over instead of resuming Grok's own session.
-- **Private homes** never inherit those variables or an ambient `XAI_API_KEY`. A device sign-in runs
-  in a staging home; its `auth.json` is copied in only when `grok login` succeeds and was not
-  cancelled.
-- **Updates.** Held processes, and every process of an entry with its own home, run with
-  `GROK_DISABLE_AUTOUPDATER=1`; an entry with its own home also sets `GROK_OAUTH2_REFERRER=mousse`.
-  A copy from the official installer offers `grok update`.
-- **Managed copies.** The npm platform package holds only the compressed `grok`; its helpers
-  (`grove`, `grove-credential`, `grove-fsmonitor`) are not in it, so Grok fetches them into its
-  home. Mousse therefore installs its own Grok only for an entry with its own home, and only that
-  entry runs it; every other entry runs its own `grok`. The download is checked against the npm
-  registry's sha512 and recorded like a registry agent, and every launch (chats, checks, sign-in,
-  sign-out) checks its files first.
-- **Sign-out** forgets the key Mousse keeps and a private home's sign-in. It never signs the user's
-  own `~/.grok` out.
-- **Permissions.** Grok's "always" answers last for the whole project, so only "Allow edits for this
-  session" is offered; every other "always allow" and "always deny" is hidden.
-- A model API entry `pi:xai` keeps working on the Mousse agent until the user moves it to a Grok
-  entry (Move…, optionally with the same API key). An xAI account sign-in is not carried over: sign
-  in to Grok on its entry.
+- A saved Grok CLI entry stays in Settings → Providers, turned off, with no switch to turn it on.
+  Its record, its home and its stored sign-in are kept as they were, so an older Mousse still runs
+  it. Nothing checks it, lists its models or starts a process for it.
+- Its chats stay readable. A message on one is refused with the way forward: pick Grok Build or
+  another model in the chat. The next turn starts a new session there with the conversation handed
+  over; a Grok session is never resumed by another kind of agent, even under the same entry id.
+- A model API entry `pi:xai` keeps working on the Mousse agent; it no longer offers a Move.
 
 ## OpenCode
 
@@ -325,7 +238,7 @@ pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
   replaced it, rather than running the old install tool's command.
 - **Roll back** (Settings → Providers, in Setup) appears once an update replaced a version, whoever ran it: Update,
   Mousse updating its own copy, npm or WinGet in a terminal, the CLI's own updater, or another computer's Settings.
-  Mousse's own installs (Codex, OpenCode, Grok, ACP registry agents, Antigravity) keep the version each update
+  Mousse's own installs (Codex, OpenCode, ACP registry agents, Antigravity) keep the version each update
   replaced on disk, and Roll back makes it the one that runs again in place, after checking its files (and, for
   Codex and Antigravity, that it starts as that version). Update returns to the newer one without a download, and
   Antigravity's update on its own waits for Update after a roll back. For a CLI the user installed, Mousse remembers
@@ -349,8 +262,7 @@ pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
   incomplete reply); one that ends it with `cancelled` when Mousse did not ask for a cancel
   interrupts the turn like Stop. A cancel Mousse asked for (Stop, a steer, or a permission request
   you dismissed or that policy refused) leaves a finished turn with the agent's message. Any other
-  ending, including one Mousse does not know, is a finished turn. This holds for Grok's
-  `prompt_complete` too.
+  ending, including one Mousse does not know, is a finished turn.
 - An agent that gives no reply and no update for 15 minutes fails the turn with a timeout, and its
   process is ended; the next message starts a new session with the chat history. Time the agent
   spends waiting for you does not count: a permission or file request on the connection, or a

@@ -19,14 +19,6 @@ export interface AcpQuirks {
   /** Its npm package needs its install scripts (Mousse installs npm agents with `--ignore-scripts`). */
   allowInstallScripts?: boolean
   /**
-   * xAI's extensions (Grok), under both the `_x.ai/` and `x.ai/` prefixes: `ask_user_question`
-   * goes to the thread's questions; `exit_plan_mode` is answered `abandoned` so it never blocks a
-   * turn; a prompt is tagged `_meta.promptId` and ends at its `session/prompt_complete` or its
-   * reply, whichever comes first; and a stopped prompt's process is ended (the agent may still
-   * report its task running), so the next turn reopens the session on a new one.
-   */
-  xaiExtensions?: boolean
-  /**
    * From this `agentInfo.version` on, the agent folds a `session/prompt` sent while another one runs into the running
    * work (Antigravity 1.5.0): the running prompt answers at once and the new one carries the rest of the turn. A steer
    * then goes in that way, with no cancel. An older version, or an agent that refuses the second prompt, is cut and

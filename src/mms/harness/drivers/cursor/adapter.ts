@@ -40,7 +40,7 @@ export class CursorAdapter implements ProviderAdapter {
   readonly driver = 'cursor' as const
   readonly capabilities = CURSOR_CAPABILITIES
 
-  constructor(private readonly client: () => CursorTurnClient | null, private readonly label = 'Cursor') {}
+  constructor(private readonly client: () => CursorTurnClient | null, private readonly label = 'Grok Build') {}
 
   /** Cursor reports usage per turn but publishes no context window. */
   describe(_model: string): ModelInfo {

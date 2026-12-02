@@ -15,8 +15,7 @@ export { titleEffortFor }
  * the index is rebuilt when the snapshots change, and read synchronously at each naming.
  *
  * Best first means: the provider by the catalog's `namingProviders` (routes that hold first: Claude, Codex, Pi's
- * providers, Bedrock, Cursor, OpenCode; then Grok, whose account route is best-effort; then Antigravity and any ACP
- * agent), then the model's tier (`small` first: Haiku, gpt-6-luna, gemini-3.8-flash), then a subscription before an
+ * providers, Bedrock, Grok Build, OpenCode; then Antigravity and any ACP agent), then the model's tier (`small` first: Haiku, gpt-6-luna, gemini-3.8-flash), then a subscription before an
  * API key, a current model before an older one, the newest release, and the order the agent lists them.
  */
 

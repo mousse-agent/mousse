@@ -7,7 +7,6 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver, codexUpdateEnv } from '../../src/mms/harness/drivers/codex'
 import { latestSourceFor } from '../../src/mms/harness/gateway'
 import { brewInfoVersion, LatestVersionCache } from '../../src/mms/harness/latest'
-import { grokDriver } from '../../src/mms/harness/drivers/grok'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { rollbackOffer, updateAffordance } from '../../src/mms/harness/status'
 import type { InstallOwner, InstanceBinary } from '../../src/shared/harness/status'
@@ -186,7 +185,7 @@ describe('the command that goes back to a version, per install method', () => {
     })
   })
 
-  it('Codex, Grok and OpenCode: the package managers only (their own updaters take no version)', () => {
+  it('Codex and OpenCode: the package managers only (their own updaters take no version)', () => {
     expect(table(codex)).toEqual({
       npm: 'npm install -g @openai/codex@2.1.300',
       pnpm: 'pnpm add -g @openai/codex@2.1.300',
@@ -194,7 +193,6 @@ describe('the command that goes back to a version, per install method', () => {
       bun: 'bun add -g @openai/codex@2.1.300',
       volta: 'volta install @openai/codex@2.1.300'
     })
-    expect(table(grokDriver())).toEqual({ npm: 'npm install -g @xai-official/grok@2.1.300' })
     expect(table(opencodeDriver(), 'opencode-ai')).toMatchObject({ npm: 'npm install -g opencode-ai@2.1.300', bun: 'bun add -g opencode-ai@2.1.300' })
     // OpenCode's package is the one the copy came from: unknown, nothing to name.
     expect(table(opencodeDriver())).toEqual({})

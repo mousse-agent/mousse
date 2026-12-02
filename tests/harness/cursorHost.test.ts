@@ -152,7 +152,7 @@ describe('the Cursor host process', () => {
   it('fails a turn whose reply is only a transport error', async () => {
     const { runtime, turn } = setup()
     await runtime.adoptApiKey!('user-key')
-    await expect(turn('transport')).rejects.toThrow(/lost its connection to Cursor \(Error: ConnectError: \[unavailable\] connection reset\)/)
+    await expect(turn('transport')).rejects.toThrow(/lost its connection to Grok Build \(Error: ConnectError: \[unavailable\] connection reset\)/)
   })
 
   it('keeps running after the SDK writes to a closed exec stream, and ends the turn once when another rejection kills it', async () => {

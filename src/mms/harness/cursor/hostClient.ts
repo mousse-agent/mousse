@@ -42,7 +42,7 @@ export class CursorHostCallError extends Error implements CursorHostError {
 export class CursorHostExitedError extends Error {
   readonly code = 'cursor_host_exited'
   constructor(detail?: string) {
-    super(`The Cursor host stopped${detail ? ` (${detail})` : ''}.`)
+    super(`The Grok Build host stopped${detail ? ` (${detail})` : ''}.`)
     this.name = 'CursorHostExitedError'
   }
 }
@@ -158,7 +158,7 @@ export class CursorHostClient {
   }
 
   private start(): CursorHostTransport {
-    if (this.stopped) throw new Error('The Cursor host is stopped.')
+    if (this.stopped) throw new Error('The Grok Build host is stopped.')
     if (this.transport) return this.transport
     const transport = this.connect()
     this.transport = transport

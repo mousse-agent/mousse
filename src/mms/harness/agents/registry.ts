@@ -88,7 +88,8 @@ export interface RegistryAgent {
  * from search. Claude runs only through Claude Code.
  */
 export const COVERED_AGENT_IDS: Readonly<Record<string, string>> = {
-  'grok-build': 'grok',
+  // Grok's former CLI agent; Grok Build is its own entry (`cursor`).
+  'grok-build': 'cursor',
   cursor: 'cursor',
   // OpenCode's registry entry is what Mousse installs for its OpenCode entry (`opencodeDriver`).
   opencode: 'opencode',

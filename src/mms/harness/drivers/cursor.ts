@@ -15,7 +15,7 @@ import type { CursorModel } from '../hosts/cursorProtocol'
 import { InstanceVault } from '../vault'
 
 /**
- * Cursor through `@cursor/sdk`, hosted out of process (`hosts/cursorHost.ts`): one host per
+ * Grok Build (formerly Cursor) through `@cursor/sdk`, hosted out of process (`hosts/cursorHost.ts`): one host per
  * instance, started on first use. Every instance is its own account: its key lives in Mousse's
  * vault (an account sign-in mints one; an API key the user pastes wins over it), and its agents in
  * `<stateDir>/cursor-store`, so nothing reads `~/.cursor/sdk` or an ambient `CURSOR_API_KEY`.
@@ -24,7 +24,8 @@ import { InstanceVault } from '../vault'
  * turns only, with a one-time notice per thread.
  */
 
-export const CURSOR_LABEL = 'Cursor'
+/** What the entry is called. The kind, its SDK, its state and `CURSOR_API_KEY` keep the `cursor` names they had. */
+export const GROK_BUILD_LABEL = 'Grok Build'
 
 export const CURSOR_CAPS: HarnessCaps = Object.freeze({
   ...CURSOR_CAPABILITIES,
@@ -49,8 +50,8 @@ const ME_TIMEOUT_MS = 15_000
 
 /** Sign-in methods, in the order they are offered. */
 export const CURSOR_SIGN_IN_METHODS = [
-  { id: 'account', label: 'Sign in with your Cursor account', description: 'Opens cursor.com in your browser. Mousse keeps the key it gets for this entry only.' },
-  { id: 'api_key', label: 'API key', description: 'A key from cursor.com/dashboard. It wins over an account sign-in.' }
+  { id: 'account', label: 'Sign in with your Grok Build account', description: 'Opens the sign-in page in your browser. Mousse keeps the key it gets for this entry only.' },
+  { id: 'api_key', label: 'API key', description: 'A key from your Grok Build dashboard (cursor.com/dashboard). It wins over an account sign-in.' }
 ] as const
 
 /** What `<stateDir>/cursor.json` keeps (no secrets: those are in `secrets.json`). */
@@ -113,7 +114,7 @@ function modelOptions(models: readonly CursorModel[]): LlmModelOption[] {
 
 function withTimeout<T>(work: Promise<T>, ms: number, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Cursor did not answer in time.')), ms)
+    const timer = setTimeout(() => reject(new Error('Grok Build did not answer in time.')), ms)
     timer.unref?.()
     const abort = () => reject(new Error('Cancelled'))
     signal?.addEventListener('abort', abort, { once: true })
@@ -132,7 +133,7 @@ function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
 export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
   return {
     kind: 'cursor',
-    label: CURSOR_LABEL,
+    label: GROK_BUILD_LABEL,
     // Hosted by Mousse with the bundled SDK: nothing to find on PATH or install.
     binaryNames: [],
     multiInstance: true,
@@ -140,7 +141,7 @@ export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
     privateHome: false,
     canInstall: false,
     customModels: false,
-    methodLabel: 'Cursor account or API key',
+    methodLabel: 'Grok Build account or API key',
     // Cursor approves its tools itself (Auto-review), with no request to Mousse: the relay asks through its cards.
     relay: { approvals: 'mousse' },
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
@@ -154,7 +155,7 @@ export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
 
 function createCursorRuntime(context: DriverContext, options: CursorDriverOptions): DriverRuntime {
   const now = options.now ?? Date.now
-  const label = context.config.displayName ?? CURSOR_LABEL
+  const label = context.config.displayName ?? GROK_BUILD_LABEL
   const statePath = join(context.stateDir, 'cursor.json')
   const vault = new InstanceVault(join(context.stateDir, 'secrets.json'))
   let state: CursorState = {}
@@ -175,7 +176,7 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
   const hostScript = options.hostScript ?? (options.connect ? undefined : defaultCursorHostScript())
   const host = new CursorHostClient(() => {
     if (options.connect) return options.connect(context)
-    if (!hostScript) throw new Error(`${label} cannot start: this build of Mousse has no Cursor host.`)
+    if (!hostScript) throw new Error(`${label} cannot start: this build of Mousse has no Grok Build host.`)
     return spawnCursorHost(context.env, hostScript, options.hostEnv)
   })
 
@@ -245,7 +246,7 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
     try {
       return cursorKeySubject(apiKey, await withTimeout(host.request('me', { apiKey }), ME_TIMEOUT_MS, signal))
     } catch (error) {
-      if (error instanceof CursorHostCallError && error.auth) throw new Error('Cursor refused this key.')
+      if (error instanceof CursorHostCallError && error.auth) throw new Error('Grok Build refused this key.')
       signal?.throwIfAborted()
       return cursorKeySubject(apiKey)
     }
@@ -273,7 +274,7 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
 
   const saveApiKey = async (apiKey: string, signal?: AbortSignal): Promise<void> => {
     const key = apiKey.trim()
-    if (!key) throw new Error('Paste a Cursor API key.')
+    if (!key) throw new Error('Paste a Grok Build API key.')
     const subject = await subjectOf(key, signal)
     signal?.throwIfAborted()
     vault.set(SECRET.apiKey, key)
@@ -285,13 +286,13 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
     const credential = effective()
     const canSignIn = { canSignIn: true, ownedByMousse: true }
     if (state.refused && credential)
-      return { state: 'signed_out', methodLabel: credential.kind === 'api_key' ? 'API key' : 'Cursor account', message: `Cursor refused the saved ${credential.kind === 'api_key' ? 'API key' : 'sign-in'}. Sign in again.`, ...canSignIn }
+      return { state: 'signed_out', methodLabel: credential.kind === 'api_key' ? 'API key' : 'Grok Build account', message: `Grok Build refused the saved ${credential.kind === 'api_key' ? 'API key' : 'sign-in'}. Sign in again.`, ...canSignIn }
     if (!credential) {
-      if (secret(SECRET.accountKey)) return { state: 'expired', methodLabel: 'Cursor account', message: 'Your Cursor sign-in expired.', ...canSignIn }
+      if (secret(SECRET.accountKey)) return { state: 'expired', methodLabel: 'Grok Build account', message: 'Your Grok Build sign-in expired.', ...canSignIn }
       return {
         state: 'signed_out',
-        methodLabel: 'Cursor account or API key',
-        ...(state.signedOutHere ? { message: 'Signed out. The key Mousse got from Cursor stays valid until it expires; revoke it at cursor.com/dashboard if you need to.' } : {}),
+        methodLabel: 'Grok Build account or API key',
+        ...(state.signedOutHere ? { message: 'Signed out. The key Mousse got from Grok Build stays valid until it expires; revoke it at cursor.com/dashboard if you need to.' } : {}),
         ...canSignIn
       }
     }
@@ -299,9 +300,9 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
     const renew = expires !== undefined && expires - now() < RENEW_BEFORE_MS
     return {
       state: 'signed_in',
-      methodLabel: credential.kind === 'api_key' ? 'API key' : 'Cursor account',
+      methodLabel: credential.kind === 'api_key' ? 'API key' : 'Grok Build account',
       ...(credential.subject ? { subject: credential.subject } : {}),
-      ...(renew ? { message: `Your Cursor sign-in ends on ${new Date(expires!).toISOString().slice(0, 10)}. Sign in again to renew it.` } : {}),
+      ...(renew ? { message: `Your Grok Build sign-in ends on ${new Date(expires!).toISOString().slice(0, 10)}. Sign in again to renew it.` } : {}),
       ...canSignIn
     }
   }
@@ -345,7 +346,7 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
         if (!chosen) throw new Error('Choose a sign-in method.')
       }
       if (chosen === 'account') return await signInAccount(session)
-      const key = await session.createAuthCallbacks().prompt({ type: 'secret', message: 'Paste a Cursor API key (cursor.com/dashboard → API keys).', placeholder: 'key_…' })
+      const key = await session.createAuthCallbacks().prompt({ type: 'secret', message: 'Paste a Grok Build API key (cursor.com/dashboard → API keys).', placeholder: 'key_…' })
       await saveApiKey(key, session.abort.signal)
       return { success: true, sessionId: session.sessionId }
     } catch (error) {

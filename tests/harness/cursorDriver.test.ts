@@ -145,7 +145,7 @@ describe('Cursor turns at the host protocol', () => {
   it('ends a turn whose reply is only a transport failure once, after its tool ran, and sends nothing again', async () => {
     const transport = replay('transport-failure-after-tool')
     const { turn } = setup(replayCursorHost(transport))
-    await expect((await turn('thread', { prompt: 'Fix the build' })).result).rejects.toThrow(/lost its connection to Cursor/)
+    await expect((await turn('thread', { prompt: 'Fix the build' })).result).rejects.toThrow(/lost its connection to Grok Build/)
     transport.assertDone()
   })
 

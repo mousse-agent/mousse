@@ -238,7 +238,7 @@ describe('retired legacy-only Pi connections', () => {
   it.each([false, true])('startup, the providers page and the usage page make no request (sign-in expired: %s)', async (expired) => {
     const profile = await upgraded({ expired })
     const snapshots = await settledSnapshots(profile)
-    for (const [instanceId, target] of [['pi:openai-codex', 'Codex'], ['pi:cursor', 'Cursor']] as const) {
+    for (const [instanceId, target] of [['pi:openai-codex', 'Codex'], ['pi:cursor', 'Grok Build']] as const) {
       const snapshot = snapshots.find((entry) => entry.instanceId === instanceId)!
       // The record and its sign-in as stored; nothing runs, and Move is the next step.
       expect(snapshot).toMatchObject({ driver: 'pi', enabled: { device: true }, auth: { state: 'signed_in' }, runs: { state: 'no' } })

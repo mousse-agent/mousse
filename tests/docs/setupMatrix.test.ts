@@ -8,7 +8,6 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { OS_LABELS, renderSetupMatrix, SETUP_MATRIX_MD, SIGN_IN_LABELS, SOURCE_LABELS, readSetupMatrix } from '../../scripts/gen-setup-matrix.mjs'
 import { GENERIC_ACP_PRESET } from '../../src/mms/harness/acp/presets/generic'
-import { GROK_PRESET } from '../../src/mms/harness/acp/presets/grok'
 import { BUNDLED_RUNTIMES } from '../../src/mms/harness/telemetry'
 import type { HarnessDriver } from '../../src/mms/harness/driver'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
@@ -16,10 +15,9 @@ import { antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { cursorDriver } from '../../src/mms/harness/drivers/cursor'
-import { grokDriver } from '../../src/mms/harness/drivers/grok'
 import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
 import { piDriver } from '../../src/mms/harness/drivers/pi'
-import { PROVIDER_DRIVER_KINDS } from '../../src/shared/providerInstances'
+import { PROVIDER_DRIVER_KINDS, replacedDriverOf } from '../../src/shared/providerInstances'
 
 interface Row { source: string; signIn: string; os: string[]; status: 'tested' | 'untested' | 'unsupported'; reason?: string; evidence?: string[] }
 interface Agent { id: string; label: string; driver: string; presets?: string[]; rows: Row[] }
@@ -31,7 +29,6 @@ const DRIVERS: Record<string, HarnessDriver> = Object.fromEntries([
   claudeCodeDriver({ builtIn: unused }),
   codexDriver({ builtIn: unused }),
   antigravityDriver({ builtIn: unused }),
-  grokDriver(),
   opencodeDriver(),
   cursorDriver(),
   piDriver(),
@@ -55,10 +52,12 @@ describe('the setup matrix', () => {
     expect(readFileSync(SETUP_MATRIX_MD, 'utf8').replace(/\r\n/g, '\n')).toBe(renderSetupMatrix(matrix))
   })
 
-  it('has rows for every driver and every ACP preset', () => {
-    for (const kind of PROVIDER_DRIVER_KINDS) expect(matrix.agents.some((agent) => agent.driver === kind && agent.rows.length > 0), kind).toBe(true)
-    for (const preset of [GENERIC_ACP_PRESET, GROK_PRESET]) expect(matrix.agents.some((agent) => agent.presets?.includes(preset.id)), preset.id).toBe(true)
-    expect(Object.keys(DRIVERS).sort()).toEqual([...PROVIDER_DRIVER_KINDS].sort())
+  it('has rows for every driver Mousse runs and every ACP preset, and none for a kind it no longer runs', () => {
+    const running = PROVIDER_DRIVER_KINDS.filter((kind) => !replacedDriverOf(kind))
+    for (const kind of running) expect(matrix.agents.some((agent) => agent.driver === kind && agent.rows.length > 0), kind).toBe(true)
+    expect(matrix.agents.filter((agent) => replacedDriverOf(agent.driver as never)).map((agent) => agent.id)).toEqual([])
+    for (const preset of [GENERIC_ACP_PRESET]) expect(matrix.agents.some((agent) => agent.presets?.includes(preset.id)), preset.id).toBe(true)
+    expect(Object.keys(DRIVERS).sort()).toEqual([...running].sort())
   })
 
   it('uses only known axes, and only the sources each driver can have', () => {

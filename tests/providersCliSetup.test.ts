@@ -352,8 +352,7 @@ describe('Add provider choices', () => {
       ['new', 'Claude Code 2'],
       ['new', 'Codex 2'],
       ['new', 'Antigravity 2'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Grok Build'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
       ['new', 'Claude Code (API key)'],
@@ -395,8 +394,7 @@ describe('Add provider choices', () => {
       ['new', 'Claude Code'],
       ['new', 'Codex 2'],
       ['new', 'Antigravity'],
-      ['new', 'Cursor'],
-      ['new', 'Grok'],
+      ['new', 'Grok Build'],
       ['new', 'OpenCode'],
       ['new', 'Custom command'],
       ['registry', 'More ACP agents…'],
@@ -428,7 +426,7 @@ describe('Add provider choices', () => {
       addOption('cursor')
     ])
     expect(choices.filter((choice) => choice.kind === 'api').map((choice) => choice.label)).toEqual(['openai'])
-    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Cursor', group: 'Agents' })
+    expect(choices.find((choice) => choice.key === 'new:cursor')).toMatchObject({ label: 'Grok Build', group: 'Agents' })
   })
 
   it('offers an Anthropic API key as Claude Code on that key, never as a model API, and apart from the user’s own Claude Code', () => {

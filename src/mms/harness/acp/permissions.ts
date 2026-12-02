@@ -134,7 +134,7 @@ export function questionsPrompter(questions: UserQuestionService): PermissionPro
   }
 }
 
-/** The run's approvals policy; a preset that has a launch flag for it (Grok) maps it there. Permission modes decide what is asked. */
+/** The run's approvals policy; a preset that has a launch flag for it maps it there. Permission modes decide what is asked. */
 export type PermissionApprovals = 'ask' | 'grants' | 'never'
 
 /**

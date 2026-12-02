@@ -17,7 +17,7 @@ export interface RetiredPiProvider {
 
 export const PI_RETIRED: Readonly<Record<string, RetiredPiProvider>> = Object.freeze({
   'openai-codex': Object.freeze({ moveTo: 'codex', target: 'Codex' }),
-  cursor: Object.freeze({ moveTo: 'cursor', target: 'Cursor' })
+  cursor: Object.freeze({ moveTo: 'cursor', target: 'Grok Build' })
 })
 
 /** The retirement of a pi-ai provider id, when a Mousse update retired it. */

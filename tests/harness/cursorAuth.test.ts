@@ -75,7 +75,7 @@ describe('Cursor account sign-in', () => {
     // The state file holds no secret.
     expect(readFileSync(join(stateDir, 'cursor.json'), 'utf8')).not.toContain('minted-key')
     expect(await runtime.identity!(new AbortController().signal)).toBe('cursor-user:42')
-    expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_in', methodLabel: 'Cursor account', subject: 'cursor-user:42' })
+    expect(await runtime.auth({ force: false })).toMatchObject({ state: 'signed_in', methodLabel: 'Grok Build account', subject: 'cursor-user:42' })
     await vi.waitFor(() => expect(runtime.models().map((model) => model.id)).toEqual(['default', 'gpt-5']))
     // Identity at admission never calls Cursor.
     expect(host.calls('me')).toHaveLength(1)
@@ -130,7 +130,7 @@ describe('Cursor keys', () => {
     })
     expect(await runtime.signIn!(session, '/tmp')).toMatchObject({ success: true })
     const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
-    expect(select.options.map((option) => option.label)).toEqual(['Sign in with your Cursor account', 'API key'])
+    expect(select.options.map((option) => option.label)).toEqual(['Sign in with your Grok Build account', 'API key'])
   })
 
   it('falls back to the key fingerprint when Cursor cannot say who it belongs to, and refuses a key Cursor rejects', async () => {
@@ -143,7 +143,7 @@ describe('Cursor keys', () => {
     await runtime.adoptApiKey!('team-key')
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
     refuse = true
-    await expect(runtime.adoptApiKey!('bad-key')).rejects.toThrow('Cursor refused this key.')
+    await expect(runtime.adoptApiKey!('bad-key')).rejects.toThrow('Grok Build refused this key.')
     expect(await runtime.identity!(new AbortController().signal)).toBe(cursorKeySubject('team-key'))
   })
 

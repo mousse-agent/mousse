@@ -310,10 +310,10 @@ export const MOUSSE_BUILTIN_TOOLS: MousseBuiltInToolInfo[] = [
 
 export const MOUSSE_BUILTIN_TOOL_IDS: string[] = MOUSSE_BUILTIN_TOOLS.map((tool) => tool.id)
 
-/** Runtimes that can attach the MCP relay: every driver kind except the in-process pi loop. */
-export type McpRelayRuntime = 'claude' | 'codex' | 'cursor' | 'acp' | 'antigravity' | 'grok' | 'opencode'
+/** Runtimes that can attach the MCP relay: every driver kind Mousse runs except the in-process pi loop. */
+export type McpRelayRuntime = 'claude' | 'codex' | 'cursor' | 'acp' | 'antigravity' | 'opencode'
 
-export const MCP_RELAY_RUNTIMES: readonly McpRelayRuntime[] = ['claude', 'codex', 'cursor', 'acp', 'antigravity', 'grok', 'opencode']
+export const MCP_RELAY_RUNTIMES: readonly McpRelayRuntime[] = ['claude', 'codex', 'cursor', 'acp', 'antigravity', 'opencode']
 
 export interface McpRelaySettings {
   /** Per runtime: `false` turns the relay off for it. Absent or `true`: on. */
@@ -335,10 +335,12 @@ export interface MousseIntegrationsSettings {
   }
 }
 
-/** The relay is on for a runtime unless MCP is off, the runtime is pi, or the user turned it off for that runtime. */
+/** The relay is on for a runtime unless MCP is off, the runtime is pi (or one Mousse no longer runs), or the user turned it off for that runtime. */
 export function relayEnabledFor(
   settings: Pick<MousseIntegrationsSettings['mcp'], 'enabled' | 'relay'>,
   runtime: ProviderDriverKind
 ): boolean {
-  return settings.enabled && runtime !== 'pi' && settings.relay?.runtimes?.[runtime] !== false
+  // A kind Mousse no longer runs (`grok`) attaches nothing.
+  if (runtime === 'pi' || runtime === 'grok') return false
+  return settings.enabled && settings.relay?.runtimes?.[runtime] !== false
 }

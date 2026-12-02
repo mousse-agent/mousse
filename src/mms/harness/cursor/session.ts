@@ -176,7 +176,7 @@ function str(value: unknown): string | undefined {
 }
 
 /** A short title for a Cursor tool call (`Shell: npm test`, `Read src/a.ts`). */
-export function cursorToolTitle(toolCall: unknown, label = 'Cursor'): string {
+export function cursorToolTitle(toolCall: unknown, label = 'Grok Build'): string {
   const call = toolCall && typeof toolCall === 'object' ? (toolCall as { type?: unknown; args?: unknown }) : {}
   const type = str(call.type) ?? 'tool'
   const args = call.args && typeof call.args === 'object' ? (call.args as Record<string, unknown>) : {}
@@ -953,7 +953,7 @@ export class CursorSessions {
       if (end.transportFailure) {
         // The reply was only a transport error: the turn failed once and is not sent again.
         this.closeLive(input.threadId)
-        throw new Error(`${label} lost its connection to Cursor (${end.transportFailure}). Send the message again.`)
+        throw new Error(`${label} lost its connection to Grok Build (${end.transportFailure}). Send the message again.`)
       }
       if (stop.aborted) throw new TurnStopped()
       if (steerFailure) throw steerFailure

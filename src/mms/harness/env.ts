@@ -6,7 +6,6 @@ import type { HarnessDriverKind } from '../../shared/harness/types'
 import { cliLaunch, withUserEnv, type CliLaunch } from './cliConfig'
 import { resolveWindowsShim } from './resolveWindowsShim'
 import { PI_AMBIENT_ENV, PI_ENV_KEYS } from './pi/envKeys'
-import { GROK_CREDENTIAL_VARIABLES } from './grok/variables'
 
 /**
  * The environment of one instance at one config revision: where its binary is, which home it
@@ -28,7 +27,7 @@ export interface InstanceEnv {
   env: NodeJS.ProcessEnv
   /** PATH entries to search for the binary after the inherited PATH (the login shell's). */
   searchPath: string[]
-  /** Where the driver's own installer puts its binary, searched last (`~/.grok/bin`). */
+  /** Where the driver's own installer puts its binary, searched last (`~/.opencode/bin`). */
   driverSearchPath?: string[]
   /**
    * Variables set last on every process of the instance, over the launch variables and anything a
@@ -64,8 +63,7 @@ export const HOME_VARIABLES: Partial<Record<HarnessDriverKind, string>> = {
   claude: 'CLAUDE_CONFIG_DIR',
   codex: 'CODEX_HOME',
   /** Pi's agent dir (auth, settings, models); a Pi process always runs with a Mousse-owned one. */
-  pi: 'PI_CODING_AGENT_DIR',
-  grok: 'GROK_HOME'
+  pi: 'PI_CODING_AGENT_DIR'
 }
 
 /**
@@ -87,10 +85,9 @@ export const INHERITED_CREDENTIALS: Partial<Record<HarnessDriverKind, readonly s
   pi: PI_ENV_KEYS,
   // Cursor has no home of its own: its host always runs with the instance's key and never sees this.
   cursor: ['CURSOR_API_KEY'],
-  // Every variable that makes Grok sign in some other way than its home's `auth.json`. A trailing
-  // `*` matches the prefix (`GROK_AUTH*` covers `GROK_AUTH`, `GROK_AUTH_PATH` and the
-  // `GROK_AUTH_PROVIDER_*` command and tokens).
-  grok: GROK_CREDENTIAL_VARIABLES
+  // The Grok CLI's key and sign-in variables. Mousse no longer runs it, but they stay credentials: nothing Mousse
+  // installs or starts inherits them. A trailing `*` matches the prefix.
+  grok: ['XAI_API_KEY', 'GROK_AUTH*', 'GROK_OAUTH2_*', 'GROK_OIDC_*', 'GROK_LOCAL_AUTH']
 }
 
 /** True when `name` is one of `names` (a trailing `*` matches a prefix), case-insensitively. */
@@ -105,25 +102,6 @@ export function matchesVariable(names: readonly string[], name: string): boolean
 /** A credential any driver reads from the environment (`INHERITED_CREDENTIALS`). */
 export function isInheritedCredential(name: string): boolean {
   return Object.values(INHERITED_CREDENTIALS).some((names) => matchesVariable(names!, name))
-}
-
-/**
- * Variables every process of a driver with a Mousse-owned home starts with, set after the inherited
- * credentials are dropped.
- */
-export const DRIVER_VARIABLES: Partial<Record<HarnessDriverKind, Readonly<Record<string, string>>>> = {
-  // Grok's own updater opens a console window on Windows and replaces the binary under Mousse;
-  // sign-ins started from Mousse say where they come from.
-  grok: { GROK_DISABLE_AUTOUPDATER: '1', GROK_OAUTH2_REFERRER: 'mousse' }
-}
-
-/**
- * Where the official Grok installer puts `grok`: `<GROK_HOME>/bin` of the user's own home
- * (`~/.grok/bin`), searched after PATH.
- */
-export function grokStandaloneBin(base: NodeJS.ProcessEnv = process.env): string {
-  const home = base.GROK_HOME?.trim()
-  return join(home && isAbsolute(home) ? home : join(homedir(), '.grok'), 'bin')
 }
 
 /** The Windows standalone installer's exposed bin directory, even before PATH is updated here. */
@@ -418,11 +396,8 @@ export function instanceEnv(input: {
     const drop = INHERITED_CREDENTIALS[input.driver] ?? []
     for (const key of Object.keys(env)) if (matchesVariable(drop, key)) delete env[key]
   }
-  // Only a Mousse-owned home gets them: the user's own home runs the CLI as the user set it up.
-  const own = input.home ? DRIVER_VARIABLES[input.driver] : undefined
-  if (own) env = withUserEnv(env, { ...own })
   // Standalone installs are found after PATH, wherever the instance's home is.
-  const extraSearch = input.driver === 'grok' ? [grokStandaloneBin(base)] : input.driver === 'codex' ? codexStandalonePaths(base)
+  const extraSearch = input.driver === 'codex' ? codexStandalonePaths(base)
     : input.driver === 'antigravity' ? agyStandalonePaths(base) : input.driver === 'opencode' ? opencodeStandalonePaths(base) : []
   return {
     instanceId: input.instanceId,

@@ -201,7 +201,7 @@ const BRAND_SECTION_ORDER = [
 const BRAND_LABELS: Record<string, string> = {
   opencode: 'OpenCode Zen',
   'opencode-go': 'OpenCode Go',
-  cursor: 'Cursor',
+  cursor: 'Grok Build',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   google: 'Google',

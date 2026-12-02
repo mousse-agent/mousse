@@ -92,7 +92,7 @@ export function cursorOneShotTransport(options: CursorOneShotOptions, spec: { mo
   return {
     send: async (wire, events, signal) => {
       signal.throwIfAborted()
-      if (!options.hostScript) throw harnessAppError({ code: 'unsupported', reason: 'not_admitted', message: `${label} cannot run a single request: this build of Mousse has no Cursor host.`, instanceId })
+      if (!options.hostScript) throw harnessAppError({ code: 'unsupported', reason: 'not_admitted', message: `${label} cannot run a single request: this build of Mousse has no Grok Build host.`, instanceId })
       const apiKey = options.apiKey()
       if (!apiKey) throw harnessAppError({ code: 'signed_out', message: `${label} is signed out.`, instanceId })
       const place = reservePlace(options.profileHome, { route: CURSOR_ONE_SHOT_ROUTE, instanceId })

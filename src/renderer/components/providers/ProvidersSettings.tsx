@@ -614,6 +614,7 @@ function ProvidersPage({
                   setSelectedId(snapshot.instanceId)
                 }}
                 onToggle={(next) => guard(() => setEnabled(snapshot, next))}
+                locked={snapshot.runs.failure === 'replaced'}
               />
             ))}
           </div>
