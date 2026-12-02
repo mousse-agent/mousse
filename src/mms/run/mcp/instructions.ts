@@ -1,6 +1,8 @@
 import { mcpDelegationInstructions } from '../delegation/guidance'
 import { THREAD_TAG_GUIDANCE } from '../../../shared/threadLink'
 
+export const ANTIGRAVITY_DISCOVERY_INSTRUCTIONS = 'Mousse lists its essential tools directly. For any other Mousse tool, use tool_search with its name or purpose, then call tool_call with the returned name and an arguments object matching its schema. Put any clientRequestId inside that arguments object. This only applies to the mousse server.'
+
 /**
  * The one guidance text for agents that reach Mousse's tools over the Mousse MCP server
  * (docs/run-engine/SPEC.md §15.3). It is part of the session instructions a turn's bridge carries

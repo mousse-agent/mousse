@@ -8,6 +8,7 @@ import type { LlmModelOption, LlmProviderOption } from '../../../../../shared/se
 import { ANTIGRAVITY_INSTANCE_ID } from '../../../../../shared/providerInstances'
 import type { UserQuestionService } from '../../../../orchestrator/UserQuestionService'
 import { atomicWriteJsonSync } from '../../../../data/AtomicFs'
+import { ANTIGRAVITY_DISCOVERY_INSTRUCTIONS } from '../../../../run/mcp/instructions'
 import { harnessAppError } from '../../../../../shared/harness/types'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
@@ -779,7 +780,10 @@ export class AntigravityProviderService {
       await readAgyAcpFlags(runtime.binary)
       input.signal?.throwIfAborted()
     }
-    return this.acp.chat(input)
+    return this.acp.chat(input.mcp ? {
+      ...input,
+      orchestrationInstructions: [input.orchestrationInstructions, ANTIGRAVITY_DISCOVERY_INSTRUCTIONS].filter(Boolean).join('\n\n')
+    } : input)
   }
 
   /**
