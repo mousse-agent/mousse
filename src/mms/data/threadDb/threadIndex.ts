@@ -52,12 +52,14 @@ export interface IndexSearchRequest {
 export interface IndexHit { threadId: string; messageId: string; body: string }
 
 /** What a thread's database files look like on disk; a different stamp means a write happened since. */
-export function stampOf(dir: string): string {
+export function stampOf(dir: string, options?: { ignoreEmptyWal?: boolean }): string {
   const parts: string[] = []
   for (const name of [THREAD_DB_FILE, `${THREAD_DB_FILE}-wal`]) {
     try {
       const stat = statSync(join(dir, name))
-      parts.push(`${stat.ino}:${stat.size}:${stat.mtimeMs}`)
+      const emptyWal = options?.ignoreEmptyWal && name !== THREAD_DB_FILE && stat.size === 0
+      if (emptyWal) parts.push('-')
+      else parts.push(`${stat.ino}:${stat.size}:${stat.mtimeMs}`)
     } catch {
       parts.push('-')
     }

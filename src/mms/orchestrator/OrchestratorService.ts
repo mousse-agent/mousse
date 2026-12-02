@@ -326,7 +326,7 @@ import { RepositoryIdentityError } from '../git/RepositoryIdentity'
 import { pinForkCheckpoint, readForkCheckpointPin, retireForkCheckpoint } from '../workspace/forkCheckpointPin'
 import type { LineEditStatsStore } from '../stats/LineEditStatsStore'
 import type { ProjectManager } from '../data/ProjectManager'
-import type { ThreadDataStore } from '../data/ThreadDataStore'
+import type { SessionSnapshot, ThreadDataStore } from '../data/ThreadDataStore'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { waitForFolderAccess, type WaitOptions } from '../files/folderAccess'
 import { disconnectedWorktreeFolder, driveNotConnectedText, waitForWorktreeFolder } from '../worktree/worktreeLayout'
@@ -11852,7 +11852,7 @@ export class OrchestratorService extends EventEmitter {
       }
       return this.boundSession
     }
-    let session = this.sessions.get(threadId)
+    const session = this.sessions.get(threadId)
     if (session) {
       this.residency.touch(threadId)
       if (this.runtimeManager) {
@@ -11862,9 +11862,17 @@ export class OrchestratorService extends EventEmitter {
       }
       return session
     }
-    session = new ThreadSession(threadId)
+    return this.createSession(threadId)
+  }
+
+  /**
+   * Loads a thread's session and its runtime: from `snapshot` when given (read off the event loop by
+   * `ensureSessionLoaded`, and still current), else from the thread store, synchronously.
+   */
+  private createSession(threadId: string, snapshot?: SessionSnapshot): ThreadSession {
+    const session = new ThreadSession(threadId)
     if (this.threadStore?.getThread(threadId)) {
-      const data = this.threadStore.loadThreadData(threadId)
+      const data = snapshot?.data ?? this.threadStore.loadThreadData(threadId)
       this.recoverApplets(threadId, data.messages)
       session.load(
         data.messages,
@@ -11874,7 +11882,7 @@ export class OrchestratorService extends EventEmitter {
         data.tasks,
         this.harness.instanceMap.migrate(this.threadStore.getThread(threadId)?.modelOverride)
       )
-      this.closeStaleActivity(session)
+      this.closeStaleActivity(session, snapshot)
       if (this.projectManager) {
         const projectPath = resolveThreadProjectPath(this.projectManager, this.threadStore, threadId)
         session.projectCwd = resolveProjectWorkingDirectory(projectPath)
@@ -11887,7 +11895,9 @@ export class OrchestratorService extends EventEmitter {
     this.restoreDelegatedWorkspace(session)
     this.restoreScheduledWorkspace(session)
     if (this.runtimeManager) {
-      const rt = this.runtimeManager.getOrHydrate(threadId)
+      // A transcript repair can pick up another process's save, so hydrate from the current state after a repair.
+      const work = snapshot && this.threadStore?.isSessionSnapshotCurrent(snapshot) ? snapshot.work : undefined
+      const rt = this.runtimeManager.getOrHydrate(threadId, work)
       session.agents = rt.agents
       session.tasks = rt.tasks
     }
@@ -12121,8 +12131,11 @@ export class OrchestratorService extends EventEmitter {
    * with its output and times; a lease held by another live process (a CLI turn running now)
    * leaves everything as it is. Nothing is written when no saved row is still `running`, so a
    * second hydration, or one from an older snapshot, writes nothing and changes nothing.
+   *
+   * `snapshot`: what the session was just loaded from, read off the event loop (`ensureSessionLoaded`). While it is
+   * still current it is what is saved, so it is not read again; a repair still writes under the lock.
    */
-  private closeStaleActivity(session: ThreadSession): void {
+  private closeStaleActivity(session: ThreadSession, snapshot?: SessionSnapshot): void {
     // A `/compact` this daemon runs keeps its row open until it ends.
     if (session.isTurnRunning() || this.compactions.has(session.threadId)) return
     let open = session.messages.filter(isOpenActivityRow)
@@ -12138,13 +12151,16 @@ export class OrchestratorService extends EventEmitter {
       return
     }
     const threadId = session.threadId
+    // What the write lock found when a repair was skipped, so the session takes it without reading again.
+    let underLock: ChatMessage[] | undefined
     try {
       const threadDir = store.getThreadDir(threadId)
       if (isLeaseHeldByLivePeer(threadDir).held) return
-      let saved = store.loadThreadData(threadId).messages
+      let saved = snapshot && store.isSessionSnapshotCurrent(snapshot) ? snapshot.data.messages : store.loadThreadData(threadId).messages
       if (saved.some((message) => stale.has(message.id) && isOpenActivityRow(message))) {
         saved = store.mutateThreadData(threadId, (current) => {
           // Under the write lock: a peer may have taken the thread, or finished rows, since the read above.
+          underLock = current.messages
           if (isLeaseHeldByLivePeer(threadDir).held) throw new StaleActivitySkipped()
           const closed = closeStaleActivity(current.messages.filter((message) => stale.has(message.id)), new Date().toISOString())
           if (!closed.size) throw new StaleActivitySkipped()
@@ -12158,8 +12174,8 @@ export class OrchestratorService extends EventEmitter {
       session.messages = session.messages.map((message) => (stale.has(message.id) ? (byId.get(message.id) ?? leftover.get(message.id) ?? message) : message))
     } catch (error) {
       if (error instanceof StaleActivitySkipped) {
-        // Nothing was written, so the session must not diverge from the disk either.
-        this.adoptSavedActivity(session, stale)
+        // Nothing was written, so the session must not diverge from the disk either: it takes what the lock found.
+        this.adoptSavedActivity(session, stale, underLock)
         return
       }
       // Opening the thread must not fail; the rows stay as loaded and the next hydration retries.
@@ -12167,10 +12183,10 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The session takes the saved version of the rows it held as `running`, when the disk has them. */
-  private adoptSavedActivity(session: ThreadSession, ids: ReadonlySet<string>): void {
+  /** The session takes the saved version of the rows it held as `running`, when the disk has them (`saved`, when just read). */
+  private adoptSavedActivity(session: ThreadSession, ids: ReadonlySet<string>, saved?: readonly ChatMessage[]): void {
     try {
-      const byId = new Map(this.threadStore!.loadThreadData(session.threadId).messages.map((message) => [message.id, message]))
+      const byId = new Map((saved ?? this.threadStore!.loadThreadData(session.threadId).messages).map((message) => [message.id, message]))
       session.messages = session.messages.map((message) => (ids.has(message.id) ? (byId.get(message.id) ?? message) : message))
     } catch {
       // Unreadable: the rows stay as loaded.
@@ -12293,14 +12309,24 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * The thread's session, loaded first in the read worker when it is not in memory, so a reload does not parse the
-   * thread on the event loop. The thread is not released while it is read.
+   * The thread's session, read first in the read worker when it is not in memory, so a reload does not parse the thread
+   * on the event loop, and does not wait for the write worker to finish another thread's save. The thread waits for its
+   * own saves first. The thread is not released while it is read.
+   *
+   * A session another caller loaded meanwhile is the one returned. A read the thread changed under (a save, a move, an
+   * archive or delete) is dropped, and the session loads synchronously as before, under the usual admission checks.
    */
   async ensureSessionLoaded(threadId: string): Promise<ThreadSession> {
-    if (!this.hasSession(threadId) && this.threadStore?.getThread(threadId)) {
+    const store = this.threadStore
+    if (!this.hasSession(threadId) && store?.getThread(threadId)) {
       this.residency.beginWarm(threadId)
       try {
-        await this.threadStore.warmThread(threadId).catch(() => undefined)
+        const snapshot = await store.readSessionSnapshot(threadId).catch(() => undefined)
+        if (!snapshot) await store.warmThread(threadId).catch(() => undefined)
+        else if (!this.hasSession(threadId) && store.isSessionSnapshotCurrent(snapshot)) {
+          if (store.lifecycleStore?.get(threadId)) store.assertThreadAdmission(threadId)
+          return this.createSession(threadId, snapshot)
+        }
       } finally {
         this.residency.endWarm(threadId)
       }

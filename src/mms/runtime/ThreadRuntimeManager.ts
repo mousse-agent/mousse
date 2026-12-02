@@ -116,9 +116,10 @@ export class ThreadRuntimeManager extends EventEmitter {
   /**
    * Hydrate or return existing runtime. Loads agents/tasks from disk once.
    * Does not call getOrCreateSession (avoids recursion). Does not kill PTYs.
-   * Subscribes once per runtime to agent/task updates.
+   * Subscribes once per runtime to agent/task updates. `saved`: the agents and tasks a session load just read for it
+   * (`ThreadDataStore.readSessionSnapshot`), taken instead of reading them again.
    */
-  getOrHydrate(threadId: string): ThreadRuntime {
+  getOrHydrate(threadId: string, saved?: { agents: Agent[]; tasks: Task[] }): ThreadRuntime {
     let rt = this.runtimes.get(threadId)
     this.lastUse.set(threadId, this.now())
     if (rt?.isHydrated) return rt
@@ -129,7 +130,7 @@ export class ThreadRuntimeManager extends EventEmitter {
       this.attachRegistryListeners(threadId, rt)
     }
     if (this.threadStore?.getThread(threadId)) {
-      const data = this.threadStore.loadThreadWorkState(threadId)
+      const data = saved ?? this.threadStore.loadThreadWorkState(threadId)
       rt.loadAgents(data.agents)
       rt.loadTasks(data.tasks)
     }
