@@ -11858,8 +11858,9 @@ export class OrchestratorService extends EventEmitter {
     this.restoreDelegatedWorkspace(session)
     this.restoreScheduledWorkspace(session)
     if (this.runtimeManager) {
-      // The snapshot's agents and tasks: nothing above writes either (a repair writes only the transcript).
-      const rt = this.runtimeManager.getOrHydrate(threadId, snapshot?.work)
+      // A transcript repair can pick up another process's save, so hydrate from the current state after a repair.
+      const work = snapshot && this.threadStore?.isSessionSnapshotCurrent(snapshot) ? snapshot.work : undefined
+      const rt = this.runtimeManager.getOrHydrate(threadId, work)
       session.agents = rt.agents
       session.tasks = rt.tasks
     }

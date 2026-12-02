@@ -201,6 +201,7 @@ export interface SessionSnapshot {
   threadDir: string
   /** The thread's lifecycle record when it was read (generation, state, place); moving, archiving or deleting changes it. */
   lifecycle: string | undefined
+  databaseStamp: string
   revision: CacheRevision
   data: ThreadData
   /** A fresh copy of its agents and tasks, for the thread's runtime. */
@@ -2333,9 +2334,18 @@ export class ThreadDataStore extends EventEmitter {
       const recorded = await db.client.call('getInfoValue', threadDir, 'jsonFingerprint')
       if (recorded && !sameFingerprint(legacyFingerprint(threadDir), JSON.parse(recorded) as FileStamp[])) return undefined
     }
-    const revision = await db.refresh(threadDir)
+    const identity = { threadId: id, threadDir, lifecycle: lifecycleIdentity(lifecycle) }
+    let databaseStamp = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    let revision = await db.refresh(threadDir)
+    const afterRead = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
+    // Closing a reader can checkpoint the WAL. Recheck on the reader if the files changed during the first read.
+    if (revision && afterRead !== databaseStamp) {
+      if (!this.isSessionSnapshotCurrent({ ...identity, databaseStamp: afterRead, revision })) return undefined
+      databaseStamp = afterRead
+      revision = await db.refresh(threadDir)
+    }
     if (!revision) return undefined
-    const read = { threadId: id, threadDir, lifecycle: lifecycleIdentity(lifecycle), revision }
+    const read = { ...identity, databaseStamp, revision }
     if (!this.isSessionSnapshotCurrent(read)) return undefined
     const stored = db.loadAt(revision)
     const state = db.stateAt(revision)
@@ -2353,7 +2363,7 @@ export class ThreadDataStore extends EventEmitter {
    * Whether a snapshot still describes the thread: it is in the same place with the same lifecycle (not moved, archived,
    * deleted or replaced), no save of it was made since, and its cached copy is where the snapshot read it.
    */
-  isSessionSnapshotCurrent(snapshot: Pick<SessionSnapshot, 'threadId' | 'threadDir' | 'lifecycle' | 'revision'>): boolean {
+  isSessionSnapshotCurrent(snapshot: Pick<SessionSnapshot, 'threadId' | 'threadDir' | 'lifecycle' | 'databaseStamp' | 'revision'>): boolean {
     const { threadId, threadDir } = snapshot
     try {
       if (!this.getThread(threadId) || this.getThreadDir(threadId) !== threadDir) return false
@@ -2362,7 +2372,8 @@ export class ThreadDataStore extends EventEmitter {
       return false
     }
     if (backgroundSaveAt(threadDir) || this.backgroundSaves.has(threadDir)) return false
-    return ThreadDbStore.usesDb(threadDir) && this.threadDb().isCurrent(snapshot.revision)
+    return ThreadDbStore.usesDb(threadDir) && threadDbStampOf(threadDir, { ignoreEmptyWal: true }) === snapshot.databaseStamp &&
+      this.threadDb().isCurrent(snapshot.revision)
   }
 
   private loadThreadDataFromDir(threadDir: string, id: string): ThreadData {

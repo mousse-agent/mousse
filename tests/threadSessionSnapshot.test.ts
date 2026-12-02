@@ -53,6 +53,19 @@ async function writeElsewhere(dir: string, add: string): Promise<void> {
   await other.client.close()
 }
 
+async function replaceDatabase(threads: ThreadDataStore, dir: string): Promise<void> {
+  threads.quiesceAllThreadStorage()
+  rmSync(join(dir, 'thread.db'))
+  for (const extra of ['thread.db-wal', 'thread.db-shm']) rmSync(join(dir, extra), { force: true })
+  const fresh = new ThreadDbClient({ script: null })
+  try {
+    fresh.callSync('create', dir)
+    new ThreadDbStore(fresh).save(dir, { messages: [message('replaced')] })
+  } finally {
+    await fresh.close()
+  }
+}
+
 /** Runs `action` once, right after the read worker answered the thread's first read and before the answer is used. */
 function whileRead(action: () => unknown): void {
   const call = ThreadDbClient.prototype.call
@@ -95,15 +108,7 @@ const before = [
   { case: 'another process wrote since it was read', change: async (_t: ThreadDataStore, dir: string) => writeElsewhere(dir, 'other'), expected: ['m0', 'other'] },
   {
     case: 'its database was replaced since it was read',
-    change: async (threads: ThreadDataStore, dir: string) => {
-      threads.quiesceAllThreadStorage()
-      rmSync(join(dir, 'thread.db'))
-      for (const extra of ['thread.db-wal', 'thread.db-shm']) rmSync(join(dir, extra), { force: true })
-      const fresh = new ThreadDbClient({ script: null })
-      fresh.callSync('create', dir)
-      new ThreadDbStore(fresh).save(dir, { messages: [message('replaced')] })
-      await fresh.close()
-    },
+    change: replaceDatabase,
     expected: ['replaced']
   },
   {
@@ -144,6 +149,36 @@ for (const row of during) for (const warm of row.warm) {
     expect(ids(threads.loadThreadData(id).messages)).toEqual(row.expected)
   })
 }
+
+it('refreshes again on the reader when another process commits after it answers', async () => {
+  const { threads } = open()
+  const { id, dir } = savedThread(threads)
+  await threads.warmThread(id)
+  whileRead(() => writeElsewhere(dir, 'during'))
+  const snapshot = await threads.readSessionSnapshot(id)
+  expect(ids(snapshot!.data.messages)).toEqual(['m0', 'during'])
+  expect(threads.isSessionSnapshotCurrent(snapshot!)).toBe(true)
+})
+
+it('keeps the snapshot when a reader creates an empty WAL', async () => {
+  const { threads } = open()
+  const { id, dir } = savedThread(threads)
+  threads.quiesceAllThreadStorage()
+  whileRead(() => writeFileSync(join(dir, 'thread.db-wal'), ''))
+  const snapshot = await threads.readSessionSnapshot(id)
+  expect(ids(snapshot!.data.messages)).toEqual(['m0'])
+  expect(threads.isSessionSnapshotCurrent(snapshot!)).toBe(true)
+})
+
+it('does not merge a delta from a replaced database into the old cache', async () => {
+  const { threads } = open()
+  const { id, dir } = savedThread(threads, ['m0', 'm1'])
+  await threads.warmThread(id)
+  await writeElsewhere(dir, 'other')
+  whileRead(() => replaceDatabase(threads, dir))
+  expect(await threads.readSessionSnapshot(id)).toBeUndefined()
+  expect(ids(threads.loadThreadData(id).messages)).toEqual(['replaced'])
+})
 
 it('leaves a thread an older build wrote after its import to the synchronous load, which keeps those writes aside', async () => {
   const { threads, path } = open(false)

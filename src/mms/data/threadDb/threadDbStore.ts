@@ -277,6 +277,9 @@ export class ThreadDbStore {
     if (info.seq !== entry.info.seq || info.epoch !== entry.info.epoch) {
       const changes = this.client.callSync('changes', dir, entry.info.seq, entry.info.epoch)
       if (changes.reset) return this.remember(dir, this.entryFrom(dir, changes))
+      if (changes.info.dbId !== entry.info.dbId || changes.info.seq < entry.info.seq) {
+        return this.remember(dir, this.entryFrom(dir, this.client.callSync('load', dir)))
+      }
       this.applyChanges(entry, changes)
       this.resize(dir, entry, entryBytes(entry))
     }
@@ -321,6 +324,7 @@ export class ThreadDbStore {
           const changes = await this.client.call('changes', dir, before.seq, before.epoch)
           if (!unchanged()) return undefined
           if (changes.reset) return this.revisionOf(dir, this.remember(dir, this.entryFrom(dir, changes)))
+          if (changes.info.dbId !== before.dbId || changes.info.seq < before.seq) return undefined
           this.applyChanges(entry, changes)
           this.resize(dir, entry, entryBytes(entry))
         }

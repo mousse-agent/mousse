@@ -282,6 +282,29 @@ it('closes a command a previous daemon left running, on disk and in the session,
   expect(mms.orchestrator.getMessagesForPersistence(b).find((item) => item.id === 'cmd')?.activity?.status).toBe(saved?.activity?.status)
 }, 60_000)
 
+it('hydrates the latest tasks if another writer updated them before a transcript repair', async () => {
+  const b = mms.threads.createThread('Restarted', undefined, undefined, { started: true }).id
+  mms.threads.mutateThreadData(b, () => ({ messages: [message('b0'), runningCommand('running')], tasks: [task] }))
+  mms.threads.forgetThreadData(b)
+  const dir = mms.threads.getThreadDir(b)
+  const original = mms.threads.mutateThreadData.bind(mms.threads)
+  const other = new ThreadDbStore(new ThreadDbClient({ script: null }))
+  const latest = { ...task, id: 'updated-task' }
+  const repair = vi.spyOn(mms.threads, 'mutateThreadData').mockImplementation((id, ...args) => {
+    if (id === b) {
+      repair.mockRestore()
+      other.save(dir, { tasks: [latest] })
+    }
+    return original(id, ...args)
+  })
+  try {
+    await window('orchestrator.send', { threadId: b, content: 'hello', mode: 'agent', clientRequestId: 'updated-task' })
+    expect(mms.threadRuntimes.get(b)?.tasks.list().map((item) => item.id)).toEqual([latest.id])
+  } finally {
+    await other.client.close()
+  }
+}, 60_000)
+
 it('takes the command as another process closed it while the thread was read, and writes nothing over it', async () => {
   const b = mms.threads.createThread('Restarted', undefined, undefined, { started: true }).id
   mms.threads.mutateThreadData(b, () => ({ messages: [message('b0'), runningCommand('running')] }))
