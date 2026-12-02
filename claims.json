@@ -34,22 +34,6 @@
       "expiresAt": "2026-12-02T08:06:56.916Z"
     },
     {
-      "task": "cross-device-projects",
-      "session": "Animatrix-0c4001",
-      "machine": "Animatrix",
-      "branch": "master",
-      "paths": [
-        "src/mms/sourceControl",
-        "src/mms/bridge/routed/mergedLists.ts",
-        "src/mms/data/ProjectManager.ts",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/ThreadsContextMenu.tsx",
-        "src/renderer/lib/projectGroups.ts"
-      ],
-      "claimedAt": "2026-12-02T05:56:19.812Z",
-      "expiresAt": "2026-12-02T07:56:19.812Z"
-    },
-    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
