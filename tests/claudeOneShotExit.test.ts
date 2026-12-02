@@ -149,3 +149,52 @@ it.each([
   }
   await f.service.stop()
 })
+
+
+it.each([
+  { label: 'an explicitly foreign reply', send: (process: FakeClaudeCli['processes'][number]) => {
+    const id = '11111111-1111-4111-8111-111111111111'
+    process.emit(textDelta('another prompt', id), textDelta(' still typing'), resultFrame({ uuids: [id], text: 'another prompt still typing' }))
+  } },
+  { label: 'an unnamed task reply', send: (process: FakeClaudeCli['processes'][number]) => {
+    process.emit(textDelta('old task text'), resultFrame({ origin: 'task-notification', text: 'old task text' }))
+  } },
+  { label: 'an empty unowned result', send: (process: FakeClaudeCli['processes'][number]) => {
+    process.emit(resultFrame({ text: '', numTurns: 0 }))
+  } }
+])('resuming a one-shot ignores $label before the real answer', async ({ send }) => {
+  const f = fixture()
+  try {
+    await f.chat({ history: '' })
+    f.service.commitConversation('thread', 'h1')
+    f.cli.processes[0].end()
+    f.cli.reply = (message, process) => {
+      send(process)
+      // The owned result can itself carry the whole answer; any earlier text would displace it.
+      process.emit(resultFrame({ uuids: [String(message.uuid)], text: 'current prompt answer' }))
+    }
+    const onText = vi.fn()
+    await expect(f.chat({ history: 'h1', prompt: 'continue', onText })).resolves.toBe('current prompt answer')
+    expect(onText.mock.calls).toEqual([['current prompt answer']])
+    expect(f.cli.processes[1].options.resume).toBe(SESSION)
+  } finally {
+    await f.service.stop()
+  }
+})
+
+it('a resumed older Claude without prompt IDs still returns and shows its answer', async () => {
+  const f = fixture()
+  try {
+    await f.chat({ history: '' })
+    f.service.commitConversation('thread', 'h1')
+    f.cli.processes[0].end()
+    f.cli.reply = (_message, process) => {
+      process.emit(textDelta('legacy answer'), resultFrame({ text: 'legacy answer' }))
+    }
+    const onText = vi.fn()
+    await expect(f.chat({ history: 'h1', prompt: 'continue', onText })).resolves.toBe('legacy answer')
+    expect(onText.mock.calls).toEqual([['legacy answer']])
+  } finally {
+    await f.service.stop()
+  }
+})

@@ -678,7 +678,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
  * enters the command queue, `started` when it drains into a turn (taken for the next request, not yet answered), then one of `completed`,
  * `cancelled`, `discarded` or `refused`.
  */
-function lifecycleOf(message: SDKMessage): { id: string; state: string } | undefined {
+export function lifecycleOf(message: SDKMessage): { id: string; state: string } | undefined {
   const frame = message as { type?: unknown; command_uuid?: unknown; state?: unknown }
   if (frame.type !== 'command_lifecycle' || typeof frame.command_uuid !== 'string' || typeof frame.state !== 'string') return undefined
   return { id: frame.command_uuid, state: frame.state }
@@ -699,7 +699,7 @@ function modelOutput(message: SDKMessage): boolean {
  * Code says `started` for a message after the tool round that took it has ended, just before the request that carries
  * it (or as a new turn starts), so the first such frame after `started` is the model answering that request.
  */
-function mainTurnModelOutput(message: SDKMessage): boolean {
+export function mainTurnModelOutput(message: SDKMessage): boolean {
   if (!modelOutput(message)) return false
   if ((message as { parent_tool_use_id?: unknown }).parent_tool_use_id != null) return false
   if (message.type !== 'stream_event') return true
@@ -707,7 +707,7 @@ function mainTurnModelOutput(message: SDKMessage): boolean {
   return event?.type !== 'ping'
 }
 
-function echoedIds(message: SDKMessage): string[] {
+export function echoedIds(message: SDKMessage): string[] {
   const frame = message as { user_message_uuid?: unknown; user_message_uuids?: unknown }
   if (Array.isArray(frame.user_message_uuids)) return frame.user_message_uuids.filter((id): id is string => typeof id === 'string')
   return typeof frame.user_message_uuid === 'string' ? [frame.user_message_uuid] : []
@@ -716,7 +716,7 @@ function echoedIds(message: SDKMessage): string[] {
 /** Tools an immediate message ends by itself (spike S1: WebFetch is cancelled, WebSearch returns empty): Send now needs no interrupt for them. */
 const PUSH_ENDS_TOOLS: ReadonlySet<string> = new Set(['WebFetch', 'WebSearch'])
 
-const isTaskOrigin = (message: SDKMessage): boolean => {
+export const isTaskOrigin = (message: SDKMessage): boolean => {
   const origin = (message as { origin?: unknown }).origin
   return isRecord(origin) && origin.kind === 'task-notification'
 }

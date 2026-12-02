@@ -76,10 +76,11 @@ import {
   type ClaudeMcpLeftOut, type ClaudeMcpServers, type ClaudeStartupChannel
 } from './mcpRegistration'
 import { claudeActionOf, claudeChildToolDenial, claudePermissionKey } from './childPolicy'
-import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, LiveSession, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
+import { CancelInProgress, claudeQueryProcess, DEFAULT_LIVE_TIMINGS, lifecycleOf, LiveSession, mainTurnModelOutput, noteClaudeQuerySpawn, type ClaudeProcess, type LiveRun, type LiveTimings } from './liveSession'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../../windowsProviderProcess'
 import { reapProcessTree, type SpawnedRoot } from '../../stopProcesses'
 import { CLAUDE_TURN_EXTRA_ARGS, TurnFrames } from './turnFrames'
+import { OneShotTurnOutput } from './oneShotTurn'
 import { providerApiError, providerReportedError, providerStatusError, readUsageLimit } from '../../../orchestrator/providerErrors'
 import type { ProviderRetries } from '../../../../shared/providerRetry'
 import { USAGE_LIMIT_HOLD_MS, usageLimitFromResult, usageLimitFromWindows, type RejectedWindows } from './usageLimit'
@@ -4199,7 +4200,7 @@ export class ClaudeSubscriptionProviderService {
          * `ONE_SHOT_STOP_DRAIN_MS` passes: a read frame among it (the model may have the steers) accepts them, so they are
          * not handed back to run a second time. Nothing of it is shown; the turn was stopped.
          */
-        const drainCarried = async (output: AsyncIterator<SDKMessage>): Promise<void> => {
+        const drainCarried = async (output: AsyncIterator<SDKMessage>, turnOutput: OneShotTurnOutput): Promise<void> => {
           let timer: ReturnType<typeof setTimeout> | undefined
           const expired = new Promise<'expired'>((resolve) => { timer = setTimeout(() => resolve('expired'), ONE_SHOT_STOP_DRAIN_MS) })
           try {
@@ -4207,7 +4208,7 @@ export class ClaudeSubscriptionProviderService {
               const next = await Promise.race([output.next().catch((): IteratorResult<SDKMessage> => ({ done: true, value: undefined })), expired])
               if (next === 'expired' || next.done) return
               metrics.observe(next.value)
-              if (oneShotPromptRead(next.value, carried.id)) carriedRead()
+              if (turnOutput.take(next.value).some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
             }
           } finally {
             clearTimeout(timer)
@@ -4233,19 +4234,20 @@ export class ClaudeSubscriptionProviderService {
           // Read by hand, not with `for await`: leaving that loop on a Stop would close the SDK's output at once, and
           // the frames the stopped process still writes would never be read (`drainCarried`).
           const output = query[Symbol.asyncIterator]()
+          const turnOutput = new OneShotTurnOutput(carried?.id ?? promptId, Boolean(options.resume))
           try {
             for (;;) {
               const next = await output.next()
               if (next.done) break
               const message = next.value
-              // Read before the frame is shown, so the steer is in place above what the model says after it; and
-              // before a Stop is checked, so a read frame that arrived before the Stop accepts the steer instead of
-              // handing it back. Frames after the Stop are still read for this (`drainCarried`).
-              if (carried && oneShotPromptRead(message, carried.id)) carriedRead()
-              if (controller.signal.aborted) metrics.observe(message)
+              const routed = turnOutput.take(message)
+              // A steer is accepted before showing its answer, even if Stop arrived just after the answer.
+              if (carried && routed.some((frame) => oneShotPromptRead(frame, carried!.id))) carriedRead()
+              if (controller.signal.aborted || routed.length === 0) metrics.observe(message)
               controller.signal.throwIfAborted()
-              observe(message)
-              if (message.type === 'result') {
+              // Buffered older-CLI frames are released together with the result that identifies their turn.
+              for (const frame of routed) observe(frame)
+              if (message.type === 'result' && routed.includes(message)) {
                 if (
                   (message.subtype !== 'success' || message.is_error || frames.rateLimits.hold) &&
                   !(interruptRequested && steers.length)
@@ -4268,7 +4270,7 @@ export class ClaudeSubscriptionProviderService {
             }
           } catch (error) {
             // Before the steers it carries are handed back: whatever the stopped process wrote before it died is read.
-            if (carried && controller.signal.aborted) await drainCarried(output)
+            if (carried && controller.signal.aborted) await drainCarried(output, turnOutput)
             // The query may end with an error of its own after the interrupt that ended a held turn.
             if (frames.rateLimits.hold && !controller.signal.aborted && !(error instanceof AppError && error.code === 'provider_usage_limit')) throw usageLimitFromWindows(frames.rateLimits)
             // The SDK throws after the error result an interrupt produces; a steer resumes from here.
@@ -4554,17 +4556,12 @@ export function steerContent(text: string, images: readonly ChatImageAttachment[
  * when Claude Code sent it to the model but was killed before the model's first frame reached Mousse, when the process
  * did not exit and wrote nothing within `ONE_SHOT_STOP_DRAIN_MS`, or when it could not be signalled at all.
  */
-function oneShotPromptRead(message: unknown, id: string): boolean {
-  if (typeof message !== 'object' || message === null) return false
-  const frame = message as { type?: unknown; command_uuid?: unknown; state?: unknown; subtype?: unknown; is_error?: unknown; message?: { model?: unknown } }
-  if (frame.type === 'command_lifecycle') return frame.command_uuid === id && frame.state === 'completed'
-  if (frame.type === 'stream_event') return true
-  if (frame.type === 'assistant') return frame.message?.model !== SYNTHETIC_MODEL
-  return frame.type === 'result' && frame.subtype === 'success' && frame.is_error !== true
+function oneShotPromptRead(message: SDKMessage, id: string): boolean {
+  const lifecycle = lifecycleOf(message)
+  if (lifecycle) return lifecycle.id === id && lifecycle.state === 'completed'
+  if (mainTurnModelOutput(message)) return true
+  return message.type === 'result' && message.subtype === 'success' && !message.is_error
 }
-
-/** The model Claude Code names on a message it made up itself, with no request to the model. */
-const SYNTHETIC_MODEL = '<synthetic>'
 
 /** The prompt is still unsent, so it can be retried with the transcript in a fresh process. */
 class ClaudeTurnCredentialsChanged extends Error {}
