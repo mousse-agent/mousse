@@ -30,18 +30,27 @@ export function isBinaryContent(content: string): boolean {
   return content.includes('\0')
 }
 
-export type FileViewKind = 'text' | 'markdown' | 'html' | 'pdf' | 'image' | 'video'
+export type DocumentViewKind = 'pdf' | 'docx' | 'xlsx' | 'pptx'
+export type FileViewKind = 'text' | 'markdown' | 'html' | DocumentViewKind | 'image' | 'video'
 
 export function viewKindForPath(filePath: string): FileViewKind {
-  const extension = filePath.replace(/\\/g, '/').split('/').pop()?.split('.').pop()?.toLowerCase()
+  const filename = filePath.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? ''
+  const extension = filename.includes('.') ? filename.split('.').pop() ?? '' : ''
   if (extension === 'md' || extension === 'markdown') return 'markdown'
   if (extension === 'html' || extension === 'htm') return 'html'
   if (extension === 'pdf') return 'pdf'
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(extension ?? '')) return 'image'
-  if (['mp4', 'webm', 'ogv', 'mov', 'm4v'].includes(extension ?? '')) return 'video'
+  if (extension === 'docx') return 'docx'
+  if (extension === 'xlsx') return 'xlsx'
+  if (extension === 'pptx') return 'pptx'
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'].includes(extension)) return 'image'
+  if (['mp4', 'webm', 'ogv', 'mov', 'm4v'].includes(extension)) return 'video'
   return 'text'
 }
 
+export function isDocumentView(kind: FileViewKind): kind is DocumentViewKind {
+  return kind === 'pdf' || kind === 'docx' || kind === 'xlsx' || kind === 'pptx'
+}
+
 export function isAssetView(kind: FileViewKind): boolean {
-  return kind === 'pdf' || kind === 'image' || kind === 'video'
+  return isDocumentView(kind) || kind === 'image' || kind === 'video'
 }

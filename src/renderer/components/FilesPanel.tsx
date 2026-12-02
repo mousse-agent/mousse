@@ -20,7 +20,8 @@ import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
 import { fileTabTarget, fileWorkspaceScope, useFileWorkspaceStore, type FileTabTarget } from '../stores/filesStore'
 import { SerializedAutosave, normalizeWorkspacePath, reconcileExternalContent } from '../utils/fileWorkspace'
-import { isAssetView, isBinaryContent, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
+import { isAssetView, isBinaryContent, isDocumentView, languageForPath, viewKindForPath, type FileViewKind } from '../utils/fileEditor'
+import { DocumentViewer } from './documents/DocumentViewer'
 import { applyEditorTheme, MOUSSE_EDITOR_THEME } from '../utils/monacoTheme'
 import { MarkdownDocumentEditor } from './editors/MarkdownDocumentEditor'
 import type { MarkdownEditorViewMode } from './editors/markdownEditorState'
@@ -60,6 +61,8 @@ interface OpenFileState {
   /** The last background refresh failed: `error` says so until a refresh reads the file again. */
   refreshFailed?: boolean
   assetUrl?: string
+  /** Raw bytes for lazy-loaded document viewers (PDF, Word, Excel, PowerPoint). */
+  assetData?: Uint8Array
   /** True when `assetUrl` is a streamed `mousse-media://` handle (released via IPC, not `URL.revokeObjectURL`). */
   assetIsMediaUrl?: boolean
   /** Size and write time from `fs:assetStamp` / `fs:openMediaUrl` / `fs:readAsset`, avoiding whole-file re-reads on poll. */
@@ -142,13 +145,16 @@ function releaseAssetUrl(url: string | undefined, isMediaUrl?: boolean): void {
 function assetStampKey(info: { size: number; mtimeMs?: number }): string {
   return typeof info.mtimeMs === 'number' ? `${info.size}:${info.mtimeMs}` : `size:${info.size}`
 }
-function assetBlobUrl(data: Uint8Array | ArrayLike<number>, mimeType: string): string {
-  const bytes = data instanceof Uint8Array
+function assetBytes(data: Uint8Array | ArrayLike<number>): Uint8Array {
+  return data instanceof Uint8Array
     ? (data.buffer instanceof ArrayBuffer
       ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
       : new Uint8Array(data))
     : Uint8Array.from(data)
-  return URL.createObjectURL(new Blob([bytes], { type: mimeType }))
+}
+function assetBlobUrl(data: Uint8Array | ArrayLike<number>, mimeType: string): string {
+  const bytes = assetBytes(data)
+  return URL.createObjectURL(new Blob([bytes as BlobPart], { type: mimeType }))
 }
 function writeText(target: FileTabTarget, content: string, threadId: string | null, expectedRoot?: string): Promise<void> {
   return window.mousse.fs.writeFile(target.path, content, undefined, threadId, target.root, expectedRoot)
@@ -470,6 +476,17 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         })) {
           releaseAssetUrl(media.url, true)
         }
+      } else if (isDocumentView(kind)) {
+        const asset = await readAssetAt(target, threadId, true)
+        finish(asset.canonicalPath, {
+          loading: false,
+          binary: true,
+          assetData: assetBytes(asset.data),
+          assetIsMediaUrl: false,
+          assetStamp: typeof asset.size === 'number' ? assetStampKey(asset) : undefined,
+          assetSignature: assetSignature(asset.data, asset.mimeType),
+          initialLoadFailed: false
+        })
       } else if (isAssetView(kind)) {
         const asset = await readAssetAt(target, threadId, true)
         const assetUrl = assetBlobUrl(asset.data, asset.mimeType)
@@ -591,6 +608,10 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
               if (!latest || !isCurrentPoll()) return
               const signature = assetSignature(asset.data, asset.mimeType)
               const updatedStamp = typeof asset.size === 'number' ? assetStampKey(asset) : nextStamp
+              if (isDocumentView(latest.kind)) {
+                patchFile(key, { assetData: assetBytes(asset.data), assetStamp: updatedStamp, assetSignature: signature, error: null, refreshFailed: false })
+                return
+              }
               if (latest.assetSignature === signature) {
                 patchFile(key, { assetStamp: updatedStamp, ...refreshRecovered(latest) })
                 return
@@ -605,8 +626,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
             })
             continue
           }
-          // Without `assetStamp`, never re-read an entire video file over IPC every 2 seconds.
-          if (file.kind === 'video') continue
+          // Without `assetStamp`, never re-read an entire video or document file over IPC every 2 seconds.
+          if (file.kind === 'video' || isDocumentView(file.kind)) continue
           revalidating.current.add(key)
           void readAssetAt(file.target, file.threadId).then((asset) => {
             const current = filesRef.current[key]
@@ -1110,7 +1131,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         </div>}
         {selected?.loading ? <DelayedLoader label={`Opening ${basename(selected.path)}`} className="files-editor-loader" />
           : selected?.initialLoadFailed ? <div className="files-editor-empty">Unable to read this file. Use Retry open above.</div>
-          : selected && selected.kind === 'pdf' && selected.assetUrl ? <iframe className="files-asset-preview files-pdf-preview" src={selected.assetUrl} title={`PDF preview: ${selected.path}`} />
+          : selected && isDocumentView(selected.kind) && selected.assetData ? <DocumentViewer key={selectedKey ?? selected.path} kind={selected.kind} path={selected.path} data={selected.assetData} />
           : selected && selected.kind === 'image' && selected.assetUrl ? <div className={`files-asset-preview files-image-preview${imageActualSize ? ' actual-size' : ''}`}>
             <img src={selected.assetUrl} alt={selected.path} onLoad={(event) => {
               const { naturalWidth: width, naturalHeight: height } = event.currentTarget

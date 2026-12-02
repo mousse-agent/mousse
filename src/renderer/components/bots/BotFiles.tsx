@@ -7,7 +7,9 @@ import { LinkLabel, threadLinkLabel } from '../../chat/components/agent-elements
 import { ThreadChip } from '../ThreadChip'
 import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
+import { isBinaryContent, isDocumentView, viewKindForPath, type DocumentViewKind } from '../../utils/fileEditor'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
+import { DocumentViewer } from '../documents/DocumentViewer'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
@@ -234,10 +236,40 @@ function ImagePreview({ path }: { path: string }) {
   return <img className="bot-file-image" src={image.url} alt={pathName(path)} draggable={false} />
 }
 
+type DocumentRead =
+  | { state: 'loading' }
+  | { state: 'failed'; message: string }
+  | { state: 'ready'; data: Uint8Array }
+
+function DocumentPreview({ path, kind }: { path: string; kind: DocumentViewKind }) {
+  const [read, setRead] = useState<DocumentRead>({ state: 'loading' })
+  useEffect(() => {
+    let live = true
+    setRead({ state: 'loading' })
+    const at = fileLocation(path)
+    window.mousse.fs.readAsset(at.path, undefined, null, at.root)
+      .then((asset) => {
+        if (!live) return
+        const bytes = asset.data instanceof Uint8Array
+          ? new Uint8Array(asset.data.buffer, asset.data.byteOffset, asset.data.byteLength)
+          : Uint8Array.from(asset.data)
+        setRead({ state: 'ready', data: bytes })
+      })
+      .catch((error) => {
+        if (live) setRead({ state: 'failed', message: reason(error) || "Can't open this file." })
+      })
+    return () => { live = false }
+  }, [path])
+  if (read.state === 'loading') return <p className="bot-file-state bot-file-state-pad">Opening…</p>
+  if (read.state === 'failed') return <p className="bot-file-state bot-file-state-pad">{read.message}</p>
+  return <DocumentViewer key={path} kind={kind} path={path} data={read.data} compact />
+}
+
 function TextPreview({ path }: { path: string }) {
   const read = useFileText(path, true)
   if (read.state === 'loading') return <p className="bot-file-state">Opening…</p>
   if (read.state === 'failed') return <p className="bot-file-state">Can't open this file.</p>
+  if (isBinaryContent(read.text)) return <p className="bot-file-state">Binary files can't be previewed here.</p>
   return <>
     <BotMarkdown text={filePreviewMarkdown(path, read.text)} className="bot-markdown bot-file-text" />
     {read.cut && <p className="bot-file-state">Showing the start of this file.</p>}
@@ -248,12 +280,18 @@ function TextPreview({ path }: { path: string }) {
 export function BotFilePane({ botId, path, onClose }: { botId: string; path: string; onClose(): void }) {
   const label = botPathLabel(path, botId)
   const host = useContext(BotFilesContext)
+  const kind = viewKindForPath(path)
+  const isDocument = isDocumentView(kind)
   return <aside className="bot-file-pane" aria-label={`File ${label}`}>
     <header className="bot-file-head">
       <span className="bot-file-name" title={path}>{label}</span>
       <button type="button" className="bot-file-button" title="Show in folder" aria-label="Show in folder" onClick={() => fileActions.showInFolder(path, host?.failed)}><FolderOpen size={15} aria-hidden /></button>
       <button type="button" className="bot-file-button" title="Close" aria-label="Close file" onClick={onClose}><X size={15} aria-hidden /></button>
     </header>
-    <div className="bot-file-body">{IMAGE_FILE.test(path) ? <ImagePreview path={path} /> : <TextPreview key={path} path={path} />}</div>
+    <div className={`bot-file-body${isDocument ? ' is-document' : ''}`}>
+      {IMAGE_FILE.test(path) ? <ImagePreview path={path} />
+        : isDocument ? <DocumentPreview key={path} path={path} kind={kind} />
+        : <TextPreview key={path} path={path} />}
+    </div>
   </aside>
 }

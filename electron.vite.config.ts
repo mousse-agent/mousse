@@ -1,10 +1,41 @@
-import { readFileSync } from 'fs'
-import { resolve } from 'path'
+import { cpSync, existsSync, readFileSync } from 'fs'
+import { basename, resolve } from 'path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { asciiSourcePlugin } from './scripts/ascii-source.mjs'
 import { esmShimPlacementPlugin } from './scripts/esm-shim-placement.mjs'
+
+const pdfjsCmapsDir = resolve(__dirname, 'node_modules/pdfjs-dist/cmaps')
+
+/** Serves PDF.js CMaps in dev and copies them beside the renderer output in prod so composite-font PDFs render offline. */
+function pdfjsCmapsPlugin() {
+  return {
+    name: 'pdfjs-cmaps',
+    configureServer(server: { middlewares: { use: (prefix: string, fn: (req: { url?: string }, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: (data?: Buffer) => void }, next: () => void) => void) => void } }) {
+      server.middlewares.use('/pdfjs/cmaps', (req, res, next) => {
+        const raw = (req.url ?? '').split('?')[0] ?? ''
+        const file = basename(raw)
+        if (!file || file !== raw.replace(/^\/+/, '')) {
+          next()
+          return
+        }
+        const full = resolve(pdfjsCmapsDir, file)
+        if (!existsSync(full)) {
+          next()
+          return
+        }
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/octet-stream')
+        res.end(readFileSync(full))
+      })
+    },
+    writeBundle(options: { dir?: string }) {
+      if (!options.dir || !existsSync(pdfjsCmapsDir)) return
+      cpSync(pdfjsCmapsDir, resolve(options.dir, 'pdfjs/cmaps'), { recursive: true })
+    }
+  }
+}
 
 const mousseVersion: string = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')).version
 const rendererPort = process.env.MOUSSE_RENDERER_PORT ? Number(process.env.MOUSSE_RENDERER_PORT) : 5713
@@ -110,7 +141,8 @@ export default defineConfig({
     },
     plugins: [
       tailwindcss(),
-      react()
+      react(),
+      pdfjsCmapsPlugin()
     ]
   }
 })

@@ -23,6 +23,28 @@ describe('FileService rich assets', () => {
     expect([...asset.data]).toEqual([0x89, 0x50, 0x4e, 0x47, 0, 255])
   })
 
+  it.each([
+    ['manual.pdf', 'application/pdf'],
+    ['proposal.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+    ['budget.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['deck.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation']
+  ])('serves %s as a binary preview asset with MIME %s', async (name, expectedMime) => {
+    const root = await mkdtemp(join(tmpdir(), 'mousse-assets-'))
+    roots.push(root)
+    const payload = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 1, 2, 3])
+    await writeFile(join(root, name), payload)
+
+    const service = new FileService()
+    const asset = await service.readAsset(root, name)
+    expect(asset.mimeType).toBe(expectedMime)
+    expect(asset.size).toBe(payload.length)
+    expect([...asset.data]).toEqual([...payload])
+
+    const range = await service.readAssetRange(root, name, 2, 4)
+    expect(range.mimeType).toBe(expectedMime)
+    expect([...range.data]).toEqual([0x03, 0x04, 0, 1])
+  })
+
   it('rejects unsupported assets and paths outside the files root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'mousse-assets-'))
     roots.push(root)
