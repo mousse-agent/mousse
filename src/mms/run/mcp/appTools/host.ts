@@ -4,6 +4,7 @@ import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ModelOverride } from '../../../../shared/providerInstances'
+import type { BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
 import type { OwnerRelaySource } from '../../../../shared/ownerRelay'
 import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
@@ -58,8 +59,13 @@ export interface AgentSendResult {
   joined?: true
 }
 
+interface BotThreadWork {
+  level?: BotWorkLevel
+  slot?: string
+}
+
 /** What `thread_create` asks for, checked for shape by the tool. */
-export interface AgentThreadRequest {
+export interface AgentThreadRequest extends BotThreadWork {
   projectId: string
   title?: string
   /** `project`: the project's own folder. `new_worktree`: a worktree of its own, made when the thread first runs. */
@@ -81,7 +87,7 @@ export interface AgentThreadRequest {
  * `thread_create` with `computer`: a thread on another of the user's computers, in the project of it the caller names,
  * or in its copy of the caller's repository.
  */
-export interface AgentRemoteThreadRequest {
+export interface AgentRemoteThreadRequest extends BotThreadWork {
   /** A computer's name or id from `computer_list`. */
   computer: string
   /**

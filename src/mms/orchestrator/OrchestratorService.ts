@@ -88,7 +88,7 @@ import { DefinitionTurnRecord, definitionActor } from '../agentDefinitions/defin
 import type { AgentExecutionLimit, AgentExecutionRequest, AgentExecutionResult } from '../../shared/agents/execution'
 import type { EffectiveAgentGrants } from '../../shared/agents/types'
 import { agentModelId, upgradeSelection } from '../../shared/modelSelection'
-import { agentModelEntries, agentModelRefusal, type AgentModelEntry } from './agentModelOptions'
+import { agentModelEntries, agentModelRefusal, botThreadModelChoice, type AgentModelEntry } from './agentModelOptions'
 import type { InstanceSnapshot } from '../../shared/harness/status'
 import { EventEmitter } from 'events'
 import { nativeAgentAssistantMessage, nativeAgentHistory } from '../providers/nativeAgentHistory'
@@ -160,7 +160,7 @@ import { contextGauge, policyOrigin, threadTurnOrigin } from '../harness/policy'
 import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/authority'
 import { ownerRelayLine, type OwnerRelayRow, type OwnerRelaySource } from '../../shared/ownerRelay'
 import { BOT_COMPACTION_HOLD_MS, isBotRoomAbort, isBotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from '../bots/activation/dispatcher'
-import { harnessAppError, isProviderTurnCap, isRetriesExhausted, onRetiredBareRoute, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
+import { harnessAppError, isProviderTurnCap, isRetriesExhausted, onRetiredBareRoute, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type ProviderSelection, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
 import { acknowledgeRows } from '../run/terminal'
@@ -173,7 +173,7 @@ import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLa
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
 import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
-import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_BOT_SINCE, ROUTED_AGENT_THREAD_MODEL_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
@@ -6488,17 +6488,25 @@ export class OrchestratorService extends EventEmitter {
     // Whether the project is a Git repository, read ahead without blocking, so the receipt is looked up, planned and
     // recorded below with nothing awaited in between. Only for a request not seen before.
     const fresh = !engine.store.getReceipt(key)
-    // A model the agent named is one the picker offers in that project, on an entry that can run now; else nothing is made.
+    const scope = { kind: 'project', projectId: input.projectId } as const
+    // A named model must be offered in the project. An implicit Work pick can fall back to the profile default.
+    let workerModel: ProviderSelection | undefined
     if (fresh && input.model) {
       let target = input.instanceId
-      try {
-        target ??= this.harness.instanceMap.instanceIdOf(this.harness.instanceMap.migrate(this.getOrCreateSession(options.actor.threadId).modelOverride ?? this.threadStore.getThread(options.actor.threadId)?.modelOverride) ?? this.defaultAgentModel())
-      } catch {
-        target = undefined
+      if (!target) {
+        try {
+          const inherited = bot ? undefined : this.harness.instanceMap.migrate(this.getOrCreateSession(options.actor.threadId).modelOverride ?? this.threadStore.getThread(options.actor.threadId)?.modelOverride)
+          target = this.harness.instanceMap.instanceIdOf(inherited ?? this.defaultAgentModel())
+        } catch {
+          // Planning will report why the caller's model could not be resolved.
+        }
       }
-      const refusal = target ? await this.localModelRefusal({ kind: 'project', projectId: input.projectId }, { instanceId: target, model: input.model, ...(input.effort ? { effort: input.effort } : {}) }) : undefined
+      const refusal = target ? await this.localModelRefusal(scope, { instanceId: target, model: input.model, ...(input.effort ? { effort: input.effort } : {}) }) : undefined
       if (refusal && !engine.store.getReceipt(key))
         throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
+    } else if (fresh && bot) {
+      const pick = this.botThreads?.threadWorkModel?.(bot.botId, input)
+      if (pick) workerModel = botThreadModelChoice(await this.harness.instances.snapshots(scope), pick)
     }
     const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
     if (ownerAskLaunch) {
@@ -6518,7 +6526,7 @@ export class OrchestratorService extends EventEmitter {
       // Everything that can refuse does so here, before anything is recorded or made.
       if (bot && !ownerAskLaunch) this.assertBotRequestKey('thread_create', key, options.actor, bot)
       try {
-        intent = this.planAgentThread(input, { ...options, ...(bot ? { bot } : {}) }, gitBacked)
+        intent = this.planAgentThread(input, { ...options, bot, workerModel }, gitBacked)
       } catch (error) {
         if (!ownerAskLaunch) throw error
         throw this.launchPrerequisiteFailed(error instanceof Error ? error.message : String(error), ownerAskLaunch)
@@ -6556,15 +6564,14 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /** `gitBacked`: {@link projectGitBacked} of the project, read by the caller before the receipt lookup. */
-  private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender }, gitBacked: boolean): AgentThreadIntent {
+  private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender; workerModel?: ProviderSelection }, gitBacked: boolean): AgentThreadIntent {
     const engine = this.requireRunEngine()
     const project = this.projectManager?.getProject(input.projectId)
     if (!project) throw new Error(`Project ${input.projectId} was not found.`)
     // A worktree needs Git: on any other project a "new worktree" thread would write in the project folder, beside others.
     if (input.workspace === 'new_worktree' && !gitBacked)
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
-    // A bot's thread never takes the bot's own model: the one it names, or the profile's default.
-    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined)
+    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined, options.workerModel)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // "Use your threads" gives a bot Full access for new threads, subject to its turn's device and delegation limits.
     const permissionMode = options.bot
@@ -6597,10 +6604,22 @@ export class OrchestratorService extends EventEmitter {
    * The model a new thread gets. Neither `instanceId` nor `model`: the caller's own selection, if it has one and
    * the new thread's project allows it. A model alone is on the caller's instance (else the default one). Both
    * go through the checks `threads.setModel` makes: the instance must exist and be enabled, and the model must be
-   * visible to the project. Null: no selection is stored and the thread follows the profile's default.
+   * visible to the project. A bot's thread takes its configured Work pick when it names no model. Null leaves the
+   * thread on the profile's default.
    */
-  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string, bot = false): ModelOverride | null {
+  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string, bot: boolean, workerModel?: ProviderSelection): ModelOverride | null {
     const scope = { kind: 'project', projectId } as const
+    if (bot && !input.model) {
+      if (!workerModel) return null
+      try {
+        const override = this.harness.instanceMap.overrideFor(workerModel)
+        this.harness.resolveStored(override, { purpose: 'composer', scope })
+        return override
+      } catch {
+        // The entry can change while the project is being checked.
+        return null
+      }
+    }
     const callerThread = this.threadStore?.getThread(callerThreadId)
     const inherited = bot ? undefined : this.harness.instanceMap.migrate(this.getOrCreateSession(callerThreadId).modelOverride ?? callerThread?.modelOverride)
     if (!input.model) {
@@ -6818,6 +6837,29 @@ export class OrchestratorService extends EventEmitter {
       ? { ok: true as const, projectId: null }
       : await this.remoteProjectFor(callerThreadId, computer, input.projectId, input.fromProjectId, input.workspace)
     if (!project.ok) return refuse(project.code, project.message, { ...at, ...(project.candidates ? { candidates: project.candidates } : {}) })
+    let selection: ProviderSelection | undefined
+    if (input.model) {
+      selection = { instanceId: input.instanceId!, model: input.model, effort: input.effort }
+    } else if (bot) {
+      const pick = this.botThreads?.threadWorkModel?.(bot.botId, input)
+      let versions: Record<string, number> | undefined
+      if (pick) {
+        try {
+          versions = await this.remoteComputers.versions?.(computer.node)
+        } catch (error) {
+          const failed = remoteThreadRefusal(error, computer.name)
+          return refuse(failed.code, failed.message, at)
+        }
+      }
+      // Earlier versions also save the pick as the owner's default.
+      if (pick && (versions?.['threads.setModel'] ?? 0) >= ROUTED_AGENT_THREAD_MODEL_SINCE) {
+        const scope: ProviderScope = project.projectId ? { kind: 'project', projectId: project.projectId } : { kind: 'device' }
+        const listed = await this.remoteModelSnapshots(computer, scope)
+        if (!listed.ok) return refuse(listed.code, listed.message, at)
+        const driver = pick.instanceId ? this.harness.instanceMap.get(pick.instanceId)?.driver : undefined
+        selection = botThreadModelChoice(listed.snapshots, pick, { driver })
+      }
+    }
     // The target narrows the launcher's authority to the limit it set for this computer.
     const permissionMode = bot ? bot.limit ?? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
     const title = input.title?.trim() || 'New Thread'
@@ -6844,9 +6886,9 @@ export class OrchestratorService extends EventEmitter {
         // A new bot thread starts hidden unless the bot asks to show it. An agent's thread is a handoff and
         // shows there (#2004).
         hidden: bot !== undefined && input.hidden !== false,
-        instanceId: input.instanceId ?? null,
+        instanceId: selection?.instanceId ?? null,
         // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
-        model: input.model ? agentModelId(input.model, input.effort) : null,
+        model: selection ? agentModelId(selection.model, selection.effort) : null,
         permissionMode,
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
@@ -10266,18 +10308,25 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** The entries another computer offers, read with its `providers.snapshots` (a routed read its windows make). */
-  private async remoteModelEntries(computer: { node: string; name: string }): Promise<{ ok: true; entries: AgentModelEntry[] } | { ok: false; code: string; message: string }> {
+  /** The models another computer offers, read with its `providers.snapshots` (a routed read its windows make). */
+  private async remoteModelSnapshots(computer: { node: string; name: string }, scope: ProviderScope): Promise<{ ok: true; snapshots: InstanceSnapshot[] } | { ok: false; code: string; message: string }> {
     let reply: unknown
     try {
-      reply = await this.remoteComputers!.call(computer.node, 'providers.snapshots', { scope: { kind: 'device' } }, { signal: AbortSignal.timeout(20_000) })
+      reply = await this.remoteComputers!.call(computer.node, 'providers.snapshots', { scope }, { signal: AbortSignal.timeout(20_000) })
     } catch (error) {
       return { ok: false, code: error instanceof DomainRpcError ? error.code : 'computer_unreachable', message: `${computer.name} did not list its models: ${error instanceof Error ? error.message : String(error)}` }
     }
     const snapshots = reply && typeof reply === 'object' ? (reply as { snapshots?: unknown }).snapshots : undefined
+    if (!Array.isArray(snapshots))
+      return { ok: false, code: 'bad_reply', message: `${computer.name} did not list its models in a form this computer reads.` }
+    return { ok: true, snapshots }
+  }
+
+  private async remoteModelEntries(computer: { node: string; name: string }): Promise<{ ok: true; entries: AgentModelEntry[] } | { ok: false; code: string; message: string }> {
+    const listed = await this.remoteModelSnapshots(computer, { kind: 'device' })
+    if (!listed.ok) return listed
     try {
-      if (!Array.isArray(snapshots)) throw new Error('no snapshots')
-      return { ok: true, entries: agentModelEntries(snapshots as InstanceSnapshot[]) }
+      return { ok: true, entries: agentModelEntries(listed.snapshots) }
     } catch {
       return { ok: false, code: 'bad_reply', message: `${computer.name} did not list its models in a form this computer reads.` }
     }
