@@ -211,6 +211,56 @@ describe('a title being generated, when the first reply keeps it', () => {
   })
 })
 
+describe('regenerating a title', () => {
+  const progress = () => row('a').querySelector('[role="status"][aria-label="Regenerating title"]')
+  const openMenu = () => key(row('a'), { key: 'F10', shiftKey: true })
+
+  it.each(['projects', 'threads'] as const)('keeps the title visible and shows progress in %s', async (view) => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    threadsApi.regenerateTitle.mockReturnValueOnce(promise)
+    show([thread('a', 'Fix the OAuth callback loop', { titleSource: 'provisional' })], view)
+    if (view === 'projects') openProject()
+
+    openMenu()
+    click(menuItem('Regenerate title'))
+    expect(row('a').textContent).toContain('Fix the OAuth callback loop')
+    expect(progress()).not.toBeNull()
+
+    openMenu()
+    expect(menuItem('Regenerate title').getAttribute('aria-disabled')).toBe('true')
+    click(menuItem('Regenerate title'))
+    expect(threadsApi.regenerateTitle).toHaveBeenCalledTimes(1)
+    key(menu()!, { key: 'Escape' })
+
+    await act(async () => {
+      useAppStore.getState().setThreads([thread('a', 'OAuth callback loop', { titleSource: 'final' })])
+      resolve()
+    })
+    expect(row('a').textContent).toContain('OAuth callback loop')
+    expect(row('a').textContent).not.toContain('Fix the OAuth callback loop')
+    expect(progress()).toBeNull()
+  })
+
+  it('clears progress on failure and restores it when Retry starts', async () => {
+    const first = Promise.withResolvers<void>()
+    const retry = Promise.withResolvers<void>()
+    threadsApi.regenerateTitle.mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
+    show([thread('a', 'Existing title')], 'threads')
+
+    openMenu()
+    click(menuItem('Regenerate title'))
+    await act(async () => first.reject(new Error('Title request failed')))
+    expect(progress()).toBeNull()
+    expect(toast()?.textContent).toContain('Title request failed')
+
+    click(toastButton('retry'))
+    expect(progress()).not.toBeNull()
+    await act(async () => retry.resolve())
+    expect(progress()).toBeNull()
+    expect(row('a').textContent).toContain('Existing title')
+  })
+})
+
 describe('the row menu', () => {
   it('opens from the "…" button with the same items as a right-click, and focuses the first', () => {
     show([thread('a', 'Fix tests')])
