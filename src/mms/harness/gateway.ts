@@ -1136,8 +1136,8 @@ export class Harness implements HarnessGateway {
     this.catalog = {
       models: (instanceId) => {
         const record = this.record(instanceId, { allowDisabled: true })
-        // A retired entry offers no model to choose, custom ones included (its prefs are kept).
-        return retiredPrompt(record.driver, instanceId, record.config) ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
+        // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
+        return retiredPrompt(record.driver, instanceId, record.config) || record.driver.replacedBy ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
       },
       customModel: (instanceId, modelId) => {
         const prefs = this.prefs.get(instanceId)
@@ -4182,7 +4182,8 @@ export class Harness implements HarnessGateway {
     if (enabled && record.driver.replacedBy)
       harnessFail('unsupported', `${this.displayName(record)} no longer runs in Mousse, so it stays off. Use ${record.driver.replacedBy} instead.`, instanceId)
     const wasEnabled = record.entry.enabled
-    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled })
+    // The switch is what was asked: a replaced entry turned off on purpose stays off for an older build too.
+    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled }, { switchSet: true })
     if (enabled) {
       // Attempts a turn off cancelled stay cancelled; new ones wait for its stops to drain (`admitTurn`).
       delete record.stopped

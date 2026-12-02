@@ -85,6 +85,13 @@ describe('a saved Grok CLI entry', () => {
     expect(refreshed.models.entries).toEqual([])
   })
 
+  it('lists no models, and stays off for an older build once turned off on purpose', async () => {
+    const { harness, stored } = setup()
+    expect(harness.catalog.models('grok:work')).toEqual([])
+    await harness.instances.setEnabled('grok:work', false)
+    expect(stored()['grok:work']).toMatchObject({ driver: 'grok', enabled: false })
+  })
+
   it('refuses a chat on it with the way forward, before it reads as merely turned off', () => {
     const { harness } = setup()
     let error: unknown
