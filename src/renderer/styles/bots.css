@@ -995,8 +995,10 @@ html[data-theme='high-contrast'] .bot-conversation .chat-input-area.bot-input-ar
 .bot-file-button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--text-secondary); }
 .bot-file-button:hover { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-file-body { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px 22px; }
+.bot-file-body.is-document, .bot-side .bot-file-body.is-document { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .bot-file-image { display: block; max-width: 100%; border-radius: 10px; }
 .bot-file-state { margin: 0 0 10px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
+.bot-file-state-pad { padding: 14px 18px; }
 .bot-file-text { font-size: 13.5px; }
 
 /* The composer's emoji: a small grid above the button. */
