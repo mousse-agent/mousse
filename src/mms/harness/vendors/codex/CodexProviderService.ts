@@ -2720,6 +2720,7 @@ export class CodexProviderService {
           token,
           system: wire.system,
           prompt: wire.prompt,
+          ...(wire.images?.length ? { images: wire.images } : {}),
           events,
           ...(this.dependencies.directBaseUrl ? { baseUrl: this.dependencies.directBaseUrl } : {})
         }, signal, this.dependencies.directStream)
@@ -2784,9 +2785,10 @@ export class CodexProviderService {
       })
       this.assertAccount(conn)
       events.sending()
+      const imageInputs = (wire.images ?? []).filter(codexTakesImage).map(codexImageInput)
       const turn = await conn.request('turn/start', {
         threadId,
-        input: [textInput(wire.prompt)],
+        input: [textInput(wire.prompt), ...imageInputs],
         approvalPolicy: 'never',
         sandboxPolicy: { type: 'readOnly', networkAccess: false },
         ...model,

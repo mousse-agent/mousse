@@ -1,8 +1,37 @@
+import { providerTakesImage } from '../../../shared/imageLimits'
+import type { ChatImageAttachment } from '../../../shared/types'
+
 /**
  * Route facts for single requests (thread titles, branch names, pull request drafts, commit messages, a bot's name and
  * digest): what a provider's way of running one actually holds. Types only; the label is computed from them
  * (`admission.ts`), never declared. See docs/plans/one-shots-every-provider.md.
  */
+
+/** At most this many inline images are attached to one single request (titles). */
+export const ONE_SHOT_MAX_IMAGES = 2
+/** Base64 characters in one image sent to a single request (fits Bedrock's 5 MB cap as well as Claude/OpenAI/Gemini). */
+export const ONE_SHOT_IMAGE_MAX_DATA_CHARS = 5 * 1024 * 1024
+/** Total base64 characters across all images attached to one single request. */
+export const ONE_SHOT_IMAGES_MAX_DATA_CHARS = 8 * 1024 * 1024
+
+/**
+ * Selects up to {@link ONE_SHOT_MAX_IMAGES} valid inline images within the single-request size caps.
+ * Invalid MIME types, stripped/empty payloads, and images past the per-image or total cap are left out.
+ */
+export function boundOneShotImages(images: readonly ChatImageAttachment[] | undefined): ChatImageAttachment[] {
+  if (!images?.length) return []
+  const kept: ChatImageAttachment[] = []
+  let totalChars = 0
+  for (const image of images) {
+    if (!providerTakesImage(image)) continue
+    if (image.data.length > ONE_SHOT_IMAGE_MAX_DATA_CHARS) continue
+    if (totalChars + image.data.length > ONE_SHOT_IMAGES_MAX_DATA_CHARS) continue
+    kept.push({ name: image.name, mimeType: image.mimeType, data: image.data })
+    totalChars += image.data.length
+    if (kept.length >= ONE_SHOT_MAX_IMAGES) break
+  }
+  return kept
+}
 
 /**
  * - `none_offered`: the model is offered no tool.
@@ -55,6 +84,8 @@ export interface OneShotWireRequest {
   instruction?: string
   system: string
   prompt: string
+  /** Bounded inline images, present only when the admitted model and route accept image input. */
+  images?: readonly ChatImageAttachment[]
 }
 
 /** What a transport reports while the request runs; the runner applies the checks and caps. */

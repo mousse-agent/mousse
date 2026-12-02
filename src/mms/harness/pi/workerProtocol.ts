@@ -28,6 +28,8 @@ export interface PiWorkerRequest {
   model: Record<string, unknown>
   system: string
   prompt: string
+  /** Bounded inline images forwarded only when the Bedrock model accepts image input. */
+  images?: Array<{ data: string; mimeType: string }>
   /** A thinking level the model takes; absent for none. */
   reasoning?: string
   /** Prompt-cache affinity only: it saves no chat. */

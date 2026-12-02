@@ -730,6 +730,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
               model: spec.model,
               system: wire.system,
               prompt: wire.prompt,
+              ...(wire.images?.length ? { images: wire.images } : {}),
               signal,
               onActivity: () => events.activity(),
               onText: (chunk) => events.text(chunk),

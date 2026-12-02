@@ -29,10 +29,13 @@ async function run(request: PiWorkerRequest): Promise<void> {
   // The parent closing stdin is a stop: the request ends with it.
   process.stdin.on('end', () => controller.abort())
   const model = request.model as unknown as Parameters<typeof streamSimple>[0]
+  const content = request.images?.length && Array.isArray(model.input) && model.input.includes('image')
+    ? [{ type: 'text' as const, text: request.prompt }, ...request.images.map((image) => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))]
+    : request.prompt
   const stream = streamSimple(
     model,
     // No tool: the context offers none, so the request declares none.
-    normalizeContext({ systemPrompt: request.system, messages: [{ role: 'user', content: request.prompt, timestamp: Date.now() }] }),
+    normalizeContext({ systemPrompt: request.system, messages: [{ role: 'user', content, timestamp: Date.now() }] }),
     {
       signal: controller.signal,
       ...(request.reasoning ? { reasoning: request.reasoning as never } : {}),

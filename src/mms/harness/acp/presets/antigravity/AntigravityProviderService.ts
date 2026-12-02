@@ -820,7 +820,7 @@ export class AntigravityProviderService {
           if (native) addLeftover(place, settingsLeftover(appData, place.id))
           this.oneShotPlaces.set(work, held)
           text = await this.acp.oneShot({
-            cwd: work, model: spec.model, system: wire.system, prompt: wire.prompt, signal,
+            cwd: work, model: spec.model, system: wire.system, prompt: wire.prompt, ...(wire.images?.length ? { images: wire.images } : {}), signal,
             onActivity: () => events.activity(),
             onText: (chunk) => events.text(chunk),
             beforePrompt: () => events.sending(),

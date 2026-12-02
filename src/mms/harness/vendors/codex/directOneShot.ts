@@ -1,6 +1,8 @@
 import type { Model } from '@earendil-works/pi-ai'
 import { stream as codexResponsesStream } from '@earendil-works/pi-ai/api/openai-codex-responses'
 import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
+import { providerTakesImage } from '../../../../shared/imageLimits'
+import type { ChatImageAttachment } from '../../../../shared/types'
 import type { OneShotEvents } from '../../oneShot/route'
 import { assertAssistantResponseSucceeded, consumeAssistantStream } from '../../drivers/pi/stream'
 
@@ -21,28 +23,32 @@ export type CodexDirectStream = typeof codexResponsesStream
  * `AGENTS.md`, MCP servers) is in it: Mousse builds the request.
  */
 export async function runCodexDirectOneShot(
-  request: { model: string; effort?: string; token: string; system: string; prompt: string; events: Pick<OneShotEvents, 'activity' | 'text' | 'sending'>; baseUrl?: string },
+  request: { model: string; effort?: string; token: string; system: string; prompt: string; images?: readonly ChatImageAttachment[]; events: Pick<OneShotEvents, 'activity' | 'text' | 'sending'>; baseUrl?: string },
   signal: AbortSignal,
   send: CodexDirectStream = codexResponsesStream
 ): Promise<{ text: string }> {
   const { events } = request
+  const images = (request.images ?? []).filter(providerTakesImage)
   const model: Model<'openai-codex-responses'> = {
     id: request.model,
     name: request.model,
     api: 'openai-codex-responses',
     provider: 'openai-codex',
     baseUrl: request.baseUrl ?? CHATGPT_CODEX_BASE_URL,
-    input: ['text'],
+    input: images.length ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     // No reasoning field unless an effort is named: the backend then uses the model's own default.
     reasoning: false,
     contextWindow: 0,
     maxTokens: 0
   }
+  const content = images.length
+    ? [{ type: 'text' as const, text: request.prompt }, ...images.map((image) => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType }))]
+    : request.prompt
   // The system text and one user message; no tools are declared.
   const context = normalizeContext({
     systemPrompt: request.system,
-    messages: [{ role: 'user', content: request.prompt, timestamp: Date.now() }]
+    messages: [{ role: 'user', content, timestamp: Date.now() }]
   })
   events.activity()
   events.sending()
