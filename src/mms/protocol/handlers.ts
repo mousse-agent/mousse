@@ -239,6 +239,8 @@ export interface HandlerContext {
   connection?: DomainConnectionContext
   /** Fenced owner token from protocol server (never from untrusted params). */
   ownerToken?: string
+  /** Set by the routing layer after it verifies an agent's call. */
+  routedAgent?: true
   globalSequence: () => number
   /** Optional: push a protocol event while a handler is running (e.g. auth prompts). */
   emitEvent?: (type: string, data: unknown, threadId?: string) => void
@@ -3336,7 +3338,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (model !== undefined && model !== null) override = namedModel(ctx, model, ctx.mms.threads.getThread(threadId)?.projectId)
       const ifRevision = refuseStaleRevision(ctx, threadId, p.ifRevision)
       const next = ctx.mms.orchestrator.setThreadModelOverride(threadId, override, ifRevision !== undefined ? { ifRevision } : {})
-      if (next) {
+      if (next && !ctx.routedAgent) {
         // The global default keeps the instance, so later default turns resolve the same agent.
         ctx.mms.settings.set({ provider: { instanceId: next.instanceId, llmProvider: next.llmProvider, model: next.model, effort: next.effort, name: next.name } })
         ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })

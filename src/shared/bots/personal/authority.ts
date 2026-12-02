@@ -2,7 +2,7 @@ import type { CounterScope } from '../../harness/counters'
 import type { SpendScope } from '../../harness/spend'
 import type { NeutralTool } from '../../harness/tools'
 import type { PermissionMode } from '../../permissionMode'
-import type { BotLane, BotModelPick, BotWorkModelName } from './definition'
+import type { BotLane, BotModelPick, BotWorkLevel, BotWorkModelName } from './definition'
 import type { BotLook } from './look'
 import type { BotSandboxPolicy, BotSandboxUnavailable } from './sandbox'
 import type { BotFileScope } from './fileAccess'
@@ -32,6 +32,8 @@ export interface BotThreads {
    * its face. Never throws.
    */
   botOf?(threadId: string): { botId: string; name: string; look?: BotLook } | undefined
+  /** The configured Work pick for a project thread, using the bot's usual level if left out. */
+  threadWorkModel?(botId: string, work: { level?: BotWorkLevel; slot?: string }): BotModelPick | null
   /**
    * The turn (activation) when it may start, message, stop or archive the owner's threads (a chat turn its owner's
    * message or tapped answer started, or a run), with `limit`: the permission limit of the other device that message came from

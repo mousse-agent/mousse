@@ -14938,6 +14938,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return slotsOf(this.published(botId).main)
   }
 
+  threadWorkModel(botId: string, { level, slot }: { level?: BotWorkLevel; slot?: string }): BotModelPick | null {
+    return turnModelOf(this.published(botId).main, {
+      lane: 'run',
+      trigger: { kind: 'work', title: '', input: '', from: '', level, slot }
+    }).pick
+  }
+
   /**
    * The rows of the owner's newest bot whose every row is a pick (#673): New bot starts from them. Undefined when no bot
    * has picks.
