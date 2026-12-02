@@ -1,6 +1,6 @@
 ---
 name: debug-journal
-description: Use when the user says "fixed" or "fixed it" after a long debugging session. Appends one line about the root cause and the faster path to journal.md. Only for hard-won debugging, never features or trivial fixes.
+description: Use ONLY when the user says "fixed" or "fixed it" after a long, hard-won debugging session (never for features or trivial fixes). Appends one line on root cause and faster path to journal.md.
 ---
 
 # Debug Journal

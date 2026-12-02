@@ -1,11 +1,11 @@
 ---
 name: check-on-real-data
-description: Prove a change to how threads are stored, synced, sized or read against copies of the real threads on this machine, not only made-up test data. Use for storage, sync, size-limit and performance changes. Read-only on `~/.mousse`.
+description: Use before opening a PR that changes how threads are stored, synced, sized, or read (storage, sync, size-limit, performance). Proves the change against read-only copies of real threads in ~/.mousse.
 ---
 
 # Check on real data
 
-Tests build small, tidy threads. Real ones have hundreds of tool calls, big outputs, images, odd rows from older versions and years of history, and they break limits and queries that tests never reach. A thread of 485 messages could not open on a phone because its snapshot passed a 16,384-node bound that no test thread came near; 4 of the 107 threads on one machine had the same problem (#1045). Run this check before the PR of any change that touches how threads are stored, synced, sized or read, and put its numbers in the PR's Verification section.
+Tests build small, tidy threads. Real ones have hundreds of tool calls, big outputs, images, odd rows from older versions and years of history, and they break limits and queries that tests never reach. A thread of 485 messages could not open on a phone because its snapshot passed a 16,384-node bound that no test thread came near; 4 of the 107 threads on one machine had the same problem (#1045). Run this check alongside [work](../work/SKILL.md) before the PR of any change that touches how threads are stored, synced, sized or read, and put its numbers in the PR's Verification section.
 
 ## Where the data is
 

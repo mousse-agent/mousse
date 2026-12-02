@@ -1,6 +1,6 @@
 ---
 name: end-session
-description: Wrap up repository work only when the user explicitly asks to end the session. Preserve local experiments or publish the selected shared-work outcome and record a durable handoff. Ordinary implementation, commit/push requests, task completion, and casual goodbyes do not trigger this skill.
+description: Use ONLY when the user explicitly asks to end the session — never on ordinary task completion, commit/push requests, or casual goodbyes. Preserves local work or publishes the chosen outcome and writes a handoff.
 ---
 
 # End session

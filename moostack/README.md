@@ -49,20 +49,21 @@ What the loop leaves out on purpose: review rounds that run until a score is rea
 
 ## Using them
 
-No harness finds this folder on its own. [`AGENTS.md`](../AGENTS.md) at the repository root says which skill applies when, by path, so an agent working in this repository reads the right one without installing anything.
+No harness scans `moostack/skills/` on its own. [`AGENTS.md`](../AGENTS.md) at the repository root (imported by [`CLAUDE.md`](../CLAUDE.md) for Claude Code) routes each request to its `SKILL.md` path so agents read the right skill in every checkout and worktree without installing anything.
 
-To make them show up as skills in a harness, copy them to its skills folder:
+To also make them show up natively in harness skill pickers (`.claude/skills/` for Claude Code and `.agents/skills/` for Codex, OpenCode, Cursor, and Antigravity — both gitignored so they stay scoped to this repository and keep relative links to `docs/` valid), run:
 
 ```bash
-cp -R moostack/skills/* ~/.claude/skills/   # Claude Code
-cp -R moostack/skills/* ~/.codex/skills/    # Codex
+node scripts/install-skills.mjs
 ```
 
-The copies don't follow later changes here, so copy again after pulling.
+Re-run it after pulling (and in any new worktree where you want native pickers) to update or prune renamed skills. Pass `--check` to see if copies are stale, `--target claude` or `--target agents` to pick one folder, or `--clean` to remove managed copies. Each managed copy carries a `.moostack-managed` stamp so unrelated local skills are never overwritten or deleted.
+
+If you previously copied MooStack skills into `~/.claude/skills/`, `~/.agents/skills/`, or `~/.codex/skills/`, delete those home-folder copies: personal skills override repo-local copies in Claude Code (and duplicate them in Codex), keeping stale descriptions active and causing `work` to fire in unrelated repos. `install-skills.mjs` warns if it detects any shadowing home-folder copies.
 
 ## Adding a skill
 
-Add `skills/<name>/SKILL.md` with `name` and `description` front matter, plus any scripts it runs in the same folder. Add it to the table above and, if an agent should use it without being asked, add a line to `AGENTS.md` that says when. Keep skills here rather than in a machine's home folder, so every computer and teammate gets the same version.
+Add `skills/<name>/SKILL.md` with `name` and trigger-first `description` front matter (harnesses show only `name` and `description` when deciding whether to load a skill), plus any scripts it runs in the same folder. Add it to the table above and to the matching section in `AGENTS.md`. Keep skills here rather than in a machine's home folder, so every computer and teammate gets the same version.
 
 ## Requirements
 

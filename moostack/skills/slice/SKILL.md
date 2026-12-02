@@ -1,6 +1,6 @@
 ---
 name: slice
-description: Plan work that needs more than one PR as slices that each merge on their own within a day. Use before starting tier 4 or 5 work that will not fit one PR, and when a PR in progress has grown past one goal. It produces the plan; it does not implement.
+description: Use before starting tier 4–5 work that will not fit one PR, or when an in-progress PR outgrows one goal. Plans independently mergeable 1-day slices; does not implement.
 ---
 
 # Slice

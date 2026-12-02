@@ -1,11 +1,11 @@
 ---
 name: update-model-catalog
-description: Use when adding, retiring or re-tiering models in Mousse's bundled model catalog (src/mms/models/models.json), or changing which providers Automatic thread naming tries first (namingProviders). Checks the models live on signed-in providers, edits the catalog, tiers, test and docs together, and cites what the live check found in the PR.
+description: Use when adding, retiring, or re-tiering bundled models in src/mms/models/models.json or changing namingProviders. Checks live provider listings, then updates catalog, tiers, tests, and docs together.
 ---
 
 # Update the model catalog
 
-`src/mms/models/models.json` names Mousse's models, dates them, tiers them and says which ids each route accepts. Bots pick their hidden model by its tiers, and Automatic thread naming ranks connected models by `namingProviders`, then tier. A wrong tier or id quietly sends naming or bots to a slower or unrunnable model, so every change starts from what the providers list now, not from memory or a changelog.
+`src/mms/models/models.json` names Mousse's models, dates them, tiers them and says which ids each route accepts. Bots pick their hidden model by its tiers, and Automatic thread naming ranks connected models by `namingProviders`, then tier. A wrong tier or id quietly sends naming or bots to a slower or unrunnable model, so every change starts from what the providers list now, not from memory or a changelog. Follow [work](../work/SKILL.md) alongside this skill for branching, verification, and the PR.
 
 The format and the reading rules are in [`docs/providers/model-catalog.md`](../../../docs/providers/model-catalog.md). Read its "Format 1", "Routes", "Automatic thread naming" and "Changing the file" sections before editing.
 

@@ -1,6 +1,6 @@
 ---
 name: nightly-build-release
-description: Build and publish a nightly prerelease of master on request, report each job as it finishes, and fix whatever blocks it, as many times as needed, until a nightly is published. Optionally install it on the user's machine when asked.
+description: Use when explicitly asked to build, publish, or install a nightly prerelease of master. Watches CI jobs, fixes blockers via work until published, and installs locally if requested.
 ---
 
 # Nightly build and release
