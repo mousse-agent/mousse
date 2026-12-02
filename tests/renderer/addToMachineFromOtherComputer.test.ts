@@ -155,7 +155,7 @@ it("offers Add to machine for another computer's project this computer lacks, wi
   expect(requests).toContainEqual({ method: 'sourceControl.projectSource', params: { projectId: `${PC}:web-app` } })
 }, 60_000)
 
-it("lists a computer whose projects are still being read, then picks it up once they are; a failed read offers Retry", async () => {
+it('updates Run on as a computer’s projects load, it goes offline or reconnects, and a failed read offers Retry', async () => {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { useComputersStore } = await import('../../src/renderer/lib/computers')
   const { takeComputerProjects } = await import('../../src/renderer/lib/computerProjects')
@@ -187,8 +187,24 @@ it("lists a computer whose projects are still being read, then picks it up once 
   // Its list arrives with the project: pickable.
   await act(async () => takeComputerProjects([{ node: PC, kind: 'ready', revision: 2, live: true }]))
   expect(menu()[1]!.disabled).toBe(false)
+
+  // With its last project list still held, an offline computer remains in the menu.
+  await act(async () => {
+    takeComputerProjects([{ node: PC, kind: 'ready', revision: 3, live: false }])
+    useComputersStore.setState({ devices: [self, { ...pc, state: 'closed' }] } as never)
+  })
+  const offline = menu().find((item) => item.textContent?.includes('ANIMATRIX'))
+  expect(offline?.textContent ?? '').toContain('Offline')
+  expect(offline?.getAttribute('aria-disabled')).toBe('true')
+  await act(async () => offline?.click())
+  expect(useAppStore.getState().composerWorkspaceDrafts[draft.id]?.node).toBeUndefined()
+
+  await act(async () => useComputersStore.setState({ devices: [self, pc] } as never))
+  const reconnected = menu().find((item) => item.textContent === 'ANIMATRIX')
+  expect(reconnected?.disabled).toBe(false)
+
   // Its read failed: the row offers Retry, which asks the service to read it again.
-  await act(async () => takeComputerProjects([{ node: PC, kind: 'failed', revision: 3, failure: 'error', code: 'deadline_exceeded' }]))
+  await act(async () => takeComputerProjects([{ node: PC, kind: 'failed', revision: 4, failure: 'error', code: 'deadline_exceeded' }]))
   expect(menu()[1]!.getAttribute('aria-label')).toMatch(/couldn’t read animatrix’s projects/i)
   await act(async () => menu()[1]!.click())
   expect(requests).toContainEqual({ method: 'bridge.computerProjects.retry', params: { node: PC } })

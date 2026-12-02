@@ -35,7 +35,7 @@ interface ComputerBadgeViewProps {
 export function ComputerBadgeView({ name, state, withName = false, offline, of, tooltip = true, className }: ComputerBadgeViewProps) {
   const title = computerBadgeTitle(name, state, offline, of)
   return (
-    <span className={`computer-badge${className ? ` ${className}` : ''}`} data-state={state} title={tooltip ? title : undefined}>
+    <span className={`computer-badge${className ? ` ${className}` : ''}`} data-state={state} data-of={of} title={tooltip ? title : undefined}>
       <span className="computer-badge-icon">
         <Server size={withName ? 11 : 12} strokeWidth={2} aria-label={title} />
       </span>
@@ -60,14 +60,13 @@ export function alsoOnTitle(computers: readonly AlsoOnComputer[]): string {
 
 /**
  * A project of this computer that other computers hold too: one icon however many there are, listing them on hover.
- * Struck through only when none of them can be reached.
+ * The local copy is online even when every other computer on the list is offline.
  */
 export function AlsoOnBadge({ computers, className }: { computers: readonly AlsoOnComputer[]; className?: string }) {
   if (!computers.length) return null
   const title = alsoOnTitle(computers)
-  const state: ComputerState = computers.some((computer) => computer.state === 'online') ? 'online' : 'offline'
   return (
-    <span className={`computer-badge${className ? ` ${className}` : ''}`} data-state={state} title={title}>
+    <span className={`computer-badge${className ? ` ${className}` : ''}`} data-state="online" title={title}>
       <span className="computer-badge-icon">
         <Server size={12} strokeWidth={2} aria-label={title} />
       </span>
@@ -79,7 +78,12 @@ export function AlsoOnBadge({ computers, className }: { computers: readonly Also
 export function ThreadComputerBadge({ thread, withName, of, tooltip, className }: { thread: Pick<Thread, 'node' | 'offline' | 'notShared'>; withName?: boolean; of?: BadgeOf; tooltip?: boolean; className?: string }) {
   const computer = useComputer(thread.node)
   if (!thread.node) return null
-  const state = threadComputerState(thread, computer)
+  let state = threadComputerState(thread, computer)
+  if (of === 'project' && computer) {
+    // A current connection status wins over a cached project's offline flag.
+    const isOffline = computer.status ? computer.status.kind === 'offline' : !computer.online
+    state = isOffline ? 'offline' : threadComputerState({ notShared: thread.notShared }, undefined)
+  }
   return (
     <ComputerBadgeView
       name={computer?.name ?? UNKNOWN_COMPUTER_NAME}
