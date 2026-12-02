@@ -47,7 +47,9 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // Continuing an owner ask under assigned work (#2546), `#` thread tags (#2535), local server asks (#2538), Keep allowing
 // allowances and public web tools (#2536), and `/secform` guidance (#2539) bring the chat lane on Codex and Pi to about
 // 64,186 characters.
-const CEILING = { codexPi: 64_300, claude: 26_700 } as const
+// asks_save in the core set (it was a lookup away in the memory group), thread_create's No project and asks_save words,
+// and work's brief beside a thread's message bring the chat lane on Codex and Pi to about 64,874 characters.
+const CEILING = { codexPi: 65_000, claude: 26_700 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {

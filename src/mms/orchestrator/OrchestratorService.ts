@@ -1137,6 +1137,11 @@ const AUTOMATIC_NAMING_ATTEMPTS = 3
 const MAX_COLD_START_REFINEMENTS = 50
 const DEVICE_SCOPE: ProviderScope = { kind: 'device' }
 
+/** Where an agent's new thread picks its models: its project's, or for No project this computer's, as `threadScope` reads it. */
+function agentThreadScope(projectId: string | null): ProviderScope {
+  return projectId === null ? DEVICE_SCOPE : { kind: 'project', projectId }
+}
+
 /** How threads are named now (`OrchestratorService.titleNamingAvailability`). */
 type TitleNamingAvailability = 'off' | 'explicit' | 'automatic_ready' | 'automatic_pending' | 'none'
 
@@ -6488,7 +6493,7 @@ export class OrchestratorService extends EventEmitter {
     // Whether the project is a Git repository, read ahead without blocking, so the receipt is looked up, planned and
     // recorded below with nothing awaited in between. Only for a request not seen before.
     const fresh = !engine.store.getReceipt(key)
-    const scope = { kind: 'project', projectId: input.projectId } as const
+    const scope = agentThreadScope(input.projectId)
     // A named model must be offered in the project. An implicit Work pick can fall back to the profile default.
     let workerModel: ProviderSelection | undefined
     if (fresh && input.model) {
@@ -6508,7 +6513,7 @@ export class OrchestratorService extends EventEmitter {
       const pick = this.botThreads?.threadWorkModel?.(bot.botId, input)
       if (pick) workerModel = botThreadModelChoice(await this.harness.instances.snapshots(scope), pick)
     }
-    const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
+    const gitBacked = fresh && input.projectId !== null ? await this.projectGitBacked(input.projectId) : false
     if (ownerAskLaunch) {
       const refreshed = this.botSenderOf(options.actor, 'thread_create')
       this.assertOwnerAskLaunch(key, refreshed)
@@ -6566,12 +6571,15 @@ export class OrchestratorService extends EventEmitter {
   /** `gitBacked`: {@link projectGitBacked} of the project, read by the caller before the receipt lookup. */
   private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender; workerModel?: ProviderSelection }, gitBacked: boolean): AgentThreadIntent {
     const engine = this.requireRunEngine()
-    const project = this.projectManager?.getProject(input.projectId)
-    if (!project) throw new Error(`Project ${input.projectId} was not found.`)
+    // No project: a standalone thread, in the folder its runtime keeps for it, which has no worktree.
+    const project = input.projectId === null ? null : this.projectManager?.getProject(input.projectId)
+    if (project === undefined) throw new Error(`Project ${input.projectId} was not found. Use a project ID from thread_list, or projectId null for No project. No thread was created.`)
+    if (project === null && input.workspace === 'new_worktree')
+      throw new Error('workspace "new_worktree" needs a project: a thread in No project works in its own folder. No thread was created.')
     // A worktree needs Git: on any other project a "new worktree" thread would write in the project folder, beside others.
     if (input.workspace === 'new_worktree' && !gitBacked)
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
-    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined, options.workerModel)
+    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project?.id ?? null, options.bot !== undefined, options.workerModel)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // "Use your threads" gives a bot Full access for new threads, subject to its turn's device and delegation limits.
     const permissionMode = options.bot
@@ -6583,7 +6591,7 @@ export class OrchestratorService extends EventEmitter {
     if (input.firstMessage !== undefined && !options.bot) this.withAgentHops(options.actor)
     return {
       threadId: uuidv4(),
-      projectPath: project.path,
+      projectPath: project?.path ?? null,
       title: input.title?.trim() || 'New Thread',
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
@@ -6607,8 +6615,8 @@ export class OrchestratorService extends EventEmitter {
    * visible to the project. A bot's thread takes its configured Work pick when it names no model. Null leaves the
    * thread on the profile's default.
    */
-  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string, bot: boolean, workerModel?: ProviderSelection): ModelOverride | null {
-    const scope = { kind: 'project', projectId } as const
+  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string | null, bot: boolean, workerModel?: ProviderSelection): ModelOverride | null {
+    const scope = agentThreadScope(projectId)
     if (bot && !input.model) {
       if (!workerModel) return null
       try {
@@ -6656,7 +6664,8 @@ export class OrchestratorService extends EventEmitter {
         throw error
       }
     }
-    store.createThread(intent.title, intent.request.projectId, intent.projectPath, {
+    // No project: neither, as a standalone thread the app starts is made.
+    store.createThread(intent.title, intent.request.projectId ?? undefined, intent.projectPath ?? undefined, {
       id: intent.threadId,
       // Listed from the first write, never an empty draft the app's "New chat" would take over.
       started: true,
@@ -6735,8 +6744,8 @@ export class OrchestratorService extends EventEmitter {
       title: intent.title,
       workspace: intent.request.workspace,
       // What actually happens: a Git project's editing turn gets a worktree of its own, whichever workspace was asked for;
-      // any other project's thread works in the project folder.
-      runsIn: intent.gitBacked ? 'own_worktree' : 'project_folder',
+      // any other project's thread works in the project folder, and a No project thread in a folder of its own.
+      runsIn: intent.request.projectId === null ? 'own_folder' : intent.gitBacked ? 'own_worktree' : 'project_folder',
       model: override ? { instanceId: override.instanceId ?? this.harness.instanceMap.instanceIdOf(override), model: override.model, ...(override.effort ? { effort: override.effort } : {}) } : null,
       permissionMode: intent.permissionMode,
       ...(firstMessage ? { firstMessage } : {}),

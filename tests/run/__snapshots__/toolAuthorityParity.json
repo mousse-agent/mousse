@@ -2220,7 +2220,8 @@
    "memory_read",
    "memory_save",
    "item_save",
-   "item_list"
+   "item_list",
+   "asks_save"
   ],
   "pi": [
    "thread_create:mutation",
@@ -2242,7 +2243,8 @@
    "memory_read:read",
    "memory_save:read",
    "item_save:read",
-   "item_list:read"
+   "item_list:read",
+   "asks_save:read"
   ],
   "userMcp": [],
   "usable": [
@@ -2264,7 +2266,8 @@
    "memory_read",
    "memory_save",
    "item_save",
-   "item_list"
+   "item_list",
+   "asks_save"
   ],
   "dispatch": {
    "thread_create": "held",

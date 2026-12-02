@@ -18,7 +18,8 @@ export const AGENT_THREAD_REPAIR_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
  */
 export interface AgentThreadIntent {
   threadId: string
-  projectPath: string
+  /** null only with `request.projectId` null: a No project thread, which works in its runtime's standalone folder. */
+  projectPath: string | null
   title: string
   worktreeEnabled: boolean
   /** The project is a Git repository: a turn that edits gets a worktree of its own, else it works in the project folder. */
@@ -69,8 +70,11 @@ export function readAgentThreadReceipt(receipt: ReceiptRecord | null): { fingerp
   const result = receipt.result as { fingerprint?: unknown; intent?: Partial<AgentThreadIntent> } | null
   const intent = result?.intent
   if (typeof result?.fingerprint !== 'string' || !intent) return undefined
-  if (typeof intent.threadId !== 'string' || typeof intent.projectPath !== 'string' || typeof intent.title !== 'string' || typeof intent.createdByThreadId !== 'string') return undefined
+  if (typeof intent.threadId !== 'string' || typeof intent.title !== 'string' || typeof intent.createdByThreadId !== 'string') return undefined
   if (!intent.actor || !intent.request) return undefined
+  // A project's folder, or no folder at all for a No project thread: both null together, and never a worktree.
+  const standalone = intent.projectPath === null && intent.request.projectId === null && intent.worktreeEnabled === false && intent.request.workspace === 'project'
+  if (standalone ? false : typeof intent.projectPath !== 'string' || intent.request.projectId === null) return undefined
   if (!isPermissionMode(intent.permissionMode)) return undefined
   if (typeof intent.worktreeEnabled !== 'boolean' || typeof intent.gitBacked !== 'boolean') return undefined
   if (intent.modelOverride !== null && (typeof intent.modelOverride?.model !== 'string' || !intent.modelOverride.model)) return undefined

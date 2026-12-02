@@ -50,10 +50,10 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
   }
 }
 
-/** A bot's thread kind's schema, naming its kind: "thread", the default. */
+/** A bot's thread kind's schema, naming its kind: "thread", the default, which takes message (its work's kind takes brief). */
 function withThreadKind(schema: JsonSchema): JsonSchema {
   const { properties = {}, ...rest } = schema as { properties?: Record<string, JsonSchema> }
-  return { ...rest, properties: { kind: { type: 'string', enum: ['thread'], description: 'thread: the default.' }, ...properties } } as JsonSchema
+  return { ...rest, properties: { kind: { type: 'string', enum: ['thread'], description: 'thread (the default): a regular thread your owner can open, started with message.' }, ...properties } } as JsonSchema
 }
 
 /**
