@@ -881,10 +881,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!showQuestions) return
     setRenderQuestions(true)
     setQuestionsAnim('enter')
-    const raf = requestAnimationFrame(() =>
-      requestAnimationFrame(() => setQuestionsAnim('open'))
-    )
-    return () => cancelAnimationFrame(raf)
+    let inner = 0
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setQuestionsAnim('open'))
+    })
+    return () => {
+      cancelAnimationFrame(outer)
+      cancelAnimationFrame(inner)
+    }
   }, [showQuestions, pendingRequestId])
   useEffect(() => {
     if (showQuestions || !renderQuestions) return
