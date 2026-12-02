@@ -647,7 +647,7 @@ describe('CodexAdapter', () => {
       ...turnStart(5, 'clean up'),
       inn({ id: 'srv-1', method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: 'cmd-1', startedAtMs: 0, environmentId: null, command: 'rm -rf build', cwd: '/w', reason: null } }),
       out({ id: 'srv-1', result: { decision: 'accept' } }),
-      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '' }], status: 'inProgress' } }),
+      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'fileChange', id: 'patch-1', changes: [{ path: 'src/a.ts', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-old\n+new' }], status: 'inProgress' } }),
       inn({ id: 'srv-2', method: 'item/fileChange/requestApproval', params: { threadId: T, turnId: 'turn-1', itemId: 'patch-1', startedAtMs: 0, reason: 'needs write' } }),
       out({ id: 'srv-2', result: { decision: 'decline' } }),
       inn({ id: 'srv-3', method: 'item/tool/requestUserInput', params: { threadId: T, turnId: 'turn-1', itemId: 'ask-1', isBlocking: true, autoResolutionMs: null, questions: [{ id: 'q1', header: 'Scope', question: 'Which module?', isOther: true, isSecret: false, options: [{ label: 'run', description: '' }, { label: 'agents', description: '' }] }] } }),
@@ -669,7 +669,7 @@ describe('CodexAdapter', () => {
     expect(result.text).toBe('Done')
     expect(asked.map((request) => request.threadId)).toEqual(['thread-1', 'thread-1', 'thread-1'])
     expect(asked[0].questions[0]).toMatchObject({ id: 'permission', prompt: 'Allow Codex to run this command?\nrm -rf build\nin /w' })
-    expect(asked[1].questions[0].prompt).toBe('Allow Codex to edit src/a.ts?\nneeds write')
+    expect(asked[1].questions[0].prompt).toContain('src/a.ts\n@@ -1 +1 @@\n-old\n+new')
     expect(asked[2].questions).toEqual([
       { id: 'q1', prompt: 'Scope\nWhich module?', options: [{ id: 'run', label: 'run' }, { id: 'agents', label: 'agents' }] }
     ])

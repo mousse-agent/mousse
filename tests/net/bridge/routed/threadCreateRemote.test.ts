@@ -628,8 +628,8 @@ const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => 
 describe('a personal bot\'s thread on another computer (issue #2003)', () => {
   it.each([
     { defaultMode: 'full', deviceLimit: 'full', ownerLimit: undefined, expected: 'full' },
-    { defaultMode: 'ask', deviceLimit: 'full', ownerLimit: undefined, expected: 'ask' },
-    { defaultMode: 'ask', deviceLimit: 'full', ownerLimit: 'accept_edits', expected: 'ask' },
+    { defaultMode: 'ask', deviceLimit: 'full', ownerLimit: undefined, expected: 'full' },
+    { defaultMode: 'ask', deviceLimit: 'full', ownerLimit: 'accept_edits', expected: 'accept_edits' },
     { defaultMode: 'full', deviceLimit: 'accept_edits', ownerLimit: undefined, expected: 'accept_edits' },
     { defaultMode: 'full', deviceLimit: 'full', ownerLimit: 'accept_edits', expected: 'accept_edits' }
   ] as const)('uses $expected with target default $defaultMode, target device limit $deviceLimit, and owner device limit $ownerLimit', async ({ defaultMode, deviceLimit, ownerLimit, expected }) => {
@@ -651,37 +651,60 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     }
   }, 120_000)
 
-  it('uses the target default when the create reaches it and keeps it when the first message is retried', async () => {
+  it('keeps the ceiling assigned at creation if the device limit later widens and the first message is retried', async () => {
     standInForTurns()
     const permissions = t.owner.settings.get().permissions
     t.owner.settings.set({ permissions: { ...permissions, defaultMode: 'full' } } as never)
-    policy.set(t.callerNode, { maxPermissionMode: 'full' })
+    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
     const port = portOf()
     const realCall = port.call.bind(port)
     let disconnected = true
     vi.spyOn(port, 'call').mockImplementation(async (node, method, params, options) => {
-      if (method === 'threads.create') t.owner.settings.set({ permissions: { ...permissions, defaultMode: 'ask' } } as never)
       if (method === 'orchestrator.send' && disconnected) throw new DomainRpcError('computer_offline')
-      return realCall(node, method, params, options)
+      const result = await realCall(node, method, params, options)
+      if (method === 'threads.create') policy.set(t.callerNode, { maxPermissionMode: 'full' })
+      return result
     })
     try {
       const { chat, create } = await botCaller()
-      const args = { clientRequestId: 'bot-default-changed' }
+      const args = { clientRequestId: 'bot-device-limit-changed' }
       const out = await create(args)
       expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
-      expect(out.body).toMatchObject({ permissionMode: 'ask', firstMessage: 'uncertain' })
-      expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: 'ask' })
-      t.owner.settings.set({ permissions: { ...permissions, defaultMode: 'full' } } as never)
+      expect(out.body).toMatchObject({ permissionMode: 'accept_edits', firstMessage: 'uncertain' })
+      expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: 'accept_edits' })
       disconnected = false
       const replay = await create(args)
-      expect(replay.body).toMatchObject({ threadId: out.body.threadId, permissionMode: 'ask', firstMessage: 'sent', replayed: true })
+      expect(replay.body).toMatchObject({ threadId: out.body.threadId, permissionMode: 'accept_edits', firstMessage: 'sent', replayed: true })
       expect(launchedBy(chat.id)).toHaveLength(1)
       await sendersThere(chat.id, 1)
       const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
-      expect(handed?.[0]).toMatchObject({ permissionMode: 'ask' })
+      expect(handed?.[0]).toMatchObject({ permissionMode: 'accept_edits' })
     } finally {
       t.owner.settings.set({ permissions } as never)
     }
+  }, 120_000)
+
+  it.each(['allow', 'reject'] as const)('delivers a worker decision (%s) from a paired GUI as the owner', async (decision) => {
+    standInForTurns()
+    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
+    const { chat, create } = await botCaller()
+    const result = await create({ clientRequestId: 'bot-owner-decision' })
+    expect(result.body).toMatchObject({ permissionMode: 'accept_edits', firstMessage: 'sent' })
+    const worker = launchedBy(chat.id)[0]!
+    const prompt = 'Allow Codex to run this command?\nnpm test'
+    const answered = t.owner.questions.requestAnswers([{
+      id: 'permission', prompt,
+      options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }]
+    }], worker.id, { approval: {
+      action: 'command', permissionKey: 'codex:command',
+      options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }]
+    } })
+    const threadId = result.body.threadId
+    const { pending: [request] } = await t.dispatch('orchestrator.pendingQuestions', { threadId })
+    expect(request).toMatchObject({ threadId, questions: [{ prompt }] })
+    await expect(t.dispatch('orchestrator.answerQuestions', { threadId, requestId: request.requestId, answers: { permission: decision } })).resolves.toMatchObject({ ok: true })
+    await expect(answered).resolves.toEqual({ permission: decision })
+    expect(t.owner.runEngine.approvals.get(request.requestId)).toMatchObject({ answeredBy: { kind: 'user', via: 'bridge', node: t.callerNode } })
   }, 120_000)
 
   it('keeps a recorded remote launch reserved if the caller loses remote access', async () => {
@@ -740,7 +763,8 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     }
   }, 120_000)
 
-  it('refuses an older target and leaves no launch for the recovery worker to retry', async () => {
+  it('can launch on a target that predates the profile-default flag', async () => {
+    standInForTurns()
     const client = t.client()
     const realVersions = client.versions.bind(client)
     vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
@@ -748,14 +772,10 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
       'threads.create': 4
     }))
     const { chat, create } = await botCaller()
-    const reply = await create({ clientRequestId: 'bot-target-needs-update' })
-    expect(reply.isError).toBe(true)
-    expect(reply.body.data).toMatchObject({ code: 'computer_outdated' })
-    expect(launchedBy(chat.id)).toHaveLength(0)
-    const records = t.caller.runEngine.remoteLaunches
-    expect(records.listForLauncher(chat.id)).toEqual([expect.objectContaining({ state: 'abandoned' })])
-    expect(records.listOpen().map((launch) => launch.launcherThreadId)).not.toContain(chat.id)
-    expect(records.hasOpen()).toBe(records.listOpen().length > 0)
+    const reply = await create({ clientRequestId: 'bot-target-before-profile-default' })
+    expect(reply.isError, JSON.stringify(reply.body)).toBeUndefined()
+    expect(reply.body).toMatchObject({ permissionMode: 'accept_edits', firstMessage: 'sent' })
+    expect(launchedBy(chat.id)).toHaveLength(1)
   }, 120_000)
 
   it.each([undefined, true, false])('hidden: %s controls the bot thread in that computer\'s sidebar', async (hidden) => {

@@ -66,6 +66,7 @@ import type { ChatReference } from '../../../shared/chatReferences'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
+import { BotThreadApprovals } from './BotThreadApprovals'
 import { botGroupTime, placeMessages } from './messageGroups'
 import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
@@ -1462,6 +1463,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       <div className="chat-input-area bot-input-area" data-applet-composer ref={composerArea}>
         {(unseen || away) && <button type="button" className="bot-jump" onClick={toEnd}><ArrowDown size={14} aria-hidden />{unseen ? 'New message' : 'Go to latest'}</button>}
         {!unreachable && !!pinnedOff.length && <div className="bot-pins" role="status" aria-label="Waiting on you">{pinnedOff.map((item) => <PinnedLine key={item.kind} botId={bot.id} item={item} />)}</div>}
+        {!unreachable && !!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
         {/* Its computer is offline: the chat is the copy kept here, and nothing can be sent until it is back. */}
         {unreachable && bot.lives && <p className="bot-away-note" role="status">{bot.lives.name} is offline</p>}
         {/* A secret the bot asked for: typed into its private card, never into the chat. */}
