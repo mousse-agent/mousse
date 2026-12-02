@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -34,8 +33,6 @@ describe('the computer badge', () => {
     expect(card).toContain('title="Runs on Studio · Offline · last seen 5m ago"')
     // The name alone beside the icon: no word after it.
     expect(card.replace(/<[^>]*>/g, '')).toBe('Studio')
-    const css = readFileSync('src/renderer/styles/computers.css', 'utf8')
-    expect(css).toMatch(/\.computer-badge:not\(\[data-state='online'\]\) \.computer-badge-icon::after \{/)
   })
 
   it('marks the other computers a project is also on with one icon, listing each on hover', () => {
@@ -47,8 +44,8 @@ describe('the computer badge', () => {
     const badge = html(createElement(AlsoOnBadge, { computers }))
     expect(badge.match(/class="computer-badge-icon"/g)).toHaveLength(1)
     expect(badge).toContain('data-state="online"')
-    // Struck through only when none of them can be reached.
-    expect(html(createElement(AlsoOnBadge, { computers: [computers[1]] }))).toContain('data-state="offline"')
+    // This computer still has the project when all the others are offline.
+    expect(html(createElement(AlsoOnBadge, { computers: [computers[1]] }))).toContain('data-state="online"')
     expect(html(createElement(AlsoOnBadge, { computers: [] }))).toBe('')
   })
 

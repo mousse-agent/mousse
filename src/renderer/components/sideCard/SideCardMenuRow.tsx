@@ -9,7 +9,7 @@ interface SideCardMenuRowProps {
   disabled?: boolean
   /** Why the row is disabled, or what picking it does instead (`note`); heard and shown as a tooltip. */
   reason?: string
-  /** An icon at the row's end (Retry's): picking the row does that rather than choose it; `reason` says what. */
+  /** A status or action at the row's end, such as Offline or Retry. */
   note?: ReactNode
   workspaceChoice?: string
   onSelect: () => void

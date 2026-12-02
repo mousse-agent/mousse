@@ -33,7 +33,7 @@ const rowIcon = (Icon: typeof Laptop) => <Icon size={14} aria-hidden="true" />
  * The card's header: one row with the project and the computer the thread runs on, and at its end the editor and
  * file manager the folder opens in on this computer. The computer's name is plain text once the thread has started,
  * while a send is in flight, or when there is nothing to pick; on a new, empty thread it opens a menu to pick where
- * it runs (this computer or a connected one, as in the composer toolbar) and whether it starts in a new worktree.
+ * it runs (with offline computers shown, as in the composer toolbar) and whether it starts in a new worktree.
  * A thread that has started cannot move to another computer, so it only names the one it runs on. For a thread of
  * another computer the editor button sits under the row, with what it needs from that computer.
  */
@@ -105,7 +105,7 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
   const triggerRef = useRef<HTMLButtonElement>(null)
   const model = buildDeviceMenu({ localName: name, devices, workspace, notSharing, places })
   const label = runOnLabel(name, devices, workspace.node)
-  // Nothing to pick without a project or another device, and nothing can change mid-send.
+  // Keep the menu visible for offline computers too. Nothing can change mid-send.
   const interactive = !locked && hasDeviceChoices(model)
   const open = menuOpen && interactive
   const { menuRef, menuId, menuStyle, closeAndFocus, menuKeyDown, triggerKeyDown } = useSideCardMenu({
@@ -175,7 +175,7 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
                     active={option.active}
                     disabled={option.disabled}
                     reason={option.reason}
-                    {...(option.projects === 'failed' ? { note: <RefreshCw size={13} /> } : {})}
+                    note={option.offline ? 'Offline' : option.projects === 'failed' ? <RefreshCw size={13} /> : undefined}
                     onSelect={() => chooseDevice(option.id, option.projects)}
                   />
                 ))}
