@@ -567,10 +567,11 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   aria-checked={option.active}
                   className="composer-workspace-menu-item"
                   data-node={option.id === LOCAL_RUN_ON_ID ? '' : option.id}
-                  disabled={option.disabled}
+                  disabled={option.disabled && !option.offline}
+                  aria-disabled={option.offline}
                   title={option.reason}
                   aria-label={option.projects ? menuRowLabel(option.name, option.reason) : undefined}
-                  onClick={() => {
+                  onClick={option.offline ? undefined : () => {
                     // A computer whose list could not be read: the list is read again, and the menu stays open on it.
                     if (option.projects === 'failed') return device.onRetryProjects?.(option.id)
                     device.onSelect(option.id === LOCAL_RUN_ON_ID ? undefined : option.id as NodeId)
@@ -580,7 +581,8 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                   {option.projects === 'loading' ? <Spinner size={14} /> : <RowIcon size={16} aria-hidden="true" />}
                   <span>{option.name}</span>
                   {option.projects === 'failed' && <RefreshCw size={14} className="composer-workspace-menu-note" aria-hidden="true" />}
-                  {option.active && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
+                  {option.offline && <span className="composer-workspace-menu-note composer-workspace-menu-hint">Offline</span>}
+                  {option.active && !option.offline && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
                 </button>
               )
             })}

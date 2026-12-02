@@ -276,11 +276,10 @@ describe('device menu options', () => {
     expect(localDeviceName(undefined)).toBe('This computer')
   })
 
-  it('offers no Run on group, and no way to pick, with no other computer connected', () => {
+  it('hides Run on when there are no eligible computers and the draft has no remote pick', () => {
     const ignored = [
       device({ self: true }),
       device({ revoked: true }),
-      device({ state: 'closed' }),
       device({ state: 'connecting' })
     ]
     expect(connectedRemoteDevices(ignored)).toEqual([])
@@ -292,6 +291,13 @@ describe('device menu options', () => {
     expect(canPickComputer([], 'node-1' as Device['node'])).toBe(true)
     expect(buildDeviceMenu({ localName: 'Mac', devices: [], workspace: { ...workspace, node: 'node-1' as Device['node'] } }).runOn)
       .toEqual([{ id: 'local', name: 'Mac', active: false, disabled: false }])
+  })
+
+  it('shows Run on with an offline computer even when there is no project', () => {
+    const devices = [device({ name: 'Studio', state: 'closed' })]
+    const model = buildDeviceMenu({ localName: 'Mac', devices, workspace: { worktreeEnabled: false } })
+    expect(hasDeviceChoices(model)).toBe(true)
+    expect(model.runOn?.map(({ name, disabled }) => [name, disabled])).toEqual([['Mac', false], ['Studio', true]])
   })
 
   it('leaves phones out, and treats a device without a kind as a computer', () => {
@@ -358,12 +364,10 @@ describe('device menu options', () => {
     expect(menuRowLabel('Current checkout', undefined)).toBe('Current checkout')
   })
 
-  it('has choices only with a project or a pickable device', () => {
+  it('offers choices with a project or a pickable computer', () => {
     const noProject = { worktreeEnabled: false }
     expect(hasDeviceChoices(buildDeviceMenu({ localName: 'Mac', devices: [], workspace }))).toBe(true)
     expect(hasDeviceChoices(buildDeviceMenu({ localName: 'Mac', devices: [], workspace: noProject }))).toBe(false)
-    // This computer already selected and nothing else to pick changes nothing; a connected computer does.
-    expect(hasDeviceChoices(buildDeviceMenu({ localName: 'Mac', devices: [device({ state: 'closed' })], workspace: noProject }))).toBe(false)
     expect(hasDeviceChoices(buildDeviceMenu({ localName: 'Mac', devices: [device({})], workspace: noProject }))).toBe(true)
     // A computer that cannot be picked is not a choice.
     const lacking = device({ self: true, node: 'node-0' as Device['node'], caps: [] })
