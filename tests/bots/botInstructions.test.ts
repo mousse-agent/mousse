@@ -39,14 +39,12 @@ describe('BOT_BASE_INSTRUCTIONS', () => {
     expect(BOT_BASE_INSTRUCTIONS).not.toMatch(/shell commands/i)
   })
 
-  it('tells the chat to always say what it is doing in one line before a slow step, starting work and thread tools included', () => {
+  it('uses activity for routine work and hands off only the remaining steps', () => {
     const text = botInstructions({ name: 'Inbox helper', description: 'Mail.', lane: 'chat' })
-    expect(text).toContain('Before every step that takes a while (a search, a page, a long read, starting work, a thread tool), always write one short line first')
-    expect(text).toContain('Never start such a step without it.')
-    expect(text).toContain("before that call, write only your one-line status on what you're starting")
-    // It used to be optional, and the chat was told to write nothing before work_start: the dots then sat alone.
-    expect(text).not.toContain('you may write one short line')
-    expect(text).not.toContain('write no text before that call')
+    expect(text).toContain('Give a progress update when the owner asks or needs to act.')
+    expect(text).toContain('Hand off only the remaining checks or actions.')
+    expect(text).toContain('If a handoff was your only action, end with exactly [SILENT].')
+    expect(text).not.toContain('Before every step that takes a while')
   })
 
   it('keeps lists as files both lanes can change, with an index instead of a memory note per list', () => {
