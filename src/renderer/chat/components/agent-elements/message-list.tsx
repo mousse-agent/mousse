@@ -353,7 +353,7 @@ function TurnWorkStatus({
   // A turn with work to open always has its line, even when it has no time to show.
   if (durationMs == null && !end && !fold) return null;
   return (
-    <div className="turn-work" data-find-ignore>
+    <div className="turn-work turn-work-finished" data-find-ignore>
       {fold ? (
         <button
           ref={foldToggleRef}
@@ -370,7 +370,6 @@ function TurnWorkStatus({
       ) : (
         <div className="turn-work-label">{finished}</div>
       )}
-      <div className="turn-work-rule" aria-hidden="true" />
     </div>
   );
 }
