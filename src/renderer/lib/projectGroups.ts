@@ -42,8 +42,9 @@ export function groupProjects<P extends Groupable>(projects: readonly P[]): Proj
 
 /** A clone reply can fill in the origin of an earlier row for the same checkout. */
 export function withProjectReplyOrigin(row: Project, reply: Pick<Project, 'path' | 'repositoryOrigin'>): Project {
+  const known = projectOriginOf(row.repositoryOrigin)
   const origin = projectOriginOf(reply.repositoryOrigin)
-  return row.path === reply.path && row.repositoryOrigin === undefined && origin !== undefined
+  return row.path === reply.path && !known && origin !== undefined && known !== origin
     ? { ...row, repositoryOrigin: origin }
     : row
 }

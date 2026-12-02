@@ -103,7 +103,7 @@ it('keeps a clone on its qualified project when the list arrives just before its
     if (method === 'sourceControl.projectSource') return { repository: 'acme/web-app', repositoryOrigin }
     if (method === 'folders.browse') return { path: '/remote', parent: '/', folders: [{ name: 'lib', path: other.path }] }
     if (method !== 'sourceControl.clone') return undefined
-    useAppStore.getState().setProjects([mine, other, cloned])
+    useAppStore.getState().setProjects([mine, other, { ...cloned, repositoryOrigin: null }])
     return { project: { ...cloned, repositoryOrigin } }
   })
   await act(async () => root.render(createElement(OrchestratorChat)))
