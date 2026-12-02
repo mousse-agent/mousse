@@ -186,6 +186,10 @@ describe('work_start through the production registry', () => {
     const ended = await call(request, id)
     expect(ended).toMatchObject({ runId: first.runId, status: 'ended', note: expect.stringMatching(/already ended/i) })
     expect(rollUpChips([{ tool: 'work_start', input: request, result: ended }])).toMatchObject([{ text: 'already ended' }])
-    expect(chatOf(f, botId).find((row) => row.kind === 'run_report' && row.activationId === first.runId)?.replyTo?.id).toBe(turn.message.id)
+    // Work for a saved ask hands its findings back to the chat, which answers once the owner's turn has ended.
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    const reply = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.trigger.kind === 'manual' && row.trigger.workReply?.workId === first.runId)!
+    await runDispatch(f, reply.id, 1, { text: 'Vacuum A wins.' })
+    expect(chatOf(f, botId).find((row) => row.activationId === reply.id && row.text.includes('Vacuum A wins'))?.replyTo?.id).toBe(turn.message.id)
   })
 })

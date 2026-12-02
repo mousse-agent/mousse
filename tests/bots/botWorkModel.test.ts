@@ -63,7 +63,8 @@ describe('work on a model the owner named', () => {
   /** The owner's message, and its chat turn started. */
   async function chat(text: string, id: string) {
     const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: id })
-    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    // The turn the owner's message started: a notice turn (such as earlier work's reply) may run beside it.
+    const activation = f.store.activation(message.activationId!)!
     const started = await start(f, activation.id)
     memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: activation.id, sourceKey: 'bm:' + message.id, text })
     const saved = await call(activation.id, 'asks_save', { asks: [text] })
