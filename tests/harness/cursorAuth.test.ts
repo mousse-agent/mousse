@@ -28,14 +28,14 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
-function setup(handlers: ConstructorParameters<typeof FakeCursorHost>[0] = {}, options: { now?: () => number } = {}) {
+function setup(handlers: ConstructorParameters<typeof FakeCursorHost>[0] = {}, options: { now?: () => number; displayName?: string } = {}) {
   const stateDir = mkdtempSync(join(tmpdir(), 'mousse-cursor-auth-'))
   dirs.push(stateDir)
   const host = new FakeCursorHost({ me: (params) => ({ userId: params.apiKey === 'user-key' ? 7 : 42 }), models: () => ({ models: [{ id: 'gpt-5', displayName: 'GPT-5' }] }), ...handlers })
   const context: DriverContext = {
     instanceId: 'cursor:work',
     builtIn: false,
-    config: { home: 'default', displayName: 'Work' },
+    config: { home: 'default', displayName: options.displayName ?? 'Work' },
     env: instanceEnv({ instanceId: 'cursor:work', driver: 'cursor', configRevision: 0, searchPath: [], base: { PATH: process.env.PATH ?? '', CURSOR_API_KEY: 'ambient-key' } }),
     profileHome: stateDir,
     installationHome: stateDir,
@@ -131,6 +131,16 @@ describe('Cursor keys', () => {
     expect(await runtime.signIn!(session, '/tmp')).toMatchObject({ success: true })
     const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
     expect(select.options.map((option) => option.label)).toEqual(['Sign in with your Grok Build account', 'API key'])
+  })
+
+  it('names an entry saved under the old default name by its Grok Build name', async () => {
+    const { runtime, session, events } = setup({ login: () => ({ apiKey: 'minted-key' }) }, { displayName: 'Cursor 2' })
+    session.on('event', (event: ProviderLoginEvent) => {
+      if (event.type === 'select') session.respond({ sessionId: 'login-1', kind: 'select', value: 'account' })
+    })
+    await runtime.signIn!(session, '/tmp')
+    const select = events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>
+    expect(select.message).toBe('How do you sign in to Grok Build 2?')
   })
 
   it('falls back to the key fingerprint when Cursor cannot say who it belongs to, and refuses a key Cursor rejects', async () => {

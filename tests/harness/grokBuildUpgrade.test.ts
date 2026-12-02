@@ -73,6 +73,16 @@ describe('a saved Grok CLI entry', () => {
     expect(readFileSync(vault, 'utf8')).toBe('{"xai_api_key":"sealed"}')
   })
 
+  it('a rename keeps its stored switch as it was, and a model refresh fetches and stamps nothing', async () => {
+    const { harness, stored } = setup()
+    await harness.instances.configure('grok:work', { displayName: 'Old Grok' })
+    expect(stored()['grok:work']).toMatchObject({ driver: 'grok', enabled: true, config: { displayName: 'Old Grok' } })
+    const refreshed = await harness.instances.refreshModels('grok:work')
+    expect(refreshed.enabled.effective).toBe(false)
+    expect(refreshed.models.refreshedAt).toBeUndefined()
+    expect(refreshed.models.entries).toEqual([])
+  })
+
   it('refuses a chat on it with the way forward, before it reads as merely turned off', () => {
     const { harness } = setup()
     let error: unknown

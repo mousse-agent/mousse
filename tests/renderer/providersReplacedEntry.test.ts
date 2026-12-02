@@ -76,5 +76,12 @@ describe('Settings → Providers with a replaced entry', () => {
     const status = locked!.closest('.prov-item')!.querySelector('.prov-status')!
     expect(status.textContent).toBe('Disabled')
     expect(status.getAttribute('title')).toContain('Grok Build replaced it.')
+    // Opened, it has no Models section to refresh; Grok Build keeps its own.
+    await act(async () => { locked!.closest('.prov-item')!.querySelector<HTMLButtonElement>('.prov-item-hit')!.click() })
+    await settle()
+    expect(document.body.querySelector('.prov-models-section')).toBeNull()
+    await act(async () => { toggle('Grok Build')!.closest('.prov-item')!.querySelector<HTMLButtonElement>('.prov-item-hit')!.click() })
+    await settle()
+    expect(document.body.querySelector('.prov-models-section')).not.toBeNull()
   })
 })

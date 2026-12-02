@@ -5,6 +5,7 @@ import {
   legacyProviderForInstance,
   piInstanceId,
   piProviderIdOf,
+  replacedDriverOf,
   providerInstanceDisabled,
   providerInstanceUnknown,
   readProviderInstances,
@@ -162,7 +163,9 @@ export class ProviderInstanceService {
     const previous = options.revive ? undefined : seeded.instances[instanceId]
     // An OpenCode added as an ACP agent is written back as an ACP entry (`acpEntryForOpencode`).
     const written = acpEntryForOpencode(previous, entry) ?? entry
-    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: written.driver, enabled: written.enabled }
+    // An entry of a kind Mousse no longer runs only reads as off: its stored switch stays as it was, for older builds.
+    const keepSwitch = replacedDriverOf(written.driver) && isRecord(previous) && typeof previous.enabled === 'boolean'
+    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: written.driver, enabled: keepSwitch ? previous.enabled : written.enabled }
     if (written.config && Object.keys(written.config).length) next.config = { ...written.config }
     else delete next.config
     this.writeExplicit({

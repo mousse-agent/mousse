@@ -4279,9 +4279,10 @@ export class Harness implements HarnessGateway {
     return undefined
   }
 
-  /** Why a retired entry's models are left alone, or undefined for any other. */
+  /** Why a retired or replaced entry's models are left alone, or undefined for any other. */
   private retiredSkip(instanceId: string): string | undefined {
     const record = this.recordOrUndefined(instanceId)
+    if (record?.driver.replacedBy) return `Replaced by ${record.driver.replacedBy}`
     return record && retiredPrompt(record.driver, instanceId, record.config) ? 'Retired by this update' : undefined
   }
 
