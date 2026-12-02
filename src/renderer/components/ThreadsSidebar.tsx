@@ -983,7 +983,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   useEffect(() => { useThreadFilterStore.getState().load(filterProfileId) }, [filterProfileId])
   const filterQuery = useThreadFilterStore((s) => s.query)
   const filterShow = useThreadFilterStore((s) => s.show)
-  const filterProjectId = useThreadFilterStore((s) => s.projectId)
+  const savedFilterProjectId = useThreadFilterStore((s) => s.projectId)
+  const filterProjectId = savedFilterProjectId === null ? null : groupOf.get(savedFilterProjectId) ?? savedFilterProjectId
   const filterBotId = useThreadFilterStore((s) => s.botId)
   const filterComputerIds = useThreadFilterStore((s) => s.computerIds)
   const hiddenProjectIds = useThreadFilterStore((s) => s.hiddenProjects)

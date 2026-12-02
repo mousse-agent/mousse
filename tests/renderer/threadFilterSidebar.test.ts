@@ -97,6 +97,19 @@ const subItem = (label: string) => [...document.querySelectorAll<HTMLElement>('[
 const subTicked = (label: string) => subItem(label)?.getAttribute('aria-checked')
 
 describe('the sidebar filter', () => {
+  it('keeps the selected project visible when its checkout joins another project row', () => {
+    const here = projects[0]!
+    const there = { ...here, id: 'nod_mac:there', node: 'nod_mac', name: 'mousse on Mac' }
+    const remote = thread('nod_mac:t9', 'Remote work', { node: there.node, projectId: there.id })
+    show('threads', [threads[0]!, remote], [here, there])
+    act(() => useThreadFilterStore.getState().setProject(there.id))
+    expect(listed()).toEqual([remote.id])
+
+    act(() => useAppStore.setState({ projects: [here, { ...there, sameAs: here.id }] }))
+    expect(listed()).toEqual(expect.arrayContaining([threads[0]!.id, remote.id]))
+    expect(chips()).toEqual([here.name])
+  })
+
   it('typing narrows by title, project or bot; a suggested project becomes a chip below the field', () => {
     show()
     expect(listed()).toEqual(['t1', 't2'])
