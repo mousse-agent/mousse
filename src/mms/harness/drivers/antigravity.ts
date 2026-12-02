@@ -139,6 +139,7 @@ export function antigravityDriver(options: {
         adapter: antigravityAdapter(() => service),
         // Only this entry's native agy launch can switch off its customizations on a bot turn.
         botAuthority: () => service.supportsBotTurns(),
+        supportsTelemetry: (binaryPath) => service.supportsTelemetry(binaryPath),
         configured: () => service.configured(),
         configuredProvider: () => service.configuredProvider(),
         llmProvider: () => service.llmProvider(),

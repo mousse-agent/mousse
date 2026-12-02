@@ -16,6 +16,7 @@ import { CliVersionCache } from '../src/mms/harness/cliConfig'
 import { LoginSession } from '../src/mms/providers/LoginSession'
 import type { ProviderLoginEvent } from '../src/shared/providerAuth'
 import type { DriverContext } from '../src/mms/harness/driver'
+import { testHarness } from '../src/mms/run/testkit/harness'
 
 // An earlier 1.1.1 install is recognised by its real sizes; here a test names where one is.
 const legacy = vi.hoisted(() => ({ path: undefined as string | undefined }))
@@ -149,6 +150,31 @@ const turn = { threadId: 'thread', model: 'account-model', prompt: 'hello', onTe
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('which Antigravity runs', () => {
+  it.each(['manual', 'fallback'] as const)('reports no telemetry switch for the %s legacy server', async (source) => {
+    const { driver, home, paths } = setup(source === 'manual' ? { manual: 'legacy' } : {})
+    if (source === 'fallback') legacy.path = paths.manualLegacy
+    const harness = testHarness({ drivers: [driver], profileHome: home })
+    try {
+      const entries = await harness.instances.snapshots({ kind: 'device' })
+      expect(entries.find((entry) => entry.instanceId === 'antigravity')?.telemetry).toEqual({ setting: 'none' })
+      await expect(harness.instances.configure('antigravity', { telemetry: 'off' })).rejects.toThrow(/no telemetry switch/)
+    } finally {
+      await harness.stop()
+    }
+  })
+
+  it('refuses to turn telemetry off and select the legacy server in the same save', async () => {
+    const { driver, home, paths } = setup({ manual: 'agy' })
+    const harness = testHarness({ drivers: [driver], profileHome: home })
+    try {
+      await expect(harness.instances.configure('antigravity', { binaryPath: paths.manualLegacy, telemetry: 'off' })).rejects.toThrow(/no telemetry switch/)
+      const entry = await harness.instances.configure('antigravity', { telemetry: 'off' })
+      expect(entry.telemetry).toMatchObject({ setting: 'off', args: ['--disable-telemetry'] })
+    } finally {
+      await harness.stop()
+    }
+  })
+
   // Every source that can be present, and the one that must run. The 1.1.1 server runs only from a
   // manual path, or from an earlier install until agy is installed.
   it.each([

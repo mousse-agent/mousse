@@ -327,6 +327,8 @@ export interface DriverRuntime {
   readonly adapter: ProviderAdapter
   /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
   botAuthority?(): boolean
+  /** Whether the selected executable supports the driver's telemetry switch. Pass a pending executable change when saving. */
+  supportsTelemetry?(binaryPath?: string | null): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
