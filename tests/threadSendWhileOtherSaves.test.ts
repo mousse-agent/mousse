@@ -278,8 +278,10 @@ it('closes a command a previous daemon left running, on disk and in the session,
   mms.threads.forgetThreadData(b)
   await window('orchestrator.send', { threadId: b, content: 'hello', mode: 'agent', clientRequestId: 'stale' })
   const saved = mms.threads.loadThreadData(b).messages.find((item) => item.id === 'cmd')
-  expect(saved?.activity?.status).not.toBe('running')
-  expect(mms.orchestrator.getMessagesForPersistence(b).find((item) => item.id === 'cmd')?.activity?.status).toBe(saved?.activity?.status)
+  const inSession = mms.orchestrator.getMessagesForPersistence(b).find((item) => item.id === 'cmd')
+  const repaired = { id: 'cmd', activity: { status: 'interrupted', interruptedBy: 'daemon_restart' } }
+  expect(saved).toMatchObject(repaired)
+  expect(inSession).toMatchObject(repaired)
 }, 60_000)
 
 it('hydrates the latest tasks if another writer updated them before a transcript repair', async () => {

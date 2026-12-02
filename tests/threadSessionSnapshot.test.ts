@@ -4,7 +4,7 @@
  * before it can be read (an older build's writes kept aside), there is no snapshot and the session loads the synchronous
  * way, which reads it as it is now.
  */
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -199,6 +199,25 @@ it('leaves a thread an older build wrote after its import to the synchronous loa
   expect(await restarted.readSessionSnapshot(id)).toBeUndefined()
   expect(ids(restarted.loadThreadData(id).messages)).toEqual(['m1'])
   expect(readdirSync(join(dir, 'legacy-json'))).toHaveLength(1)
+})
+
+it('preserves a legacy write that lands while the transcript is loading', async () => {
+  const { threads, path } = open(false)
+  const id = threads.createThread('Old', undefined, undefined, { started: true }).id
+  threads.mutateThreadData(id, () => ({ messages: [message('m1')] }))
+  const dir = threads.getThreadDir(id)
+  const imported = open(true, path).threads
+  expect(await imported.importThreadStorage(id)).toMatchObject({ status: 'imported' })
+
+  const reopened = open(true, path).threads
+  const legacy = JSON.stringify({ schemaVersion: 1, messages: [message('m1'), message('old-write')] })
+  whileRead(() => writeFileSync(join(dir, 'conversation-state.json'), legacy))
+
+  expect(await reopened.readSessionSnapshot(id)).toBeUndefined()
+  expect(ids(reopened.loadThreadData(id).messages)).toEqual(['m1'])
+  const backupRoot = join(dir, 'legacy-json')
+  const [backup] = readdirSync(backupRoot)
+  expect(readFileSync(join(backupRoot, backup, 'conversation-state.json'), 'utf8')).toBe(legacy)
 })
 
 it('leaves a thread still on JSON files to the synchronous load', async () => {

@@ -2330,10 +2330,6 @@ export class ThreadDataStore extends EventEmitter {
       pending = next === pending ? undefined : next
     }
     const db = this.threadDb()
-    if (!this.downgradeChecked.has(threadDir)) {
-      const recorded = await db.client.call('getInfoValue', threadDir, 'jsonFingerprint')
-      if (recorded && !sameFingerprint(legacyFingerprint(threadDir), JSON.parse(recorded) as FileStamp[])) return undefined
-    }
     const identity = { threadId: id, threadDir, lifecycle: lifecycleIdentity(lifecycle) }
     let databaseStamp = threadDbStampOf(threadDir, { ignoreEmptyWal: true })
     let revision = await db.refresh(threadDir)
@@ -2347,6 +2343,12 @@ export class ThreadDataStore extends EventEmitter {
     if (!revision) return undefined
     const read = { ...identity, databaseStamp, revision }
     if (!this.isSessionSnapshotCurrent(read)) return undefined
+    if (!this.downgradeChecked.has(threadDir)) {
+      const recorded = await db.client.call('getInfoValue', threadDir, 'jsonFingerprint')
+      if (!this.isSessionSnapshotCurrent(read)) return undefined
+      // An older build can write these files while the transcript is loading without changing SQLite.
+      if (recorded && !sameFingerprint(legacyFingerprint(threadDir), JSON.parse(recorded) as FileStamp[])) return undefined
+    }
     const stored = db.loadAt(revision)
     const state = db.stateAt(revision)
     if (!stored || !state) return undefined
