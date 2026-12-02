@@ -71,6 +71,20 @@
       "expiresAt": "2026-12-02T04:12:59.399Z"
     },
     {
+      "task": "fix-bot-inline-screenshots",
+      "session": "Animatrix-678567",
+      "machine": "Animatrix",
+      "branch": "fix-bot-inline-screenshots",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/run/mcp/appTools/bots.ts",
+        "src/shared/bots/personal/catalogue.ts"
+      ],
+      "claimedAt": "2026-12-02T03:05:48.253Z",
+      "expiresAt": "2026-12-02T05:05:48.253Z"
+    },
+    {
       "task": "fix-bot-message-sender-look",
       "session": "Animatrix-50d9d7",
       "machine": "Animatrix",
