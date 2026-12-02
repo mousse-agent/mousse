@@ -1136,8 +1136,8 @@ export class Harness implements HarnessGateway {
     this.catalog = {
       models: (instanceId) => {
         const record = this.record(instanceId, { allowDisabled: true })
-        // A retired entry offers no model to choose, custom ones included (its prefs are kept).
-        return retiredPrompt(record.driver, instanceId, record.config) ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
+        // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
+        return retiredPrompt(record.driver, instanceId, record.config) || record.driver.replacedBy ? [] : modelsWithPrefs(record.runtime.models(), this.prefs.get(instanceId))
       },
       customModel: (instanceId, modelId) => {
         const prefs = this.prefs.get(instanceId)
@@ -1181,7 +1181,10 @@ export class Harness implements HarnessGateway {
     const target = this.movedTarget(named)
     // A retired entry is refused for every purpose, before it reads as turned off: turning it on
     // would not help. Reading or stopping work (`allowDisabled`) is not refused.
-    if (!options.allowDisabled) this.refuseRetiredId(target ?? named)
+    if (!options.allowDisabled) {
+      this.refuseRetiredId(target ?? named)
+      this.refuseReplacedId(target ?? named)
+    }
     const resolved = this.instanceMap.resolve(target ?? named, { allowDisabled: options.allowDisabled })
     const driver = this.drivers.get(resolved.entry.driver)
     if (!driver) fail('bad_request', `No provider adapter for driver ${resolved.entry.driver} (instance ${resolved.instanceId}).`)
@@ -2005,7 +2008,9 @@ export class Harness implements HarnessGateway {
     // when the account read now is the binding's: an account that cannot be read now may be another
     // one. Sessions from before bindings existed resume only in the user's own home.
     const verified = binding.accountId === undefined || accountId === binding.accountId
-    const resumable = previous !== undefined && previous.instanceId === binding.instanceId &&
+    // Only a session of the same kind of agent resumes: an id that once named another kind (a Grok CLI entry's) never
+    // hands that session to this one.
+    const resumable = previous !== undefined && previous.instanceId === binding.instanceId && previous.driver === binding.driver &&
       previous.homeId === binding.homeId && previous.configRevision === binding.configRevision &&
       previous.accountGeneration === binding.accountGeneration &&
       binding.accountId !== undefined && previous.accountId === binding.accountId && accountId === binding.accountId
@@ -2822,6 +2827,9 @@ export class Harness implements HarnessGateway {
     if (state.probing) return state.probing
     // Its executable is being replaced: the check after the update reads the new one.
     if (this.beingReplaced(instanceId)) return Promise.resolve()
+    // A kind Mousse no longer runs has nothing to check.
+    const stored = this.instanceMap.get(instanceId)
+    if (stored && this.drivers.get(stored.driver)?.replacedBy) return Promise.resolve()
     let upgraded = false
     let detectedSignIn = false
     let listedModels = false
@@ -2892,7 +2900,7 @@ export class Harness implements HarnessGateway {
       })
       .finally(() => {
         state.probing = undefined
-        // A version the runtime has not seen may start background work of its own (Grok's held check); a check for
+        // A version the runtime has not seen may start background work of its own (`DriverRuntime.probed`); a check for
         // Mousse's own model listings (the startup and scheduled passes) does not.
         if (!this.stopped && !options.quiet && state.lastGood && state.result === state.lastGood) {
           try {
@@ -2948,9 +2956,11 @@ export class Harness implements HarnessGateway {
       : undefined
     // A retired entry runs nothing and keeps asking to move (it offers no sign-in) until it moved.
     const retired = retiredPrompt(driver, instanceId, record.config)
-    const nextStep: NextStep | undefined = retired ? { action: 'move', label: 'Move', title: retired.title, detail: retired.detail } : signInStep
-    // A retired entry offers no model to choose, custom ones included (its prefs are kept).
-    const entries = retired ? [] : modelsWithPrefs(listed, prefs)
+    // A kind Mousse no longer runs offers nothing to do: it stays off, and a chat on it picks another provider.
+    const replaced = driver.replacedBy
+    const nextStep: NextStep | undefined = retired ? { action: 'move', label: 'Move', title: retired.title, detail: retired.detail } : replaced ? undefined : signInStep
+    // A retired or replaced entry offers no model to choose, custom ones included (its prefs are kept).
+    const entries = retired || replaced ? [] : modelsWithPrefs(listed, prefs)
     this.names.remember(instanceId, entries)
     const names = this.unlistedNames(instanceId, entries)
     return {
@@ -2971,7 +2981,9 @@ export class Harness implements HarnessGateway {
       },
       runs: retired
         ? { state: 'no', message: `${retired.title}. ${retired.detail}` }
-        : shown?.runs ?? { state: 'unknown' },
+        : replaced
+          ? { state: 'no', failure: 'replaced', message: `${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.` }
+          : shown?.runs ?? { state: 'unknown' },
       auth: {
         state: auth.state,
         // Keyed by its salted hash: the vendor's account id never leaves the gateway.
@@ -2998,7 +3010,7 @@ export class Harness implements HarnessGateway {
         entries,
         ...(names ? { names } : {}),
         source: listed.length ? (models?.live || (runtime.modelsRefreshedAt && refreshedAt) ? 'live' : 'cached') : prefs.custom.length ? 'manifest' : 'none',
-        canAddCustom: driver.customModels && !retired,
+        canAddCustom: driver.customModels && !retired && !replaced,
         ...(refreshedAt ? { refreshedAt } : {}),
         ...(models?.error ? { error: models.error } : {})
       },
@@ -3434,6 +3446,7 @@ export class Harness implements HarnessGateway {
   private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
     const driver = this.drivers.get(input.driver)
     if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    if (driver.replacedBy) return harnessFail('unsupported', `${driver.label} no longer runs in Mousse. Add ${driver.replacedBy} instead.`)
     const patch = input.config ?? {}
     if (input.signIn === 'ambient') {
       // Cloud credentials are checked before anything is written: a failed check adds no entry.
@@ -3823,6 +3836,22 @@ export class Harness implements HarnessGateway {
     if (prompt) throw retiredError(this.displayName(record), prompt, record.instanceId)
   }
 
+  /**
+   * An entry of a kind Mousse no longer runs (`HarnessDriver.replacedBy`) is refused with where to go, before it reads
+   * as turned off: turning it on would not help. An unknown id is left to the caller.
+   */
+  private refuseReplacedId(instanceId: string): void {
+    const entry = this.instanceMap.get(instanceId)
+    const driver = entry && this.drivers.get(entry.driver)
+    if (!entry || !driver?.replacedBy) return
+    const name = this.storedName(instanceId, entry)
+    throw harnessAppError({
+      code: 'provider_retired',
+      message: `${name} no longer runs in Mousse: ${driver.replacedBy} replaced it. Choose ${driver.replacedBy} or another model to keep chatting. Your chats stay.`,
+      instanceId
+    })
+  }
+
   /** `refuseRetired` for an instance id, turned off or not (an unknown id is left to the caller). */
   private refuseRetiredId(instanceId: string): void {
     const entry = this.instanceMap.get(instanceId)
@@ -4150,8 +4179,11 @@ export class Harness implements HarnessGateway {
 
   private async setEnabled(instanceId: string, enabled: boolean): Promise<InstanceSnapshot> {
     const record = this.record(instanceId, { allowDisabled: true })
+    if (enabled && record.driver.replacedBy)
+      harnessFail('unsupported', `${this.displayName(record)} no longer runs in Mousse, so it stays off. Use ${record.driver.replacedBy} instead.`, instanceId)
     const wasEnabled = record.entry.enabled
-    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled })
+    // The switch is what was asked: a replaced entry turned off on purpose stays off for an older build too.
+    this.instanceMap.setEntry(instanceId, { ...record.entry, enabled }, { switchSet: true })
     if (enabled) {
       // Attempts a turn off cancelled stay cancelled; new ones wait for its stops to drain (`admitTurn`).
       delete record.stopped
@@ -4248,9 +4280,10 @@ export class Harness implements HarnessGateway {
     return undefined
   }
 
-  /** Why a retired entry's models are left alone, or undefined for any other. */
+  /** Why a retired or replaced entry's models are left alone, or undefined for any other. */
   private retiredSkip(instanceId: string): string | undefined {
     const record = this.recordOrUndefined(instanceId)
+    if (record?.driver.replacedBy) return `Replaced by ${record.driver.replacedBy}`
     return record && retiredPrompt(record.driver, instanceId, record.config) ? 'Retired by this update' : undefined
   }
 

@@ -32,7 +32,7 @@ export interface RouteFacts {
 }
 
 /** A route's name. */
-export type OneShotRouteId = 'pi:direct' | 'pi:worker' | 'acp:generic' | 'acp:antigravity' | 'acp:grok' | 'claude:cli' | 'codex:direct' | 'codex:app_server' | 'opencode:sealed' | 'cursor:sdk' | 'grok:direct'
+export type OneShotRouteId = 'pi:direct' | 'pi:worker' | 'acp:generic' | 'acp:antigravity' | 'claude:cli' | 'codex:direct' | 'codex:app_server' | 'opencode:sealed' | 'cursor:sdk'
 
 export interface OneShotRoute {
   id: OneShotRouteId
@@ -41,7 +41,7 @@ export interface OneShotRoute {
 
 /**
  * What a driver says about one model of one entry (`HarnessDriver.oneShotRoute`). `runsAs`: the model the route sends
- * in place of the one chosen (Grok's "Agent default" on its API key: the model it resolves to), shown in the listing.
+ * in place of the one chosen (an agent's default that stands for a named model), shown in the listing.
  */
 export type OneShotRouteDecision = { route: OneShotRoute; runsAs?: string } | { refused: string }
 

@@ -35,7 +35,7 @@ export interface DriverInfo {
   customCommand?: boolean
   addLabel?: string
   /**
-   * Runs on what ships with Mousse (Cursor's SDK): there is no executable to find, and no
+   * Runs on what ships with Mousse (Grok Build's SDK): there is no executable to find, and no
    * arguments or variables to set. Its sign-in is a key Mousse keeps.
    */
   bundled?: boolean
@@ -66,6 +66,8 @@ export interface DriverInfo {
    * with its defaults and starts that sign-in at once; Configure manually stays beside it.
    */
   signInLabel?: string
+  /** Mousse no longer runs it: saved entries stay, turned off, and the Add dialog never offers it. */
+  replaced?: boolean
 }
 
 /** The entry runs Mousse's own Codex download with Sign in with ChatGPT. */
@@ -113,24 +115,25 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     signInLabel: 'Continue with Google'
   },
   cursor: {
-    label: 'Cursor',
-    iconId: 'cursor',
+    label: 'Grok Build',
+    iconId: 'xai',
     family: 'agent',
-    description: "Cursor's agent, signed in with your Cursor account or an API key. Cursor approves its tools itself.",
+    description: 'The Grok Build agent (formerly Cursor), signed in with your Grok Build account or an API key. Grok Build approves its tools itself.',
     multiInstance: true,
     customModels: false,
     bundled: true,
-    signInLabel: 'Continue with Cursor'
+    signInLabel: 'Continue with Grok Build'
   },
+  // The Grok CLI, which ran over ACP until Grok Build replaced it: saved entries only.
   grok: {
-    label: 'Grok',
+    label: 'Grok CLI',
     iconId: 'xai',
     family: 'agent',
-    description: "xAI's Grok CLI, signed in with your Grok account or an xAI API key. Grok asks Mousse before it runs a tool.",
+    description: 'Replaced by Grok Build.',
     multiInstance: true,
     customModels: false,
     homeHint: '~/.grok',
-    signInLabel: 'Continue with Grok'
+    replaced: true
   },
   opencode: {
     label: 'OpenCode',

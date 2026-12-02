@@ -238,7 +238,7 @@ describe('retired legacy-only Pi connections', () => {
   it.each([false, true])('startup, the providers page and the usage page make no request (sign-in expired: %s)', async (expired) => {
     const profile = await upgraded({ expired })
     const snapshots = await settledSnapshots(profile)
-    for (const [instanceId, target] of [['pi:openai-codex', 'Codex'], ['pi:cursor', 'Cursor']] as const) {
+    for (const [instanceId, target] of [['pi:openai-codex', 'Codex'], ['pi:cursor', 'Grok Build']] as const) {
       const snapshot = snapshots.find((entry) => entry.instanceId === instanceId)!
       // The record and its sign-in as stored; nothing runs, and Move is the next step.
       expect(snapshot).toMatchObject({ driver: 'pi', enabled: { device: true }, auth: { state: 'signed_in' }, runs: { state: 'no' } })
@@ -314,7 +314,7 @@ describe('retired legacy-only Pi connections', () => {
     await expect(profile.harness.instances.signIn('pi:cursor', 'api_key')).rejects.toMatchObject({ code: 'provider_retired' })
     expect(await profile.providerAuth.runApiKeyLogin(new LoginSession('retired-key'), 'openai-codex')).toMatchObject({ success: false, error: expect.stringContaining('Move it to Codex') })
     expect(await profile.providerAuth.runOAuthLogin(new LoginSession('retired-oauth'), 'openai-codex')).toMatchObject({ success: false })
-    await expect(profile.providerAuth.setApiKey('cursor', 'typed-key')).rejects.toThrow('Move it to Cursor')
+    await expect(profile.providerAuth.setApiKey('cursor', 'typed-key')).rejects.toThrow('Move it to Grok Build')
     expect(profile.authUnchanged()).toBe(true)
     expect(requests).toEqual([])
   })

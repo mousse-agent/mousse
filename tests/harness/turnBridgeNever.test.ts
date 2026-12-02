@@ -13,7 +13,6 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { answerPermission, APPROVALS_REFUSED_MESSAGE, classifyGenericOption, QUESTIONS_REFUSED_MESSAGE, questionsPrompter, refusingPrompter, writeWorkspaceFile, type AcpRequestScope, type PermissionPrompter } from '../../src/mms/harness/acp/permissions'
-import { answerXaiQuestions } from '../../src/mms/harness/acp/xai'
 import type { TurnSpec } from '../../src/mms/harness/gateway'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
@@ -141,17 +140,6 @@ describe('ACP file writes and Grok questions under `never`', () => {
     await writeWorkspaceFile(questions, scope, { sessionId: 's', path: join(cwd, 'a.txt'), content: 'x' }, 'Antigravity')
     expect(asked).toHaveBeenCalledOnce()
     expect(existsSync(join(cwd, 'a.txt'))).toBe(true)
-  })
-
-  it('Grok ask_user_question is cancelled without asking under `never`, and asked under `ask`', async () => {
-    const questions = new UserQuestionService()
-    const asked = vi.spyOn(questions, 'requestAnswers').mockResolvedValue({ q0: 'option-0' })
-    const params = { questions: [{ question: 'Which file?', options: [{ label: 'a.ts' }] }] }
-    const base = { threadId: 'thread-1', cwd: '/work', aborted: () => false, throwIfAborted: noop }
-    expect(await answerXaiQuestions(questions, { ...base, approvals: 'never' }, params)).toEqual({ outcome: 'cancelled' })
-    expect(asked).not.toHaveBeenCalled()
-    expect(await answerXaiQuestions(questions, base, params)).toEqual({ outcome: 'accepted', answers: { 'Which file?': ['a.ts'] } })
-    expect(asked).toHaveBeenCalledOnce()
   })
 })
 

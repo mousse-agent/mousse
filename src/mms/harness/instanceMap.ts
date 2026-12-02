@@ -5,6 +5,7 @@ import {
   legacyProviderForInstance,
   piInstanceId,
   piProviderIdOf,
+  replacedDriverOf,
   providerInstanceDisabled,
   providerInstanceUnknown,
   readProviderInstances,
@@ -149,7 +150,7 @@ export class ProviderInstanceService {
    * A removed (tombstoned) instance takes no entry, except with `revive` (an explicit add): then a
    * fresh entry replaces any stale one and the tombstone goes, in the same write.
    */
-  setEntry(instanceId: string, entry: ProviderInstanceConfig, options: { revive?: boolean } = {}): void {
+  setEntry(instanceId: string, entry: ProviderInstanceConfig, options: { revive?: boolean; switchSet?: boolean } = {}): void {
     if (!instanceId || instanceId === '__proto__' || instanceId === 'constructor' || instanceId === 'prototype')
       throw new Error(`Invalid provider instance id "${instanceId}"`)
     const { stored, readable } = this.readStored()
@@ -162,7 +163,10 @@ export class ProviderInstanceService {
     const previous = options.revive ? undefined : seeded.instances[instanceId]
     // An OpenCode added as an ACP agent is written back as an ACP entry (`acpEntryForOpencode`).
     const written = acpEntryForOpencode(previous, entry) ?? entry
-    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: written.driver, enabled: written.enabled }
+    // An entry of a kind Mousse no longer runs only reads as off: its stored switch stays as it was, for older builds,
+    // unless this write sets the switch itself (`switchSet`: turned off on purpose).
+    const keepSwitch = !options.switchSet && replacedDriverOf(written.driver) && isRecord(previous) && typeof previous.enabled === 'boolean'
+    const next: Record<string, unknown> = { ...(isRecord(previous) ? previous : {}), driver: written.driver, enabled: keepSwitch ? previous.enabled : written.enabled }
     if (written.config && Object.keys(written.config).length) next.config = { ...written.config }
     else delete next.config
     this.writeExplicit({

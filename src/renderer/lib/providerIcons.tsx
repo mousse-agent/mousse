@@ -12,7 +12,6 @@ import cerebrasAsset from '../assets/provider-icons/cerebras-color.svg'
 import cloudflareAsset from '../assets/provider-icons/cloudflare-color.svg'
 import cohereAsset from '../assets/provider-icons/cohere-color.svg'
 import copilotAsset from '../assets/provider-icons/copilot-color.svg'
-import cursorAsset from '../assets/provider-icons/cursor.svg'
 import deepseekAsset from '../assets/provider-icons/deepseek-color.svg'
 import fireworksAsset from '../assets/provider-icons/fireworks-color.svg'
 import githubAsset from '../assets/provider-icons/github.svg'
@@ -181,7 +180,6 @@ const PROVIDER_ASSET_ICONS: Record<string, ProviderAsset> = {
   cloudflare: { src: cloudflareAsset },
   cohere: { src: cohereAsset },
   copilot: { src: copilotAsset },
-  cursor: { src: cursorAsset, monochrome: true },
   deepseek: { src: deepseekAsset },
   fireworks: { src: fireworksAsset },
   github: { src: githubAsset, monochrome: true },
@@ -448,7 +446,8 @@ export function providerMakerId(providerId: string): string {
  */
 const ACP_AGENT_BRANDS: Readonly<Record<string, string>> = {
   'antigravity-acp': 'antigravity',
-  cursor: 'cursor',
+  // Cursor's agent is now Grok Build.
+  cursor: 'xai',
   gemini: 'google',
   'github-copilot-cli': 'copilot',
   'glm-acp-agent': 'zhipu',
@@ -511,7 +510,8 @@ export function normalizeProviderId(providerId: string): string {
   if (id.includes('xiaomi')) return 'xiaomi'
   if (id.includes('zhipu') || id.includes('glm')) return 'zhipu'
   if (id === 'zai' || id.startsWith('zai-') || id.includes('z-ai')) return 'zai'
-  if (id === 'cursor' || id.includes('cursor')) return 'cursor'
+  // Cursor is now Grok Build, under the Grok mark.
+  if (id === 'cursor' || id.includes('cursor')) return 'xai'
   return id
 }
 

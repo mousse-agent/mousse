@@ -77,26 +77,10 @@ export const OPENCODE_CONSOLE_FACTS: RouteFacts = Object.freeze({ ...OPENCODE_SE
 export const OPENCODE_FREE_FACTS: RouteFacts = Object.freeze({ ...OPENCODE_SEALED_FACTS, tools: 'refused_before_run' })
 
 /**
- * Cursor (`cursor:sdk`): a host process of its own for the request, in its place, separate from the host that runs
+ * Grok Build (`cursor:sdk`): a host process of its own for the request, in its place, separate from the host that runs
  * turns. One agent with no built-in tool (`tools: []`, sent as an empty `x-cursor-agent-allowed-tools`), no settings
  * layer (`settingSources: []`: no rules, skills, hooks or MCP servers of the user's or a project's) and the SDK's
  * retries off (`enableAgentRetries: false`): one request on the wire on 429 and 503, counted at a stub, and no user
  * config loaded, shown in `tests/cursorOneShotEffects.test.ts`. Held.
  */
 export const CURSOR_SDK_FACTS: RouteFacts = Object.freeze({ tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'sealed_host', audience: 'any' })
-
-/**
- * Grok with an xAI API key (`grok:direct`): one request with no tools to xAI's API, in Mousse's process, with the key
- * Grok would use. No retry (one request on the wire on 429 and 503, counted at a stub, `tests/grokOneShot.test.ts`);
- * Mousse builds the request, so nothing of Grok's setup is in it (its config, instructions or MCP servers; shown against
- * Grok's own run in the same home, `tests/grokOneShotEffects.test.ts`). Held.
- */
-export const GROK_DIRECT_FACTS: RouteFacts = Object.freeze({ tools: 'none_offered', attempts: 'one', isolation: 'verified', launch: 'in_process', audience: 'any' })
-
-/**
- * Grok with its account sign-in (`acp:grok`): `acpOneShot` with the preset's inputs (`grok/oneShot.ts`): a Grok home of
- * the request's own whose config denies every tool and sends nothing again, the entry's own `auth.json` read in place,
- * and every source Grok reads from other agents' setups off. Grok's own tools are still offered and its retries are
- * not counted here: best-effort, as any ACP agent.
- */
-export const GROK_ACP_FACTS: RouteFacts = GENERIC_ACP_FACTS

@@ -46,7 +46,7 @@ import { AcpRegistry } from './harness/agents/registry'
 import { claudeCodeDriver } from './harness/drivers/claudeCode'
 import { codexDriver } from './harness/drivers/codex'
 import { cursorDriver } from './harness/drivers/cursor'
-import { grokDriver } from './harness/drivers/grok'
+import { replacedGrokDriver } from './harness/drivers/replacedGrok'
 import { opencodeDriver } from './harness/drivers/opencode'
 import { piDriver } from './harness/drivers/pi'
 import { findPiRuntime, piRpcProfileOptions } from './harness/drivers/pi/profile'
@@ -815,7 +815,7 @@ export class MmsProfileServices {
         antigravityDriver({ builtIn: () => this.antigravity }),
         acpDriver({ agents: agentInstalls }),
         cursorDriver(),
-        grokDriver({ agents: agentInstalls }),
+        replacedGrokDriver(),
         opencodeDriver({ agents: agentInstalls, registry: agentRegistry })
       ],
       // Search, and the icons snapshots carry (cached under `<installationHome>/agents/icons`).

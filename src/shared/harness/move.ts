@@ -4,13 +4,13 @@ import type { InstanceSnapshot } from './status'
 /**
  * Model APIs that now run as an agent (agent CLIs plan §5): a connected `pi:<provider>` entry offers
  * "Move…" to the agent kind named here. The table is data: each agent PR adds its own row
- * (`cursor: 'cursor'`, `xai: 'grok'`) with its copy, and nothing else branches on it.
+ * (`cursor: 'cursor'`) with its copy, and nothing else branches on it.
  */
 export const FOLDED_INTO_AGENT: Readonly<Record<string, HarnessDriverKind>> = Object.freeze({
   // Claude runs through Claude Code only: an Anthropic API key moves to Claude Code on that key.
   anthropic: 'claude',
+  // Cursor's model API moves to Grok Build (the `cursor` kind).
   cursor: 'cursor',
-  xai: 'grok',
   'openai-codex': 'codex'
 })
 

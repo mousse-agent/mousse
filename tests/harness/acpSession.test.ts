@@ -21,7 +21,6 @@ import type { ContinuationInfo, ProviderTaskEnd } from '../../src/mms/harness/dr
 import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
 import { BACKGROUND_SUMMARY } from '../../src/shared/agentActivity'
 import { GENERIC_ACP_CAPS } from '../../src/mms/harness/acp/presets/generic'
-import { GROK_CAPS } from '../../src/mms/harness/acp/presets/grok'
 import { holdControl } from '../support/steerHoldControl'
 import { transcriptSink } from '../support/transcriptSink'
 
@@ -846,93 +845,6 @@ describe('ACP sessions', () => {
       await turn.result
       expect(agent.cancels).toEqual(['native-1'])
       order(turn.events(), 'tool:complete:call-1', 'awaiting:tool-1:true', `drain:${STEER}`, `accepted:${STEER}@drain-1`)
-    })
-
-    it('Grok, with its measured window: an agent\'s steer goes in about 100 ms after the tool\'s result when the agent shows nothing', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeGreaterThanOrEqual(100 - 10)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok\'s subagent call is never waited on: a steer while only the subagent runs cuts', async () => {
-      const subagentStarted = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          subagentStarted.open()
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await subagentStarted.opened
-      turn.hold.steer(STEER)
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
-    })
-
-    it('Grok: a subagent reporting progress does not keep an agent\'s steer held after the turn\'s own tool ends', async () => {
-      const toolStarted = gate()
-      const finishTool = gate()
-      const agent = scriptedAgent({
-        prompt: async (text, ctx) => {
-          if (text !== 'work') {
-            await ctx.notify(`then ${text}`)
-            return 'end_turn'
-          }
-          await ctx.update({ sessionUpdate: 'tool_call', toolCallId: 'sub-1', title: 'research', name: 'start_subagent', status: 'in_progress' })
-          await ctx.update(toolCall('call-1'))
-          toolStarted.open()
-          await finishTool.opened
-          await ctx.update(toolDone('call-1'))
-          // The subagent reports progress every 40 ms for a second, longer than Grok's 100 ms window many times over.
-          let cancelled = false
-          void ctx.cancelled.then(() => { cancelled = true })
-          for (let tick = 0; tick < 25 && !cancelled; tick++) {
-            await ctx.update({ sessionUpdate: 'tool_call_update', toolCallId: 'sub-1', status: 'in_progress', content: [{ type: 'content', content: { type: 'text', text: `step ${tick}` } }] })
-            await sleep(40)
-          }
-          await ctx.cancelled
-          return 'cancelled'
-        }
-      })
-      const turn = holdTurn(agent, GROK_CAPS)
-      await toolStarted.opened
-      turn.hold.steer(STEER, { person: false })
-      await vi.waitFor(() => expect(turn.hold.held()).toBe(true))
-      finishTool.open()
-      await turn.result
-      expect(agent.cancels).toEqual(['native-1'])
-      // About Grok's window after the tool's result, never the subagent's second of progress.
-      expect(turn.hold.at('drain')! - turn.hold.at('tool', 'complete:call-1')!).toBeLessThan(500)
-      expect(turn.events().filter((event) => event.startsWith('accepted:'))).toEqual([`accepted:${STEER}@drain-1`])
     })
 
     describe.each([

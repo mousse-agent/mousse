@@ -316,7 +316,7 @@ describe('the Thread titles row reads the cached title listing', () => {
   })
 
   it("a model whose request runs as another names that model in its row's tooltip", async () => {
-    const GROK = { id: 'grok', instanceId: 'grok', label: 'Grok', models: [{ id: 'default', label: 'Agent default', title: { state: 'held', route: 'grok:direct', runsAs: 'grok-4.7' } }] } as LlmProviderOption
+    const GROK = { id: 'grok', instanceId: 'grok', label: 'Grok', models: [{ id: 'default', label: 'Agent default', title: { state: 'held', route: 'pi:direct', runsAs: 'grok-4.7' } }] } as LlmProviderOption
     // One provider: the menu shows a single list, with no rail to choose from.
     const { row } = await show({ llmProviders: [GROK] })
     await act(async () => row.querySelector<HTMLButtonElement>('#agents-title-model')!.click())

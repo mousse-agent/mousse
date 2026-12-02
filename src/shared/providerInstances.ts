@@ -10,6 +10,18 @@ export type ProviderDriverKind = 'pi' | 'claude' | 'antigravity' | 'codex' | 'ac
 
 export const PROVIDER_DRIVER_KINDS: readonly ProviderDriverKind[] = ['pi', 'claude', 'antigravity', 'codex', 'acp', 'cursor', 'grok', 'opencode']
 
+/**
+ * Kinds Mousse no longer runs, kept so a saved entry still reads: `grok` is the Grok CLI, which ran over ACP until
+ * Grok Build (the `cursor` kind) replaced it. Such an entry reads as turned off and cannot be turned on; it stays
+ * stored as it was, its sign-in included, so its chats stay readable and an older build still runs it.
+ */
+export const REPLACED_DRIVER_KINDS: Readonly<Partial<Record<ProviderDriverKind, ProviderDriverKind>>> = Object.freeze({ grok: 'cursor' })
+
+/** The kind that replaced `driver`, when Mousse no longer runs it. */
+export function replacedDriverOf(driver: ProviderDriverKind): ProviderDriverKind | undefined {
+  return Object.prototype.hasOwnProperty.call(REPLACED_DRIVER_KINDS, driver) ? REPLACED_DRIVER_KINDS[driver] : undefined
+}
+
 export interface ProviderInstanceConfig {
   driver: ProviderDriverKind
   /** A disabled instance is never selected; a turn that names it fails with `provider_instance_disabled`. */
@@ -181,7 +193,9 @@ export function readProviderInstances(raw: unknown): ProviderInstanceMap {
     if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue
     // An OpenCode added as an ACP agent reads as an OpenCode entry; it stays stored as it was (`acpEntryForOpencode`).
     const read = opencodeEntryFromAcp(entry) ?? entry
-    if (isProviderInstanceConfig(read)) instances[id] = { ...read, ...(read.config ? { config: { ...read.config } } : {}) }
+    // An entry of a kind Mousse no longer runs reads as turned off (`REPLACED_DRIVER_KINDS`); the stored one is unchanged.
+    if (isProviderInstanceConfig(read))
+      instances[id] = { ...read, ...(replacedDriverOf(read.driver) ? { enabled: false } : {}), ...(read.config ? { config: { ...read.config } } : {}) }
   }
   return instances
 }
@@ -346,7 +360,11 @@ function isRecordValue(value: unknown): value is Record<string, unknown> {
  * typed is kept as it is.
  */
 const RETIRED_DEFAULT_NAMES: Partial<Record<ProviderDriverKind, { old: string; now: string }>> = {
-  codex: { old: 'ChatGPT subscription', now: 'Codex' }
+  codex: { old: 'ChatGPT subscription', now: 'Codex' },
+  // Cursor is now Grok Build: "Cursor 2" reads "Grok Build 2".
+  cursor: { old: 'Cursor', now: 'Grok Build' },
+  // A saved Grok CLI entry ("Grok 2") reads "Grok CLI 2", never as Grok Build beside it.
+  grok: { old: 'Grok', now: 'Grok CLI' }
 }
 
 /** `name` with a retired default replaced by the current one (`RETIRED_DEFAULT_NAMES`). */

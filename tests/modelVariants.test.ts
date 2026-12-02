@@ -229,7 +229,7 @@ describe('modelVariants', () => {
     })
     expect(inferModelBrand('composer-2-5', 'Composer 2.5')).toMatchObject({
       brandId: 'cursor',
-      brandLabel: 'Cursor'
+      brandLabel: 'Grok Build'
     })
     expect(inferModelBrand('gemini-3-flash', 'Gemini 3 Flash')).toMatchObject({
       brandId: 'google',
