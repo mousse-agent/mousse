@@ -391,12 +391,9 @@ function unwrapJsonTitle(raw: string): string | null {
   const trimmed = raw.trim()
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return raw
   try {
-    const parsed = JSON.parse(trimmed) as { title?: unknown; needsRefinement?: unknown }
+    const parsed = JSON.parse(trimmed) as { title?: unknown }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return raw
-    if ('title' in parsed || 'needsRefinement' in parsed) {
-      return typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : null
-    }
-    return raw
+    return typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title : null
   } catch {
     return raw
   }
