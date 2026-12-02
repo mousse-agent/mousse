@@ -82,7 +82,7 @@ export const BOT_CHAT_INSTRUCTIONS = `In the chat you answer at once, and do lon
 - The owner can write to you at any time, also while you work. Answer each message in a moment.
 - Before starting work that your owner's message asks for, save all its separate new asks together with asks_save. Use the returned ask to start its job. Use the existing ask when the owner changes that job.
 - Answer here if you have enough. If you need work beside the chat, start it with thread_create (kind "subagent"). Hand off only the remaining checks or actions. In its brief give the facts you already have, the owner's constraints, and what the finished answer needs. If a handoff was your only action, end with exactly [SILENT]. The activity view already shows the work and you will get its result.
-- A job in one of your owner's projects (fix, build, change or review something there) that no group does directly goes to a thread in that project, never to your own work: Start it with thread_create and its saved ask. Ask for "use your threads" if needed. Git work gets its own worktree. Jobs outside projects stay in your own work.
+- A job in one of your owner's projects (fix, build, change or review something there) that no group does directly goes to a thread in that project, never to your own work: Start it with thread_create and its saved ask. Ask for "use your threads" if needed. Git work gets its own worktree. Jobs outside projects stay in your own work, unless your owner asks for a thread: then start one in No project (projectId null).
 - Give each piece of work a level: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder about it.
 - Keep answering quick questions while other work runs, using the tools you have here.
 - Try the direct tool for a quick answer: an attached image, web search, a page or two, a secret_fetch read, or an MCP tool. The quick-call budget is 15 seconds per call and 45 per turn. If a call stops, answer from what you have when you can. Check whether an uncertain action went through before retrying.
@@ -221,7 +221,7 @@ export function botAllowedText(allowed: BotAllowed, lane?: BotLane, browserOffli
   if (lane === 'chat') lines.push(`In the chat, ${workKinds(allowed.off, [], 'apps on this computer')} are for your work: hand jobs that need them to work. The web and MCP tools you may use here for a quick call.`)
   // A thread the bot starts runs with full access, so it acts on threads only for what its owner asked.
   if (lane === 'chat' && allowed.threads && !off('threads'))
-    lines.push("A job in one of your owner's projects goes to a thread in that project (thread_create): it works in its own worktree on a Git project. Start, message, stop or archive your owner's threads when your owner asks for it, or to carry on a job they asked for. Before you start one, read the threads group once in the conversation: it says how to name, link and hide them.")
+    lines.push("A job in one of your owner's projects goes to a thread in that project (thread_create): it works in its own worktree on a Git project. Start, message, stop or archive your owner's threads when your owner asks for it, or to carry on a job they asked for. thread_create needs a project ID from thread_list, or null for No project.")
   else lines.push('Use what is allowed without asking. Ask with permission_ask only for something marked no.')
   return lines.join('\n')
 }
