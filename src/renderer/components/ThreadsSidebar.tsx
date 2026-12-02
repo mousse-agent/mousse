@@ -44,6 +44,7 @@ import { deleteThreads, type DeleteRequest } from '../lib/archivedThreads'
 import { threadsForList, useArchiveMotionRows, usePendingArchives, withPendingArchives } from '../lib/archiveMotion'
 import { Collapse, COLLAPSE_LONG_LIST, motionAllowed } from './ui/Collapse'
 import { scaleMotionMs, useMotionScale, VIEW_SWAP_IN_MS } from '../lib/motion'
+import { useOffscreenPause } from '../lib/offscreenMotion'
 
 import {
   ThreadsContextMenu,
@@ -148,11 +149,19 @@ const tooltipIfTruncated = (fullTitle: string) => (event: React.MouseEvent<HTMLE
 
 /**
  * A row's title: it ends in an ellipsis where it does not fit and stays still on hover, the full text in its tooltip.
- * `provisional`: taken from the first message while the title model works; dimmed until the model's title replaces it.
+ * `provisional`: taken from the first message while the title model works; shimmers softly until the model's title replaces it.
  */
 function ThreadTitle({ name, fullTitle, provisional, onDoubleClick }: { name: string; fullTitle?: string; provisional?: boolean; onDoubleClick?: (event: React.MouseEvent<HTMLElement>) => void }) {
+  const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
+  const shimmer = Boolean(provisional) && shimmerAnimations
+  const pause = useOffscreenPause<HTMLSpanElement>(shimmer)
+  const className = provisional
+    ? shimmer
+      ? 'threads-sidebar-thread-name provisional an-text-shimmer an-text-shimmer--active'
+      : 'threads-sidebar-thread-name provisional'
+    : 'threads-sidebar-thread-name'
   return (
-    <span className={provisional ? 'threads-sidebar-thread-name provisional' : 'threads-sidebar-thread-name'} onMouseEnter={tooltipIfTruncated(fullTitle ?? name)} onDoubleClick={onDoubleClick}>
+    <span ref={pause} className={className} onMouseEnter={tooltipIfTruncated(fullTitle ?? name)} onDoubleClick={onDoubleClick}>
       {name}
     </span>
   )
@@ -319,7 +328,7 @@ export function ThreadCardBody({
   lineShows = 'branch',
   unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'> & { titleSource?: Thread['titleSource'] }
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -359,6 +368,9 @@ export function ThreadCardBody({
   /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
   unsent?: boolean
 }) {
+  const provisional = !unsent && thread.titleSource === 'provisional'
+  const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
+  const pause = useOffscreenPause<HTMLSpanElement>(provisional && shimmerAnimations)
   return (
     <>
       <span className="threads-sidebar-card-body">
@@ -389,7 +401,13 @@ export function ThreadCardBody({
             {isRegeneratingTitle && <TitleRegenerationStatus />}
             {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
             {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
-            {unsent ? <UnsentChatText threadId={threadId} /> : thread.name}
+            {provisional ? (
+              <span ref={pause} className={shimmerAnimations ? 'threads-sidebar-card-title-text provisional an-text-shimmer an-text-shimmer--active' : 'threads-sidebar-card-title-text provisional'}>{thread.name}</span>
+            ) : unsent ? (
+              <UnsentChatText threadId={threadId} />
+            ) : (
+              thread.name
+            )}
           </span>
         )}
         {preview && !isRenaming && !isGeneratingTitle && <ThreadReplyPreview text={preview} className="threads-sidebar-card-preview" />}

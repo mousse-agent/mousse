@@ -326,7 +326,7 @@ function EditLine({
         >
           <ToolStateIcon state={isPending ? "running" : isFailed ? "failed" : "done"}>{icon}</ToolStateIcon>
           {isPending ? (
-            <TextShimmer as="span" duration={1.2} className="flex items-center gap-2 min-w-0 m-0">
+            <TextShimmer as="span" className="flex items-center gap-2 min-w-0 m-0">
               {text}
             </TextShimmer>
           ) : (
