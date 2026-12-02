@@ -8,6 +8,15 @@
   padding: 4px;
 }
 
+.background-work-output {
+  min-width: 0;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .background-work-head {
   display: flex;
   align-items: center;

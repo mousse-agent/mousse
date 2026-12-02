@@ -20,7 +20,10 @@ export type BotWakeEvent =
    * `held`: Mousse's runner keeps it for the owner's card because the sandbox can't start, so it has not started.
    * `allowed`: the owner let it run outside the sandbox from that card, once or from now on, and it started at `startedAt`.
    */
-  | { kind: 'watcher'; title: string; command: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept' | 'kept_direct'; startedAt?: string }
+  | { kind: 'watcher'; title: string; command: string; startedBy?: string; match?: string; minutes: number; held?: true; allowed?: 'once' | 'kept' | 'kept_direct'; startedAt?: string }
+
+export const MAX_WATCHER_COMMAND_CHARS = 2_000
+export const WATCHER_TAIL_CHARS = 1_500
 
 /** What happened: the event, with its fixed fields, or why it ended without it. */
 export type BotWakeFired =

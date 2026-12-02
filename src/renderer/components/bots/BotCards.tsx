@@ -5,7 +5,7 @@ import type { BotChecklistCard, BotChecklistState, BotChatGalleryCard, BotFactsC
 import { BotLink, KeyValueRows } from './BotFiles'
 import { BotReplyMedia } from './BotReplyMedia'
 import type { ReplyImage } from './botReplyImages'
-import { BotAutomationRow, BotWatcherRow } from './BotStartedCards'
+import { BotAutomationRow } from './BotStartedCards'
 import { BotOfferRow } from './BotOfferCard'
 import { BotSandboxCardRow } from './BotSandboxSettings'
 
@@ -84,11 +84,10 @@ function GalleryCard({ card }: { card: BotChatGalleryCard }) {
  * when it was made, `remote` a bot of another computer).
  */
 export function BotCards({ cards, botId, messageId, seq, at, remote = false }: { cards: readonly BotChatCard[]; botId?: string; messageId?: string; seq?: number; at?: string; remote?: boolean }) {
-  if (!cards.length) return null
+  if (!cards.some((card) => card.type !== 'watcher')) return null
   return <div className="bot-cards">
     {cards.map((card, index) => {
       if (card.type === 'automation') return botId ? <BotAutomationRow key={index} botId={botId} card={card} /> : null
-      if (card.type === 'watcher') return botId ? <BotWatcherRow key={index} botId={botId} card={card} /> : null
       if (card.type === 'facts') return <FactsCard key={index} card={card} />
       if (card.type === 'checklist') return <ChecklistCard key={index} card={card} />
       if (card.type === 'progress') return <ProgressCard key={index} card={card} />

@@ -8,6 +8,8 @@
 import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
 import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
+import { MAX_WATCHER_COMMAND_CHARS, WATCHER_TAIL_CHARS } from './wakes'
+
 export type { BotOfferCard } from './offers'
 export type { BotSandboxCard } from './sandbox'
 
@@ -55,8 +57,8 @@ export interface BotAutomationCard {
 }
 
 /**
- * A background command the bot started (`watch_start`), on the message of the turn that started it. Mousse makes it;
- * the app reads whether it still runs from the bot's summary (`BotSummary.watchers`) and offers Stop while it does.
+ * A background command from Mousse. A start card serves older apps, and a result goes on the reply about the command.
+ * Active commands come from `BotSummary.watchers`.
  */
 export interface BotWatcherCard {
   type: 'watcher'
@@ -64,6 +66,8 @@ export interface BotWatcherCard {
   watcherId: string
   title: string
   command: string
+  started?: true
+  result?: { status: string; tail?: string }
 }
 
 /**
@@ -217,7 +221,14 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   if (given?.type === 'watcher') {
     const { watcherId, title, command } = given
     if (typeof watcherId !== 'string' || !watcherId || typeof title !== 'string' || typeof command !== 'string') return undefined
-    return { type: 'watcher', watcherId, title: oneLine(title).slice(0, 120), command: oneLine(command).slice(0, 300) }
+    const result = record(given.result)
+    const status = typeof result?.status === 'string' ? oneLine(result.status).slice(0, 300) : ''
+    return {
+      type: 'watcher', watcherId, title: oneLine(title).slice(0, 120),
+      command: status ? command.slice(0, MAX_WATCHER_COMMAND_CHARS) : oneLine(command).slice(0, 300),
+      ...(given.started === true ? { started: true } : {}),
+      ...(status ? { result: { status, ...(typeof result?.tail === 'string' ? { tail: result.tail.slice(-WATCHER_TAIL_CHARS) } : {}) } } : {})
+    }
   }
   if (given?.type === 'offer') return keptOfferOf(given)
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
@@ -284,7 +295,7 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
  */
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
-  if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
+  if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)
   if (card.type === 'offer') return plainOffer(card)
   const head = 'title' in card && card.title ? [card.title] : []

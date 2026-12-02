@@ -128,8 +128,8 @@ import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
-import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
-import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
+import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
 import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
@@ -153,7 +153,7 @@ import { BOT_MESSAGE_KEY_PREFIX, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWE
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, wakeFiredLabel, wakeInput, watcherHow, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -7846,28 +7846,40 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A turn that asked and said nothing else shows its question alone.
     const reply = Boolean(body || chips.length || asks.length || report || waiting || cards)
     const kind = row.lane === 'chat' ? 'text' : report ? 'run_report' : 'notice'
+    const onlyStartedCommands = kind === 'text' && !body && !chips.length && !asks.length && !waiting && onlyWatcherStartCards(row.id)
     const name = this.host.definitions.revision(row.botId, row.revision)?.name ?? 'This bot'
     const room = waiting ? this.roomAskOf(row) : undefined
     const [first, ...more] = room ? [room] : asks
-    // What the message answers: the owner's message a chat turn holds and has read, or the one that asked for the work.
-    const replyTo = draftReplyTo ?? (row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
+    // What the message answers: the owner's message this turn read, or the one that started its work or command.
+    const wakeKey = row.lane === 'chat' && body ? /^(?:resume:)*wake:(.+)$/.exec(row.idempotencyKey)?.[1] : undefined
+    const wake = wakeKey ? this.store.reminder(wakeKey) : undefined
+    const watcherWake = wake?.botId === row.botId && wake.event?.kind === 'watcher' ? wake : undefined
+    const replyTo = draftReplyTo ?? (row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) ?? watcherWake?.replyTo : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
     try {
       this.store.db.transaction(() => {
-        if (reply) this.chat.post({
-          id: `bm_${row.id}_d${dispatch.n}`,
+        const id = `bm_${row.id}_d${dispatch.n}`
+        const results = this.watcherResultCards(watcherWake)
+        const posted = reply && this.chat.post({
+          id,
           botId: row.botId,
           author: 'bot',
           kind,
           text: waiting ? roomText(body) : body || (first ? askNoticeText(name, this.chat.card(first).title) : report ? 'Done.' : ''),
           chips,
+          ...(results.length ? { cards: results } : {}),
           ...(first ? { askId: first.id } : {}),
-          ...(replyTo ? { replyTo } : {}),
+          ...(onlyStartedCommands ? { quiet: true } : replyTo ? { replyTo } : {}),
           activationId: row.id,
           lane: row.lane,
           threadId: dispatch.threadId,
           ...(transcriptMessageId ? { transcriptMessageId } : {})
         })
-        if (reply && row.lane === 'chat') this.clearChatDraft(row)
+        if (posted) {
+          for (const card of posted.cards ?? []) {
+            if (card.type === 'watcher' && card.result) this.store.attachWatcherResult(card.watcherId, posted.id)
+          }
+          if (row.lane === 'chat') this.clearChatDraft(row)
+        }
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
         if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
         for (const ask of more)
@@ -13119,7 +13131,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
     const chain = this.wakeAllowance(botId, from, false, true)
     const title = (input.title?.trim() || summarise(command)).slice(0, MAX_WORK_TITLE_CHARS)
-    const event: Extract<BotWakeEvent, { kind: 'watcher' }> = { kind: 'watcher', title, command, ...(match ? { match } : {}), minutes }
+    const event: Extract<BotWakeEvent, { kind: 'watcher' }> = { kind: 'watcher', title, command, startedBy: from, ...(match ? { match } : {}), minutes }
     this.refuseWakeLoop(botId, brief, event)
     const watcherId = `rem_${randomUUID()}`
     const ready: HeldWatcher = { command, title, ...(match ? { match } : {}), minutes, destructive: destructive && full }
@@ -13162,7 +13174,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         throw new BotEngineError('watcher_failed', `The command could not start: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    keepMousseCard(from, { type: 'watcher', watcherId, title, command })
+    keepMousseCard(from, { type: 'watcher', watcherId, title, command, started: true })
     this.armDue()
     this.changed({ botId })
     return { watcherId, until }
@@ -13487,7 +13499,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(end.kind === 'exit' ? { exitCode: end.code } : {}),
       ...(end.kind === 'match' ? { line: end.line } : {}),
       ...(end.kind === 'failed' ? { message: end.message.slice(0, 300) } : {}),
-      tail: tail.slice(-1_500)
+      tail: tail.slice(-WATCHER_TAIL_CHARS)
     }
     if (this.store.fireWake(spec.id, fired, new Date(this.now()).toISOString())) {
       this.changed({ botId: spec.botId })
@@ -14323,6 +14335,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return true
   }
 
+  /** Each finished command appears on the first reply about its group, even if an earlier wake said nothing. */
+  private watcherResultCards(wake: BotReminderRow | undefined): BotWatcherCard[] {
+    if (wake?.event?.kind !== 'watcher') return []
+    const finished = wake.event.startedBy
+      ? this.store.unreportedWatcherResults(wake.botId, wake.event.startedBy)
+      : wake.messageId ? [] : [wake]
+    return finished.flatMap(({ id, event, fired }) => {
+      if (event?.kind !== 'watcher' || !fired || (fired.kind !== 'watcher' && fired.kind !== 'ended')) return []
+      const status = fired.kind === 'ended' ? wakeEndWords(fired.reason)
+        : fired.how === 'exit' && fired.exitCode === 0 && !fired.uncertain ? 'Done' : watcherHow(fired)
+      const tail = fired.kind === 'watcher' ? fired.tail : undefined
+      return [{ type: 'watcher', watcherId: id, title: event.title, command: event.command, result: { status, ...(tail ? { tail } : {}) } }]
+    })
+  }
+
   private async deliverWake(wake: BotReminderRow, late: boolean): Promise<void> {
     const fired: BotWakeFired | null = wake.fired ?? (wake.event ? { kind: 'ended', reason: 'expired' } : null)
     // The owner sees the original label; titles and command errors remain outside data in memory.
@@ -14348,8 +14375,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return true
       }
       const id = `bm_${wake.id}`
+      const cards = this.watcherResultCards(wake)
       this.store.settleReminder(wake.id, 'delivered', { messageId: id })
-      this.chat.post({ id, botId: wake.botId, author: 'bot', kind: 'run_report', text: `${wakeFiredLabel(fired)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}\n\n${wake.text}`, external, lane: 'chat' })
+      for (const card of cards) this.store.attachWatcherResult(card.watcherId, id)
+      this.chat.post({ id, botId: wake.botId, author: 'bot', kind: 'run_report', ...(cards.length ? { cards, ...(wake.replyTo ? { replyTo: wake.replyTo } : {}) } : {}), text: `${wakeFiredLabel(fired)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}\n\n${wake.text}`, external, lane: 'chat' })
       return false
     })
     if (started === undefined) return
