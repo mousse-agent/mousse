@@ -3,6 +3,7 @@ import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isSubagentThread } from '../../../shared/threadLineage'
+import { projectGroupIds } from '../../../shared/projectGroups'
 import {
   projectListOf,
   sameProjectList,
@@ -26,6 +27,7 @@ import {
 } from '../../net/store/remoteLists'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RemoteListsPort } from '../../protocol/remoteListsPort'
+import { originFingerprint, refreshProjectOrigins, withProjectOrigin } from '../../sourceControl/projectOrigin'
 import type { BridgeHub } from '../hub'
 import type { ListsSnapshot } from '../remote/MmsListsSource'
 import { PRIVATE_LISTS_SUBJECT } from '../remote/privateStreams'
@@ -140,6 +142,7 @@ interface Computer {
   /** The weaker matches: see `Project.similarTo`. */
   similar: Map<string, string>
   matches: Map<string, { remote: string | null; weak: boolean; at: number }>
+  membership: number
   matching?: Promise<void>
   matchAgain?: boolean
   cacheTimer?: ReturnType<typeof setTimeout>
@@ -264,7 +267,10 @@ export class MergedLists implements RemoteListsPort {
   private timer?: ReturnType<typeof setInterval>
   private closed = false
   private offProjects?: () => void
-  private localProjectsTimer?: ReturnType<typeof setTimeout>
+  private refreshingOrigins?: Promise<void>
+  private placedGroups = new Map<string, string>()
+  private localMembership = 0
+  private localInventory = new Map<string, Pick<Project, 'path' | 'repositoryOrigin'>>()
   /**
    * The last revision given to a computer's project list. It starts at the clock, so a restarted service never gives a
    * revision lower than one a window already holds.
@@ -299,7 +305,6 @@ export class MergedLists implements RemoteListsPort {
   close(): void {
     this.closed = true
     if (this.timer) clearInterval(this.timer)
-    if (this.localProjectsTimer) clearTimeout(this.localProjectsTimer)
     this.offProjects?.()
     for (const controller of this.running.values()) controller.abort()
     this.running.clear()
@@ -420,6 +425,7 @@ export class MergedLists implements RemoteListsPort {
         sameAs: new Map(),
         similar: new Map(),
         matches: new Map(),
+        membership: 0,
         refused: false,
         seeded: new Set(),
         matchAgainAt: 0,
@@ -478,9 +484,11 @@ export class MergedLists implements RemoteListsPort {
     if (this.closed) return
     if (!this.options.enabled()) {
       this.clear()
+      this.localProjectsChanged()
       return
     }
     this.cleared = false
+    this.localProjectsChanged()
     const listed = this.options.computers()
     // A roster that cannot be read now changes nothing: a bad moment must not forget a computer.
     if (!listed) return
@@ -849,6 +857,23 @@ export class MergedLists implements RemoteListsPort {
 
   // ------------------------------------------------------------------ snapshots
 
+  private localProjects(): Project[] {
+    return this.options.services.projects.listProjects().map(withProjectOrigin)
+  }
+
+  private groupKeys(): ReadonlyMap<string, string> {
+    return projectGroupIds([...this.localProjects(), ...this.projects()])
+  }
+
+  private regroupSeeded(groups = this.groupKeys()): void {
+    const previous = this.placedGroups
+    this.placedGroups = new Map(groups)
+    for (const c of this.shown()) {
+      const moved = new Set([...c.projects.keys()].filter((id) => groupKey(previous, id) !== groupKey(groups, id)))
+      if (moved.size) this.replaceSeeded(c, moved, groups)
+    }
+  }
+
   private loadPositions(c: Computer): void {
     if (c.positionsLoaded) return
     c.positionsLoaded = true
@@ -860,7 +885,10 @@ export class MergedLists implements RemoteListsPort {
   }
 
   /** The place a group's rows are held to: this computer's own threads of the project, and the rows placed so far. */
-  private fixedByGroup(except?: { node: NodeId; ids: ReadonlySet<string> }): Map<string, Placed[]> {
+  private fixedByGroup(
+    except?: { node: NodeId; ids: ReadonlySet<string> },
+    keys = this.groupKeys()
+  ): Map<string, Placed[]> {
     const groups = new Map<string, Placed[]>()
     const add = (key: string, placed: Placed): void => {
       const list = groups.get(key)
@@ -875,7 +903,7 @@ export class MergedLists implements RemoteListsPort {
     }
     for (const thread of local)
       if (!isSubagentThread(thread))
-        add(thread.projectId ?? '', {
+        add(groupKey(keys, thread.projectId), {
           id: thread.id,
           order: thread.order,
           updatedAt: thread.updatedAt
@@ -885,19 +913,13 @@ export class MergedLists implements RemoteListsPort {
         if (isSubagentThread(row)) continue
         const ownerId = parseQualifiedId(row.id)?.id
         if (except && c.node === except.node && ownerId && except.ids.has(ownerId)) continue
-        add(this.groupKey(c, row.projectId), {
+        add(groupKey(keys, row.projectId), {
           id: row.id,
           order: row.order,
           updatedAt: row.updatedAt
         })
       }
     return groups
-  }
-
-  /** The group a row of `c` sorts with: this computer's project with the same Git history, else its own project. */
-  private groupKey(c: Computer, projectId: string | undefined): string {
-    if (!projectId) return ''
-    return c.sameAs.get(projectId) ?? projectId
   }
 
   /**
@@ -935,11 +957,36 @@ export class MergedLists implements RemoteListsPort {
         c.similar.get(id)
       )
       const known = c.projects.get(id)
-      projects.set(id, known && sameRow(known, row) ? known : row)
+      // A daemon still starting up may briefly have no origin to publish for a known checkout.
+      if (row.repositoryOrigin === undefined && known?.path === row.path && known.repositoryOrigin !== undefined)
+        row.repositoryOrigin = known.repositoryOrigin
+      projects.set(id, row)
     })
+    const membershipChanged = c.projects.size !== projects.size || [...projects].some(([id, row]) => {
+      const before = c.projects.get(id)
+      return !before || row.path !== before.path || row.repositoryOrigin !== before.repositoryOrigin
+    })
+    if (membershipChanged && live) {
+      // A previous miss might now have a new checkout to find. A path change also invalidates its previous match.
+      c.matches.clear()
+      c.membership++
+      for (const [id, before] of c.projects) {
+        const next = projects.get(id)
+        if (next?.path === before.path && (before.repositoryOrigin === undefined || before.repositoryOrigin === next.repositoryOrigin)) continue
+        c.sameAs.delete(id)
+        c.similar.delete(id)
+      }
+    }
+    this.resolveOriginMatches(c, projects, this.localProjects())
+    for (const [id, row] of projects) {
+      const known = c.projects.get(id)
+      if (known && sameRow(known, row)) projects.set(id, known)
+    }
     const projectsChanged = !sameMap(c.projects, projects)
     c.projects = projects
+    const groupKeys = this.groupKeys()
     c.listed = true
+    if ([...projects.values()].every((project) => project.repositoryOrigin !== undefined)) c.matched = true
     // Its model-list revision goes to the windows with its project list state, so they read its models again. Only a
     // live answer says what its models are now; a kept copy says nothing of them.
     const models = live ? (typeof snapshot.models === 'string' && snapshot.models ? snapshot.models : undefined) : c.models
@@ -968,8 +1015,8 @@ export class MergedLists implements RemoteListsPort {
     owner.forEach((thread, index) => {
       if (isRecord(thread.lineage)) return
       const id = String(thread.id)
-      const group = this.groupKey(
-        c,
+      const group = groupKey(
+        groupKeys,
         typeof rows[index]!.projectId === 'string' ? (rows[index]!.projectId as string) : undefined
       )
       if (!c.positions.has(id)) {
@@ -987,10 +1034,10 @@ export class MergedLists implements RemoteListsPort {
     })
     const changed: Array<[string, number]> = []
     if (fresh.size || front.length) {
-      const fixed = this.fixedByGroup({
-        node: c.node,
-        ids: new Set([...fresh.values()].flat().map((row) => row.id))
-      })
+      const fixed = this.fixedByGroup(
+        { node: c.node, ids: new Set([...fresh.values()].flat().map((row) => row.id)) },
+        groupKeys
+      )
       for (const [id, order] of this.placeGroups(c, fresh, fixed)) {
         changed.push([id, order])
         c.seeded.add(id)
@@ -1053,6 +1100,7 @@ export class MergedLists implements RemoteListsPort {
     if (live) c.live = true
     if (live) c.snapshot = raw
     if (live) this.scheduleCache(c)
+    if (projectsChanged) this.regroupSeeded(groupKeys)
     this.pushLists(
       threadsChanged,
       projectsChanged || modelsChanged,
@@ -1106,11 +1154,15 @@ export class MergedLists implements RemoteListsPort {
     if (!this.options.enabled()) return
     const snapshot = listsSnapshot(c.snapshot)
     if (!snapshot) return
+    const projects = snapshot.projects.map((project) => ({
+      ...project,
+      repositoryOrigin: c.projects.get(qualifyId(c.node, project.id))?.repositoryOrigin
+    }))
     // What is kept is at most 2 MiB: the threads archived longest ago (or updated longest ago) are left out first.
     // No statuses are kept (the cached rows say nothing of what the threads do; the turn errors in them are text).
     // The matches with this computer's projects go with it (project ids only), so the grouping survives a restart.
     const json = JSON.stringify({
-      ...fitSnapshot({ ...snapshot, status: {} }, REMOTE_LISTS_CACHE_MAX_BYTES),
+      ...fitSnapshot({ ...snapshot, projects, status: {} }, REMOTE_LISTS_CACHE_MAX_BYTES),
       matches: { sameAs: [...c.sameAs], similar: [...c.similar] }
     })
     if (json === c.cachedJson) return
@@ -1264,8 +1316,9 @@ export class MergedLists implements RemoteListsPort {
     this.noteOpened(qualifiedId)
     // Sent in from here: its place is a person's now, even when it was first already.
     c.seeded.delete(ref.id)
-    const group = this.groupKey(c, row.projectId)
-    const others = (this.fixedByGroup().get(group) ?? []).filter((placed) => placed.id !== row.id)
+    const keys = this.groupKeys()
+    const group = groupKey(keys, row.projectId)
+    const others = (this.fixedByGroup(undefined, keys).get(group) ?? []).filter((placed) => placed.id !== row.id)
     const order = frontOrder(others.map((placed) => placed.order))
     if (row.order === order) return
     this.setOrders(c, [[ref.id, order]])
@@ -1325,11 +1378,12 @@ export class MergedLists implements RemoteListsPort {
    */
   frontFloor(projectId: string | undefined): number | undefined {
     if (!this.options.enabled()) return undefined
-    const group = projectId ?? ''
+    const keys = this.groupKeys()
+    const group = groupKey(keys, projectId)
     let first: number | undefined
     for (const c of this.computersByNode.values())
       for (const row of c.threads.values()) {
-        if (isSubagentThread(row) || this.groupKey(c, row.projectId) !== group) continue
+        if (isSubagentThread(row) || groupKey(keys, row.projectId) !== group) continue
         if (first === undefined || row.order < first) first = row.order
       }
     return first
@@ -1362,12 +1416,13 @@ export class MergedLists implements RemoteListsPort {
   threads(scope?: { projectId: string | null }): Thread[] {
     if (!this.options.enabled()) return []
     const rows: Thread[] = []
+    const keys = scope?.projectId && !parseQualifiedId(scope.projectId) ? this.groupKeys() : undefined
     for (const c of this.shown())
       for (const row of c.threads.values()) {
         if (!scope) rows.push(row)
         else if (scope.projectId === null) {
           if (!row.projectId) rows.push(row)
-        } else if (row.projectId && this.groupKey(c, row.projectId) === scope.projectId)
+        } else if (keys && row.projectId && groupKey(keys, row.projectId) === groupKey(keys, scope.projectId))
           rows.push(row)
         else if (row.projectId === scope.projectId) rows.push(row)
       }
@@ -1508,30 +1563,106 @@ export class MergedLists implements RemoteListsPort {
   // ------------------------------------------------------------------ projects that are the same repository
 
   private localProjectsChanged(): void {
-    if (this.localProjectsTimer || this.closed) return
-    this.localProjectsTimer = setTimeout(() => {
-      this.localProjectsTimer = undefined
-      // The answers already held are kept: a rename, a pin or a reorder changes none of them, and a project
-      // that is new asks about its own repository only.
-      for (const c of this.computersByNode.values()) this.matchProjects(c)
-    }, 1_000)
-    this.localProjectsTimer.unref?.()
+    if (this.closed) return
+    this.updateLocalInventory()
+    void this.refreshLocalOrigins()
+  }
+
+  private updateLocalInventory(): void {
+    const local = this.localProjects()
+    const next = new Map(local.map(({ id, path, repositoryOrigin }) => [id, { path, repositoryOrigin }]))
+    const before = this.localInventory
+    const equal = (id: string): boolean => before.get(id)?.path === next.get(id)?.path &&
+      before.get(id)?.repositoryOrigin === next.get(id)?.repositoryOrigin
+    if (before.size === next.size && [...next.keys()].every(equal)) return
+    this.localInventory = next
+    // If a checkout moved or its confirmed origin changed, its old matches no longer describe it.
+    const replaced = new Set([...before].filter(([id, old]) => {
+      const current = next.get(id)
+      return old.path !== current?.path ||
+        (old.repositoryOrigin !== undefined && old.repositoryOrigin !== current.repositoryOrigin)
+    }).map(([id]) => id))
+    for (const c of this.computersByNode.values()) {
+      for (const links of [c.sameAs, c.similar]) for (const [id, own] of links) if (replaced.has(own)) links.delete(id)
+    }
+    this.updateOriginMatches(true)
+    const membershipChanged = replaced.size > 0 || before.size !== next.size
+    if (membershipChanged) this.localMembership++
+    const learnedOrigin = local.some(({ id, repositoryOrigin }) => repositoryOrigin && !before.get(id)?.repositoryOrigin)
+    const learnedNoOrigin = local.some(({ id, repositoryOrigin }) => repositoryOrigin === null && before.get(id)?.repositoryOrigin === undefined)
+    for (const c of this.computersByNode.values()) {
+      // A legacy peer already gets a root-only request while a local origin is still unknown.
+      if (membershipChanged || learnedOrigin || (learnedNoOrigin && [...c.projects.values()].every((project) => project.repositoryOrigin)))
+        this.matchProjects(c)
+    }
+  }
+
+  private refreshLocalOrigins(): Promise<void> {
+    if (this.refreshingOrigins) return this.refreshingOrigins
+    this.refreshingOrigins = refreshProjectOrigins(this.options.services.projects.listProjects())
+      .then(() => { if (!this.closed) this.updateLocalInventory() })
+      .finally(() => { this.refreshingOrigins = undefined })
+    return this.refreshingOrigins
+  }
+
+  private updateOriginMatches(localChanged = false): void {
+    const local = this.localProjects()
+    let changed = localChanged
+    for (const c of this.computersByNode.values()) {
+      if (!this.resolveOriginMatches(c, c.projects, local)) continue
+      changed = true
+      if (c.snapshot !== undefined) this.scheduleCache(c)
+    }
+    this.regroupSeeded()
+    if (changed) this.pushLists(false, true, false)
+  }
+
+  /** Prefer equal primary remotes. Keep previous matches while an origin read is unavailable. */
+  private resolveOriginMatches(c: Computer, projects: Map<string, Project>, local: readonly Project[]): boolean {
+    const own = new Map(local.map((project) => [project.id, project]))
+    const byOrigin = new Map<string, string>()
+    for (const project of local) {
+      const origin = project.repositoryOrigin
+      if (origin && !byOrigin.has(origin)) byOrigin.set(origin, project.id)
+    }
+    for (const id of c.sameAs.keys()) if (!projects.has(id)) c.sameAs.delete(id)
+    for (const id of c.similar.keys()) if (!projects.has(id)) c.similar.delete(id)
+    let changed = false
+    for (const [id, row] of projects) {
+      const earlier = c.sameAs.get(id)
+      const earlierProject = earlier ? own.get(earlier) : undefined
+      const origin = row.repositoryOrigin
+      const sameOrigin = origin ? byOrigin.get(origin) : undefined
+      const keepEarlier = origin === undefined || (origin !== null && earlierProject?.repositoryOrigin === undefined)
+      const sameAs = sameOrigin ?? (keepEarlier ? earlierProject?.id : undefined)
+      if (sameAs) c.sameAs.set(id, sameAs)
+      else c.sameAs.delete(id)
+      const weaker = c.similar.get(id)
+      const similarTo = sameAs || !weaker || !own.has(weaker) ? undefined : weaker
+      if (row.sameAs === sameAs && row.similarTo === similarTo) continue
+      const { sameAs: _sameAs, similarTo: _similarTo, ...rest } = row
+      projects.set(id, { ...rest, ...(sameAs ? { sameAs } : {}), ...(similarTo ? { similarTo } : {}) })
+      changed = true
+    }
+    return changed
   }
 
   /** Finds, for each project of this computer that is a Git repository, which project of `c` is the same one. */
   private matchProjects(c: Computer): void {
-    if (this.closed) return
+    if (this.closed || !this.options.enabled()) return
     // Nothing to match: what it lists is all there is to know.
     if (c.listed && !c.projects.size && !c.matched) {
       c.matched = true
       this.noteLists()
     }
     if (!this.options.online(c.node) || !c.projects.size) return
+    const allHaveOrigins = [...c.projects.values()].every((project) => project.repositoryOrigin)
+    if (allHaveOrigins && !this.localProjects().some((project) => project.repositoryOrigin === null)) return
     if (c.matching) {
       c.matchAgain = true
       return
     }
-    c.matching = this.runMatch(c)
+    c.matching = this.runMatch(c, allHaveOrigins)
       .catch(() => undefined)
       .finally(() => {
         c.matching = undefined
@@ -1548,13 +1679,18 @@ export class MergedLists implements RemoteListsPort {
       })
   }
 
-  private async runMatch(c: Computer): Promise<void> {
+  private async runMatch(c: Computer, allHaveOrigins: boolean): Promise<void> {
     const { services } = this.options
+    const membership = c.membership
+    const localMembership = this.localMembership
+    const changed = (): boolean => this.closed || !this.options.enabled() || c.membership !== membership ||
+      this.localMembership !== localMembership || this.computersByNode.get(c.node) !== c
+    const local = this.localProjects().filter((project) => !allHaveOrigins || project.repositoryOrigin === null)
     const identities = repositoryIdentitiesFor(services)
     const byRoot = new Map<string, { id: string; identity: RepositoryIdentity; atTop: boolean }>()
     // Repositories here whose history could not be read now (too slow, say): what was known of them is kept.
     const unread = new Set<string>()
-    for (const project of services.projects.listProjects()) {
+    for (const project of local) {
       const identity = await identities.of(project.path)
       if (!identity) {
         // A folder that is no repository never matches; a repository not read this time is tried again.
@@ -1563,10 +1699,13 @@ export class MergedLists implements RemoteListsPort {
       }
       const atTop = await identities.isTop(project.path, identity.root)
       const known = byRoot.get(identity.root)
-      if (!known || (atTop && !known.atTop))
-        byRoot.set(identity.root, { id: project.id, identity, atTop })
+      if (!known || (atTop && !known.atTop)) {
+        const origin = project.repositoryOrigin
+        const remotes = origin ? identity.remotes.filter((remote) => originFingerprint(`ssh://${remote}`) === origin) : []
+        byRoot.set(identity.root, { id: project.id, identity: { ...identity, remotes }, atTop })
+      }
     }
-    const sameAs = new Map<string, string>()
+    const sameAs = new Map([...c.sameAs].filter(([id]) => c.projects.get(id)?.repositoryOrigin))
     const similar = new Map<string, string>()
     // A match that did not finish keeps the answers it did get, and the earlier ones for the rest, so a group does not
     // come apart (here, and in the copy on disk read while the computer is out of reach) and is completed later.
@@ -1577,11 +1716,13 @@ export class MergedLists implements RemoteListsPort {
     }
     for (const id of unread) keepEarlier(id)
     for (const { id, identity } of byRoot.values()) {
+      if (changed()) return
       const key = `${identity.root}|${identity.roots.join(',')}|${identity.remotes.join(',')}`
       let held = c.matches.get(key)
       // After a failure the rest wait for the next try: the computer is likely out of reach or busy.
       if ((!held || this.now() - held.at > SAME_AS_TTL_MS) && !failed) {
         const asked = await this.askMatch(c, identity)
+        if (changed()) return
         if (asked) c.matches.set(key, (held = asked))
         else failed = true
       }
@@ -1590,33 +1731,16 @@ export class MergedLists implements RemoteListsPort {
         continue
       }
       // A project of the computer that several of this one's match goes to the first; the top folder came first.
-      if (held.remote && !held.weak && !sameAs.has(held.remote)) sameAs.set(held.remote, id)
-      else if (held.remote && held.weak && !similar.has(held.remote)) similar.set(held.remote, id)
+      const row = held.remote ? c.projects.get(held.remote) : undefined
+      if (row && !held.weak && row.repositoryOrigin === undefined && !sameAs.has(row.id)) sameAs.set(row.id, id)
+      else if (row && held.weak && !similar.has(row.id)) similar.set(row.id, id)
     }
+    if (changed()) return
     c.matchAgainAt = this.now() + (failed || unread.size ? MATCH_RETRY_MS : SAME_AS_TTL_MS)
     if (sameMapValues(c.sameAs, sameAs) && sameMapValues(c.similar, similar)) return
-    const arrived = new Set<string>()
-    for (const [remote, local] of sameAs) if (c.sameAs.get(remote) !== local) arrived.add(remote)
     c.sameAs = sameAs
     c.similar = similar
-    let changed = false
-    for (const [id, row] of c.projects) {
-      const next = sameAs.get(id)
-      const weaker = next ? undefined : similar.get(id)
-      if (row.sameAs === next && row.similarTo === weaker) continue
-      const { sameAs: _a, similarTo: _b, ...rest } = row
-      c.projects.set(id, {
-        ...rest,
-        ...(next ? { sameAs: next } : {}),
-        ...(weaker ? { similarTo: weaker } : {})
-      })
-      changed = true
-    }
-    if (changed) this.pushLists(false, true, false)
-    // The copy on disk keeps the matches too.
-    if (c.snapshot !== undefined) this.scheduleCache(c)
-    // Rows placed before their project's match was known sort with this computer's rows of that project now.
-    if (arrived.size) this.replaceSeeded(c, arrived)
+    this.updateOriginMatches()
   }
 
   /** Which project of `c` is the repository `identity`, or undefined when the computer could not answer now. */
@@ -1646,17 +1770,17 @@ export class MergedLists implements RemoteListsPort {
   }
 
   /** Places again the rows of the projects that just matched one of this computer's, if no person has moved them. */
-  private replaceSeeded(c: Computer, projectIds: ReadonlySet<string>): void {
+  private replaceSeeded(c: Computer, projectIds: ReadonlySet<string>, keys: ReadonlyMap<string, string>): void {
     const ids = [...c.threads.values()]
       .filter((row) => !isSubagentThread(row) && row.projectId && projectIds.has(row.projectId))
       .map((row) => parseQualifiedId(row.id)?.id)
       .filter((id): id is string => id !== undefined && c.seeded.has(id))
     if (!ids.length) return
-    const fixed = this.fixedByGroup({ node: c.node, ids: new Set(ids) })
+    const fixed = this.fixedByGroup({ node: c.node, ids: new Set(ids) }, keys)
     const fresh = new Map<string, Array<{ id: string; updatedAt: string }>>()
     for (const id of ids) {
       const row = c.threads.get(qualifyId(c.node, id))!
-      const group = this.groupKey(c, row.projectId)
+      const group = groupKey(keys, row.projectId)
       const list = fresh.get(group) ?? []
       list.push({ id, updatedAt: row.updatedAt })
       fresh.set(group, list)
@@ -1664,6 +1788,10 @@ export class MergedLists implements RemoteListsPort {
     const placed = this.placeGroups(c, fresh, fixed)
     if (placed.length) this.setOrders(c, placed, true, false)
   }
+}
+
+function groupKey(keys: ReadonlyMap<string, string>, projectId: string | undefined): string {
+  return projectId ? keys.get(projectId) ?? projectId : ''
 }
 
 function sortSkipped(skipped: ThreadSearchSkipped[]): ThreadSearchSkipped[] {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Project } from '../../shared/types'
+import { projectOriginOf } from '../../shared/projectGroups'
 import { Folder, GitBranch, GitHub, RefreshCw } from '../lib/icons'
 import { addPlan, addTargets, cloneDestination, HERE, type AddTarget, type DraftProjectPlaces } from '../lib/addToMachine'
 import { computerProjectsOf, retryComputerProjects, type ComputerListsView, type ComputerProjects } from '../lib/computerProjects'
@@ -7,7 +8,7 @@ import { projectsUnread, readingProjects } from './sideCard/deviceMenu'
 import type { Device } from '../lib/netDevices'
 import { remoteReason } from '../lib/remoteComputers'
 import { sourceControlClient, useComputerGitHub } from '../lib/sourceControl'
-import { qualifyId } from '../../shared/threadRef'
+import { ensureQualified } from '../../shared/threadRef'
 import { CloneFolderField } from './CloneFolderField'
 import { GitHubCode } from './GitHubCode'
 import { shortPath } from './newThreadPickerLogic'
@@ -40,7 +41,7 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
   /** This computer's name, when it does not have the project: it is offered first. */
   here?: string
   notSharing?: ReadonlySet<string>
-  onAdded: (node: string, project: Project) => void
+  onAdded: (node: string, project: Project, source?: Pick<Project, 'id' | 'path' | 'repositoryOrigin'>) => void
   onClose: () => void
 }) {
   const targets = useMemo(() => addTargets(devices, places, notSharing, here), [devices, places, notSharing, here])
@@ -50,7 +51,7 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
   const node = targets.find((entry) => entry.node === picked && !entry.reason)?.node ?? targets.find((target) => !target.reason)?.node ?? null
   const target = targets.find((entry) => entry.node === node)
   const name = target?.name ?? 'that computer'
-  const [source, setSource] = useState<{ value?: { repository?: string; branch?: string }; error?: string } | null>(null)
+  const [source, setSource] = useState<{ value?: Awaited<ReturnType<typeof sourceControlClient.projectSource>>; error?: string } | null>(null)
   const [reading, setReading] = useState(0)
   const owner = project.node ? devices.find((device) => device.node === project.node)?.name ?? 'that computer' : 'this computer'
   useEffect(() => {
@@ -96,10 +97,10 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
         path: destination,
         ...(plan.clone.branch ? { branch: plan.clone.branch } : {})
       })
-      // A clone here is this computer's project; one on another computer is named as this computer lists it, the
-      // same repository as this computer's project when there is one.
-      const sameAs = project.node ? project.sameAs : project.id
-      onAdded(node, node === HERE ? cloned.project : { ...cloned.project, id: qualifyId(node, cloned.project.id), node, ...(sameAs ? { sameAs } : {}) })
+      const checkout = node === HERE ? cloned.project : { ...cloned.project, id: ensureQualified(node, cloned.project.id), node }
+      const repositoryOrigin = projectOriginOf(source?.value?.repositoryOrigin)
+      if (repositoryOrigin) onAdded(node, checkout, { id: project.id, path: project.path, repositoryOrigin })
+      else onAdded(node, checkout)
     } catch (failure) {
       setError(remoteReason(failure, name))
       setBusy(null)

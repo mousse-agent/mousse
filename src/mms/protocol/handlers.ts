@@ -1,4 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { refreshProjectOrigin, withProjectOrigin } from '../sourceControl/projectOrigin'
+import { readProjectRemotes } from '../sourceControl/projectSource'
 import { readThreadFilePage } from '../bridge/routed/threadFiles'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
@@ -6259,9 +6261,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         destination: asString(p.destination, 'destination', 4096)
       }, gitUserAction(ctx, 'Clone repository'))
       const project = ctx.mms.projects.openProject(destination)
+      await refreshProjectOrigin(project, readProjectRemotes(project.path))
       const projects = ctx.mms.projects.listProjects()
       ctx.emitEvent?.('projects.updated', { projects })
-      return { project, projects: listedProjectsFor(ctx, projects) }
+      return { project: withProjectOrigin(project), projects: listedProjectsFor(ctx, projects) }
     }
     case 'pullRequests.get': {
       const p = isObject(params) ? params : {}

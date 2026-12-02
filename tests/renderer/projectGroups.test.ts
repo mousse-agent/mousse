@@ -10,6 +10,8 @@ function project(id: string, over: Partial<Project> = {}): Project {
 
 const B = 'nod_b'
 const C = 'nod_c'
+const a = `origin_${'a'.repeat(64)}`
+const b = `origin_${'b'.repeat(64)}`
 
 describe('groupProjects', () => {
   it('makes one group of a project and the other computers’ projects that match it', () => {
@@ -44,6 +46,24 @@ describe('groupProjects', () => {
   it('does not group projects of two other computers that this computer has no project for', () => {
     const { groups } = groupProjects([project(`${B}:b1`, { node: B }), project(`${C}:c1`, { node: C })])
     expect(groups.map((group) => group.id)).toEqual([`${B}:b1`, `${C}:c1`])
+  })
+
+  it('keeps every checkout and picks a local project id when one arrives after the remote checkouts', () => {
+    const onB = project(`${B}:one`, { node: B, repositoryOrigin: a })
+    const secondOnB = project(`${B}:two`, { node: B, repositoryOrigin: a })
+    const onC = project(`${C}:one`, { node: C, repositoryOrigin: a, offline: true })
+    const remote = [onB, secondOnB, onC]
+    expect(groupProjects(remote).groups).toMatchObject([{ id: onB.id, members: remote }])
+
+    const first = project('mine', { repositoryOrigin: a })
+    const second = project('my-other-checkout', { repositoryOrigin: a })
+    const upstreamOnly = project(`${C}:fork`, { node: C, repositoryOrigin: b, sameAs: first.id })
+    const { groups, groupOf } = groupProjects([...remote, first, second, upstreamOnly])
+    expect(groups).toMatchObject([
+      { id: first.id, members: [first, second, ...remote] },
+      { id: upstreamOnly.id, members: [upstreamOnly] }
+    ])
+    expect(groupOf.get(secondOnB.id)).toBe(first.id)
   })
 
   it('ignores a match that names no project of this computer', () => {

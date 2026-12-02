@@ -141,6 +141,7 @@ import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPending
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
+import { withProjectReplyOrigin } from '../lib/projectGroups'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
@@ -2247,13 +2248,20 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   // Add project in an empty new chat on another computer: a folder of that computer.
   const [addingRemoteProject, setAddingRemoteProject] = useState(false)
   /** The project is on `node` now (`HERE`: this computer): the draft runs there, in it. */
-  const addedToMachine = (node: string, project: Project) => {
+  const addedToMachine = (node: string, project: Project, source?: Pick<Project, 'id' | 'path' | 'repositoryOrigin'>) => {
     const request = addingToMachine
     setAddingToMachine(null)
     const state = pane.getState()
     if (!request || state.profileId !== profileId) return
-    if (!state.projects.some((entry) => entry.id === project.id)) state.setProjects([...state.projects, project])
-    const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), state.projects)
+    const listed = state.projects.find((entry) => entry.id === project.id)
+    const rows = state.projects.map((entry) => {
+      if (entry.id === project.id) return withProjectReplyOrigin(entry, project)
+      if (source && entry.id === source.id) return withProjectReplyOrigin(entry, source)
+      return entry
+    })
+    if (!listed) rows.push(project)
+    state.setProjects(rows)
+    const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), rows)
     if (node === HERE) {
       setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled: Boolean(draft.worktreeEnabled), ...(draft.localOnly ? { localOnly: true } : {}) })
       return

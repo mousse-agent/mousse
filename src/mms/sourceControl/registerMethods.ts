@@ -5,7 +5,8 @@ import { userAction, type UserAction } from '../git/gitPolicy'
 import type { GitHubAccount } from '../git/GitHubAccount'
 import { cloneHere, validBranch, type CloneHereResult } from './cloneHere'
 import { browseFolders, type FolderBrowseResult } from '../files/folderBrowse'
-import { projectSource, type ProjectSource } from './projectSource'
+import { projectSource, readProjectRemotes, type ProjectSource } from './projectSource'
+import { refreshProjectOrigin, withProjectOrigin } from './projectOrigin'
 
 const provider = (value: unknown) => {
   if (!isSourceControlProvider(value)) throw new DomainRpcError('invalid_params', 'provider must be github')
@@ -136,8 +137,10 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
         homes: [mms.getProfileHomeDir(), mms.getHomeDir()],
         ...(context.connection?.bridgeCaller?.fullControl === true ? { fullControl: true } : {})
       }, userRequested)
+      // Read the actual checkout before the first reply or lists event. The requested name could have been redirected.
+      await refreshProjectOrigin(result.project, readProjectRemotes(result.project.path))
       context.emitEvent?.('projects.updated', { projects: mms.projects.listProjects() })
-      return result
+      return { ...result, project: withProjectOrigin(result.project) }
     }
   })
   // A project of this computer, to add to another one: its GitHub repository and branch, which a clone there takes.
@@ -149,10 +152,13 @@ export function registerSourceControlMethods(domains: DomainHandlerRegistry, git
       if (typeof raw.projectId !== 'string' || !raw.projectId) throw new DomainRpcError('invalid_params', 'projectId is required')
       return { projectId: raw.projectId }
     },
-    handle: async (context: HandlerContext, params): Promise<ProjectSource> => {
+    handle: async (context: HandlerContext, params): Promise<ProjectSource & { repositoryOrigin?: string | null }> => {
       const project = context.mms.projects.getProject(params.projectId)
       if (!project) throw new DomainRpcError('not_found', 'That project is not on this computer.')
-      return await projectSource(project.path)
+      const remotes = readProjectRemotes(project.path)
+      const [source] = await Promise.all([projectSource(project.path, undefined, remotes), refreshProjectOrigin(project, remotes)])
+      const { repositoryOrigin } = withProjectOrigin(project)
+      return { ...source, ...(repositoryOrigin !== undefined ? { repositoryOrigin } : {}) }
     }
   })
   // Where a clone from another computer goes: the folders of this computer, by name, to pick one by browsing.

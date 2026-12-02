@@ -4,6 +4,7 @@ import { archivedAtOf } from '../../../shared/archivedAt'
 import type { ListsStatus } from '../remote/MmsListsSource'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
+import { projectOriginOf } from '../../../shared/projectGroups'
 
 /**
  * Pure parts of the merged lists: how another computer's snapshot becomes rows, where a new row sits
@@ -233,6 +234,8 @@ export function projectRow(
     order,
     node: context.node
   }
+  const repositoryOrigin = projectOriginOf(raw.repositoryOrigin)
+  if (repositoryOrigin !== undefined) row.repositoryOrigin = repositoryOrigin
   if (typeof raw.pinnedAt === 'string') row.pinnedAt = raw.pinnedAt
   if (sameAs) row.sameAs = sameAs
   else if (similarTo) row.similarTo = similarTo

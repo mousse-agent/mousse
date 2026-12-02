@@ -27,11 +27,15 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/** The owner's clone: a folder with a file, where `gh repo clone` would have put the repository. */
-const cloneMakesFolder = () =>
+/** The owner's clone, with an optional real Git remote for tests of the resulting checkout. */
+const cloneMakesFolder = (origin?: string) =>
   vi.spyOn(GitHubService.prototype, 'cloneRepository').mockImplementation(async (input) => {
     mkdirSync(input.destination, { recursive: true })
     writeFileSync(join(input.destination, 'README.md'), 'cloned')
+    if (origin) {
+      execFileSync('git', ['init', '-q'], { cwd: input.destination })
+      execFileSync('git', ['remote', 'add', 'origin', origin], { cwd: input.destination })
+    }
     return input.destination
   })
 
@@ -80,10 +84,33 @@ describe('Clone on another computer', () => {
     git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first')
     git('remote', 'add', 'origin', 'https://github.com/acme/web-app.git')
     const project = t.owner.projects.openProject(repo)
-    expect(await t.dispatch('sourceControl.projectSource', { projectId: t.qualified(project.id) }))
-      .toEqual({ repository: 'acme/web-app', branch: 'feature/login' })
+    const source = await t.dispatch('sourceControl.projectSource', { projectId: t.qualified(project.id) })
+    expect(source).toEqual({ repository: 'acme/web-app', branch: 'feature/login', repositoryOrigin: expect.stringMatching(/^origin_[a-f0-9]{64}$/) })
     // The caller has no such project: a read of it here is not found, so the answer above came from the owner.
     expect((await t.refused(t.dispatch('sourceControl.projectSource', { projectId: project.id }))).code).toBe('not_found')
+  }, 60_000)
+
+  it('identifies the actual checkout in the first clone reply and their private lists', async () => {
+    const sourcePath = join(folder, 'actual-origin-source')
+    mkdirSync(sourcePath)
+    execFileSync('git', ['init', '-q'], { cwd: sourcePath })
+    execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:Acme/Actual.git'], { cwd: sourcePath })
+    const sourceProject = t.caller.projects.openProject(sourcePath)
+    const source = await t.dispatch('sourceControl.projectSource', { projectId: sourceProject.id })
+    cloneMakesFolder('https://user:fake-token@github.com/acme/actual.git')
+    const path = join(folder, 'actual-origin-clone')
+    const result = await t.dispatch('sourceControl.clone', { node: t.node, provider: 'github', repository: 'acme/requested', path })
+    expect(source.repositoryOrigin).toMatch(/^origin_[a-f0-9]{64}$/)
+    expect(result.project).toMatchObject({ path, repositoryOrigin: source.repositoryOrigin })
+    expect(JSON.stringify(result)).not.toContain('fake-token')
+    expect(result.project.id).toBe(t.qualified(result.project.id.split(':').pop()))
+    await vi.waitFor(async () => {
+      const { projects } = await t.dispatch('projects.list', {})
+      expect(projects.find((entry: { id: string }) => entry.id === result.project.id)).toMatchObject({
+        sameAs: sourceProject.id,
+        repositoryOrigin: source.repositoryOrigin
+      })
+    }, { timeout: 15_000 })
   }, 60_000)
 
   it("lists the owner's folders by name to browse, without hidden ones or its data folder", async () => {
