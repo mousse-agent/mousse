@@ -153,7 +153,7 @@ describe('the thread menu from a phone', () => {
     const result = (await call(api, 'threads.regenerateTitle', { threadId: thread.id })) as {
       thread: { name: string }
     }
-    expect(title).toHaveBeenCalledWith(expect.any(Array), thread.id)
+    expect(title).toHaveBeenCalledWith(expect.any(Array), thread.id, { allowLinkLookup: false })
     expect(result.thread.name).toBe('Fix the login page')
     expect(mms.threads.getThread(thread.id)).toMatchObject({
       name: 'Fix the login page',
