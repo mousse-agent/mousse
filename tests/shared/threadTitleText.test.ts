@@ -202,6 +202,8 @@ describe('the model answer as a sidebar name', () => {
     'No topic',
     '  "" ',
     '{"title":"","needsRefinement":true}',
+    '{"title":null,"needsRefinement":true}',
+    '{"needsRefinement":true}',
     '{"title":"UNTITLED","needsRefinement":true}'
   ])('names nothing for sentinel, garbled, or empty answers: %s', (raw) => {
     expect(normalizeTitle(raw)).toBeNull()
