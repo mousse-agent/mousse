@@ -1,6 +1,6 @@
 ---
 name: check-related-work
-description: Use before presenting a final plan or starting substantial multi-module work. Searches open and closed PRs, issues, and recent remote branches for overlapping or duplicate work (read-only).
+description: Use before presenting a final plan or starting a substantial implementation. Searches open and closed PRs, issues, and recent remote branches for overlapping or duplicate work (read-only).
 ---
 
 # Check related work

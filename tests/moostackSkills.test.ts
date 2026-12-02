@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -8,6 +7,7 @@ import { skillFrontmatterDiagnostics } from '../src/mms/integrations/skills/skil
 import {
   checkSkills,
   cleanSkills,
+  findShadowingGlobalSkills,
   listSourceSkills,
   MARKER_FILE,
   resolveTargets,
@@ -47,6 +47,7 @@ describe('moostack skills metadata and routing', () => {
       expect(parsed.error, `${dir}: ${parsed.error}`).toBeUndefined()
       expect(skillFrontmatterDiagnostics(parsed.attributes, skillPath)).toEqual([])
       expect(parsed.attributes.name).toBe(dir)
+      // Keep descriptions compact so harnesses that truncate progressive-disclosure catalogs still show the trigger.
       expect(String(parsed.attributes.description).length).toBeLessThanOrEqual(320)
       expect(agentsMd, `AGENTS.md missing route for ${dir}`).toContain(`moostack/skills/${dir}/SKILL.md`)
       expect(readmeMd, `moostack/README.md missing entry for ${dir}`).toContain(`\`${dir}\``)
@@ -109,6 +110,21 @@ describe('scripts/install-skills.mjs', () => {
     expect(readFileSync(join(userSkillDir, 'SKILL.md'), 'utf8')).toBe('custom')
   })
 
+  it('refuses to run or prune installed copies when sourceRoot is missing or empty', () => {
+    const sourceRoot = makeTempDir('moostack-src-')
+    const targetRoot = makeTempDir('moostack-dst-')
+    const targets = [{ name: 'claude', dir: join(targetRoot, '.claude', 'skills') }]
+
+    writeSkill(sourceRoot, 'work', 'v1')
+    syncSkills({ sourceRoot, targets })
+
+    const emptyRoot = makeTempDir('moostack-empty-')
+    expect(() => syncSkills({ sourceRoot: emptyRoot, targets })).toThrow(/contains no skills/)
+    expect(() => checkSkills({ sourceRoot: emptyRoot, targets })).toThrow(/contains no skills/)
+    expect(() => syncSkills({ sourceRoot: join(emptyRoot, 'missing'), targets })).toThrow(/does not exist/)
+    expect(existsSync(join(targets[0].dir, 'work', 'SKILL.md'))).toBe(true)
+  })
+
   it('refuses to overwrite an unmanaged same-named directory or file unless force is set', () => {
     const sourceRoot = makeTempDir('moostack-src-')
     const targetRoot = makeTempDir('moostack-dst-')
@@ -131,22 +147,25 @@ describe('scripts/install-skills.mjs', () => {
     expect(checkSkills({ sourceRoot, targets })).toEqual({ ok: true, issues: [] })
   })
 
-  it('resolves repo-local and global targets and rejects invalid combinations', () => {
-    const root = join(tmpdir(), 'repo')
-    const home = join(tmpdir(), 'home')
-    expect(resolveTargets({ root, home }).map((t) => t.name)).toEqual(['claude', 'agents', 'codex', 'mousse'])
-    expect(resolveTargets({ global: true, root, home }).map((t) => t.name)).toEqual(['claude', 'agents', 'codex'])
-    expect(() => resolveTargets({ targetSpec: 'mousse', global: true, root, home })).toThrow(/repo-local only/)
-    expect(() => resolveTargets({ targetSpec: 'nope', root, home })).toThrow(/unknown target/)
+  it('detects shadowing home-folder copies across claude, agents, and codex skill dirs', () => {
+    const fakeHome = makeTempDir('moostack-home-')
+    mkdirSync(join(fakeHome, '.claude', 'skills', 'work'), { recursive: true })
+    mkdirSync(join(fakeHome, '.codex', 'skills', 'review'), { recursive: true })
+    mkdirSync(join(fakeHome, '.agents', 'skills', 'unrelated-skill'), { recursive: true })
+
+    const hits = findShadowingGlobalSkills(['work', 'review', 'debug'], fakeHome)
+    expect(hits).toEqual([
+      { skill: 'work', path: join(fakeHome, '.claude', 'skills', 'work') },
+      { skill: 'review', path: join(fakeHome, '.codex', 'skills', 'review') }
+    ])
   })
 
-  it('lists every real skill in moostack/skills and responds to --help on the CLI', () => {
-    const skills = listSourceSkills(SKILLS_ROOT)
-    expect(skills.some((s) => s.name === 'work')).toBe(true)
-    const help = execFileSync(process.execPath, [join(REPO_ROOT, 'scripts', 'install-skills.mjs'), '--help'], {
-      cwd: REPO_ROOT,
-      encoding: 'utf8'
-    })
-    expect(help).toContain('Usage: node scripts/install-skills.mjs')
+  it('resolves repo-local targets and rejects unknown targets', () => {
+    const root = join(tmpdir(), 'repo')
+    expect(resolveTargets({ root }).map((t) => t.name)).toEqual(['claude', 'agents'])
+    expect(resolveTargets({ targetSpec: 'claude', root })).toEqual([{ name: 'claude', dir: join(root, '.claude', 'skills') }])
+    expect(() => resolveTargets({ targetSpec: 'mousse', root })).toThrow(/unknown target/)
+    expect(() => resolveTargets({ targetSpec: 'nope', root })).toThrow(/unknown target/)
+    expect(listSourceSkills(SKILLS_ROOT).some((s) => s.name === 'work')).toBe(true)
   })
 })

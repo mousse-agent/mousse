@@ -1,6 +1,6 @@
 ---
 name: review
-description: Use when asked to review a PR, diff, or plan, before merging tier 3–5 work, or when answering review findings. Sets who reviews at each tier, proof rules, one-pass flow, and when to stop.
+description: Use when reviewing a PR, diff, or plan, requesting a review, before merging tier 3–5 work, or answering review findings. Sets who reviews at each tier, proof rules, one-pass flow, and when to stop.
 ---
 
 # Review

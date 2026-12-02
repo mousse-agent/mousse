@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Syncs moostack/skills/* into repo-local (gitignored) harness skill directories so Claude Code,
-// Codex, OpenCode, Cursor, Antigravity and Mousse discover them natively without polluting home
-// folders or going stale across pulls.
+// Syncs moostack/skills/* into repo-local (gitignored) harness skill directories (.claude/skills
+// and .agents/skills) so Claude Code, Codex, OpenCode, Cursor and Antigravity discover them
+// natively without polluting home folders or breaking relative links to docs/.
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -10,16 +10,14 @@ import { pathToFileURL } from 'node:url';
 import { parseArgv, repoRoot } from './work-lib.mjs';
 
 export const MARKER_FILE = '.moostack-managed';
-export const ALL_TARGETS = ['claude', 'agents', 'codex', 'mousse'];
-const GLOBAL_TARGETS = ['claude', 'agents', 'codex'];
+export const ALL_TARGETS = ['claude', 'agents'];
 
 const HELP = `Usage: node scripts/install-skills.mjs [options]
 
-Syncs moostack/skills/* into harness skill folders (repo-local by default).
+Syncs moostack/skills/* into repo-local gitignored harness folders (.claude/skills, .agents/skills).
 
 Options:
-  --target <list>  comma-separated: claude, agents, codex, mousse, or all (default: all)
-  --global         target user home (~/.claude/skills, ~/.agents/skills, ~/.codex/skills)
+  --target <list>  comma-separated: claude, agents, or all (default: all)
   --check          verify installed copies match moostack/skills without writing (exit 1 if stale)
   --clean          remove only MooStack-managed copies from the selected targets
   --force          overwrite existing unmanaged skill directories with the same name
@@ -69,25 +67,25 @@ export function listSourceSkills(sourceRoot) {
   return skills;
 }
 
-/** Resolves target names to `{ name, dir }` pairs for repo-local or `--global` installs. */
-export function resolveTargets({ targetSpec = 'all', global = false, root = repoRoot(), home = homedir() } = {}) {
-  const allowed = global ? GLOBAL_TARGETS : ALL_TARGETS;
+function requireSourceSkills(sourceRoot) {
+  if (!existsSync(sourceRoot)) throw new Error(`source skills directory does not exist: ${sourceRoot}`);
+  const skills = listSourceSkills(sourceRoot);
+  if (skills.length === 0) throw new Error(`source skills directory contains no skills (SKILL.md): ${sourceRoot}`);
+  return skills;
+}
+
+/** Resolves repo-local target names to `{ name, dir }` pairs. */
+export function resolveTargets({ targetSpec = 'all', root = repoRoot() } = {}) {
   const requested = targetSpec === 'all'
-    ? allowed
+    ? ALL_TARGETS
     : String(targetSpec).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   if (requested.length === 0) throw new Error('at least one target is required');
   for (const name of requested) {
     if (!ALL_TARGETS.includes(name)) throw new Error(`unknown target: ${name} (expected ${ALL_TARGETS.join(', ')}, or all)`);
-    if (global && !GLOBAL_TARGETS.includes(name)) {
-      throw new Error(`target "${name}" is repo-local only (Mousse global skills live per profile)`);
-    }
   }
-  const base = global ? home : root;
   const paths = {
-    claude: join(base, '.claude', 'skills'),
-    agents: join(base, '.agents', 'skills'),
-    codex: join(base, '.codex', 'skills'),
-    mousse: join(base, '.mousse', 'skills')
+    claude: join(root, '.claude', 'skills'),
+    agents: join(root, '.agents', 'skills')
   };
   return [...new Set(requested)].map((name) => ({ name, dir: paths[name] }));
 }
@@ -114,9 +112,30 @@ function isManagedDir(dir) {
   return Boolean(lstatSafe(join(dir, MARKER_FILE))?.isFile());
 }
 
+/**
+ * Finds same-named skills in home-folder skill roots that override or duplicate repo-local copies
+ * (for example earlier copies from the old README instructions). Read-only.
+ */
+export function findShadowingGlobalSkills(skillNames, home = homedir()) {
+  const roots = [
+    join(home, '.claude', 'skills'),
+    join(home, '.agents', 'skills'),
+    join(home, '.codex', 'skills')
+  ];
+  const hits = [];
+  for (const dir of roots) {
+    if (!existsSync(dir)) continue;
+    for (const name of skillNames) {
+      const candidate = join(dir, name);
+      if (lstatSafe(candidate)) hits.push({ skill: name, path: candidate });
+    }
+  }
+  return hits;
+}
+
 /** Syncs all skills from `sourceRoot` into `targets`, preserving unmanaged skills. */
 export function syncSkills({ sourceRoot, targets, force = false }) {
-  const skills = listSourceSkills(sourceRoot);
+  const skills = requireSourceSkills(sourceRoot);
   const wanted = new Map(skills.map((s) => [s.name, s]));
   const summary = { installed: 0, updated: 0, unchanged: 0, pruned: 0, conflicts: [] };
 
@@ -159,7 +178,7 @@ export function syncSkills({ sourceRoot, targets, force = false }) {
 
 /** Checks whether `targets` contain up-to-date managed copies of every skill in `sourceRoot`. */
 export function checkSkills({ sourceRoot, targets }) {
-  const skills = listSourceSkills(sourceRoot);
+  const skills = requireSourceSkills(sourceRoot);
   const wanted = new Map(skills.map((s) => [s.name, s]));
   const issues = [];
 
@@ -215,9 +234,17 @@ export function cleanSkills({ targets }) {
   return { removed };
 }
 
+function warnShadowingGlobals(sourceRoot) {
+  const hits = findShadowingGlobalSkills(listSourceSkills(sourceRoot).map((s) => s.name));
+  if (hits.length === 0) return;
+  console.warn(`warning: ${hits.length} home-folder skill copy/link(s) share a MooStack skill name and can shadow repo-local copies in Claude Code or duplicate them in Codex:`);
+  for (const hit of hits) console.warn(`  - ${hit.path}`);
+  console.warn('Remove those home-folder entries to use this repository\'s copies.');
+}
+
 function main() {
   const parsed = parseArgv(process.argv.slice(2), {
-    bool: ['help', 'global', 'check', 'clean', 'force'],
+    bool: ['help', 'check', 'clean', 'force'],
     value: ['target']
   });
   if (parsed.bool.help) {
@@ -237,7 +264,7 @@ function main() {
   const sourceRoot = resolve(root, 'moostack', 'skills');
   let targets;
   try {
-    targets = resolveTargets({ targetSpec: parsed.value.target ?? 'all', global: Boolean(parsed.bool.global), root });
+    targets = resolveTargets({ targetSpec: parsed.value.target ?? 'all', root });
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(2);
@@ -249,29 +276,36 @@ function main() {
     process.exit(0);
   }
 
-  if (parsed.bool.check) {
-    const result = checkSkills({ sourceRoot, targets });
-    if (result.ok) {
-      console.log(`OK: ${targets.map((t) => t.name).join(', ')} match moostack/skills`);
-      process.exit(0);
+  try {
+    if (parsed.bool.check) {
+      const result = checkSkills({ sourceRoot, targets });
+      warnShadowingGlobals(sourceRoot);
+      if (result.ok) {
+        console.log(`OK: ${targets.map((t) => t.name).join(', ')} match moostack/skills`);
+        process.exit(0);
+      }
+      for (const issue of result.issues) {
+        console.log(`${issue.target}: ${issue.kind}${issue.skill ? ` ${issue.skill}` : ''}${issue.detail ? ` (${issue.detail})` : ''}`);
+      }
+      console.log('Run `node scripts/install-skills.mjs` to sync.');
+      process.exit(1);
     }
-    for (const issue of result.issues) {
-      console.log(`${issue.target}: ${issue.kind}${issue.skill ? ` ${issue.skill}` : ''}${issue.detail ? ` (${issue.detail})` : ''}`);
-    }
-    console.log('Run `node scripts/install-skills.mjs` to sync.');
-    process.exit(1);
-  }
 
-  const result = syncSkills({ sourceRoot, targets, force: Boolean(parsed.bool.force) });
-  console.log(
-    `synced moostack/skills -> ${targets.map((t) => t.dir).join(', ')} ` +
-    `(installed: ${result.installed}, updated: ${result.updated}, unchanged: ${result.unchanged}, pruned: ${result.pruned})`
-  );
-  if (result.conflicts.length) {
-    for (const c of result.conflicts) {
-      console.error(`skipped unmanaged directory (${c.target}/${c.skill}): ${c.path}`);
+    const result = syncSkills({ sourceRoot, targets, force: Boolean(parsed.bool.force) });
+    console.log(
+      `synced moostack/skills -> ${targets.map((t) => t.dir).join(', ')} ` +
+      `(installed: ${result.installed}, updated: ${result.updated}, unchanged: ${result.unchanged}, pruned: ${result.pruned})`
+    );
+    warnShadowingGlobals(sourceRoot);
+    if (result.conflicts.length) {
+      for (const c of result.conflicts) {
+        console.error(`skipped unmanaged directory (${c.target}/${c.skill}): ${c.path}`);
+      }
+      console.error('Re-run with --force to replace unmanaged directories.');
+      process.exit(1);
     }
-    console.error('Re-run with --force to replace unmanaged directories.');
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   }
 }

@@ -1,6 +1,6 @@
 ---
 name: work
-description: ALWAYS load before editing files, creating a branch, committing, verifying, or opening a PR in this repo (bug fixes, features, refactors, docs, resumed work, or local PR testing) — even when debug, mousse-ui, or test-the-claim is loaded. Skip only for read-only discussion, planning, review, or diagnosis.
+description: ALWAYS load before editing files, creating a branch, committing, verifying, or opening a PR in the Mousse repository (bug fixes, features, refactors, docs, resumed work, or local PR testing) — even when debug, mousse-ui, or test-the-claim is loaded. Skip only for read-only discussion, planning, review, or diagnosis.
 ---
 
 # Work

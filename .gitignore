@@ -36,7 +36,6 @@ Desktop.ini
 # IDE / editor
 .agents/skills/
 .claude/
-.codex/skills/
 .idea/
 .vscode/*
 !.vscode/extensions.json

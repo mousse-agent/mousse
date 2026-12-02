@@ -1,6 +1,6 @@
 ---
 name: council
-description: Explicit human approval required — never run unasked. Multi-reviewer check (two model families unless more are named) for heavy core infrastructure (run engine, persistence/migrations, auth, daemon protocol, networking/security, data deletion).
+description: Run only after the human says yes (ask first; never start without explicit agreement). Multi-reviewer check (two model families unless more are named) for heavy core infrastructure (run engine, persistence/migrations, auth, daemon protocol, networking/security, data deletion).
 ---
 
 # Council

@@ -1,6 +1,6 @@
 ---
 name: debug
-description: Use before fixing a bug, failing test, or flaky failure whose cause is not obvious after a first look, or after a first fix fails. Reproduces, checks journal.md, narrows by halves, and finds the root cause first.
+description: Use when diagnosing or fixing a bug, failing test, or flaky failure whose cause is not obvious after a first look, or after a first fix fails. Reproduces, checks journal.md, narrows by halves, and finds the root cause first.
 ---
 
 # Debug
