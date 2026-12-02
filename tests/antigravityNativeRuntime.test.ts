@@ -111,13 +111,14 @@ function setup(options: Setup = {}) {
   const own = join(home, 'own')
   mkdirSync(own, { recursive: true })
   const manualAgy = join(own, 'agy.exe')
-  writeFileSync(manualAgy, 'manual agy')
+  // Stand-in programs are executable, as a real install is: a manual path must pass the executable check on POSIX.
+  writeFileSync(manualAgy, 'manual agy', { mode: 0o755 })
   const manualLegacy = join(own, process.platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par')
-  writeFileSync(manualLegacy, 'legacy')
-  writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper')
+  writeFileSync(manualLegacy, 'legacy', { mode: 0o755 })
+  writeFileSync(join(own, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'), 'helper', { mode: 0o755 })
   const userAgy = join(home, 'user-bin', 'agy.exe')
   mkdirSync(join(home, 'user-bin'), { recursive: true })
-  writeFileSync(userAgy, 'user agy')
+  writeFileSync(userAgy, 'user agy', { mode: 0o755 })
   let launch: { binaryPath?: string } = options.manual === 'agy' ? { binaryPath: manualAgy } : options.manual === 'legacy' ? { binaryPath: manualLegacy } : {}
   const saveLaunch = vi.fn(async (patch: { binaryPath?: string | null }) => { if (patch.binaryPath === null) launch = {} })
   const requests: string[] = []
