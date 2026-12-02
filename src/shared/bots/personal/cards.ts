@@ -8,8 +8,6 @@
 import { isBotSandboxCard, plainSandboxCard, MAX_SANDBOX_DETAIL_CHARS, type BotSandboxCard } from './sandbox'
 import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
-import { MAX_WATCHER_COMMAND_CHARS, WATCHER_TAIL_CHARS } from './wakes'
-
 export type { BotOfferCard } from './offers'
 export type { BotSandboxCard } from './sandbox'
 
@@ -70,11 +68,14 @@ export interface BotWatcherCard {
   result?: { status: string; tail?: string }
 }
 
+/** The result stays in the wake. A reply keeps only this reference to it. */
+export interface BotWatcherResultRef { type: 'watcher_result'; watcherId: string }
+
 /**
  * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
  * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
  */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard | BotSandboxCard
+export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotWatcherResultRef | BotOfferCard | BotSandboxCard
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
@@ -110,7 +111,7 @@ export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what
 /** Over `MAX_CARDS_JSON_BYTES` for one message. */
 export const CARDS_FULL_TEXT = `Your next message already has as many cards as it can hold (${MAX_CARDS_JSON_BYTES / 1024} KB). Say the rest in words.`
 
-const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'offer' | 'sandbox'>, readonly string[]> = {
+const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'watcher_result' | 'offer' | 'sandbox'>, readonly string[]> = {
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
@@ -221,15 +222,9 @@ export function keptCardOf(value: unknown): BotCard | undefined {
   if (given?.type === 'watcher') {
     const { watcherId, title, command } = given
     if (typeof watcherId !== 'string' || !watcherId || typeof title !== 'string' || typeof command !== 'string') return undefined
-    const result = record(given.result)
-    const status = typeof result?.status === 'string' ? oneLine(result.status).slice(0, 300) : ''
-    return {
-      type: 'watcher', watcherId, title: oneLine(title).slice(0, 120),
-      command: status ? command.slice(0, MAX_WATCHER_COMMAND_CHARS) : oneLine(command).slice(0, 300),
-      ...(given.started === true ? { started: true } : {}),
-      ...(status ? { result: { status, ...(typeof result?.tail === 'string' ? { tail: result.tail.slice(-WATCHER_TAIL_CHARS) } : {}) } } : {})
-    }
+    return { type: 'watcher', watcherId, title: oneLine(title).slice(0, 120), command: oneLine(command).slice(0, 300), ...(given.started === true ? { started: true } : {}) }
   }
+  if (given?.type === 'watcher_result') return typeof given.watcherId === 'string' && given.watcherId ? { type: 'watcher_result', watcherId: given.watcherId } : undefined
   if (given?.type === 'offer') return keptOfferOf(given)
   // The command sandbox's card (`botSandboxCard`): Mousse's only, never the bot's (`show_card` refuses the type).
   if (given?.type === 'sandbox') {
@@ -295,6 +290,7 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
  */
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
+  if (card.type === 'watcher_result') return ''
   if (card.type === 'watcher') return `Background: ${card.title} · ${oneLine(card.command).slice(0, 300)}`
   if (card.type === 'sandbox') return plainSandboxCard(card)
   if (card.type === 'offer') return plainOffer(card)
@@ -307,5 +303,5 @@ export function plainCard(card: BotCard | BotChatCard): string {
 
 /** A message's cards as plain text, each a paragraph. */
 export function plainCards(cards: readonly (BotCard | BotChatCard)[] | undefined): string {
-  return (cards ?? []).map(plainCard).join('\n\n')
+  return (cards ?? []).map(plainCard).filter(Boolean).join('\n\n')
 }

@@ -1504,6 +1504,10 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
   }
   if (has('bot_reminders')) {
     tx.statement("UPDATE bot_reminders SET text = ?, work_title = NULL, work_brief = NULL, status = CASE WHEN status = 'waiting' THEN 'cancelled' ELSE status END WHERE bot_id = ? AND reply_to = ?").run(text, botId, messageId)
+    // A reply only holds a reference to a watcher result. Clearing the source drops that card from each reply
+    // and prevents a wake that already read it from attaching it later.
+    if (tx.statement("SELECT 1 FROM pragma_table_info('bot_reminders') WHERE name = 'event_json'").get())
+      tx.statement("UPDATE bot_reminders SET event_json = NULL, fired_json = NULL WHERE bot_id = ? AND reply_to = ? AND json_extract(event_json, '$.kind') = 'watcher'").run(botId, messageId)
     // A reminder already said keeps no copy in its message either.
     const said = tx.statement('SELECT message_id FROM bot_reminders WHERE bot_id = ? AND reply_to = ? AND message_id IS NOT NULL').all(botId, messageId) as Array<{ message_id: string }>
     for (const row of said) {

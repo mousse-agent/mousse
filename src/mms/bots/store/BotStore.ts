@@ -3436,14 +3436,15 @@ export class BotStore {
   /** Finished commands from the same turn whose output has yet to be shown on a reply. */
   unreportedWatcherResults(botId: string, startedBy: string): BotReminderRow[] {
     return this.all(`SELECT * FROM bot_reminders
-      WHERE bot_id = ? AND wake = 1 AND message_id IS NULL AND fired_json IS NOT NULL
+      WHERE bot_id = ? AND wake = 1 AND fired_json IS NOT NULL
         AND status IN ('waiting', 'delivered') AND json_extract(event_json, '$.startedBy') = ?
+        AND json_extract(event_json, '$.resultMessageId') IS NULL
       ORDER BY created_at, rowid`, botId, startedBy).map(reminderOf)
   }
 
   /** Give each result to one visible reply. A waiting wake keeps this link when it is delivered. */
   attachWatcherResult(id: string, messageId: string): void {
-    this.run('UPDATE bot_reminders SET message_id = ? WHERE id = ? AND message_id IS NULL', messageId, id)
+    this.run("UPDATE bot_reminders SET event_json = json_set(event_json, '$.resultMessageId', ?) WHERE id = ? AND json_extract(event_json, '$.resultMessageId') IS NULL", messageId, id)
   }
 
   /** A bot's reminders still to come, soonest first. */
@@ -3472,7 +3473,7 @@ export class BotStore {
   /** Moves a waiting reminder on; false when it was not waiting (delivered or cancelled meanwhile). */
   settleReminder(id: string, status: 'delivered' | 'cancelled', result: { messageId?: string; activationId?: string } = {}): boolean {
     return this.run(
-      "UPDATE bot_reminders SET status = ?, delivered_at = ?, message_id = COALESCE(message_id, ?), activation_id = ? WHERE id = ? AND status = 'waiting'",
+      "UPDATE bot_reminders SET status = ?, delivered_at = ?, message_id = ?, activation_id = ? WHERE id = ? AND status = 'waiting'",
       status, this.now(), result.messageId ?? null, result.activationId ?? null, id
     ) > 0
   }

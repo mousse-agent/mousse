@@ -128,7 +128,7 @@ import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
 import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION, takeNameQuestion } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, RESTART_CHOICE_MESSAGE, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, threadQuestionSpec, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionChoice, type BotQuestionRelay, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
-import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
+import { CARD_SHOWN_TEXT, type BotCard, type BotWatcherResultRef } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard, onlyWatcherStartCards } from '../chat/replyCards'
 import { nudgeSlot, actionNudgeId, type ActionNudgeFollowUp } from './questionFollowUps'
 import { botTaskItems } from './botTasks'
@@ -153,7 +153,7 @@ import { BOT_MESSAGE_KEY_PREFIX, MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWE
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, wakeFiredLabel, wakeInput, watcherHow, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEndReason, type BotWakeEvent, type BotWakeFired, WATCHER_TAIL_CHARS, WATCH_REQUEST_HELD, WATCH_REQUEST_OTHER_COMMAND } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -7851,15 +7851,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const room = waiting ? this.roomAskOf(row) : undefined
     const [first, ...more] = room ? [room] : asks
     // What the message answers: the owner's message this turn read, or the one that started its work or command.
-    const wakeKey = row.lane === 'chat' && body ? /^(?:resume:)*wake:(.+)$/.exec(row.idempotencyKey)?.[1] : undefined
-    const wake = wakeKey ? this.store.reminder(wakeKey) : undefined
-    const watcherWake = wake?.botId === row.botId && wake.event?.kind === 'watcher' ? wake : undefined
-    const replyTo = draftReplyTo ?? (row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) ?? watcherWake?.replyTo : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
+    const wakes = row.lane === 'chat' && body ? this.watcherWakesForReply(row) : []
+    const requests = new Set(wakes.map((wake) => wake.replyTo))
+    const watcherRequest = requests.size === 1 ? wakes[0]?.replyTo : undefined
+    const replyTo = draftReplyTo ?? (row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id) ?? watcherRequest : row.trigger.kind === 'work' ? row.trigger.replyTo : undefined)
     try {
       this.store.db.transaction(() => {
         const id = `bm_${row.id}_d${dispatch.n}`
-        const results = this.watcherResultCards(watcherWake)
-        const posted = reply && this.chat.post({
+        const results = reply ? this.attachWatcherResults(wakes, id) : []
+        if (reply) this.chat.post({
           id,
           botId: row.botId,
           author: 'bot',
@@ -7874,12 +7874,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           threadId: dispatch.threadId,
           ...(transcriptMessageId ? { transcriptMessageId } : {})
         })
-        if (posted) {
-          for (const card of posted.cards ?? []) {
-            if (card.type === 'watcher' && card.result) this.store.attachWatcherResult(card.watcherId, posted.id)
-          }
-          if (row.lane === 'chat') this.clearChatDraft(row)
-        }
+        if (reply && row.lane === 'chat') this.clearChatDraft(row)
         // Its own message, written once (its id is the turn's), with no thread: the reply took the turn's.
         if (nameQuestion) this.chat.post({ id: `bm_${row.id}_name`, botId: row.botId, author: 'bot', kind: 'text', text: nameQuestion, activationId: row.id, lane: 'chat' })
         for (const ask of more)
@@ -13140,7 +13135,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // limit, as a backstop for a process that never reported.
     const unavailable = input.sandbox.kind === 'unavailable'
     const dueAt = new Date(this.now() + (unavailable ? HELD_LAUNCH_MS : limitMs + 2 * 60_000)).toISOString()
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: this.ownerMessageOf(from) ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
+    const request = this.ownerMessageOf(from) ?? (setting.trigger.kind === 'work' ? setting.trigger.replyTo : undefined)
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, ownerSet: false, device: this.deviceOfId(botId, from) })
     const until = new Date(this.now() + limitMs).toISOString()
     const keep = (held: boolean) => {
       if (!receiptKey) return
@@ -14335,19 +14331,53 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return true
   }
 
-  /** Each finished command appears on the first reply about its group, even if an earlier wake said nothing. */
-  private watcherResultCards(wake: BotReminderRow | undefined): BotWatcherCard[] {
-    if (wake?.event?.kind !== 'watcher') return []
-    const finished = wake.event.startedBy
-      ? this.store.unreportedWatcherResults(wake.botId, wake.event.startedBy)
-      : wake.messageId ? [] : [wake]
-    return finished.flatMap(({ id, event, fired }) => {
-      if (event?.kind !== 'watcher' || !fired || (fired.kind !== 'watcher' && fired.kind !== 'ended')) return []
-      const status = fired.kind === 'ended' ? wakeEndWords(fired.reason)
-        : fired.how === 'exit' && fired.exitCode === 0 && !fired.uncertain ? 'Done' : watcherHow(fired)
-      const tail = fired.kind === 'watcher' ? fired.tail : undefined
-      return [{ type: 'watcher', watcherId: id, title: event.title, command: event.command, result: { status, ...(tail ? { tail } : {}) } }]
+  /** Resume stores the preceding activation's ID, while a wake stores the reminder's ID. */
+  private watcherWakeOf(row: BotActivationRow): BotReminderRow | undefined {
+    const retryPrefix = `${RESUME_KEY_PREFIX}wake:`
+    const seen = new Set<string>()
+    for (let key = row.idempotencyKey; ; ) {
+      if (key.startsWith('wake:')) {
+        const wake = this.store.reminder(key.slice('wake:'.length))
+        return wake?.botId === row.botId && wake.event?.kind === 'watcher' ? wake : undefined
+      }
+      if (!key.startsWith(retryPrefix)) return undefined
+      const id = key.slice(retryPrefix.length)
+      if (seen.has(id)) return undefined
+      seen.add(id)
+      const previous = this.store.activation(id)
+      if (previous?.botId !== row.botId) return undefined
+      key = previous.idempotencyKey
+    }
+  }
+
+  /** The first dispatch records the whole batch, including any later notices read by a steer. */
+  private watcherWakesForReply(row: BotActivationRow): BotReminderRow[] {
+    if (noticeClass(row) !== 'acting' && !row.idempotencyKey.startsWith(`${RESUME_KEY_PREFIX}wake:`)) return []
+    const merged = this.store.dispatch(row.id, 1)?.prompt.merged ?? []
+    return [row, ...merged.map((id) => this.store.activation(id))].flatMap((entry) => {
+      const wake = entry?.botId === row.botId ? this.watcherWakeOf(entry) : undefined
+      return wake ? [wake] : []
     })
+  }
+
+  /** Keep references on the first reply about each command. The reminder keeps the only saved output. */
+  private attachWatcherResults(wakes: readonly BotReminderRow[], messageId: string, includeGroup = true): BotWatcherResultRef[] {
+    const groups = new Set<string>()
+    const cards: BotWatcherResultRef[] = []
+    for (const wake of wakes) {
+      if (wake.event?.kind !== 'watcher') continue
+      const group = includeGroup ? wake.event.startedBy : undefined
+      if (group && groups.has(group)) continue
+      if (group) groups.add(group)
+      const finished = group ? this.store.unreportedWatcherResults(wake.botId, group) : [wake]
+      for (const result of finished) {
+        if (result.event?.kind !== 'watcher' || result.event.resultMessageId || !result.fired ||
+          (result.fired.kind !== 'watcher' && result.fired.kind !== 'ended')) continue
+        this.store.attachWatcherResult(result.id, messageId)
+        cards.push({ type: 'watcher_result', watcherId: result.id })
+      }
+    }
+    return cards
   }
 
   private async deliverWake(wake: BotReminderRow, late: boolean): Promise<void> {
@@ -14375,9 +14405,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return true
       }
       const id = `bm_${wake.id}`
-      const cards = this.watcherResultCards(wake)
+      const cards = this.attachWatcherResults([wake], id, false)
       this.store.settleReminder(wake.id, 'delivered', { messageId: id })
-      for (const card of cards) this.store.attachWatcherResult(card.watcherId, id)
       this.chat.post({ id, botId: wake.botId, author: 'bot', kind: 'run_report', ...(cards.length ? { cards, ...(wake.replyTo ? { replyTo: wake.replyTo } : {}) } : {}), text: `${wakeFiredLabel(fired)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}\n\n${wake.text}`, external, lane: 'chat' })
       return false
     })

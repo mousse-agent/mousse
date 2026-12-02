@@ -750,7 +750,11 @@ export class BotTransferService {
     const recentReminderCutoff = new Date(this.host.now() - 24 * 60 * 60_000).toISOString()
     const reminders = store
       .all(
-        "SELECT * FROM bot_reminders WHERE bot_id = ? AND (status = 'waiting' OR (status = 'delivered' AND delivered_at >= ?)) ORDER BY created_at ASC",
+        `SELECT * FROM bot_reminders AS r WHERE r.bot_id = ? AND (r.status = 'waiting'
+          OR (r.status = 'delivered' AND (r.delivered_at >= ? OR EXISTS (
+            SELECT 1 FROM bot_messages AS m WHERE m.bot_id = r.bot_id AND m.cards_json IS NOT NULL
+              AND m.id = json_extract(r.event_json, '$.resultMessageId')
+          )))) ORDER BY r.created_at ASC`,
         botId,
         recentReminderCutoff
       )
