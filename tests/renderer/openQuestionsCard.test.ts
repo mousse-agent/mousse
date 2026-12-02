@@ -77,8 +77,8 @@ async function flush(): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 
-async function waitFor(ready: () => boolean, label: string, maxRounds = 50): Promise<void> {
-  for (let i = 0; i < maxRounds; i++) {
+async function waitFor(ready: () => boolean, label: string): Promise<void> {
+  for (let i = 0; i < 50; i++) {
     if (ready()) return
     await flush()
   }
@@ -95,7 +95,6 @@ const open = (requestId: string, prompt: string): PendingUserQuestions => ({
 
 async function clear(requestId: string): Promise<void> {
   await act(async () => { for (const listener of clearedListeners) listener({ requestId, threadId: 'thread-a' }) })
-  await flush()
 }
 
 const button = (name: string) => [...host!.querySelectorAll<HTMLButtonElement>('button')].find((entry) => entry.textContent?.trim() === name)
@@ -159,10 +158,14 @@ describe('questions asked without waiting', () => {
     await ask(open('req-2', 'Add a shadow?'))
     await clear('req-1')
     expect(card()?.textContent).toContain('Add a shadow?')
-    await clear('req-2')
-    // The card closes with its leave animation (300 ms).
-    await waitFor(() => card() === null, 'question card to close', 80)
-    expect(card()).toBeNull()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await clear('req-2')
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(card()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows a question the agent waits on before the ones it does not', async () => {
