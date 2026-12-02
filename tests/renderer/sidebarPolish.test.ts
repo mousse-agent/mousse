@@ -258,7 +258,7 @@ describe('the project menu', () => {
     expect(menuEntries()).toEqual([
       'New thread', 'New thread from a pull request', '—',
       'Open in Cursor', 'Show in Finder', 'Copy path', '—',
-      'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', '—',
+      'Pin', 'Rename', 'Project settings', 'Change icon…', 'Git', '—',
       'Remove project'
     ])
   })
