@@ -73,8 +73,10 @@ export interface RemoteThreadStart {
   model: string | null
   /** The most the work may run in there, before that computer's limit for this one narrows it. */
   permissionMode: PermissionMode
-  /** Apply the receiving computer's default at create time, or reuse the mode its create already returned. */
-  inheritDefault?: { createdMode: PermissionMode | null }
+  /** Older launch records still ask the receiving computer to apply its profile default. */
+  inheritDefault?: true
+  /** A handoff keeps the ceiling assigned by the marked create. Null before creation, absent for subagent tasks. */
+  createdMode?: PermissionMode | null
   /** The far thread when an earlier step made it (or a follow-up on an existing thread); null before. */
   remoteThreadId: string | null
   /**
@@ -195,7 +197,7 @@ async function createKeyOnTheWire(
 export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteThreadStartIo): Promise<RemoteThreadStarted> {
   const keys = remoteStartKeys(start.key)
   let remoteThreadId = start.remoteThreadId
-  let mode = start.inheritDefault?.createdMode ?? undefined
+  let createdMode = start.createdMode ?? undefined
   let made = false
   if (!remoteThreadId) {
     const created = await io.call('threads.create', {
@@ -210,27 +212,30 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     }, keys.create)
     const thread = isRecord(created) && isRecord(created.thread) ? created.thread : undefined
     if (typeof thread?.id !== 'string') throw new DomainRpcError('bad_reply', `${io.computerName} did not say which thread it created.`)
-    if (start.inheritDefault) {
-      if (!isPermissionMode(thread.permissionMode)) throw new DomainRpcError('bad_reply', `${io.computerName} did not say which permission mode it assigned.`)
-      mode = thread.permissionMode
-    }
+    if (start.createdMode !== undefined && start.mark[ROUTED_AGENT_KEY] && isPermissionMode(thread.permissionMode))
+      createdMode = thread.permissionMode
+    if (start.inheritDefault && !createdMode)
+      throw new DomainRpcError('bad_reply', `${io.computerName} did not say which permission mode it assigned.`)
     remoteThreadId = thread.id
     made = true
-    io.created(remoteThreadId, mode)
+    io.created(remoteThreadId, createdMode)
   }
   if (start.instanceId && (made || start.modelPending))
     await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '' }, ...start.mark }, keys.model)
+  let mode = createdMode
   if (!start.inheritDefault) {
     // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.
     const options = await io.call('composer.options', {})
     const permission = isRecord(options) && isRecord(options.permission) ? options.permission : undefined
-    mode = narrowPermissionMode(start.permissionMode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
+    mode = narrowPermissionMode(start.permissionMode, mode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
     await io.call('threads.setPermissionMode', { threadId: remoteThreadId, mode, ...start.mark }, remoteStartKeys(start.key, mode).mode)
   }
   if (!mode) throw new DomainRpcError('bad_reply', `${io.computerName}'s selected permission mode was not recorded.`)
   if (!start.message) return { remoteThreadId, mode }
-  const sendMark = start.inheritDefault
-    ? { [ROUTED_AGENT_KEY]: { ...start.mark[ROUTED_AGENT_KEY], mode } }
+  const agent = start.mark[ROUTED_AGENT_KEY]
+  // Keep the mark fixed across retries. The receiver checks the current device limit when the message arrives.
+  const sendMark = agent && createdMode
+    ? { [ROUTED_AGENT_KEY]: { ...agent, mode: narrowPermissionMode(start.permissionMode, createdMode) } }
     : start.mark
   const sent = await io.call('orchestrator.send', {
     threadId: remoteThreadId,

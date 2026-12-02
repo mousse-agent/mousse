@@ -15,6 +15,7 @@ import { AT, fakeBots, installPreload, message, summary, type FakeBots } from '.
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import { setSidePanelSettings } from '../../src/renderer/lib/sidePanelSettings'
 import type { BotLaunchedThread } from '../../src/shared/bots/personal/chat'
+import type { PendingUserQuestions } from '../../src/shared/types'
 import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -134,6 +135,53 @@ it('shows a permission switch notice as one quiet line', async () => {
   const line = [...host.querySelectorAll('[role="note"]')].find((item) => item.textContent?.includes("I can't run commands"))
   expect(line).toBeTruthy()
   expect(host.querySelector('[data-message-id="bm_permission_check"] button')).toBeNull()
+})
+
+it.each([
+  ['worker-local', 'Approve', 'allow', 'Allow Codex to run this command?\nnpm test\nin C:/work', 'npm test'],
+  ['nod_00000000000000000000000001:worker-remote', 'Deny', 'reject', 'Allow Codex to edit hello.txt?\n\n@@ -1 +1 @@\n-old\n+new', '+new']
+] as const)('answers a worker approval in bot chat on %s', async (threadId, label, decision, prompt, detail) => {
+  const question: PendingUserQuestions = {
+    requestId: 'worker-request',
+    threadId,
+    questions: [{
+      id: 'permission', prompt,
+      options: [{ id: 'allow', label: 'Allow once', decision: 'allow' }, { id: 'reject', label: 'Reject', decision: 'reject' }]
+    }],
+    approval: { answerPath: 'live' }
+  }
+  const pendingQuestions = vi.fn(async () => [question])
+  const answerQuestionsDetailed = vi.fn(async () => ({ ok: true }))
+  installPreload(fake, { orchestrator: { pendingQuestions, answerQuestionsDetailed } })
+  await open(summary(inbox.id, { ...inbox, threads: [{ threadId, title: 'Check the project', status: 'needs_input', startedAt: AT, updatedAt: AT }] }))
+
+  const card = host.querySelector('[aria-label="Permission request"]')!
+  expect(card).toBeTruthy()
+  expect(host.textContent).toContain('Check the project')
+  await click(card.querySelector('button[aria-expanded="false"]'))
+  expect(card.querySelector('pre')?.textContent).toContain(detail)
+  await click(button(label, card))
+  expect(pendingQuestions).toHaveBeenCalledWith(threadId)
+  expect(answerQuestionsDetailed).toHaveBeenCalledExactlyOnceWith(question.requestId, { permission: decision }, threadId)
+  expect(host.querySelector('[aria-label="Permission request"]')).toBeNull()
+  expect(opened.ids).not.toContain(threadId)
+})
+
+it('refreshes approvals for a hidden worker that stays waiting between requests', async () => {
+  const threadId = 'worker-hidden'
+  const questions: PendingUserQuestions['questions'] = [{
+    id: 'permission', prompt: 'Allow Codex to run this command?\nnpm test',
+    options: [{ id: 'allow', label: 'Allow once', decision: 'allow' }, { id: 'reject', label: 'Reject', decision: 'reject' }]
+  }]
+  let requests: PendingUserQuestions[] = [{ requestId: 'first', threadId, questions, approval: { answerPath: 'live' } }]
+  const pendingQuestions = vi.fn(async () => requests)
+  installPreload(fake, { orchestrator: { pendingQuestions } })
+  await open(summary(inbox.id, { ...inbox, threads: [{ threadId, title: 'Check the project', hidden: true, status: 'needs_input', startedAt: AT, updatedAt: AT }] }))
+  expect(host.textContent).toContain('npm test')
+  requests = [{ requestId: 'next', threadId, questions: [{ ...questions[0]!, prompt: 'Allow Codex to run this command?\nnpm run build' }], approval: { answerPath: 'live' } }]
+  await act(async () => fake.emit.changed(inbox.id))
+  expect(host.textContent).toContain('npm run build')
+  expect(host.textContent).not.toContain('npm test')
 })
 
 it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat does, and nothing without one', async () => {
