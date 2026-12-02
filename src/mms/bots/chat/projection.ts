@@ -22,12 +22,12 @@ import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
 import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
-import { cardFileName, plainCards, type BotCard, type BotChatCard } from '../../../shared/bots/personal/cards'
+import { cardFileName, plainCards, type BotCard, type BotChatCard, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolImages } from './toolImages'
 import { takeReplyCards } from './replyCards'
-import { readSilentReply, WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
+import { MAX_WATCHER_COMMAND_CHARS, readSilentReply, WAKE_LINE_PREFIX, wakeEndWords, wakeEventLabel, watcherHow, WATCHER_TAIL_CHARS } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 import { SECFORM_LINE_PREFIX } from '../../../shared/secform'
 
@@ -176,10 +176,15 @@ function appletsOf(row: Pick<BotMessageRow, 'attachments'>): BotChatApplet[] {
 }
 
 /** A message's cards as the app draws them: a gallery's pictures named by their files. */
-function chatCards(cards: readonly BotCard[] | undefined): BotChatCard[] {
-  return (cards ?? []).map((card) => card.type === 'gallery'
-    ? { ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }
-    : card)
+function chatCards(cards: readonly BotCard[] | undefined, watcher: (id: string) => BotWatcherCard | undefined): BotChatCard[] {
+  return (cards ?? []).flatMap((card): BotChatCard[] => {
+    if (card.type === 'watcher_result') {
+      const result = watcher(card.watcherId)
+      return result ? [result] : []
+    }
+    if (card.type === 'gallery') return [{ ...card, files: card.files.map((file) => ({ path: file.path, name: cardFileName(file.path), ...(file.caption ? { caption: file.caption } : {}) })) }]
+    return [card]
+  })
 }
 
 /**
@@ -283,6 +288,20 @@ export class BotChatProjection {
    * pictures a tool handed the activation since its last message, as files. Its journal keeps the words with each applet
    * named, never an applet's source. Anything else is kept as given.
    */
+  private watcherResult(row: BotMessageRow, id: string): BotWatcherCard | undefined {
+    const wake = this.store.reminder(id)
+    const { event, fired } = wake ?? {}
+    if (wake?.botId !== row.botId || event?.kind !== 'watcher' || event.resultMessageId !== row.id || !fired) return undefined
+    if (fired.kind !== 'watcher' && fired.kind !== 'ended') return undefined
+    const status = fired.kind === 'ended' ? wakeEndWords(fired.reason)
+      : fired.how === 'exit' && fired.exitCode === 0 && !fired.uncertain ? 'Done' : watcherHow(fired)
+    const tail = fired.kind === 'watcher' ? fired.tail?.slice(-WATCHER_TAIL_CHARS) : undefined
+    return {
+      type: 'watcher', watcherId: id, title: event.title.slice(0, 120), command: event.command.slice(0, MAX_WATCHER_COMMAND_CHARS),
+      result: { status, ...(tail ? { tail } : {}) }
+    }
+  }
+
   private shown(input: PostInput, question?: BotQuestionRow): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
@@ -427,7 +446,7 @@ export class BotChatProjection {
       : direct && activation?.trigger.kind === 'manual' ? activation.trigger.fromThread
       : work ?? (job ? { threadId: job.threadId, title: job.title } : undefined)
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
-    const cards = row.author === 'bot' ? chatCards(row.cards) : []
+    const cards = row.author === 'bot' ? chatCards(row.cards, (id) => this.watcherResult(row, id)) : []
     // A thread question whose options are not buttons: its options, one per line, as the thread wrote them.
     const listed = asks ? threadOptionsOf(asks.spec) : undefined
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : '', listed ? listed.join('\n') : ''].filter(Boolean).join('\n\n')

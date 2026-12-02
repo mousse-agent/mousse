@@ -14,6 +14,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { BotWatchers, watcherMatchProblem } from '../../src/mms/bots/watchers'
 import { BotChatProjection } from '../../src/mms/bots/chat/projection'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
@@ -92,9 +93,9 @@ const pidOf = async (file: string) => { await until(() => existsSync(file) && re
 const wakeTurn = (id: string) => f.store.listActivations(botId).find((row) => row.idempotencyKey === `wake:${id}`)
 
 /** A chat turn starts a watcher; its reply is posted. */
-async function watch(mode: string, extra: { match?: string; minutes?: number } = {}) {
+async function watch(mode: string, extra: { match?: string; minutes?: number } = {}, request = `Watch the ${mode} build`) {
   const pidFile = join(dir, `${mode}-${Math.random().toString(16).slice(2)}.pid`)
-  const turn = await chat(`Watch the ${mode} build`, `m-${pidFile}`)
+  const turn = await chat(request, `m-${pidFile}`)
   const started = f.bots.tools.watchers!.start(botId, turn.activation.id, { sandbox: OPEN_SANDBOX, command: command(mode, pidFile), brief: 'Tell them how the build went.', title: 'Nightly build', ...extra })
   await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
   return { ...started, pidFile, turn }
@@ -142,10 +143,10 @@ describe('a watcher ends and wakes the bot once', () => {
     expect(f.bots.ownerTurn(wakeTurn(watcherId)!.id)).toEqual({ limit: 'ask' })
   })
 
-  it('when its command exits: with the exit code and the end of its output, framed as data; its card shows on the reply', async () => {
+  it('when its command exits: its wake reads the output as data', async () => {
     const { watcherId, turn } = await watch('exit')
     const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!
-    expect(reply.cards).toEqual([{ type: 'watcher', watcherId, title: 'Nightly build', command: expect.stringContaining('watch.js') }])
+    expect(reply.cards).toEqual([{ type: 'watcher', watcherId, title: 'Nightly build', command: expect.stringContaining('watch.js'), started: true }])
     const prompt = await woken(watcherId)
     expect(prompt).toContain('Your background command, started at')
     expect(prompt).toContain('exited with code 3')
@@ -159,6 +160,143 @@ describe('a watcher ends and wakes the bot once', () => {
     expect(prompt).toContain('Tell them how the build went.')
     expect(chatOf(f, botId).find((message) => message.id === `bm_wake_${watcherId}`)).toBeUndefined()
     expect(f.bots.tools.watchers!.list(botId)).toEqual([])
+  })
+
+  it('puts finished commands from one turn on its next visible watcher reply', async () => {
+    const launch = await chat('Check the disk and the build.', 'check-both')
+    const { watchers } = f.bots.tools
+    const diskFile = join(dir, `disk-${launch.activation.id}.pid`)
+    const buildFile = join(dir, `build-${launch.activation.id}.pid`)
+    const disk = watchers!.start(botId, launch.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', diskFile), brief: 'Report disk space when both checks finish.', title: 'Check disk' })
+    const build = watchers!.start(botId, launch.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', buildFile), brief: 'Report both checks.', title: 'Check build' })
+    await finish(f, launch.payload, 'completed', { text: '[SILENT]' })
+    const transcript = chatOf(f, botId)
+    const prompt = transcript.find((message) => message.author === 'owner' && message.text === 'Check the disk and the build.')!
+    expect(transcript.find((message) => message.cards?.some((card) => card.type === 'watcher' && card.started))?.replyTo).toBeUndefined()
+
+    writeFileSync(diskFile + '.go', '')
+    await until(() => f.store.reminder(disk.watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const first = await start(f, wakeTurn(disk.watcherId)!.id)
+    await finish(f, first.payload, 'completed', { text: '[SILENT]' })
+    const other = await chat('What time is it?', 'other-question')
+    await finish(f, other.payload, 'completed', { text: 'It is noon.' })
+    expect(chatOf(f, botId).find((message) => message.text === 'It is noon.')?.cards).toBeUndefined()
+
+    writeFileSync(buildFile + '.go', '')
+    await until(() => f.store.reminder(build.watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const second = await start(f, wakeTurn(build.watcherId)!.id)
+    await finish(f, second.payload, 'completed', { text: 'Both checks finished.' })
+    const reply = chatOf(f, botId).find((message) => message.text.startsWith('Both checks finished.'))!
+    expect(reply.replyTo?.id).toBe(prompt.id)
+    expect(reply.cards).toEqual([
+      expect.objectContaining({ watcherId: disk.watcherId, title: 'Check disk', result: { status: 'Done', tail: expect.stringContaining('built') } }),
+      expect.objectContaining({ watcherId: build.watcherId, title: 'Check build', result: { status: 'Done', tail: expect.stringContaining('built') } })
+    ])
+  })
+
+  it('puts all watcher notices taken into one reply there and forgets only the requested result', async () => {
+    const disk = await watch('gate', {}, 'Check disk usage.')
+    const build = await watch('gate', {}, 'Check the build.')
+    const origin = chatOf(f, botId).find((message) => message.author === 'owner' && message.text === 'Check disk usage.')!
+    const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', text: origin.text, sourceKey: `bm:${origin.id}` })
+
+    writeFileSync(disk.pidFile + '.go', '')
+    await until(() => f.store.reminder(disk.watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const first = await start(f, wakeTurn(disk.watcherId)!.id)
+    writeFileSync(build.pidFile + '.go', '')
+    await until(() => f.store.reminder(build.watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const steer = first.prepared.steer!
+    const batch = steer.take()!
+    steer.accepted(batch.token)
+    await finish(f, first.payload, 'completed', { text: 'Both checks passed.' })
+    const reply = chatOf(f, botId).find((message) => message.text.startsWith('Both checks passed.'))!
+    expect(reply.replyTo).toBeUndefined()
+    expect(reply.cards?.map((card) => card.type === 'watcher' && card.watcherId)).toEqual([disk.watcherId, build.watcherId])
+    expect(f.store.message(reply.id)?.cards).toEqual([
+      { type: 'watcher_result', watcherId: disk.watcherId },
+      { type: 'watcher_result', watcherId: build.watcherId }
+    ])
+
+    const seq = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${origin.id}`)!.seq
+    expect(memory.forget(botId, { id: `j${seq}`, by: 'owner_ui' })).not.toHaveProperty('error')
+    const kept = chatOf(f, botId).find((message) => message.id === reply.id)!
+    expect(kept.text).toContain('Both checks passed.')
+    expect(kept.cards).toEqual([expect.objectContaining({ watcherId: build.watcherId, result: { status: 'Done', tail: expect.stringContaining('built') } })])
+    expect(f.store.reminder(disk.watcherId)).toMatchObject({ event: null, fired: null })
+  })
+
+  it('does not attach a result after the owner forgets the request while its wake runs', async () => {
+    const { watcherId } = await watch('exit')
+    const owner = chatOf(f, botId).find((message) => message.author === 'owner' && message.text === 'Watch the exit build')!
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const followUp = await start(f, wakeTurn(watcherId)!.id)
+    const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', text: owner.text, sourceKey: `bm:${owner.id}` })
+    const seq = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${owner.id}`)!.seq
+    expect(memory.forget(botId, { id: `j${seq}`, by: 'owner_ui' })).not.toHaveProperty('error')
+
+    await finish(f, followUp.payload, 'completed', { text: 'The checks found an error.' })
+    const reply = chatOf(f, botId).find((message) => message.text === 'The checks found an error.')!
+    expect(reply).toBeDefined()
+    expect(reply.cards).toBeUndefined()
+    expect(reply.replyTo).toBeUndefined()
+  })
+
+  it('redacts a paused wake’s own report even when another reply already has its result', async () => {
+    const launch = await chat('Watch both stages.', 'watch-stages')
+    const left = join(dir, `left-${launch.activation.id}.pid`)
+    const right = join(dir, `right-${launch.activation.id}.pid`)
+    const first = f.bots.tools.watchers!.start(botId, launch.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', left), brief: 'Recap the first stage.' })
+    const second = f.bots.tools.watchers!.start(botId, launch.activation.id, { sandbox: OPEN_SANDBOX, command: command('gate', right), brief: 'Recap the private second stage.' })
+    await finish(f, launch.payload, 'completed', { text: '[SILENT]' })
+    const origin = chatOf(f, botId).find((message) => message.author === 'owner' && message.text === 'Watch both stages.')!
+    writeFileSync(left + '.go', '')
+    await until(() => f.store.reminder(first.watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const followUp = await start(f, wakeTurn(first.watcherId)!.id)
+    writeFileSync(right + '.go', '')
+    await until(() => f.store.reminder(second.watcherId)?.fired !== null)
+    await finish(f, followUp.payload, 'completed', { text: 'Both stages passed.' })
+    const reply = chatOf(f, botId).find((message) => message.text.startsWith('Both stages passed.'))!
+    expect(reply.cards).toHaveLength(2)
+    f.bots.service.pause(botId)
+    await f.bots.deliverDueReminders()
+    const reportId = `bm_${second.watcherId}`
+    expect(chatOf(f, botId).find((message) => message.id === reportId)?.text).toContain('Recap the private second stage.')
+    expect(f.store.reminder(second.watcherId)?.messageId).toBe(reportId)
+
+    const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', text: origin.text, sourceKey: `bm:${origin.id}` })
+    const seq = f.store.get('SELECT seq FROM bot_journal WHERE source_key = ?', `bm:${origin.id}`)!.seq
+    expect(memory.forget(botId, { id: `j${seq}`, by: 'owner_ui' })).not.toHaveProperty('error')
+    expect(chatOf(f, botId).find((message) => message.id === reportId)?.text).toMatch(/^\[removed at your request/)
+    expect(chatOf(f, botId).find((message) => message.id === reply.id)).toMatchObject({ text: 'Both stages passed.' })
+  })
+
+  it('keeps the result and original request when Resume retries a watcher wake twice', async () => {
+    const { watcherId } = await watch('exit')
+    const owner = chatOf(f, botId).find((message) => message.author === 'owner' && message.text === 'Watch the exit build')!
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    let id = wakeTurn(watcherId)!.id
+    for (let retry = 0; retry < 2; retry++) {
+      const turn = await start(f, id)
+      await finish(f, turn.payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 60_000).toISOString() } })
+      expect(f.store.activation(id)).toMatchObject({ status: 'failed', endReason: 'usage_limit' })
+      f.limited.clear()
+      await f.bots.service.resume(botId)
+      id = f.store.laneActivations(botId, 'chat', ['running'])[0]!.id
+    }
+    await finish(f, (await start(f, id)).payload, 'completed', { text: 'The checks found an error.' })
+    const reply = chatOf(f, botId).find((message) => message.text.startsWith('The checks found an error.'))!
+    expect(reply.replyTo?.id).toBe(owner.id)
+    expect(reply.cards).toEqual([expect.objectContaining({ watcherId, result: { status: 'exited with code 3', tail: expect.stringContaining('done') } })])
   })
 
   it('when its output is longer than the wake carries: the bot reads all of it by the command\'s id, after it ended', async () => {
@@ -356,8 +494,17 @@ describe('who may start one', () => {
     expect(f.store.reminder(watcherId)?.fired).toBeNull()
     // It ends: its end wakes the chat, never the run.
     writeFileSync(`${pidFile}.go`, '')
-    expect(await woken(watcherId)).toContain('exited with code 0')
-    expect(wakeTurn(watcherId)!.lane).toBe('chat')
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    const wake = wakeTurn(watcherId)!
+    const followUp = await start(f, wake.id)
+    expect(followUp.prepared.prompt).toContain('exited with code 0')
+    expect(wake.lane).toBe('chat')
+    await finish(f, followUp.payload, 'completed', { text: 'The build finished.' })
+    const messages = chatOf(f, botId)
+    const reply = messages.find((message) => message.text.startsWith('The build finished.'))!
+    expect(reply.replyTo?.id).toBe(messages.find((message) => message.activationId === turn.activation.id && message.author === 'owner')!.id)
+    expect(reply.cards).toEqual([expect.objectContaining({ watcherId, result: expect.objectContaining({ status: 'Done' }) })])
     expect(f.store.activation(workId)).toMatchObject({ status: 'done' })
     expect(f.store.dispatches(workId).filter((dispatch) => dispatch.kind === 'start' || dispatch.kind === 'continue')).toHaveLength(1)
   })

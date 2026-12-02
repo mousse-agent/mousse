@@ -236,6 +236,14 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-worked-chevron[data-open] { transform: rotate(90deg); }
 .bot-steps { list-style: none; margin: 8px 0 2px; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--bot-meta); line-height: 19px; color: var(--text-secondary); }
 .bot-steps li { display: flex; align-items: center; gap: 8px; }
+.bot-step-commands { min-width: 0; margin: 8px 0 4px; color: var(--text-secondary); font-size: var(--bot-meta); }
+.bot-step-commands p { margin: 0 0 3px; }
+.bot-step-commands details { border-top: 1px solid var(--ui-line); }
+.bot-step-commands summary { padding: 4px 2px; cursor: pointer; overflow-wrap: anywhere; }
+.bot-step-command-status { float: inline-end; margin-inline-start: 8px; font-size: 11px; }
+.bot-step-commands pre { margin: 2px 0 4px; padding: 5px 8px; border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); font: 11.5px/1.5 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-input-area > .background-work { margin-bottom: 6px; }
+.bot-input-area .background-work-list { max-height: min(260px, 35dvh); overflow-y: auto; }
 .bot-step-open { padding: 0 7px; border-radius: 6px; font-size: 12px; line-height: 18px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .bot-step-open:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
 /* While the chat's turn runs: three dots in a bubble, the only thing that moves (TypingDots in BotChatView.tsx moves

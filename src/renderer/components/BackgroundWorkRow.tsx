@@ -38,6 +38,7 @@ export interface BackgroundLine {
   detail?: string
   /** The command or script it runs, shown in full under its title. Only work items have one; none of them opens. */
   command?: string
+  lastLine?: string
   /** When it started (ms), for the running time a subagent line shows. */
   since?: number
   /** Opens its own view: a subagent's thread, a native subagent's page. */
@@ -229,7 +230,7 @@ function CommandBlock({ command }: { command: string }) {
 }
 
 /** The current time every second while `enabled`, for running times. */
-function useNow(enabled: boolean): number {
+export function useBackgroundWorkNow(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     if (!enabled) return
@@ -301,6 +302,7 @@ export function BackgroundWorkRowView({ headline, names, lines, open, onToggle, 
                     {line.detail && <span className="background-work-detail">{line.detail}</span>}
                   </span>
                   {line.command && <CommandBlock command={line.command} />}
+                  {line.lastLine && <span className="background-work-output">{line.lastLine}</span>}
                 </span>
                 {elapsed ? <span className="background-work-elapsed">{elapsed}</span> : <span className="background-work-kind">{line.kind}</span>}
               </>
@@ -357,7 +359,7 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
         openNative: (toolCallId) => showNative({ threadId, toolCallId })
       }, { native, inheritedProvider })
     : []
-  const now = useNow(open && lines.some((line) => line.since !== undefined))
+  const now = useBackgroundWorkNow(open && lines.some((line) => line.since !== undefined))
   if (!headline) return null
   const names = rowNames(lines, work)
   return (

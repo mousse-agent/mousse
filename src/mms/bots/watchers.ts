@@ -23,7 +23,7 @@ import {
 export const DEFAULT_WATCHER_MINUTES = 60
 export const MAX_WATCHER_MINUTES = 6 * 60
 /** Most characters of the command and the match. */
-export const MAX_WATCHER_COMMAND_CHARS = 2_000
+export { MAX_WATCHER_COMMAND_CHARS } from '../../shared/bots/personal/wakes'
 export const MAX_WATCHER_MATCH_CHARS = MAX_MATCH_CHARS
 /** All of a command's output the bot can read (`watch_list` with its id): its last characters. */
 export const WATCHER_OUTPUT_CHARS = JOB_OUTPUT_CHARS

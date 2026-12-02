@@ -2,6 +2,7 @@ import { compareLaunched, launchedActive, launchedRecent, launchedGoing, type Bo
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
+import type { BotChatCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 
 /**
@@ -168,6 +169,11 @@ export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' |
   return undefined
 }
 
+/** Older services sent start cards without a marker. Keep their history when no result or live command replaces it. */
+export function watcherInSteps(card: BotChatCard, hidden?: ReadonlySet<string>): card is BotWatcherCard {
+  return card.type === 'watcher' && (Boolean(card.result) || (!card.started && !hidden?.has(card.watcherId)))
+}
+
 /**
  * The transcript's rows: each message, with the work a reply started as its own quiet line before it (the reply's
  * bubble left out only when it has no words), each answered ask followed by its line, and each answer the owner tapped
@@ -176,7 +182,7 @@ export function askAnsweredLine(botName: string, ask: Pick<BotAskCard, 'title' |
  * owner's last message before it. A line's and a mark's hover text is the chips' own hover text (the model of the work,
  * the job a note is for), so nothing a chip said is lost; a reply's words always show in its own bubble.
  */
-export function chatRows(messages: readonly BotChatMessage[], botName: string, answerTip?: (message: BotChatMessage) => string | undefined): { rows: BotChatRow[]; marks: Map<string, OwnerMarks> } {
+export function chatRows(messages: readonly BotChatMessage[], botName: string, answerTip?: (message: BotChatMessage) => string | undefined, hiddenWatchers?: ReadonlySet<string>): { rows: BotChatRow[]; marks: Map<string, OwnerMarks> } {
   const rows: BotChatRow[] = []
   const marks = new Map<string, OwnerMarks>()
   let lastOwner: string | undefined
@@ -235,6 +241,12 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
       rows.push({ kind: 'system', id: message.id, at: message.at, text: message.text, of: message.id, ...(message.systemTitle ? { title: message.systemTitle } : {}), ...(message.secretShare ? { secretShare: message.secretShare.shareId } : {}) })
       continue
     }
+    // A launch with nothing else to show lives above the composer. Old completed cards still have a Steps fold.
+    if (message.author === 'bot' && message.kind === 'text' && message.cards?.length &&
+      message.cards.every((card) => card.type === 'watcher' && !watcherInSteps(card, hiddenWatchers)) &&
+      !message.text.slice(0, message.plainFrom).trim() && !message.chips.length && !message.ask && !message.question &&
+      !message.error && !message.action && !message.actionSentAt && !message.reaction && !message.attachments?.length &&
+      !message.applets?.length && !message.pictures?.length) continue
     const signals = workSignalsOf(message)
     if (signals) {
       const target = message.replyTo?.author === 'owner' ? message.replyTo.id : lastOwner

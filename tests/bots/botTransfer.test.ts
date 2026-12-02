@@ -273,6 +273,28 @@ describe('personal bot transfer engine', () => {
     expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'off', network: { kind: 'open' }, servers: 'inside', revision: 1 })
   })
 
+  it('moves completed command results linked from chat even after the recent reminder window', async () => {
+    const src = makeProfile().fixture
+    const dst = makeProfile().fixture
+    const { botId } = await createBot(src, { name: 'Pip', reply: 'Hello.' })
+    const watcherId = 'rem_old_build'
+    const at = src.store.now()
+    src.store.insertReminder({
+      id: watcherId, botId, dueAt: at, text: 'Report the build.', work: null, replyTo: null,
+      createdAt: at, wake: true, event: { kind: 'watcher', title: 'Build', command: 'npm run build', minutes: 60 }
+    })
+    src.store.fireWake(watcherId, { kind: 'watcher', title: 'Build', how: 'exit', exitCode: 0, tail: 'Build passed' }, at)
+    src.store.settleReminder(watcherId, 'delivered')
+    const replyId = 'bm_old_build'
+    src.store.attachWatcherResult(watcherId, replyId)
+    src.bots.chat.post({ id: replyId, botId, author: 'bot', kind: 'text', text: 'The build passed.', cards: [{ type: 'watcher_result', watcherId }] })
+    src.clock.now += 2 * 24 * 60 * 60_000
+
+    await transferDirect(src, dst, botId, 'trf_watcher_result01')
+    const reply = dst.bots.service.chatList(botId, { limit: 50 }).messages.find((message) => message.id === replyId)
+    expect(reply?.cards).toEqual([{ type: 'watcher', watcherId, title: 'Build', command: 'npm run build', result: { status: 'Done', tail: 'Build passed' } }])
+  })
+
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
     const sharedModel: BotModelOption = {
       instanceId: 'claude',

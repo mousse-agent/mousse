@@ -1,7 +1,7 @@
 import { botDayLabel, botGroupTime } from './messageGroups'
 import { Fragment, memo, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Activity, AppWindow, ArrowRight, Brain, ChevronDown, Circle, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, EyeOff, FileText, Globe, Moon, Pencil, Search, TerminalSquare, X } from '../../lib/icons'
-import type { BotChip, BotLaunchedThread, BotSummary, BotWatcherItem, BotWorkItem } from '../../../shared/bots/personal/chat'
+import type { BotChip, BotLaunchedThread, BotSummary, BotWorkItem } from '../../../shared/bots/personal/chat'
 import { formatAgo } from '../../lib/formatAgo'
 import { setThreadHidden } from '../../lib/threadActions'
 import { openBotThread } from '../../lib/botThread'
@@ -13,7 +13,6 @@ import { useSelfNode } from '../../lib/computers'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { ThreadModelIcon } from '../ThreadRowDetails'
 import { launchedGroups, launchedLook, presenceOf, stickerOf, type BotStickerKind, type LaunchedTone } from './botChatShape'
-import { runningFor } from './BotStartedCards'
 import { useThreadRefMenu } from '../ThreadRefMenu'
 
 /** How long work has run, in plain words: "just now", "4 min", "1 h 20 min". */
@@ -73,15 +72,6 @@ const WorkLine = memo(function WorkLine({ botId, item }: { botId: string; item: 
   return <li className={`bot-work-line${running ? ' is-running' : ''}`}>
     <span className="bot-work-title">{item.title}</span>
     <span className="bot-work-doing">{details.map((part, index) => <Fragment key={index}>{index > 0 && ' · '}{part}</Fragment>)}</span>
-    <button type="button" data-nav aria-label={`Stop ${item.title}`} title="Stop" onClick={() => void useBotsStore.getState().stopWork(botId, item.id)}><X size={13} aria-hidden /></button>
-  </li>
-})
-
-/** A background command in the header's list: its title and how long it has run; the command and its last line on hover; Stop. */
-const WatcherLine = memo(function WatcherLine({ botId, item, now }: { botId: string; item: BotWatcherItem; now: number }) {
-  return <li className="bot-work-line is-running" title={item.lastLine ? `${item.command}\n${item.lastLine}` : item.command}>
-    <span className="bot-work-title">{item.title}</span>
-    <span className="bot-work-doing">{runningFor(item.startedAt, now)}</span>
     <button type="button" data-nav aria-label={`Stop ${item.title}`} title="Stop" onClick={() => void useBotsStore.getState().stopWork(botId, item.id)}><X size={13} aria-hidden /></button>
   </li>
 })
@@ -179,9 +169,8 @@ export function BotActivitySticker({ bot, typing, offline }: { bot: BotSummary; 
  * its thread. Arrow keys move along the list; Escape or a click away closes it.
  */
 export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typing: boolean; offline: boolean }) {
-  const presence = presenceOf(bot, { typing, offline })
+  const presence = presenceOf({ ...bot, watchers: undefined }, { typing, offline })
   const work = bot.work ?? []
-  const watchers = bot.watchers ?? []
   const [now, setNow] = useState(() => Date.now())
   const { going, ended } = launchedGroups(bot.threads ?? [], now)
   // Its threads not archived, listed in the sidebar by "See all". A bot of another computer (`lives`), and a bot here
@@ -189,7 +178,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const otherComputers = useAppStore((s) => s.threads.some((thread) => thread.node !== undefined))
   const self = useSelfNode(Boolean(bot.lives) || otherComputers)
   const allThreads = useAppStore((s) => botThreadCount(s.threads, bot.id, self))
-  const listed = work.length + watchers.length + going.length + ended.length + allThreads
+  const listed = work.length + going.length + ended.length + allThreads
   const [open, setOpen] = useState(false)
   // Recent unfolded by Show more; every opening starts folded.
   const [more, setMore] = useState(false)
@@ -220,7 +209,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
   const ordered = [...work.filter((item) => item.status !== 'queued'), ...work.filter((item) => item.status === 'queued')]
   const close = () => setOpen(false)
   // With nothing running, Recent is all there is, so it shows unfolded and has no Show more.
-  const folds = ordered.length + watchers.length + going.length > 0 && ended.length > 0
+  const folds = ordered.length + going.length > 0 && ended.length > 0
   const recentShown = !folds || more
   return <div className="bot-presence-root" ref={root}>
     <button type="button" ref={trigger} className="bot-presence is-button" data-kind={presence.kind} aria-expanded={open} aria-haspopup="dialog"
@@ -230,10 +219,6 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
     </button>
     {open && <div className="bot-work" ref={list} role="dialog" aria-label={`What ${bot.name} is running`} onKeyDown={moveFocus}>
       {ordered.length > 0 && <ul className="bot-work-list" aria-label="Work">{ordered.map((item) => <WorkLine key={item.id} botId={bot.id} item={item} />)}</ul>}
-      {watchers.length > 0 && <>
-        <p className="bot-work-heading">Background work</p>
-        <ul className="bot-work-list" aria-label="Background work">{watchers.map((item) => <WatcherLine key={item.id} botId={bot.id} item={item} now={now} />)}</ul>
-      </>}
       {going.length > 0 && <ul className="bot-work-list" aria-label="Threads it started">{going.map((thread) => <BotThreadLine key={thread.threadId} botId={bot.id} thread={thread} now={now} onOpen={close} />)}</ul>}
       {ended.length > 0 && <div className="bot-work-fold" id={`bot-recent-${bot.id}`} data-open={recentShown || undefined} inert={!recentShown}><div>
         <p className="bot-work-heading bot-thread-recent">Recent<span className="bot-thread-count">{ended.length}</span></p>

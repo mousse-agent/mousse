@@ -2267,16 +2267,23 @@ describe('free while it works (docs/plans/bot-always-free.md)', () => {
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'act_w1'])
   })
 
-  it('lists its background commands under Background work, each with how long it has run, its last line and Stop; alone, the header says what it waits on', async () => {
+  it('shows running commands above the bot composer and stops one or all from there', async () => {
     const watcher = { id: 'rem_w1', title: 'Nightly build', command: 'gh run watch 123', startedAt: new Date(Date.now() - 12 * 60_000).toISOString(), until: new Date(Date.now() + 48 * 60_000).toISOString(), lastLine: 'Waiting for build' }
-    await open({ ...working, state: 'idle', stateText: '', work: undefined, watchers: [watcher] })
-    expect(presence().textContent).toBe('Waiting on Nightly build')
-    await click(presence())
-    const list = host.querySelector('[aria-label="Background work"]')!
-    expect([...list.querySelectorAll('.bot-work-line')].map((line) => line.textContent)).toEqual(['Nightly build12m'])
-    expect(list.querySelector('.bot-work-line')!.getAttribute('title')).toBe('gh run watch 123\nWaiting for build')
+    const second = { ...watcher, id: 'rem_w2', title: 'Run tests', command: 'npm test' }
+    await open({ ...working, state: 'idle', stateText: '', work: undefined, watchers: [watcher, second] })
+    expect(presence().textContent).toBe('free')
+    const rows = host.querySelectorAll<HTMLElement>('[aria-label="Background work"]')
+    expect(rows).toHaveLength(1)
+    const list = rows[0]!
+    expect(list.closest('[data-applet-composer]')).not.toBeNull()
+    expect(list.textContent).toContain('2 commands running')
+    await click([...list.querySelectorAll('button')].find((item) => item.textContent?.includes('Details')))
+    expect(list.textContent).toContain('gh run watch 123')
+    expect(list.textContent).toContain('Waiting for build')
     await click(button('Stop Nightly build'))
     expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'rem_w1'])
+    await click(list.querySelector<HTMLButtonElement>('[title="Stop all background work"]')!)
+    expect(fake.calls).toContainEqual(['stopWork', 'inbox', 'rem_w2'])
   })
 
   it('work held for the owner’s answer to its question says it waits on them; other held work says held', async () => {
