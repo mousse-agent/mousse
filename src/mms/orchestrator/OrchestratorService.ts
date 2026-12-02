@@ -13474,7 +13474,7 @@ export class OrchestratorService extends EventEmitter {
    * briefly for those checks before falling back. With no model available or when the model fails or names nothing,
    * uses the best heuristic title from the conversation. Empty only when the thread has no message that names anything.
    */
-  async generateThreadTitle(messages: ChatMessage[], threadId?: string): Promise<string> {
+  async generateThreadTitle(messages: ChatMessage[], threadId?: string, options?: { allowLinkLookup?: boolean }): Promise<string> {
     const context = titleContextOf(messages)
     if (!context) {
       throw new Error('A user message is required to generate a title.')
@@ -13493,7 +13493,7 @@ export class OrchestratorService extends EventEmitter {
     const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
     const previousTitle = existing && !isDefaultThreadName(existing.name) ? existing.name : undefined
     try {
-      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate')) ?? heuristic
+      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', options)) ?? heuristic
     } catch (error) {
       this.warnTitleFailure(threadId, error)
       return heuristic
@@ -13606,14 +13606,24 @@ export class OrchestratorService extends EventEmitter {
    * runs. A disabled instance, a hidden model or an instance that cannot run a single request (an agent without
    * one-shots, a Bedrock model) is refused by its typed error, never swapped for another provider.
    */
-  private async generateTitleText(context: TitleContext, threadId: string | undefined, signal?: AbortSignal, namingOrigin?: NamingOrigin): Promise<string | null> {
+  private async generateTitleText(
+    context: TitleContext,
+    threadId: string | undefined,
+    signal?: AbortSignal,
+    namingOrigin?: NamingOrigin,
+    options?: { allowLinkLookup?: boolean }
+  ): Promise<string | null> {
     const thread = threadId ? this.threadStore?.getThread(threadId) : undefined
     const project = thread?.projectId ? this.projectManager?.getProject(thread.projectId) : undefined
     const projectName = context.projectName ?? project?.name
-    const linkedContext = context.linkedContext ?? await resolveThreadTitleLinks(
-      [context.request, ...(context.later ?? [])],
-      { codeHost: this.gitService?.codeHost, cwd: project?.path, signal }
-    )
+    // GitHub CLI link lookups use this computer's `gh` credentials and stay local-only (never for routed calls or remote-origin threads).
+    const allowLinks = options?.allowLinkLookup !== false && !thread?.sentFrom && !thread?.startedFrom
+    const linkedContext = context.linkedContext ?? (allowLinks
+      ? await resolveThreadTitleLinks(
+        [context.request, ...(context.later ?? [])],
+        { codeHost: this.gitService?.codeHost, cwd: project?.path, signal }
+      )
+      : [])
     signal?.throwIfAborted()
     const enriched: TitleContext = {
       ...context,

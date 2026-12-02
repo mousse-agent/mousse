@@ -210,8 +210,12 @@ describe('the model answer as a sidebar name', () => {
     expect(normalizeTitle(raw)).toBeNull()
   })
 
-  it('unwraps a JSON title answer when a model replies with JSON', () => {
+  it('unwraps a JSON title answer when a model replies with bare, fenced, or labeled JSON', () => {
     expect(normalizeTitle('{"title":"Group limits picker by provider","needsRefinement":false}')).toBe('Group limits picker by provider')
+    expect(normalizeTitle('```json\n{"title":"Fix OAuth callbacks"}\n```')).toBe('Fix OAuth callbacks')
+    expect(normalizeTitle('Title: {"title":"Fix OAuth callbacks"}')).toBe('Fix OAuth callbacks')
+    expect(normalizeTitle('```json\n{"title":null,"needsRefinement":true}\n```')).toBeNull()
+    expect(normalizeTitle('Title: {"title":null,"needsRefinement":true}')).toBeNull()
   })
 
   it.each([
@@ -351,6 +355,20 @@ describe('what a title is made from', () => {
     ])
     expect(withSkill).toEqual({ request: '', later: ['/review'], images: 1 })
     expect(heuristicTitleFromContext(withSkill!)).toBe('Review')
+  })
+
+  it('picks the latest substantive reply when all user messages so far are vague', () => {
+    const context = titleContextOf([
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: 'Hey!' },
+      { role: 'user', content: 'fix this' },
+      { role: 'assistant', content: 'The login dialog loops on OAuth callback.' }
+    ])
+    expect(context).toEqual({
+      request: 'hi',
+      later: [],
+      reply: 'The login dialog loops on OAuth callback.'
+    })
   })
 
   it('falls back to the first message only when every user message is a bare greeting or continuation', () => {

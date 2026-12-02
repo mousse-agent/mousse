@@ -80,7 +80,7 @@ export const GIT_ACCESS = {
   'threads.markSeen': 'none',
   'threads.reorder': 'none',
   'threads.search': 'none',
-  'threads.regenerateTitle': 'none',
+  'threads.regenerateTitle': 'read',
   'threads.clearContext': 'none',
   'threads.compact': 'none',
   'threads.stopCompaction': 'none',

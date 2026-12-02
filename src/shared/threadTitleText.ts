@@ -388,7 +388,9 @@ export function hasNamingSignal(content: string): boolean {
 }
 
 function unwrapJsonTitle(raw: string): string | null {
-  const trimmed = raw.trim()
+  let trimmed = raw.trim().replace(/^(?:title|label|name)\s*:\s*/i, '').trim()
+  const fenced = trimmed.match(/^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/i)
+  if (fenced) trimmed = fenced[1]!.trim()
   if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return raw
   try {
     const parsed = JSON.parse(trimmed) as { title?: unknown }
@@ -475,10 +477,16 @@ export function titleContextOf(messages: readonly TitleMessage[]): TitleContext 
     const text = requestTexts[index]!
     return Boolean(heuristicTitle(text)) || hasTopicHints(message, text)
   })
+  const hasSubstantiveRequest = primaryIndex !== -1
   if (primaryIndex === -1) primaryIndex = 0
   const primary = requests[primaryIndex]!
   const primaryAt = messages.indexOf(primary)
-  const reply = messages.slice(primaryAt + 1).find((message) => message.role === 'assistant' && conversational(message))
+  const repliesAfterPrimary = messages.slice(primaryAt + 1).filter((message) => message.role === 'assistant' && conversational(message))
+  // Once a request names a topic, keep the first reply after it; while every user turn is still vague ("hi", "fix this"),
+  // prefer the latest substantive reply so a follow-up answer that clarifies the topic replaces an initial greeting reply.
+  const reply = hasSubstantiveRequest
+    ? repliesAfterPrimary[0]
+    : [...repliesAfterPrimary].reverse().find((message) => Boolean(heuristicTitle(message.content)) || !isVagueTitleText(cleanTitleText(message.content, REPLY_BUDGET).text)) ?? repliesAfterPrimary.at(-1)
   const later = requestTexts
     .slice(primaryIndex + 1)
     .filter((text) => Boolean(heuristicTitle(text)) || !isVagueTitleText(cleanTitleText(text, LATER_BUDGET).text))

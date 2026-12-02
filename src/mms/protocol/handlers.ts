@@ -3342,7 +3342,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!before) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       await ctx.mms.threads.warmThread?.(threadId).catch(() => undefined)
       const messages = ctx.mms.orchestrator.getMessages(threadId)
-      const title = await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
+      // Only local desktop/CLI callers may read linked GitHub PR/issue metadata through this computer's `gh` CLI (same boundary as `pullRequests.view`).
+      const allowLinkLookup = connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller && !ctx.routedAgent
+      const title = allowLinkLookup
+        ? await ctx.mms.orchestrator.generateThreadTitle(messages, threadId)
+        : await ctx.mms.orchestrator.generateThreadTitle(messages, threadId, { allowLinkLookup: false })
       if (!title) throw new DomainRpcError('title_unavailable', 'The title model returned an empty title.')
       // A rename made while the title was being written wins over it.
       const now = ctx.mms.threads.getThread(threadId)
