@@ -10,6 +10,8 @@ import { scaleMotionMs } from './motion'
  */
 const ARCHIVE_MOVE_MS = 280
 const FADE_PART = 0.4
+/** Total time a move stays tracked before its leaving row is dropped (at 1x motion speed). */
+export const ARCHIVE_MOVE_SETTLE_MS = ARCHIVE_MOVE_MS * (1 + FADE_PART) + 40
 
 /** A thread archived or unarchived a moment ago, whose row is still moving. `before` is the thread as it was. */
 export type ArchiveMove = { toArchived: boolean; before: Thread }

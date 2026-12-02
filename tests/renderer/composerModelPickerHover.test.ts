@@ -15,6 +15,13 @@ vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
 })
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
+// Load the chat module graph once at file import time, not inside each test's 10 s beforeEach hook (#2345).
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+
+const storeKeys = ['profileId', 'profileReady', 'workspaceReady', 'loading', 'settingsOpen', 'activeThreadId', 'threads', 'messages'] as const
+const storeOriginal = Object.fromEntries(storeKeys.map((key) => [key, useAppStore.getState()[key]]))
+
 // The Claude Code list as a gateway reports it: Opus first, then models a person rarely means to pick.
 const efforts = ['low', 'medium', 'high', 'xhigh', 'max']
 const catalog = (): LlmProviderOption[] => [{
@@ -42,8 +49,8 @@ const thread = (model: string, effort?: string): Thread => ({
   modelOverride: { llmProvider: 'claude-subscription', model, ...(effort ? { effort } : {}) }
 }) as unknown as Thread
 
-let root: Root
-let host: HTMLElement
+let root: Root | null = null
+let host: HTMLElement | null = null
 let setModel: ReturnType<typeof vi.fn>
 
 function stubBridge(): void {
@@ -74,14 +81,20 @@ function stubBridge(): void {
 }
 
 const wait = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
-const settle = async (rounds = 10) => { for (let i = 0; i < rounds; i++) await wait(0) }
+async function waitFor(ready: () => boolean, label: string, maxRounds = 50): Promise<void> {
+  for (let i = 0; i < maxRounds; i++) {
+    if (ready()) return
+    await wait(0)
+  }
+  if (!ready()) throw new Error(`Timed out waiting for ${label}`)
+}
 
 const row = (name: string) =>
   [...document.querySelectorAll<HTMLElement>('.model-picker-row')].find((entry) => entry.querySelector('.model-picker-row-title')!.textContent === name)!
 const column = () => document.querySelector<HTMLElement>('.model-picker-run')!
 const columnFor = () => document.querySelector('.model-picker-run [role="menu"]')?.getAttribute('aria-label')
 /** Whether the model picker is open, as the model button tells screen readers (a closed one fades out a moment). */
-const pickerOpen = () => host.querySelector('.composer-model-btn')!.getAttribute('aria-expanded') === 'true'
+const pickerOpen = () => host!.querySelector('.composer-model-btn')!.getAttribute('aria-expanded') === 'true'
 const saved = () => setModel.mock.calls.map(([, override]) => ({ model: override.model, effort: override.effort }))
 
 let under: Element | null = null
@@ -96,14 +109,14 @@ async function pointTo(target: Element, x: number, y: number): Promise<void> {
 }
 
 async function openPicker(): Promise<void> {
-  await act(async () => { host.querySelector<HTMLButtonElement>('.composer-model-btn')!.click() })
-  await settle(2)
+  await act(async () => { host!.querySelector<HTMLButtonElement>('.composer-model-btn')!.click() })
+  await waitFor(() => pickerOpen() && Boolean(row('Opus 5.5')) && Boolean(columnFor()), 'model picker to open')
 }
 
 async function clickLevel(name: string): Promise<void> {
   const level = [...document.querySelectorAll<HTMLElement>('.model-picker-level')].find((button) => button.firstElementChild?.textContent === name)!
   await act(async () => { level.click() })
-  await settle(3)
+  await waitFor(() => !pickerOpen(), 'model picker to close after picking a level')
 }
 
 beforeEach(async () => {
@@ -114,22 +127,28 @@ beforeEach(async () => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const { useAppStore } = await import('../../src/renderer/stores/appStore')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
     activeThreadId: 'thread-a', threads: [thread('claude-fable-5-dd-los-2.6-tpg', 'high')],
     messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
   })
-  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
-  await act(async () => root.render(createElement(OrchestratorChat)))
-  await settle()
+  await act(async () => root!.render(createElement(OrchestratorChat)))
+  await waitFor(
+    () => host!.querySelector('.composer-model-btn')?.getAttribute('aria-label') === 'Model: GPT 6.2 Sol High',
+    'composer model button to load catalog'
+  )
   await openPicker()
 })
 
 afterEach(() => {
-  act(() => root.unmount())
-  host.remove()
+  if (root) {
+    act(() => root!.unmount())
+    root = null
+  }
+  host?.remove()
+  host = null
   document.body.innerHTML = ''
+  useAppStore.setState(storeOriginal)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -152,25 +171,27 @@ it('hovering other models on the way to a level leaves the column on the selecte
 
   await clickLevel('Extra high')
   expect(saved()).toEqual([{ model: 'claude-fable-5-dd-los-2.6-tpg', effort: 'xhigh' }])
-  expect(host.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: GPT 6.2 Sol Extra high')
+  expect(host!.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: GPT 6.2 Sol Extra high')
   expect(pickerOpen()).toBe(false)
 })
 
 async function clickModel(name: string): Promise<void> {
+  const before = setModel.mock.calls.length
   await act(async () => { row(name).querySelector<HTMLButtonElement>('.model-picker-row-main')!.click() })
-  await settle(3)
+  await waitFor(() => setModel.mock.calls.length > before, `model save after clicking ${name}`)
+  await wait(0)
 }
 
 it('clicking Opus 5.5 selects it at Medium, its listing naming no default level, and leaves the picker open on its levels', async () => {
   await clickModel('Opus 5.5')
   expect(saved()).toEqual([{ model: 'opus', effort: 'medium' }])
-  expect(host.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: Opus 5.5 Medium')
+  expect(host!.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: Opus 5.5 Medium')
   expect(pickerOpen()).toBe(true)
   expect(columnFor()).toBe('Reasoning for Opus 5.5')
 
   await clickLevel('High')
   expect(saved()).toEqual([{ model: 'opus', effort: 'medium' }, { model: 'opus', effort: 'high' }])
-  expect(host.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: Opus 5.5 High')
+  expect(host!.querySelector('.composer-model-btn')?.getAttribute('aria-label')).toBe('Model: Opus 5.5 High')
   expect(pickerOpen()).toBe(false)
 })
 

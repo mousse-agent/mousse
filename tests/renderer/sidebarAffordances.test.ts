@@ -254,8 +254,8 @@ describe('the footer', () => {
     expect(host.querySelector<HTMLElement>('.threads-sidebar-footer')!.style.getPropertyValue('--threads-sidebar-archived-head')).toMatch(/px$/)
   })
 
-  // Scrolling, kept focus and the last row's menu need layout: archived-list-electron.test.ts.
-  it('builds no archived card while Archived is closed, and opens hundreds with only the first cards drawn', async () => {
+  // Visible-row windowing, scrolling, kept focus and the last row's menu need layout: archived-list-electron.test.ts.
+  it('builds no archived card while Archived is closed, and Delete all archived still acts on the whole list', async () => {
     const archived = Array.from({ length: 300 }, (_, index) => thread(`old-${index}`, `Old ${index}`, { archivedAt: at }))
     const counts = startRenderCounts()
     try {
@@ -263,12 +263,10 @@ describe('the footer', () => {
       // Another sidebar update while closed builds none either.
       act(() => useAppStore.setState({ threadActivity: {} }))
       expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:old-'))).toEqual([])
+      expect(host.querySelectorAll('.threads-sidebar-archived-list [data-thread-id]')).toHaveLength(0)
       expect(host.querySelector('.threads-sidebar-archived-count')?.textContent).toBe('300')
+      // The menu of a mounted row still acts on all 300 archived threads, not only the visible slice.
       click(host.querySelector('.threads-sidebar-section-archived .threads-sidebar-heading-toggle')!)
-      const drawn = host.querySelectorAll('.threads-sidebar-archived-list [data-thread-id]')
-      expect(drawn.length).toBeGreaterThan(0)
-      expect(drawn.length).toBeLessThanOrEqual(ARCHIVED_FIRST_ROWS)
-      // The menu of a drawn row still acts on the whole list.
       click(byLabel('More actions for Old 0')!)
       click(menuItem('Delete all archived…'))
       await flush()
