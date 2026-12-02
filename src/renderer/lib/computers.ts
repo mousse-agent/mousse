@@ -29,6 +29,8 @@ export interface Computer {
 export interface ComputersState {
   /** False until the first read has finished. */
   loaded: boolean
+  /** The profile's own node from net.status, including when only the new networking is on. */
+  selfNode?: NodeId
   /** Threads of other computers are listed and routed (`netBridge` and `netBridgeThreads`). */
   routed: boolean
   byNode: Readonly<Record<string, Computer>>
@@ -53,6 +55,7 @@ export interface ComputersState {
 
 export const NO_COMPUTERS: ComputersState = {
   loaded: false,
+  selfNode: undefined,
   routed: false,
   byNode: {},
   devices: [],
@@ -228,6 +231,9 @@ export function refreshComputers(): Promise<void> {
         request<NetStatus>('net.status', {}),
         request<NetEngineStatus>('netEngine.status', {}).catch(() => undefined)
       ])
+      if (useAppStore.getState().profileId !== profile) return
+      // A roster read can fail independently of the profile's own identity.
+      useComputersStore.setState({ selfNode: status.self?.node })
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
       // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
@@ -385,11 +391,11 @@ export function threadIdHere(node: string, id: string, self: string | undefined)
  * A thread id as this window names it: one qualified with this computer's node (a link copied here and read back) is its
  * plain id; any other id stays as it is.
  */
-export function threadIdOfHere(id: string): string {
+export function threadIdOfHere(id: string, computers = useComputersStore.getState()): string {
   const qualified = parseQualifiedId(id)
   if (!qualified) return id
-  const self = useComputersStore.getState().devices.find((device) => device.self)?.node
-  return qualified.node === self ? qualified.id : id
+  const here = qualified.node === computers.selfNode || computers.devices.some((device) => device.self && device.node === qualified.node)
+  return here ? qualified.id : id
 }
 
 /**

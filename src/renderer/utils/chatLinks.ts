@@ -8,7 +8,7 @@ import { parseBotLink } from '../../shared/botLink'
 import { parseBotMessageLink } from '../../shared/ownerRelay'
 import { openBotMessage } from '../lib/botMessageLink'
 import { useChatsStore } from '../stores/chatsStore'
-import { UNKNOWN_COMPUTER_NAME, threadIdOfHere, useComputersStore } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, refreshComputers, threadIdOfHere, useComputersStore } from '../lib/computers'
 import { isQualifiedId } from '../../shared/threadRef'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
@@ -185,38 +185,45 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
  * A thread that fails to open is called gone only when its service says so.
  */
 export function openLinkedThread(linked: string): void {
-  const threadId = threadIdOfLink(linked)
   const click = ++linkClicks
   const profileId = useAppStore.getState().profileId
   const shown = navigationMark()
   const sameProfile = (): boolean => useAppStore.getState().profileId === profileId
   const missing = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: 'That thread is no longer here.' }) }
   const unreachable = (): void => { if (sameProfile()) showToast({ key: 'thread-link-missing', message: UNREACHABLE }) }
-  const failed = (): void => {
+  const failed = (threadId: string): void => {
     // Opening failed: gone only when its service says it no longer has it; any other failure is said as one.
     if (!sameProfile()) return
     void readUnlistedThread(threadId).then((thread) => (thread === null ? missing() : unreachable()), unreachable)
   }
-  const open = (): void => {
+  const open = (threadId: string): void => {
     // The sidebar lands on Projects. Only the list tab is set here: the switch out of Chats is selectThread's, after the
     // navigation guards agree and together with the thread it opens, so the history records that thread and not the one
     // the workspace showed before (see trackThreadHistory).
     useAppStore.setState({ lastThreadListView: 'projects' })
-    void selectThread(threadId).catch(failed)
+    void selectThread(threadId).catch(() => failed(threadId))
   }
-  const listed = (): boolean => useAppStore.getState().threads.some((thread) => thread.id === threadId)
-  if (listed()) return open()
   // Still the click that counts: the same profile, nothing else shown since, and no newer link clicked.
   const current = (): boolean => click === linkClicks && sameProfile() && navigationMark() === shown
-  void readUnlistedThread(threadId).then(
-    (thread) => {
-      if (!current()) return
-      if (!thread) return missing()
-      if (!listed()) useAppStore.getState().upsertThread(thread)
-      open()
-    },
-    () => { if (current()) unreachable() }
-  )
+  const resolve = (threadId: string): void => {
+    const listed = (): boolean => useAppStore.getState().threads.some((thread) => thread.id === threadId)
+    if (listed()) return open(threadId)
+    void readUnlistedThread(threadId).then(
+      (thread) => {
+        if (!current()) return
+        if (!thread) return missing()
+        if (!listed()) useAppStore.getState().upsertThread(thread)
+        open(threadId)
+      },
+      () => { if (current()) unreachable() }
+    )
+  }
+  const threadId = threadIdOfHere(linked)
+  if (isQualifiedId(threadId) && !useComputersStore.getState().loaded) {
+    void refreshComputers().then(() => { if (current()) resolve(threadIdOfHere(linked)) })
+    return
+  }
+  resolve(threadId)
 }
 
 const UNREACHABLE = 'This thread can’t be reached now. Try again in a moment.'
@@ -230,9 +237,6 @@ function navigationMark(): string {
   const chats = useChatsStore.getState()
   return JSON.stringify([app.profileId, app.activeThreadId, app.sidebarMode, chats.activeChatId, chats.activeBotId])
 }
-
-/** The id a thread link names, as this window names it: this computer's node is dropped. */
-const threadIdOfLink = threadIdOfHere
 
 /** Opens a file in the Files panel; a relative path is read from the thread's folder. */
 export function openFileInPanel(detail: { path: string; line?: number; column?: number; threadId?: string; projectId?: string }): void {
