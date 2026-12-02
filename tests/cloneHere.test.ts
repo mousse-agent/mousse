@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -20,6 +20,8 @@ beforeAll(() => {
   git(source, 'config', 'user.email', 'test@example.com')
   git(source, 'config', 'user.name', 'Test')
   writeFileSync(join(source, 'README.md'), 'main')
+  writeFileSync(join(source, '.gitattributes'), 'z-checkout.txt filter=retry-fixture\n')
+  writeFileSync(join(source, 'z-checkout.txt'), 'checkout')
   git(source, 'add', '.')
   git(source, 'commit', '-q', '-m', 'main')
   git(source, 'switch', '-q', '-c', 'feature')
@@ -55,6 +57,7 @@ describe('a clone for another computer', () => {
   it.each([
     ['a branch the repository has', 'feature', 'feature', 'feature'],
     ['a branch it does not have', 'gone', 'main', undefined],
+    ['a missing branch named like a file', 'README.md', 'main', undefined],
     ['no branch', undefined, 'main', undefined]
   ])('with %s, checks out %s', async (_label, branch, head, reported) => {
     const path = join(root, `web-app-${branch ?? 'none'}`)
@@ -65,34 +68,97 @@ describe('a clone for another computer', () => {
     expect(here.projects.map((project) => project.path)).toEqual([path])
   })
 
-  it('leaves nothing when the project cannot be added: a folder it made goes, an empty one it found stays empty', async () => {
-    const failing = () => services({ openProject: () => { throw new Error('no database') } })
-    const made = join(root, 'made')
-    await expect(cloneHere({ repository: 'acme/web-app', path: made }, failing(), action)).rejects.toThrow('no database')
-    expect(existsSync(made)).toBe(false)
+  // Git can leave .git and checked-out files when a required filter fails. The final path must stay usable.
+  it('retries at the same path after a real failed checkout leaves a partial clone', async () => {
+    const parent = join(root, 'retry')
+    const path = join(parent, 'web-app')
+    mkdirSync(path, { recursive: true })
+    const normal = services()
+    const failing = services({ clone: async ({ destination }) => {
+      try {
+        git(parent, '-c', 'filter.retry-fixture.smudge=git not-a-fixture-command',
+          '-c', 'filter.retry-fixture.required=true', 'clone', '-q', source, destination)
+      } catch (error) {
+        expect(existsSync(join(destination, '.git'))).toBe(true)
+        expect(readFileSync(join(destination, 'README.md'), 'utf8')).toBe('main')
+        throw error
+      }
+      throw new Error('The fixture checkout should fail')
+    } })
+    const input = { repository: 'acme/web-app', path }
+    await expect(cloneHere(input, failing, action)).rejects.toMatchObject({
+      code: 'clone_failed', message: expect.stringContaining('external filter')
+    })
+    expect(readdirSync(parent)).toEqual(['web-app'])
+    expect(readdirSync(path)).toEqual([])
+    expect(failing.projects).toEqual([])
 
-    const found = join(root, 'found')
-    mkdirSync(found)
-    await expect(cloneHere({ repository: 'acme/web-app', path: found }, failing(), action)).rejects.toThrow('no database')
-    expect(readdirSync(found)).toEqual([])
+    await expect(cloneHere(input, normal, action)).resolves.toMatchObject({ project: { path } })
+    expect(git(path, 'rev-parse', 'HEAD')).toBe(git(source, 'rev-parse', 'HEAD'))
+    expect(git(path, 'status', '--porcelain')).toBe('')
+    expect(readFileSync(join(path, 'z-checkout.txt'), 'utf8')).toBe('checkout')
+    expect(readdirSync(parent)).toEqual(['web-app'])
   })
 
-  it('makes the folders it goes in when they are not there, and they go again when the clone or the project fails', async () => {
+  it('keeps a complete, usable clone when project registration fails', async () => {
+    const parent = join(root, 'register')
+    const path = join(parent, 'web-app')
+    const here = services({ openProject: (folder) => {
+      writeFileSync(join(folder, 'notes.txt'), 'mine')
+      throw new Error('no database')
+    } })
+    await expect(cloneHere({ repository: 'acme/web-app', path }, here, action)).rejects.toMatchObject({
+      code: 'project_registration_failed', message: expect.stringContaining('Open the cloned folder')
+    })
+    expect(git(path, 'branch', '--show-current')).toBe('main')
+    expect(readFileSync(join(path, 'notes.txt'), 'utf8')).toBe('mine')
+    expect(readdirSync(parent)).toEqual(['web-app'])
+  })
+
+  it('leaves the destination unpublished if switching to an existing branch fails', async () => {
+    const path = join(root, 'locked', 'web-app')
+    const normal = services()
+    const here = services({ clone: async (input, requested) => {
+      await normal.clone(input, requested)
+      writeFileSync(join(input.destination, '.git', 'index.lock'), '')
+      return input.destination
+    } })
+    await expect(cloneHere({ repository: 'acme/web-app', path, branch: 'feature' }, here, action)).rejects.toMatchObject({
+      code: 'clone_failed', message: expect.stringContaining('index.lock')
+    })
+    expect(existsSync(path)).toBe(false)
+    expect(here.projects).toEqual([])
+  })
+
+  it.each(['missing', 'empty'])('preserves files that appear in a %s destination during the clone', async (prior) => {
+    const parent = join(root, `race-${prior}`)
+    const path = join(parent, 'web-app')
+    mkdirSync(prior === 'empty' ? path : parent, { recursive: true })
+    const normal = services()
+    const here = services({ clone: async (input, requested) => {
+      await normal.clone(input, requested)
+      mkdirSync(path, { recursive: true })
+      writeFileSync(join(path, 'notes.txt'), 'mine')
+      return input.destination
+    } })
+    await expect(cloneHere({ repository: 'acme/web-app', path }, here, action)).rejects.toMatchObject({ code: 'project_refused' })
+    expect(readdirSync(parent)).toEqual(['web-app'])
+    expect(readdirSync(path)).toEqual(['notes.txt'])
+    expect(readFileSync(join(path, 'notes.txt'), 'utf8')).toBe('mine')
+    expect(here.projects).toEqual([])
+  })
+
+  it('makes the missing parent folders and removes them again if Git fails', async () => {
     const path = join(root, 'new', 'deeper', 'web-app')
     const here = services()
     await cloneHere({ repository: 'acme/web-app', path }, here, action)
     expect(git(path, 'branch', '--show-current')).toBe('main')
     expect(here.projects.map((project) => project.path)).toEqual([path])
 
-    const failures: Partial<CloneHereServices>[] = [
-      { clone: async () => { throw new Error('gh failed') } },
-      { openProject: () => { throw new Error('no database') } }
-    ]
     mkdirSync(join(root, 'kept'))
-    for (const failure of failures) {
-      await expect(cloneHere({ repository: 'acme/web-app', path: join(root, 'kept', 'made', 'web-app') }, services(failure), action)).rejects.toThrow()
-      expect(readdirSync(join(root, 'kept'))).toEqual([])
-    }
+    const failing = services({ clone: async () => { throw new Error('gh failed') } })
+    await expect(cloneHere({ repository: 'acme/web-app', path: join(root, 'kept', 'made', 'web-app') }, failing, action)).rejects.toThrow()
+    expect(readdirSync(join(root, 'kept'))).toEqual([])
   })
 
   it('a failed clone removes only the folders it made that are empty again: another clone in the same new folder keeps its project', async () => {
