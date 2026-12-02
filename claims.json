@@ -39,24 +39,6 @@
       "expiresAt": "2026-12-02T10:07:49.246Z"
     },
     {
-      "task": "bot-thread-tools-no-project",
-      "session": "Animatrix-2eeda0",
-      "machine": "Animatrix",
-      "branch": "bot-thread-tools-no-project",
-      "paths": [
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/run/mcp/appTools/threadCreate.ts",
-        "src/mms/run/mcp/appTools/botItems.ts",
-        "src/mms/orchestrator/agentThreadIntent.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/shared/bots/personal/catalogue.ts",
-        "src/mms/bots/instructions.ts",
-        "src/mms/bots/changelog.ts"
-      ],
-      "claimedAt": "2026-12-02T20:29:17.119Z",
-      "expiresAt": "2026-12-02T22:29:17.119Z"
-    },
-    {
       "task": "codex-request-usage-history",
       "session": "Animatrix-071d03",
       "machine": "Animatrix",
@@ -105,50 +87,6 @@
       "expiresAt": "2026-12-02T22:04:05.765Z"
     },
     {
-      "task": "fix-bot-message-sender-look",
-      "session": "Animatrix-50d9d7",
-      "machine": "Animatrix",
-      "branch": "fix-bot-message-sender-look",
-      "paths": [
-        "src/shared/bots/personal",
-        "src/mms/bots/chat",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/renderer/components/bots/BotChatView.tsx"
-      ],
-      "claimedAt": "2026-12-01T19:21:00.268Z",
-      "expiresAt": "2026-12-01T21:21:00.268Z"
-    },
-    {
-      "task": "fix-bot-worker-model-thread-create",
-      "session": "Animatrix-d9a664",
-      "machine": "Animatrix",
-      "branch": "fix-bot-worker-model-thread-create",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/orchestrator/agentModelOptions.ts",
-        "src/mms/orchestrator/agentThreadIntent.ts",
-        "src/mms/orchestrator/remoteThreadRequest.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/run/mcp/appTools/host.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/shared/bots/personal/authority.ts"
-      ],
-      "claimedAt": "2026-12-01T19:10:43.966Z",
-      "expiresAt": "2026-12-01T21:10:43.966Z"
-    },
-    {
-      "task": "fix-quota-resume-bot-chat",
-      "session": "Animatrix-572c88",
-      "machine": "Animatrix",
-      "branch": "fix-quota-resume-bot-chat",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-12-01T19:23:43.469Z",
-      "expiresAt": "2026-12-01T21:23:43.469Z"
-    },
-    {
       "task": "fix-thread-title-naming",
       "session": "Animatrix-cd3453",
       "machine": "Animatrix",
@@ -179,19 +117,6 @@
       "expiresAt": "2026-12-02T21:15:54.491Z"
     },
     {
-      "task": "pr-size-labels",
-      "session": "Avarnics-Mac-mini.local-d4ca35",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "pr-size-labels",
-      "paths": [
-        ".github/workflows/pr-size.yml",
-        "scripts/pr-size.mjs",
-        "scripts/pr-size.test.mjs"
-      ],
-      "claimedAt": "2026-12-01T19:03:22.297Z",
-      "expiresAt": "2026-12-01T21:03:22.297Z"
-    },
-    {
       "task": "responsive-thread-sends",
       "session": "Animatrix-54d726",
       "machine": "Animatrix",
@@ -201,20 +126,6 @@
       ],
       "claimedAt": "2026-12-02T20:49:43.341Z",
       "expiresAt": "2026-12-02T22:49:43.341Z"
-    },
-    {
-      "task": "restore-codex-usage-limits",
-      "session": "Animatrix-fa6401",
-      "machine": "Animatrix",
-      "branch": "restore-codex-usage-limits",
-      "paths": [
-        "src/mms/harness/vendors/codex/CodexProviderService.ts",
-        "src/mms/harness/vendors/codex/managedRuntime.ts",
-        "src/mms/harness/vendors/codex/rateLimits.ts",
-        "src/mms/harness/drivers/codex.ts"
-      ],
-      "claimedAt": "2026-12-01T19:23:59.248Z",
-      "expiresAt": "2026-12-01T21:28:22.869Z"
     }
   ]
 }
