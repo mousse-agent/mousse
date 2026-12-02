@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
@@ -34,6 +35,12 @@ import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
 import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors'
 import { keepUsage } from '../../../src/mms/protocol/usageReads'
 import type { ProviderUsage } from '../../../src/shared/providerAuth'
+import type { BotEngineHost } from '../../../src/mms/bots/activation/BotEngine'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
+import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
+import { adapterDriver, testHarness } from '../../../src/mms/run/testkit/harness'
+import type { BotDefinition } from '../../../src/shared/bots/personal/definition'
+import { VendorAdapter, callTool } from '../../run/appToolVendorFixture'
 import { Fabric, codeOf, type Computer } from './harness'
 import { ownedTemp } from '../../support/tmp'
 import { WebPictures } from '../../../src/mms/webPictures/WebPictures'
@@ -672,5 +679,81 @@ describe('a window’s calls about a bot of another computer', () => {
       listing.mockRestore()
       listed.mockRestore()
     }
+  }, 60_000)
+})
+
+describe('a paired-device picture reaches the host bot’s model', () => {
+  const fabric = new Fabric()
+  afterAll(() => fabric.close(), 60_000)
+
+  it('opens an uploaded JPG in the original chat with computer use off', async () => {
+    const jpg = await sharp({ create: { width: 12, height: 8, channels: 3, background: '#ce23f6' } }).jpeg().toBuffer()
+    const pick = { instanceId: 'claude', model: 'fixture' }
+    const reply = 'I received the attached JPG.'
+    const turns: string[] = []
+    const adapter = new VendorAdapter(async ({ input, mcp }) => {
+      turns.push(input.threadId)
+      const path = input.prompt.match(/^- screenshot[.]jpg: (.+)$/m)?.[1]
+      if (!mcp || !path) return 'The message had no readable attachment.'
+      const result = await callTool(mcp, 'view_chat_attachment', { path })
+      return result.content?.some((part) => part.type === 'image' && part.mimeType === 'image/jpeg' && part.data === jpg.toString('base64'))
+        ? reply
+        : 'The JPG did not reach the model.'
+    })
+    const owner = await fabric.computer('image-host', (mms) => {
+      const instances = new ProviderInstanceService({
+        store: { read: () => ({ instances: { claude: { driver: 'claude', enabled: true } }, seedVersion: 1 }), write: () => {} }
+      })
+      const harness = testHarness({
+        profileHome: mms.config.getHomeDir(),
+        drivers: [{ ...adapterDriver(adapter, { toolControl: 'exact' }), botAuthority: () => true }],
+        instances
+      })
+      mms.harness = harness
+      mms.orchestrator.setHarness(harness)
+      const host = (mms.personalBots as unknown as { host: BotEngineHost }).host
+      host.harness = harness
+      host.models = { resolve: async () => ({ selection: pick }), markLimited: () => {} }
+      mms.settings.set({ agentAccess: { computerUse: false }, provider: { ...pick, llmProvider: 'claude-subscription' } })
+    })
+    await owner.mms.start()
+    const viewer = await fabric.computer('image-sender')
+    const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, viewer)
+    await fabric.settle()
+    await fabric.connect(viewer, ownerOnCaller)
+    const definition: BotDefinition = {
+      format: 2, id: 'attachment-qa', name: 'Attachment QA', description: 'Reads uploads.',
+      look: { colour: 'teal', accessory: 'cap' }, owner: { kind: 'person', id: 'self' },
+      placement: { kind: 'this_computer' }, role: 'test',
+      main: { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+      context: [], triggers: { manual: true },
+      permissions: { tools: [], appTools: ['threads'], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
+    }
+    const bots = owner.mms.personalBots!
+    const draft = bots.save(definition)
+    bots.publish(definition.id, draft.draftHash)
+    bots.approve(definition.id, botManifestDigest(definition.permissions))
+    owner.mms.botDeviceAccess.set(definition.id, { mode: 'chosen', nodes: [callerOnOwner] })
+    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+
+    const path = join(viewer.home, 'screenshot.jpg')
+    writeFileSync(path, jpg)
+    const botId = qualifyId(ownerOnCaller, definition.id)
+    const { message } = await viewer.dispatch('bots.chat.send', {
+      botId, text: 'What is in this screenshot?', clientRequestId: 'paired-attachment',
+      attachments: [{ name: 'screenshot.jpg', path }]
+    })
+    expect(message.attachments).toEqual([{ name: 'screenshot.jpg', mime: 'image/jpeg', image: true, path: expect.stringMatching(/^attachments[/]/) }])
+    const messages = () => bots.service.chatList(definition.id).messages
+    const response = await vi.waitFor(() => {
+      const answer = messages().find((row) => row.author === 'bot' && row.replyTo?.id === message.id)
+      expect(answer).toBeDefined()
+      return answer!
+    }, { timeout: 30_000 })
+    expect(response.text).toBe(reply)
+    expect(turns).toHaveLength(1)
+    expect(owner.mms.orchestrator.computerUseSetup().peek(turns[0]!)).toBeUndefined()
+    expect(messages().filter((row) => row.kind === 'ask')).toEqual([])
+    expect(bots.launchedThreads(definition.id)).toEqual([])
   }, 60_000)
 })

@@ -156,7 +156,7 @@ async function world(chatScript?: (input: TurnInput, mcp: Mcp) => Promise<Reply>
     cleanup.push(stop)
     let instances: unknown = { [MODEL.instanceId]: { driver: 'pi', enabled: true } }
     const harness = testHarness({
-      drivers: [{ ...adapterDriver(new ScriptedRuntime(chatScript ?? script(daemon)), { toolControl: 'exact', runtime: { configured: () => true } }), botAuthority: () => true, mcpImageResults: vision }],
+      drivers: [{ ...adapterDriver(new ScriptedRuntime(chatScript ?? script(daemon)), { toolControl: 'exact', runtime: { configured: () => true, models: () => [{ id: MODEL.model, label: MODEL.model, images: vision }] } }), botAuthority: () => true }],
       instances: new ProviderInstanceService({ store: { read: () => ({ instances, seedVersion: 1 }), write: (next) => { instances = next.instances } } }),
       profileHome: home
     })
