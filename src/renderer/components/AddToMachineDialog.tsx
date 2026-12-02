@@ -105,6 +105,10 @@ export function AddToMachineDialog({ project, projects, devices, places, lists, 
       try {
         onAdded(node, await registerProjectCheckout(from, node, existing.path))
       } catch (failure) {
+        if ((failure as { code?: unknown } | null)?.code === 'computer_outdated') {
+          onAdded(node, existing)
+          return
+        }
         setError(remoteReason(failure, name))
         setBusy(null)
       }

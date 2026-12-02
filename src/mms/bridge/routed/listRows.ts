@@ -1,4 +1,5 @@
 import { checkoutGroupId, checkoutIconPath, repositoryNames } from '../../../shared/projectCheckoutLink'
+import { readProjectThreadDefaults } from '../../../shared/projectThreadDefaults'
 import { normalizePermissionMode } from '../../../shared/permissionMode'
 import type { Project, Thread, ThreadActivityState } from '../../../shared/types'
 import { archivedAtOf } from '../../../shared/archivedAt'
@@ -244,22 +245,7 @@ export function projectRow(
   const iconPath = checkoutIconPath(raw.iconPath)
   if (raw.iconOff === true) row.iconOff = true
   else if (iconPath) row.iconPath = iconPath
-  if (isRecord(raw.threadDefaults)) {
-    const { model, worktreeEnabled } = raw.threadDefaults
-    const defaults: NonNullable<Project['threadDefaults']> = {}
-    if (worktreeEnabled === null || typeof worktreeEnabled === 'boolean') defaults.worktreeEnabled = worktreeEnabled
-    if (model === null) defaults.model = null
-    else if (isRecord(model) && typeof model.llmProvider === 'string' && typeof model.model === 'string') {
-      defaults.model = {
-        llmProvider: model.llmProvider,
-        model: model.model,
-        ...(typeof model.instanceId === 'string' ? { instanceId: model.instanceId } : {}),
-        ...(typeof model.effort === 'string' ? { effort: model.effort } : {}),
-        ...(typeof model.name === 'string' ? { name: model.name } : {})
-      }
-    }
-    row.threadDefaults = defaults
-  }
+  if (isRecord(raw.threadDefaults)) row.threadDefaults = readProjectThreadDefaults(raw.threadDefaults)
   if (typeof raw.pinnedAt === 'string') row.pinnedAt = raw.pinnedAt
   if (sameAs) row.sameAs = sameAs
   else if (similarTo) row.similarTo = similarTo

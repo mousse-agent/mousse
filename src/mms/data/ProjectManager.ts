@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'fs'
 import { basename, join, resolve } from 'path'
 import { v4 as uuidv4 } from 'uuid'
+import { projectGroupIds } from '../../shared/projectGroups'
+import { withProjectOrigin } from '../sourceControl/projectOrigin'
 import type { ProjectCheckoutLink } from '../../shared/projectCheckoutLink'
 import type { ProjectSettingsChange } from '../../shared/projectThreadDefaults'
 import type { NewThreadChoice, Project, Thread } from '../../shared/types'
@@ -98,8 +100,13 @@ export class ProjectManager {
     if (link.iconOff) project.iconOff = true
     if (link.iconPath) project.iconPath = link.iconPath
     if (link.repositories) project.repositories = link.repositories
-    if (link.worktreeEnabled !== undefined)
-      project.threadDefaults = { ...project.threadDefaults, worktreeEnabled: link.worktreeEnabled }
+    if (link.model !== undefined || link.worktreeEnabled !== undefined) {
+      project.threadDefaults = {
+        ...project.threadDefaults,
+        ...(link.model !== undefined ? { model: link.model } : {}),
+        ...(link.worktreeEnabled !== undefined ? { worktreeEnabled: link.worktreeEnabled } : {})
+      }
+    }
   }
 
   private applyCheckoutLink(project: Project, link: ProjectCheckoutLink): void {
@@ -110,8 +117,9 @@ export class ProjectManager {
   }
 
   private localCheckouts(project: Project): Project[] {
-    const groupId = project.checkoutOf ?? project.id
-    return this.projects.filter((entry) => (entry.checkoutOf ?? entry.id) === groupId)
+    const groups = projectGroupIds(this.projects.map(withProjectOrigin))
+    const groupId = groups.get(project.id)
+    return this.projects.filter((entry) => groups.get(entry.id) === groupId)
   }
 
   private saveProjectChanges(projects: Project[], update: (project: Project) => void): void {

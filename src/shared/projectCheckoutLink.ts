@@ -1,14 +1,14 @@
+import { readProjectThreadDefaults, type ProjectThreadDefaults } from './projectThreadDefaults'
 import type { Project } from './types'
 import { parseQualifiedId } from './threadRef'
 
-export interface ProjectCheckoutLink {
+export interface ProjectCheckoutLink extends ProjectThreadDefaults {
   id: string
   name: string
   iconOff?: true
   /** A custom image inside the checkout. Paths outside it are local to the computer that picked them. */
   iconPath?: string
   repositories?: string[]
-  worktreeEnabled?: boolean | null
 }
 
 export function checkoutGroupId(value: unknown): string | undefined {
@@ -28,7 +28,7 @@ export function checkoutLinkOf(project: Project): ProjectCheckoutLink {
     name: project.name,
     ...(project.iconOff ? { iconOff: true } : iconPath ? { iconPath } : {}),
     ...(project.repositories ? { repositories: project.repositories } : {}),
-    ...(project.threadDefaults?.worktreeEnabled !== undefined ? { worktreeEnabled: project.threadDefaults.worktreeEnabled } : {})
+    ...project.threadDefaults
   }
 }
 
@@ -48,12 +48,11 @@ export function readCheckoutLink(value: unknown): ProjectCheckoutLink | undefine
   if (!id || !name || name.length > 512) return undefined
   const iconPath = checkoutIconPath(entry.iconPath)
   const repositories = repositoryNames(entry.repositories)
-  const worktreeEnabled = entry.worktreeEnabled
   return {
     id,
     name,
     ...(entry.iconOff === true ? { iconOff: true } : iconPath ? { iconPath } : {}),
     ...(repositories ? { repositories } : {}),
-    ...(typeof worktreeEnabled === 'boolean' || worktreeEnabled === null ? { worktreeEnabled } : {})
+    ...readProjectThreadDefaults(entry)
   }
 }
