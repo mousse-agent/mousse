@@ -110,6 +110,21 @@
       "expiresAt": "2026-12-01T21:23:43.469Z"
     },
     {
+      "task": "fix-thread-title-naming",
+      "session": "Animatrix-cd3453",
+      "machine": "Animatrix",
+      "branch": "fix-thread-title-naming",
+      "paths": [
+        "src/shared/threadTitleText.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/git/CodeHost.ts",
+        "src/mms/git/GitHubCodeHost.ts",
+        "src/mms/orchestrator/threadTitleLinks.ts"
+      ],
+      "claimedAt": "2026-12-02T19:31:20.694Z",
+      "expiresAt": "2026-12-02T21:31:20.694Z"
+    },
+    {
       "task": "issue-2345-test-audit-fixes",
       "session": "Animatrix-f3a00f",
       "machine": "Animatrix",
