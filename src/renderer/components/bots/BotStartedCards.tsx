@@ -37,14 +37,21 @@ export function BotWatcherRow({ botId, card }: { botId: string; card: BotWatcher
   return (
     <div className="bot-started-card" data-testid="bot-watcher-card" data-state={running ? 'running' : 'ended'}>
       <div className="subagent-card bot-started-static" title={card.command}>
-        <span className="subagent-avatar is-chip" aria-hidden="true"><TerminalSquare size={14} /></span>
+        <span className="subagent-avatar is-chip" aria-hidden="true">
+          <TerminalSquare size={14} />
+          {running && <span className="subagent-avatar-badge" data-tone="running" />}
+        </span>
         <span className="subagent-card-body">
           <span className="subagent-card-head">
             <span className="subagent-card-title">{card.title}</span>
             <span className="subagent-card-model">Background</span>
           </span>
           <span className="subagent-card-line">
-            <span className="subagent-card-result">{running ? `Running · ${runningFor(running.startedAt, now)}` : 'Ended'}</span>
+            <span className="subagent-card-result">
+              {running ? (
+                <><strong className="bot-watcher-running">Running</strong>{` · ${runningFor(running.startedAt, now)}`}</>
+              ) : 'Ended'}
+            </span>
           </span>
         </span>
       </div>

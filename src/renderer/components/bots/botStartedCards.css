@@ -15,6 +15,15 @@
   background: transparent;
 }
 
+.bot-started-static .subagent-card-line {
+  color: var(--text-secondary);
+}
+
+.bot-watcher-running {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
 .bot-started-card .subagent-avatar.is-chip {
   width: 24px;
   height: 24px;
