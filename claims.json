@@ -23,6 +23,21 @@
       "expiresAt": "2026-12-02T10:03:16.872Z"
     },
     {
+      "task": "antigravity-mcp-tool-discovery",
+      "session": "Animatrix-aeb4ed",
+      "machine": "Animatrix",
+      "branch": "antigravity-mcp-tool-discovery",
+      "paths": [
+        "src/mms/run/mcp/MousseMcpServer.ts",
+        "src/mms/run/mcp/antigravityToolDiscovery.ts",
+        "src/mms/run/mcp/appTools/registry.ts",
+        "src/mms/harness/drivers/acp/adapter.ts",
+        "tests/run/mousseMcpServer.test.ts"
+      ],
+      "claimedAt": "2026-12-02T08:03:40.575Z",
+      "expiresAt": "2026-12-02T10:03:40.575Z"
+    },
+    {
       "task": "bot-chat-agent-sender",
       "session": "Animatrix-90aeeb",
       "machine": "Animatrix",
