@@ -15,6 +15,7 @@ import { PI_DIRECT_FACTS } from '../../src/mms/harness/oneShot/routes'
 import { runPlan } from '../../src/mms/harness/oneShot/runner'
 import { runPiOneShot } from '../../src/mms/harness/drivers/pi/oneShot'
 import { runCodexDirectOneShot } from '../../src/mms/harness/vendors/codex/directOneShot'
+import { codexModelOption } from '../../src/mms/harness/vendors/codex/CodexProviderService'
 import { OneShotInput } from '../../src/mms/harness/vendors/claude/oneShotSpare'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
@@ -80,8 +81,8 @@ describe('runPlan and Harness.oneShot image gating', () => {
     homes.push(home)
     const sent: Array<{ instance: string; wire: OneShotWireRequest }> = []
     const makeDriver = (
-      kind: 'pi' | 'claude' | 'antigravity' | 'opencode' | 'acp',
-      models: Array<{ id: string; images?: boolean }>,
+      kind: 'pi' | 'claude' | 'codex' | 'antigravity' | 'opencode' | 'acp',
+      models: Array<{ id: string; images?: true }>,
       runtimeFacts?: () => { binary: { path: string; size: number; mtimeMs: number }; observedAt: number; agentCapabilities?: { promptCapabilities?: { image?: boolean } } }
     ) => {
       const adapter = {
@@ -113,6 +114,7 @@ describe('runPlan and Harness.oneShot image gating', () => {
     let stored: unknown = {
       'pi:openai': { driver: 'pi', enabled: true },
       claude: { driver: 'claude', enabled: true },
+      codex: { driver: 'codex', enabled: true },
       antigravity: { driver: 'antigravity', enabled: true },
       opencode: { driver: 'opencode', enabled: true },
       'acp:vision': { driver: 'acp', enabled: true }
@@ -127,8 +129,9 @@ describe('runPlan and Harness.oneShot image gating', () => {
       profileHome: home,
       instances,
       drivers: [
-        makeDriver('pi', [{ id: 'vision-model', images: true }, { id: 'text-only', images: false }]),
+        makeDriver('pi', [{ id: 'vision-model', images: true }, { id: 'text-only' }]),
         makeDriver('claude', [{ id: 'haiku' }]),
+        makeDriver('codex', [{ id: 'gpt-vision', images: true }, { id: 'gpt-text-only' }]),
         makeDriver('antigravity', [{ id: 'gemini-3.8-flash' }]),
         makeDriver('opencode', [{ id: 'oc-vision', images: true }]),
         makeDriver('acp', [{ id: 'agent-default' }], () => ({
@@ -145,6 +148,8 @@ describe('runPlan and Harness.oneShot image gating', () => {
     expect(harness.supportsOneShotImages('pi:openai', 'vision-model')).toBe(true)
     expect(harness.supportsOneShotImages('pi:openai', 'text-only')).toBe(false)
     expect(harness.supportsOneShotImages('claude', 'haiku')).toBe(true)
+    expect(harness.supportsOneShotImages('codex', 'gpt-vision')).toBe(true)
+    expect(harness.supportsOneShotImages('codex', 'gpt-text-only')).toBe(false)
     expect(harness.supportsOneShotImages('antigravity', 'gemini-3.8-flash')).toBe(true)
     expect(harness.supportsOneShotImages('opencode', 'oc-vision')).toBe(false)
     expect(harness.supportsOneShotImages('acp:vision', 'agent-default')).toBe(true)
@@ -152,6 +157,8 @@ describe('runPlan and Harness.oneShot image gating', () => {
     await harness.oneShot({ selection: { instanceId: 'pi:openai', llmProvider: '', model: 'vision-model' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [SVG, PNG, JPEG, WEBP] })
     await harness.oneShot({ selection: { instanceId: 'pi:openai', llmProvider: '', model: 'text-only' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'claude', llmProvider: '', model: 'haiku' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+    await harness.oneShot({ selection: { instanceId: 'codex', llmProvider: '', model: 'gpt-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
+    await harness.oneShot({ selection: { instanceId: 'codex', llmProvider: '', model: 'gpt-text-only' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'antigravity', llmProvider: '', model: 'gemini-3.8-flash' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'opencode', llmProvider: '', model: 'oc-vision' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
     await harness.oneShot({ selection: { instanceId: 'acp:vision', llmProvider: '', model: 'agent-default' }, purpose: 'title', system: 's', prompt: 'p', maxChars: 80, images: [PNG] })
@@ -168,6 +175,17 @@ describe('runPlan and Harness.oneShot image gating', () => {
     expect(sent[4]!.wire.images).toBeUndefined()
     expect(sent[5]!.wire.images).toEqual([PNG])
     expect(sent[6]!.wire.images).toBeUndefined()
+    expect(sent[7]!.wire.images).toEqual([PNG])
+    expect(sent[8]!.wire.images).toBeUndefined()
+
+    expect(codexModelOption({
+      id: 'gpt-text', model: 'gpt-text', displayName: 'GPT Text', description: '', hidden: false,
+      supportedReasoningEfforts: [], defaultReasoningEffort: '', isDefault: false, inputModalities: ['text']
+    }).images).toBeUndefined()
+    expect(codexModelOption({
+      id: 'gpt-vision', model: 'gpt-vision', displayName: 'GPT Vision', description: '', hidden: false,
+      supportedReasoningEfforts: [], defaultReasoningEffort: '', isDefault: false, inputModalities: ['text', 'image']
+    }).images).toBe(true)
   })
 })
 

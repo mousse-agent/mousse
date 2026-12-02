@@ -283,6 +283,7 @@ export function codexModelOption(model: CodexModel): LlmModelOption {
     ...(efforts.length ? { efforts, thinkingOff: false as const } : {}),
     ...(efforts.length && efforts.includes(model.defaultReasoningEffort) ? { defaultEffort: model.defaultReasoningEffort } : {}),
     ...(Object.keys(descriptions).length ? { effortDescriptions: descriptions } : {}),
+    ...(Array.isArray(model.inputModalities) && model.inputModalities.includes('image') ? { images: true as const } : {}),
     // Its subagent tools cannot be turned off in an app-server turn: not offered for titles, unless the
     // instance runs one-shots as direct requests (`CodexProviderService.models`).
     ...(codexOneShotRunsOn(model.multiAgentVersion) ? {} : { oneShot: false as const })
@@ -2713,6 +2714,7 @@ export class CodexProviderService {
         if (!listed)
           throw harnessAppError({ code: 'model_unavailable', message: `Codex does not list ${baseId}. Refresh models or choose another title model in Settings → Agents.` })
         this.assertAccount(conn)
+        const directImages = Array.isArray(listed.inputModalities) && listed.inputModalities.includes('image') ? wire.images : undefined
         // Always the listed model, `default` included, with its own default effort when none is chosen.
         return await runCodexDirectOneShot({
           model: listed.model || listed.id,
@@ -2720,7 +2722,7 @@ export class CodexProviderService {
           token,
           system: wire.system,
           prompt: wire.prompt,
-          ...(wire.images?.length ? { images: wire.images } : {}),
+          ...(directImages?.length ? { images: directImages } : {}),
           events,
           ...(this.dependencies.directBaseUrl ? { baseUrl: this.dependencies.directBaseUrl } : {})
         }, signal, this.dependencies.directStream)
@@ -2785,7 +2787,8 @@ export class CodexProviderService {
       })
       this.assertAccount(conn)
       events.sending()
-      const imageInputs = (wire.images ?? []).filter(codexTakesImage).map(codexImageInput)
+      const acceptsImages = Array.isArray(listed.inputModalities) && listed.inputModalities.includes('image')
+      const imageInputs = acceptsImages ? (wire.images ?? []).filter(codexTakesImage).map(codexImageInput) : []
       const turn = await conn.request('turn/start', {
         threadId,
         input: [textInput(wire.prompt), ...imageInputs],
