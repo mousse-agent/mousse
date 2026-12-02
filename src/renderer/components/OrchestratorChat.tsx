@@ -360,6 +360,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     void window.mousse.threads.setWorktreeEnabled(activeThreadId, shownCheckout).catch(() => undefined)
   }, [activeThreadId, shownCheckout, threadCheckout])
   const remembered = createsThread && !workspace.node ? rememberedChoiceOf(projects, workspace.projectId) : undefined
+  const remoteProjectModel = createsThread && workspace.node && workspace.projectId
+    ? projects.find((project) => project.id === workspace.projectId)?.threadDefaults?.model ?? undefined
+    : undefined
   const permissionMode = createsThread
     ? pickedMode ?? remembered?.permissionMode ?? defaultPermissionMode
     : activeThread?.permissionMode ?? defaultPermissionMode
@@ -1036,7 +1039,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const remoteThreadModel = activeThread && (activeThread.node ?? undefined) === remoteNode ? activeThreadModelOverride : undefined
   useEffect(() => {
     if (!remoteNode || !remoteOptions.loaded) return
-    const own = pickedModel ?? remoteThreadModel
+    const own = pickedModel ?? remoteThreadModel ?? remoteProjectModel
     const pick = remoteComposerSelection(own, remoteDefaultRef.current, providersRef.current)
     const context = `${remoteNode}\u0000${remoteDraft}\u0000${own ? JSON.stringify(own) : ''}`
     const applied = remoteAppliedRef.current
@@ -1048,7 +1051,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       context,
       shown: pick ? selectionKey({ instanceId: pick.instanceId, llmProvider: pick.llmProvider, pickerId: pickerModelId(pick) }) : selectionKey({ llmProvider: '', pickerId: '' })
     }
-  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, pickedModel, providers])
+  }, [remoteNode, remoteDraft, remoteOptions.loaded, remoteDefaultKey, remoteThreadModel, remoteProjectModel, pickedModel, providers])
 
   useEffect(() => {
     // A read that fails changes nothing shown; one that leaves the profile's default unread is tried again (below).

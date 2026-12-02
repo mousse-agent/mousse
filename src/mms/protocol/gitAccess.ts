@@ -40,6 +40,7 @@ export const GIT_ACCESS = {
   'projects.open': 'read',
   'projects.identity': 'read',
   'projects.remove': 'none',
+  'projects.setSettings': 'none',
   'projects.rename': 'none',
   'projects.pin': 'none',
   'projects.reorder': 'none',

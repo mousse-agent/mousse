@@ -310,6 +310,7 @@ export const PROTOCOL_METHODS = [
   'projects.trustGitSettings',
   'projects.icon',
   'projects.setIcon',
+  'projects.setSettings',
   'projects.setPath',
   'appearance.wallpaperImport',
   'appearance.wallpaperImportBytes',

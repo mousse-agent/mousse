@@ -1,0 +1,28 @@
+.project-settings > .modal {
+  width: min(620px, calc(100vw - 32px));
+}
+
+.project-settings .settings-group + .settings-group {
+  margin-top: 24px;
+}
+
+.project-settings .settings-group-rows > .settings-item {
+  padding-inline: 0;
+}
+
+.project-settings .settings-item-control :is(.settings-input, .ui-select, .settings-model-picker) {
+  width: min(200px, 36vw);
+}
+
+.project-settings .settings-item-desc code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-settings-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -70,6 +70,24 @@ function daemon(options: { clientType?: 'gui' | 'cli' | 'bridge'; bridgeCaller?:
 }
 
 describe('new threads remember the choices last made in their project', () => {
+  it('applies saved project defaults until they are reset to inherit', async () => {
+    const { call, create, project, remembered } = daemon()
+    await call('projects.setSettings', { projectId: project.id, model: OPUS, worktreeEnabled: false })
+    const selected = await create({ worktreeEnabled: true, model: LAST_USED, picked: ['worktreeEnabled', 'model'] })
+    expect(selected.worktreeEnabled).toBe(true)
+    expect(selected.modelOverride).toEqual(LAST_USED)
+    expect(remembered()?.worktreeEnabled).toBe(true)
+    const next = await create()
+    expect(next.worktreeEnabled).toBe(false)
+    expect(next.modelOverride).toEqual(OPUS)
+    expect(new ProjectManager(home).getProject(project.id)?.threadDefaults).toEqual({ model: OPUS, worktreeEnabled: false })
+
+    await call('projects.setSettings', { projectId: project.id, model: null, worktreeEnabled: null })
+    const inherited = await create()
+    expect(inherited.worktreeEnabled).toBeUndefined()
+    expect(inherited.modelOverride).toEqual(LAST_USED)
+  })
+
   it('a project with no choice starts on the profile defaults', async () => {
     const { create } = daemon()
     const thread = await create()

@@ -1572,6 +1572,12 @@ export interface Project {
   iconDetector?: number
   /** What a new thread here starts with, as last picked in one of its threads; absent until a pick. */
   newThread?: NewThreadChoice
+  /** Defaults set explicitly in Project Settings. A one-off thread choice never changes them. */
+  threadDefaults?: import('./projectThreadDefaults').ProjectThreadDefaults
+  /** GitHub repositories associated with this project. Absent until configured. */
+  repositories?: string[]
+  /** The original project this folder was added as a checkout of. */
+  checkoutOf?: string
 }
 
 /**

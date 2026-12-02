@@ -330,7 +330,7 @@ describe('the row menu', () => {
   it('opens on a project row from its "…" button, with Remove project', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', 'Remove project'])
+    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Project settings', 'Change icon…', 'Git', 'Remove project'])
   })
 
   it('Copy reference puts the thread\'s link on the clipboard and closes the menu', async () => {
@@ -446,12 +446,54 @@ describe('archive and delete', () => {
   })
 })
 
-describe('Change folder…', () => {
+describe('Project settings → Checkouts', () => {
+  it('starts the new thread in the checkout picked from a grouped project', async () => {
+    const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
+    const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
+    show([])
+    act(() => useAppStore.setState({ projects: [first, second] }))
+    click(host.querySelector('[aria-label="New thread in Mousse"]')!)
+    expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
+    click(document.querySelector('[aria-label="Start thread in /p/mousse-next"]')!)
+    await flush()
+    expect(actions.createAndSelectProjectThread).toHaveBeenCalledWith(second.id)
+  })
+
+  it('adds a checkout to the same Project Settings without changing the first folder', async () => {
+    const first = project('652b2863-7759-4529-ab46-8dba0579d866', 'Mousse')
+    const second = { ...project('a654fff4-0c08-4e30-afaf-98db0ac2964f', 'Mousse'), path: '/p/mousse-next', order: 1, checkoutOf: first.id }
+    const request = vi.fn(async (method: string, params: { path?: string }) => {
+      if (method === 'projects.open') return { project: second }
+      if (method === 'folders.browse') return params?.path === second.path
+        ? { path: second.path, parent: '/p', folders: [] }
+        : { path: '/p', parent: '/', folders: [{ name: 'mousse-next', path: second.path }] }
+      return {}
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = preload({ platformRequest: { request } })
+    show([])
+    act(() => useAppStore.setState({ projects: [first] }))
+    click(host.querySelector('[aria-label="More actions for Mousse"]')!)
+    click(menuItem('Project settings'))
+    const settings = document.querySelector<HTMLElement>('[role="dialog"]')!
+    click([...settings.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Add checkout')!)
+    await flush()
+    const browser = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
+    click([...browser.querySelectorAll('button')].find((button) => button.textContent === 'mousse-next')!)
+    await flush()
+    click(browser.querySelector('button[type="submit"]')!)
+    await flush()
+    expect(request).toHaveBeenCalledWith('projects.open', { path: second.path, checkoutLink: { id: first.id, name: first.name } })
+    expect(settings.querySelector('[aria-label="Change folder for /p/Mousse"]')).toBeTruthy()
+    expect(settings.querySelector('[aria-label="Change folder for /p/mousse-next"]')).toBeTruthy()
+    expect(host.querySelectorAll('.threads-sidebar-project-toggle')).toHaveLength(1)
+  })
+
   it("asks for the project's new folder from its current one, and shows a refusal as a toast", async () => {
     projectsApi.changeFolder.mockRejectedValueOnce(new Error("Error invoking remote method 'projects:changeFolder': Error: That folder is already the project Docs."))
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    click(menuItem('Change folder…'))
+    click(menuItem('Project settings'))
+    click(document.querySelector('[aria-label="Change folder for /p/Mousse"]')!)
     await flush()
     expect(projectsApi.changeFolder).toHaveBeenCalledWith('p1', '/p/Mousse')
     expect(menu()).toBeNull()
@@ -462,9 +504,12 @@ describe('Change folder…', () => {
     const node = 'nod_0123456789abcdefghjkmnpqrs'
     const there = { ...project(`${node}:p2`, 'Mousse'), node }
     // That computer's folders: /srv holds app.
-    const browse = vi.fn(async (_method: string, params: { path?: string }) => params.path === '/srv/app'
-      ? { path: '/srv/app', parent: '/srv', folders: [] }
-      : { path: '/srv', parent: '/', folders: [{ name: 'app', path: '/srv/app' }] })
+    const browse = vi.fn(async (method: string, params: { path?: string }) => {
+      if (method !== 'folders.browse') return {}
+      return params.path === '/srv/app'
+        ? { path: '/srv/app', parent: '/srv', folders: [] }
+        : { path: '/srv', parent: '/', folders: [{ name: 'app', path: '/srv/app' }] }
+    })
     const setFolder = vi.fn(async (): Promise<unknown> => { throw new Error("Error invoking remote method 'projects:setFolder': Error: That folder is already the project Docs.") })
     ;(window as unknown as { mousse: unknown }).mousse = preload({
       platformRequest: { request: browse },
@@ -473,17 +518,18 @@ describe('Change folder…', () => {
     useAppStore.setState({ projects: [there], threads: [thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
     act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    click(menuItem('Change folder…'))
+    click(menuItem('Project settings'))
+    click(document.querySelector('[aria-label="Change folder for /p/Mousse"]')!)
     await flush()
     expect(projectsApi.changeFolder).not.toHaveBeenCalled()
     expect(browse).toHaveBeenCalledWith('folders.browse', { node })
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    const dialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].at(-1)!
     click([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'app')!)
     await flush()
     click(document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!)
     await flush()
     expect(setFolder).toHaveBeenCalledWith(there.id, '/srv/app')
-    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
+    expect(dialog.querySelector('[role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
   })
 })
 

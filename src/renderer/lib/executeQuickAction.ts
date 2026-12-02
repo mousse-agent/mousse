@@ -260,10 +260,13 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   if (!trimmed) return
   // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
   const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
-  const node = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects).node
+  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
+  const node = workspace.node
+  const projectId = action.projectId ? workspace.projectId : undefined
+  if (action.projectId && !projectId) throw new Error('Open a thread in this project to run the action.')
   store.setLoading(true)
   try {
-    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), undefined, node ? { node } : undefined)
+    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), projectId, node ? { node } : projectId ? { rememberedChoices: true } : undefined)
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)
