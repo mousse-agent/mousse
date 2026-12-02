@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type PointerEvent, type ReactNode, type RefObject } from 'react'
 import { Bot, MessageSquare } from '../lib/icons'
-import { UNKNOWN_COMPUTER_NAME, threadComputerState, useComputers, useSelfNode, type Computer } from '../lib/computers'
+import { UNKNOWN_COMPUTER_NAME, threadComputerState, threadIdOfHere, useComputers, type Computer } from '../lib/computers'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { groupProjects } from '../lib/projectGroups'
 import { projectHues } from '../lib/projectHues'
@@ -192,22 +192,23 @@ export function ThreadChip({ threadId: linked, label, botId, sender }: {
   sender?: { title?: string }
 }) {
   // A link written on another computer names this computer's threads with this computer's node: read it by its id here.
-  const qualified = parseQualifiedId(linked)
-  const self = useSelfNode(qualified !== undefined)
-  const threadId = qualified && qualified.node === self ? qualified.id : linked
+  const computers = useComputers(parseQualifiedId(linked) !== undefined)
+  const { byNode } = computers
+  const threadId = threadIdOfHere(linked, computers)
   const listed = useAppStore((state) => state.threads.find((entry) => entry.id === threadId))
   const activity = useAppStore((state) => state.threadActivity[threadId])
   const lastPhase = useAppStore((state) => state.turnStates[threadId]?.phase)
   const node = listed?.node ?? parseQualifiedId(threadId)?.node
-  // Only a chip naming another computer asks for the device list.
-  const { byNode } = useComputers(node !== undefined)
   const notSharing = useAppStore((state) => !listed && node !== undefined && state.threads.some((entry) => entry.node === node && entry.notShared === true))
+  const checkingComputer = !listed && node !== undefined && !byNode[node] && !notSharing && !computers.loaded
   // A thread this window does not list, on a computer it reaches: its service says whether it still has it. Until it
   // answers, or when it cannot, the link is neither live nor deleted.
-  const ask = threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase).kind === 'unknown'
+  const ask = !checkingComputer && threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase).kind === 'unknown'
   const lookup = useUnlistedThread(threadId, ask)
   const thread = listed ?? (lookup?.kind === 'found' ? lookup.thread : undefined)
-  const state = threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, lookup)
+  const state: ThreadChipState = checkingComputer
+    ? { kind: 'unknown', checking: true }
+    : threadChipState(threadId, listed, activity, notSharing, byNode, lastPhase, lookup)
   const title = 'title' in state && state.title !== undefined ? state.title : null
   const words = stateWords(state)
   const remote = state.kind === 'offline' || state.kind === 'not-shared'

@@ -167,6 +167,33 @@ describe('a thread link in a bot\'s message', () => {
     expect(document.body.textContent).toContain('That thread is no longer here.')
   })
 
+  it.each([false, true])('opens a hidden worker with an engine-only profile (early click: %s)', async (earlyClick) => {
+    const self = 'nod_here0000000000000000000000'
+    const worker = thread('t-worker', 'Hidden worker')
+    const get = vi.fn(async (id: string) => id === worker.id ? worker : null)
+    const identity = Promise.withResolvers<unknown>()
+    installPreload(fake, { threads: { select, get }, platformRequest: { request: vi.fn(async (method: string) => {
+      if (method === 'net.status') return identity.promise
+      if (method === 'netEngine.status') return { on: true }
+      return { nodes: [{ node: DESK, name: 'Desk', self: false, state: 'closed' }] }
+    }) } })
+
+    await show(`Worker: mousse://thread/${self}:${worker.id}\n\nOther computer: mousse://thread/${DESK}:${worker.id}`)
+    if (earlyClick) {
+      await click(links()[0]!)
+      expect(get).not.toHaveBeenCalled()
+    }
+    await act(async () => identity.resolve({ enabled: false, self: { node: self }, features: { netBridge: false, netBridgeThreads: true } }))
+    expect(links()[0]!.textContent).toBe(worker.name)
+    if (!earlyClick) await click(links()[0]!)
+    expect(get).toHaveBeenCalledWith(worker.id)
+    expect(select).toHaveBeenCalledWith(worker.id)
+    select.mockClear()
+    await click(links()[1]!)
+    expect(document.body.textContent).toContain('Desk is not connected')
+    expect(select).not.toHaveBeenCalled()
+  })
+
   describe('from a bot of another computer', () => {
     const SELF = 'nod_here0000000000000000000000'
     const mouskey = summary(`${DESK}:b2`, { name: 'Mouskey', lives: { node: DESK, name: 'Desk' } })
