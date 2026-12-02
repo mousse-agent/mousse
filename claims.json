@@ -107,23 +107,6 @@
       "expiresAt": "2026-12-01T21:03:22.297Z"
     },
     {
-      "task": "project-machine-availability",
-      "session": "Animatrix-55d79a",
-      "machine": "Animatrix",
-      "branch": "project-machine-availability",
-      "paths": [
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/ComputerBadge.tsx",
-        "src/renderer/components/ComposerWorkspaceToolbar.tsx",
-        "src/renderer/components/sideCard/deviceMenu.ts",
-        "src/renderer/components/sideCard/DeviceSection.tsx",
-        "src/renderer/styles/composer-workspace.css",
-        "src/renderer/styles/computers.css"
-      ],
-      "claimedAt": "2026-12-02T06:17:41.461Z",
-      "expiresAt": "2026-12-02T08:17:41.461Z"
-    },
-    {
       "task": "restore-codex-usage-limits",
       "session": "Animatrix-fa6401",
       "machine": "Animatrix",
