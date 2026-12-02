@@ -331,6 +331,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
   const findInputRef = useRef<HTMLInputElement>(null)
   const pageTextsRef = useRef<string[] | null>(null)
   const pendingRestoreRef = useRef<SavedPosition | null>(initial ?? null)
+  const zoomAnchorRef = useRef<number | null>(null)
   const scrollStateRef = useRef({ scrollTop: initial?.scrollTop ?? 0, zoom: initial?.zoom ?? null, page: initial?.page ?? 1 })
 
   // Load or reload the PDF document inside PDF.js's worker with local offline CMap assets.
@@ -471,6 +472,21 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
     node.scrollTop = targetScroll
     setScrollTop(node.scrollTop)
   }, [layout.boxes.length, layout.totalHeight, viewportSize.height])
+
+  const changeZoom = useCallback((next: number | null) => {
+    const node = viewportRef.current
+    zoomAnchorRef.current = node && layout.totalHeight > 0 ? node.scrollTop / layout.totalHeight : null
+    setZoom(next)
+  }, [layout.totalHeight])
+
+  useLayoutEffect(() => {
+    const anchor = zoomAnchorRef.current
+    const node = viewportRef.current
+    if (anchor === null || !node || layout.totalHeight <= 0) return
+    zoomAnchorRef.current = null
+    node.scrollTop = Math.round(anchor * layout.totalHeight)
+    setScrollTop(node.scrollTop)
+  }, [layout.totalHeight])
 
   const handleAspectRatio = useCallback((index: number, ratio: number, naturalWidth: number) => {
     setAspectRatios((prev) => {
@@ -626,7 +642,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             aria-label="Zoom out"
             title="Zoom out"
             disabled={effectiveZoom <= DOC_MIN_ZOOM + 0.01}
-            onClick={() => setZoom(stepZoom(effectiveZoom, -1))}
+            onClick={() => changeZoom(stepZoom(effectiveZoom, -1))}
           >
             <Minus size={14} strokeWidth={2} />
           </button>
@@ -636,7 +652,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             aria-label={zoom === null ? 'Fit width active' : 'Fit width'}
             title="Fit width"
             aria-pressed={zoom === null}
-            onClick={() => setZoom(null)}
+            onClick={() => changeZoom(null)}
           >
             {zoom === null ? 'Fit' : `${Math.round(zoom * 100)}%`}
           </button>
@@ -646,7 +662,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
             aria-label="Zoom in"
             title="Zoom in"
             disabled={effectiveZoom >= DOC_MAX_ZOOM - 0.01}
-            onClick={() => setZoom(stepZoom(effectiveZoom, 1))}
+            onClick={() => changeZoom(stepZoom(effectiveZoom, 1))}
           >
             <Plus size={14} strokeWidth={2} />
           </button>
@@ -656,7 +672,7 @@ export default function PdfDocumentViewer({ path, data, compact = false }: { pat
               className="doc-viewer-btn"
               aria-label="Reset zoom to fit width"
               title="Fit width"
-              onClick={() => setZoom(null)}
+              onClick={() => changeZoom(null)}
             >
               <ArrowShrink size={14} strokeWidth={2} />
             </button>

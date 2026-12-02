@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { createWorkerClient, type WorkerClient } from './workerRpc'
 import type { XlsxLayout, XlsxSheetTab, XlsxWorkerMethods } from './xlsx.worker'
@@ -18,6 +18,7 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
   const viewportRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const clientRef = useRef<WorkerClient<XlsxWorkerMethods> | null>(null)
+  const pendingScrollRef = useRef<{ x: number; y: number } | null>(null)
   const paintAbortRef = useRef<AbortController | null>(null)
   const rafRef = useRef<number>(0)
 
@@ -52,8 +53,10 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
         clearTimeout(timeout)
         if (cancelled) return
         setTabs(result.tabs)
+        const initialScroll = { x: result.layout.initialScrollX, y: result.layout.initialScrollY }
+        pendingScrollRef.current = initialScroll
         setLayout(result.layout)
-        setScroll({ x: result.layout.initialScrollX, y: result.layout.initialScrollY })
+        setScroll(initialScroll)
         setLoading(false)
       })
       .catch((cause: unknown) => {
@@ -139,6 +142,16 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
     return () => cancelAnimationFrame(rafRef.current)
   }, [paintViewport, scroll.x, scroll.y, viewportSize.width, viewportSize.height])
 
+  useLayoutEffect(() => {
+    const node = viewportRef.current
+    const pending = pendingScrollRef.current
+    if (!node || !pending || !layout) return
+    pendingScrollRef.current = null
+    node.scrollLeft = pending.x
+    node.scrollTop = pending.y
+    setScroll({ x: node.scrollLeft, y: node.scrollTop })
+  }, [layout])
+
   const selectSheet = async (index: number) => {
     const activeClient = client
     if (!activeClient || layout?.activeSheet === index) return
@@ -146,12 +159,10 @@ export default function XlsxDocumentViewer({ data, compact = false }: { path: st
     try {
       const next = await activeClient.call('selectSheet', { index })
       if (clientRef.current !== activeClient) return
+      const nextScroll = { x: next.initialScrollX, y: next.initialScrollY }
+      pendingScrollRef.current = nextScroll
       setLayout(next)
-      setScroll({ x: next.initialScrollX, y: next.initialScrollY })
-      if (viewportRef.current) {
-        viewportRef.current.scrollLeft = next.initialScrollX
-        viewportRef.current.scrollTop = next.initialScrollY
-      }
+      setScroll(nextScroll)
     } catch (cause) {
       if (clientRef.current !== activeClient) return
       if ((cause as { name?: string })?.name === 'AbortError') return
