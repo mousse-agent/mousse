@@ -166,20 +166,6 @@
       ],
       "claimedAt": "2026-12-01T19:23:59.248Z",
       "expiresAt": "2026-12-01T21:28:22.869Z"
-    },
-    {
-      "task": "usage-shared-filters",
-      "session": "Animatrix-ed9ca3",
-      "machine": "Animatrix",
-      "branch": "usage-shared-filters",
-      "paths": [
-        "src/renderer/components/SubscriptionUsagePage.tsx",
-        "src/renderer/components/UsageHistorySection.tsx",
-        "src/renderer/components/UsageLimitTrends.tsx",
-        "src/renderer/styles/usage.css"
-      ],
-      "claimedAt": "2026-12-02T18:15:48.289Z",
-      "expiresAt": "2026-12-02T20:15:48.289Z"
     }
   ]
 }
