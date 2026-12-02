@@ -25,7 +25,7 @@ One reviewer, not a panel. More than one only as a [council](../council/SKILL.md
 
 ## Reviewing
 
-Read only: no edits, commits, pushes, GitHub comments or subagents unless asked. Read the diff and the code around it on the latest remote default branch, as `AGENTS.md` says.
+Read only: no edits, commits, pushes, GitHub comments or subagents unless asked. For a PR or diff review, read the requested PR revision and check findings against the latest remote default branch (stating how far behind it is); for default-branch audits, read the latest remote default branch, as `AGENTS.md` says.
 
 Look for: the intended case being wrong, a caller the change breaks, a broken rule from the plan, a claim in the PR the code does not keep, and a test that would still pass with the fix removed ([test-the-claim](../test-the-claim/SKILL.md)). Also flag code, tests and guards the goal does not need. Skip style unless it hides a bug.
 

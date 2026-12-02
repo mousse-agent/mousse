@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { splitSkillMarkdown } from '../src/mms/integrations/skills/yamlFrontmatter'
 import { skillFrontmatterDiagnostics } from '../src/mms/integrations/skills/skillValidation'
 import {
+  assertContainedTarget,
   checkSkills,
   cleanSkills,
   findShadowingGlobalSkills,
@@ -160,10 +161,37 @@ describe('scripts/install-skills.mjs', () => {
     ])
   })
 
+  it('rejects target paths or ancestors that symlink or junction outside the repository root', () => {
+    const sourceRoot = makeTempDir('moostack-src-')
+    const repo = makeTempDir('moostack-repo-')
+    const outside = makeTempDir('moostack-outside-')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+
+    writeSkill(sourceRoot, 'work', 'repo-version')
+    const outsideSkill = join(outside, 'work')
+    mkdirSync(outsideSkill, { recursive: true })
+    writeFileSync(join(outsideSkill, 'SKILL.md'), 'outside', 'utf8')
+    writeFileSync(join(outsideSkill, MARKER_FILE), 'fake-stamp\n', 'utf8')
+
+    // Case 1: .claude/skills itself links outside the repository.
+    mkdirSync(join(repo, '.claude'), { recursive: true })
+    symlinkSync(outside, join(repo, '.claude', 'skills'), linkType)
+    const claudeTargets = resolveTargets({ targetSpec: 'claude', root: repo })
+
+    expect(() => syncSkills({ sourceRoot, targets: claudeTargets })).toThrow(/symlink or junction/)
+    expect(() => checkSkills({ sourceRoot, targets: claudeTargets })).toThrow(/symlink or junction/)
+    expect(() => cleanSkills({ targets: claudeTargets })).toThrow(/symlink or junction/)
+    expect(readFileSync(join(outsideSkill, 'SKILL.md'), 'utf8')).toBe('outside')
+
+    // Case 2: ancestor .agents links outside the repository.
+    symlinkSync(outside, join(repo, '.agents'), linkType)
+    expect(() => assertContainedTarget(join(repo, '.agents', 'skills'), repo)).toThrow(/symlink or junction/)
+  })
+
   it('resolves repo-local targets and rejects unknown targets', () => {
-    const root = join(tmpdir(), 'repo')
+    const root = makeTempDir('moostack-targets-')
     expect(resolveTargets({ root }).map((t) => t.name)).toEqual(['claude', 'agents'])
-    expect(resolveTargets({ targetSpec: 'claude', root })).toEqual([{ name: 'claude', dir: join(root, '.claude', 'skills') }])
+    expect(resolveTargets({ targetSpec: 'claude', root })).toEqual([{ name: 'claude', dir: join(root, '.claude', 'skills'), root }])
     expect(() => resolveTargets({ targetSpec: 'mousse', root })).toThrow(/unknown target/)
     expect(() => resolveTargets({ targetSpec: 'nope', root })).toThrow(/unknown target/)
     expect(listSourceSkills(SKILLS_ROOT).some((s) => s.name === 'work')).toBe(true)

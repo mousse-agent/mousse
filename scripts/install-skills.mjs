@@ -3,9 +3,12 @@
 // and .agents/skills) so Claude Code, Codex, OpenCode, Cursor and Antigravity discover them
 // natively without polluting home folders or breaking relative links to docs/.
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  realpathSync, renameSync, rmSync, writeFileSync
+} from 'node:fs';
 import { homedir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgv, repoRoot } from './work-lib.mjs';
 
@@ -74,7 +77,7 @@ function requireSourceSkills(sourceRoot) {
   return skills;
 }
 
-/** Resolves repo-local target names to `{ name, dir }` pairs. */
+/** Resolves repo-local target names to `{ name, dir, root }` descriptors. */
 export function resolveTargets({ targetSpec = 'all', root = repoRoot() } = {}) {
   const requested = targetSpec === 'all'
     ? ALL_TARGETS
@@ -87,7 +90,7 @@ export function resolveTargets({ targetSpec = 'all', root = repoRoot() } = {}) {
     claude: join(root, '.claude', 'skills'),
     agents: join(root, '.agents', 'skills')
   };
-  return [...new Set(requested)].map((name) => ({ name, dir: paths[name] }));
+  return [...new Set(requested)].map((name) => ({ name, dir: paths[name], root }));
 }
 
 function lstatSafe(path) {
@@ -96,6 +99,50 @@ function lstatSafe(path) {
   } catch (error) {
     if (error && typeof error === 'object' && error.code === 'ENOENT') return null;
     throw error;
+  }
+}
+
+function isWithinRoot(realRoot, realPath) {
+  const a = process.platform === 'win32' ? realRoot.toLowerCase() : realRoot;
+  const b = process.platform === 'win32' ? realPath.toLowerCase() : realPath;
+  const rel = relative(a, b);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Verifies every existing ancestor of `targetDir` stays inside `boundaryRoot` and is not a
+ * symlink or junction escaping the repository. Fails closed before any read/write/delete.
+ */
+export function assertContainedTarget(targetDir, boundaryRoot) {
+  const realRoot = realpathSync(boundaryRoot);
+  const absBoundary = resolve(boundaryRoot);
+  const absTarget = resolve(targetDir);
+  const rel = relative(absBoundary, absTarget);
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new Error(`refusing target outside repository root: ${targetDir}`);
+  }
+  let current = absBoundary;
+  for (const segment of rel.split(sep).filter(Boolean)) {
+    current = join(current, segment);
+    const stat = lstatSafe(current);
+    if (!stat) break;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`refusing symlink or junction in target path: ${current}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`target path component is not a directory: ${current}`);
+    }
+    const realCurrent = realpathSync(current);
+    if (!isWithinRoot(realRoot, realCurrent)) {
+      throw new Error(`refusing target resolving outside repository: ${current} -> ${realCurrent}`);
+    }
+  }
+}
+
+function checkContainment(targets, fallbackRoot) {
+  for (const target of targets) {
+    const boundary = target.root ?? fallbackRoot;
+    if (boundary) assertContainedTarget(target.dir, boundary);
   }
 }
 
@@ -110,6 +157,25 @@ function isManagedDir(dir) {
   const stat = lstatSafe(dir);
   if (!stat?.isDirectory()) return false;
   return Boolean(lstatSafe(join(dir, MARKER_FILE))?.isFile());
+}
+
+/**
+ * Stages a complete, stamped copy outside the harness skills folder (in its parent directory on
+ * the same filesystem) before moving it into place, so an interrupted copy cannot leave an
+ * unstamped directory behind.
+ */
+function installStagedCopy(skill, dest, targetDir) {
+  const stageParent = dirname(targetDir);
+  const staging = mkdtempSync(join(stageParent, '.moostack-stage-'));
+  const stagedSkill = join(staging, skill.name);
+  try {
+    cpSync(skill.dir, stagedSkill, { recursive: true });
+    writeFileSync(join(stagedSkill, MARKER_FILE), `${skill.hash}\n`, 'utf8');
+    if (lstatSafe(dest)) rmSync(dest, { recursive: true, force: true });
+    renameSync(stagedSkill, dest);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -134,8 +200,9 @@ export function findShadowingGlobalSkills(skillNames, home = homedir()) {
 }
 
 /** Syncs all skills from `sourceRoot` into `targets`, preserving unmanaged skills. */
-export function syncSkills({ sourceRoot, targets, force = false }) {
+export function syncSkills({ sourceRoot, targets, force = false, root }) {
   const skills = requireSourceSkills(sourceRoot);
+  checkContainment(targets, root);
   const wanted = new Map(skills.map((s) => [s.name, s]));
   const summary = { installed: 0, updated: 0, unchanged: 0, pruned: 0, conflicts: [] };
 
@@ -162,13 +229,10 @@ export function syncSkills({ sourceRoot, targets, force = false }) {
           summary.unchanged += 1;
           continue;
         }
-        rmSync(dest, { recursive: true, force: true });
-        cpSync(skill.dir, dest, { recursive: true });
-        writeFileSync(join(dest, MARKER_FILE), `${skill.hash}\n`, 'utf8');
+        installStagedCopy(skill, dest, target.dir);
         summary.updated += 1;
       } else {
-        cpSync(skill.dir, dest, { recursive: true });
-        writeFileSync(join(dest, MARKER_FILE), `${skill.hash}\n`, 'utf8');
+        installStagedCopy(skill, dest, target.dir);
         summary.installed += 1;
       }
     }
@@ -177,8 +241,9 @@ export function syncSkills({ sourceRoot, targets, force = false }) {
 }
 
 /** Checks whether `targets` contain up-to-date managed copies of every skill in `sourceRoot`. */
-export function checkSkills({ sourceRoot, targets }) {
+export function checkSkills({ sourceRoot, targets, root }) {
   const skills = requireSourceSkills(sourceRoot);
+  checkContainment(targets, root);
   const wanted = new Map(skills.map((s) => [s.name, s]));
   const issues = [];
 
@@ -219,7 +284,8 @@ export function checkSkills({ sourceRoot, targets }) {
 }
 
 /** Removes only MooStack-managed skill directories from `targets`. */
-export function cleanSkills({ targets }) {
+export function cleanSkills({ targets, root }) {
+  checkContainment(targets, root);
   let removed = 0;
   for (const target of targets) {
     if (!existsSync(target.dir)) continue;
@@ -270,15 +336,15 @@ function main() {
     process.exit(2);
   }
 
-  if (parsed.bool.clean) {
-    const { removed } = cleanSkills({ targets });
-    console.log(`cleaned ${removed} MooStack-managed skill folder(s) across ${targets.map((t) => t.name).join(', ')}`);
-    process.exit(0);
-  }
-
   try {
+    if (parsed.bool.clean) {
+      const { removed } = cleanSkills({ targets, root });
+      console.log(`cleaned ${removed} MooStack-managed skill folder(s) across ${targets.map((t) => t.name).join(', ')}`);
+      process.exit(0);
+    }
+
     if (parsed.bool.check) {
-      const result = checkSkills({ sourceRoot, targets });
+      const result = checkSkills({ sourceRoot, targets, root });
       warnShadowingGlobals(sourceRoot);
       if (result.ok) {
         console.log(`OK: ${targets.map((t) => t.name).join(', ')} match moostack/skills`);
@@ -291,7 +357,7 @@ function main() {
       process.exit(1);
     }
 
-    const result = syncSkills({ sourceRoot, targets, force: Boolean(parsed.bool.force) });
+    const result = syncSkills({ sourceRoot, targets, force: Boolean(parsed.bool.force), root });
     console.log(
       `synced moostack/skills -> ${targets.map((t) => t.dir).join(', ')} ` +
       `(installed: ${result.installed}, updated: ${result.updated}, unchanged: ${result.unchanged}, pruned: ${result.pruned})`
