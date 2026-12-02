@@ -264,8 +264,9 @@ import { MirroredRun, NativeMirrorThreads } from './nativeMirrorThreads'
 import { nativeSessionEpoch, type CallAttribution } from '../run/nativeHelpers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { agentMessageWords } from '../../shared/agentMessageWords'
-import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
+import { buildTitlePrompt, cleanTitleText, fitTitle, hasNamingSignal, heuristicTitle, heuristicTitleFromContext, normalizeTitle, titleContextOf, titleImagesOf, titleSystemPrompt, type TitleContext } from '../../shared/threadTitleText'
 import { resolveThreadTitleLinks } from './threadTitleLinks'
+import { validOneShotImages } from '../harness/oneShot/route'
 import {
   buildPermissionModeChangeNotice,
   getLastUserPermissionMode,
@@ -1138,6 +1139,11 @@ const AUTOMATIC_NAMING_ATTEMPTS = 3
 const MAX_COLD_START_REFINEMENTS = 50
 const DEVICE_SCOPE: ProviderScope = { kind: 'device' }
 
+/** Where an agent's new thread picks its models: its project's, or for No project this computer's, as `threadScope` reads it. */
+function agentThreadScope(projectId: string | null): ProviderScope {
+  return projectId === null ? DEVICE_SCOPE : { kind: 'project', projectId }
+}
+
 /** How threads are named now (`OrchestratorService.titleNamingAvailability`). */
 type TitleNamingAvailability = 'off' | 'explicit' | 'automatic_ready' | 'automatic_pending' | 'none'
 
@@ -1149,6 +1155,10 @@ interface TitleRequestOptions {
   threadId?: string
   sessionKey: string
   maxChars: number
+  /** Bounded inline images attached to the request, forwarded only when the target model supports vision. */
+  images?: readonly ChatImageAttachment[]
+  /** True when the request has images and no text signal yet: skip text-only Automatic candidates. */
+  imagesOnly?: boolean
   signal?: AbortSignal
   namingOrigin?: NamingOrigin
 }
@@ -6511,7 +6521,7 @@ export class OrchestratorService extends EventEmitter {
     // Whether the project is a Git repository, read ahead without blocking, so the receipt is looked up, planned and
     // recorded below with nothing awaited in between. Only for a request not seen before.
     const fresh = !engine.store.getReceipt(key)
-    const scope = { kind: 'project', projectId: input.projectId } as const
+    const scope = agentThreadScope(input.projectId)
     // A named model must be offered in the project. An implicit Work pick can fall back to the profile default.
     let workerModel: ProviderSelection | undefined
     if (fresh && input.model) {
@@ -6531,7 +6541,7 @@ export class OrchestratorService extends EventEmitter {
       const pick = this.botThreads?.threadWorkModel?.(bot.botId, input)
       if (pick) workerModel = botThreadModelChoice(await this.harness.instances.snapshots(scope), pick)
     }
-    const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
+    const gitBacked = fresh && input.projectId !== null ? await this.projectGitBacked(input.projectId) : false
     if (ownerAskLaunch) {
       const refreshed = this.botSenderOf(options.actor, 'thread_create')
       this.assertOwnerAskLaunch(key, refreshed)
@@ -6589,12 +6599,15 @@ export class OrchestratorService extends EventEmitter {
   /** `gitBacked`: {@link projectGitBacked} of the project, read by the caller before the receipt lookup. */
   private planAgentThread(input: AgentThreadRequest, options: { actor: AgentActor; bot?: BotSender; workerModel?: ProviderSelection }, gitBacked: boolean): AgentThreadIntent {
     const engine = this.requireRunEngine()
-    const project = this.projectManager?.getProject(input.projectId)
-    if (!project) throw new Error(`Project ${input.projectId} was not found.`)
+    // No project: a standalone thread, in the folder its runtime keeps for it, which has no worktree.
+    const project = input.projectId === null ? null : this.projectManager?.getProject(input.projectId)
+    if (project === undefined) throw new Error(`Project ${input.projectId} was not found. Use a project ID from thread_list, or projectId null for No project. No thread was created.`)
+    if (project === null && input.workspace === 'new_worktree')
+      throw new Error('workspace "new_worktree" needs a project: a thread in No project works in its own folder. No thread was created.')
     // A worktree needs Git: on any other project a "new worktree" thread would write in the project folder, beside others.
     if (input.workspace === 'new_worktree' && !gitBacked)
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
-    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined, options.workerModel)
+    const modelOverride = this.agentThreadModel(input, options.actor.threadId, project?.id ?? null, options.bot !== undefined, options.workerModel)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // "Use your threads" gives a bot Full access for new threads, subject to its turn's device and delegation limits.
     const permissionMode = options.bot
@@ -6606,7 +6619,7 @@ export class OrchestratorService extends EventEmitter {
     if (input.firstMessage !== undefined && !options.bot) this.withAgentHops(options.actor)
     return {
       threadId: uuidv4(),
-      projectPath: project.path,
+      projectPath: project?.path ?? null,
       title: input.title?.trim() || 'New Thread',
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
@@ -6630,8 +6643,8 @@ export class OrchestratorService extends EventEmitter {
    * visible to the project. A bot's thread takes its configured Work pick when it names no model. Null leaves the
    * thread on the profile's default.
    */
-  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string, bot: boolean, workerModel?: ProviderSelection): ModelOverride | null {
-    const scope = { kind: 'project', projectId } as const
+  private agentThreadModel(input: AgentThreadRequest, callerThreadId: string, projectId: string | null, bot: boolean, workerModel?: ProviderSelection): ModelOverride | null {
+    const scope = agentThreadScope(projectId)
     if (bot && !input.model) {
       if (!workerModel) return null
       try {
@@ -6679,7 +6692,8 @@ export class OrchestratorService extends EventEmitter {
         throw error
       }
     }
-    store.createThread(intent.title, intent.request.projectId, intent.projectPath, {
+    // No project: neither, as a standalone thread the app starts is made.
+    store.createThread(intent.title, intent.request.projectId ?? undefined, intent.projectPath ?? undefined, {
       id: intent.threadId,
       // Listed from the first write, never an empty draft the app's "New chat" would take over.
       started: true,
@@ -6758,8 +6772,8 @@ export class OrchestratorService extends EventEmitter {
       title: intent.title,
       workspace: intent.request.workspace,
       // What actually happens: a Git project's editing turn gets a worktree of its own, whichever workspace was asked for;
-      // any other project's thread works in the project folder.
-      runsIn: intent.gitBacked ? 'own_worktree' : 'project_folder',
+      // any other project's thread works in the project folder, and a No project thread in a folder of its own.
+      runsIn: intent.request.projectId === null ? 'own_folder' : intent.gitBacked ? 'own_worktree' : 'project_folder',
       model: override ? { instanceId: override.instanceId ?? this.harness.instanceMap.instanceIdOf(override), model: override.model, ...(override.effort ? { effort: override.effort } : {}) } : null,
       permissionMode: intent.permissionMode,
       ...(firstMessage ? { firstMessage } : {}),
@@ -13519,7 +13533,7 @@ export class OrchestratorService extends EventEmitter {
     const existing = threadId ? this.threadStore?.getThread(threadId) : undefined
     const previousTitle = existing && !isDefaultThreadName(existing.name) ? existing.name : undefined
     try {
-      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', options)) ?? heuristic
+      return (await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, 'regenerate', { ...options, images: titleImagesOf(messages) })) ?? heuristic
     } catch (error) {
       this.warnTitleFailure(threadId, error)
       return heuristic
@@ -13632,12 +13646,36 @@ export class OrchestratorService extends EventEmitter {
    * runs. A disabled instance, a hidden model or an instance that cannot run a single request (an agent without
    * one-shots, a Bedrock model) is refused by its typed error, never swapped for another provider.
    */
+  /**
+   * Whether the title model that would run in `scope` can take inline images (so an image-only message can be named
+   * on first send rather than waiting for the main agent's reply).
+   */
+  private supportsTitleImages(scope: ProviderScope | undefined, threadId: string | undefined, images?: readonly ChatImageAttachment[]): boolean {
+    const local = threadId ? this.localTitleModel(threadId) : undefined
+    if (local) return this.providerAuth?.local?.facts(local.providerId, local.model)?.images === true
+    const supports = this.harness.supportsOneShotImages?.bind(this.harness)
+    if (this.hasExplicitTitleModel()) {
+      if (!supports) return true
+      const { prompt: _p, mode: _m, ...selection } = this.settingsStore.get().title
+      try {
+        const resolved = this.harness.resolveStored?.(selection, { purpose: 'title', ...(scope ? { scope } : {}) })
+        if (resolved) return supports(resolved.instanceId, resolved.model, images)
+      } catch {
+        return false
+      }
+      return selection.instanceId ? supports(selection.instanceId, selection.model, images) : false
+    }
+    const candidates = this.titleModels().candidates(scope ?? DEVICE_SCOPE)
+    if (!candidates.length) return false
+    return supports ? candidates.some((candidate) => supports(candidate.instanceId, candidate.model, images)) : true
+  }
+
   private async generateTitleText(
     context: TitleContext,
     threadId: string | undefined,
     signal?: AbortSignal,
     namingOrigin?: NamingOrigin,
-    options?: { allowLinkLookup?: boolean }
+    options?: { allowLinkLookup?: boolean; images?: readonly ChatImageAttachment[] }
   ): Promise<string | null> {
     const thread = threadId ? this.threadStore?.getThread(threadId) : undefined
     const project = thread?.projectId ? this.projectManager?.getProject(thread.projectId) : undefined
@@ -13656,12 +13694,15 @@ export class OrchestratorService extends EventEmitter {
       ...(projectName ? { projectName } : {}),
       ...(linkedContext.length ? { linkedContext } : {})
     }
+    const candidateImages = validOneShotImages(options?.images)
+    const imagesOnly = candidateImages.length > 0 && !heuristicTitle(context.request) && !context.reply && !context.later?.length
     const text = await this.titleModelText(titleSystemPrompt(this.settingsStore.get().title.prompt), buildTitlePrompt(enriched), {
       task: 'title',
       scope: threadId ? this.threadScope(threadId) : undefined,
       ...(threadId ? { threadId } : {}),
       sessionKey: threadId ?? `title:${context.request.slice(0, 200)}`,
       maxChars: 120,
+      ...(candidateImages.length ? { images: candidateImages, imagesOnly } : {}),
       signal,
       namingOrigin
     })
@@ -13731,6 +13772,7 @@ export class OrchestratorService extends EventEmitter {
         purpose: 'title',
         system,
         prompt,
+        ...(options.images?.length ? { images: options.images } : {}),
         maxChars: options.maxChars,
         sessionKey: options.sessionKey,
         task: options.task,
@@ -13787,12 +13829,19 @@ export class OrchestratorService extends EventEmitter {
     try {
       while (sent < AUTOMATIC_NAMING_ATTEMPTS) {
         if (signal.aborted) break
-        const candidate = this.titleModels().candidates(scope).find((each) => !failedInstances.has(each.instanceId) && !tried.has(`${each.instanceId}\0${each.model}`))
+        const remaining = this.titleModels().candidates(scope).filter((each) => !failedInstances.has(each.instanceId) && !tried.has(`${each.instanceId}\0${each.model}`))
+        const supports = this.harness.supportsOneShotImages?.bind(this.harness)
+        let candidate: (typeof remaining)[number] | undefined = remaining[0]
+        if (options.images?.length && supports) {
+          const vision = remaining.find((each) => supports(each.instanceId, each.model, options.images))
+          candidate = vision ?? (options.imagesOnly ? undefined : remaining[0])
+        }
         if (!candidate) break
         tried.add(`${candidate.instanceId}\0${candidate.model}`)
         const budgetMs = timer ? candidateDeadlineMs(AUTOMATIC_TITLE_DEADLINE_MS - (Date.now() - started)) : undefined
         if (budgetMs !== undefined && budgetMs <= 0) break
         sent++
+        const passImages = options.images?.length && (!supports || supports(candidate.instanceId, candidate.model, options.images))
         try {
           const call = this.harness.oneShot({
             selection: { instanceId: candidate.instanceId, llmProvider: '', model: candidate.model, ...(candidate.effort ? { effort: candidate.effort } : {}) },
@@ -13800,6 +13849,7 @@ export class OrchestratorService extends EventEmitter {
             purpose: 'title',
             system,
             prompt,
+            ...(passImages ? { images: options.images } : {}),
             maxChars: options.maxChars,
             sessionKey: options.sessionKey,
             task: options.task,
@@ -13886,6 +13936,7 @@ export class OrchestratorService extends EventEmitter {
     // A server that is gone, or a model not in memory: nothing is asked, and the thread keeps its first line.
     const resident = this.providerAuth.local.has(local.providerId) && (await this.providerAuth.local.resident(local.providerId, local.model, { signal, timeoutMs: 600 })) === true
     if (!resident) throw Object.assign(new Error('The local model is not loaded; the thread keeps its first line.'), { code: 'unsupported' })
+    const localImages = options.images?.length && this.providerAuth.local.facts(local.providerId, local.model)?.images === true ? options.images : undefined
     // Admission refuses the binding too when its entry is no longer a local one, before anything is sent.
     const { text } = await this.harness.oneShot({
       selection: { instanceId: local.instanceId, llmProvider: '', model: local.model },
@@ -13894,6 +13945,7 @@ export class OrchestratorService extends EventEmitter {
       purpose: 'title',
       system,
       prompt,
+      ...(localImages ? { images: localImages } : {}),
       maxChars: options.maxChars,
       sessionKey: options.sessionKey,
       task: options.task,
@@ -14113,10 +14165,10 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** What a send names its thread from: its words (an agent's, never the header Mousse wrote around them) and its image count. */
-  private firstSendWords(input: OrchestratorSendInput, agent: AgentOrigin | undefined): [string, number] {
+  /** What a send names its thread from: its words (an agent's, never the header Mousse wrote around them) and its attached images. */
+  private firstSendWords(input: OrchestratorSendInput, agent: AgentOrigin | undefined): [string, readonly ChatImageAttachment[]] {
     const { content, images } = normalizeSendRequest(input)
-    return [agent ? agentMessageWords(content, agentOriginOf(agent)) : content, images?.length ?? 0]
+    return [agent ? agentMessageWords(content, agentOriginOf(agent)) : content, images ?? []]
   }
 
   /**
@@ -14128,7 +14180,7 @@ export class OrchestratorService extends EventEmitter {
    * providers have not been checked yet, no model is asked now; the pass after the first reply names it.
    * A model that fails or names nothing leaves it provisional until the pass after the first reply.
    */
-  private nameThreadOnFirstSend(threadId: string, userContent: string, images: number, restoreSignal?: AbortSignal, namingSignal = restoreSignal, binding?: ModelOverride): void {
+  private nameThreadOnFirstSend(threadId: string, userContent: string, images: number | readonly ChatImageAttachment[], restoreSignal?: AbortSignal, namingSignal = restoreSignal, binding?: ModelOverride): void {
     if (!this.threadStore || threadId === '__unbound__' || namingSignal?.aborted) return
     const thread = this.threadStore.getThread(threadId)
     if (!thread || !isDefaultThreadName(thread.name) || thread.titleSource === 'user') return
@@ -14139,8 +14191,11 @@ export class OrchestratorService extends EventEmitter {
       if (shown) this.writeThreadTitle(threadId, shown, thread.name, thread.titleSource)
     }
     restoreSignal?.addEventListener('abort', restore, { once: true })
+    const attachedImages = typeof images === 'number' ? [] : validOneShotImages(images)
+    const imageCount = typeof images === 'number' ? images : images.length
     const fromMessage = heuristicTitle(userContent)
-    const availability = this.titleNamingAvailability(this.threadScope(threadId), threadId)
+    const scope = this.threadScope(threadId)
+    const availability = this.titleNamingAvailability(scope, threadId)
     if (availability === 'off' || availability === 'none') {
       // No model will name it later: a message that names nothing ("hello") is used as written.
       const name = fromMessage || fitTitle(cleanTitleText(userContent).text)
@@ -14151,14 +14206,15 @@ export class OrchestratorService extends EventEmitter {
     shown = this.writeThreadTitle(threadId, thread, fromMessage || thread.name, 'provisional')
     if (restoreSignal?.aborted) restore()
     if (!shown || restoreSignal?.aborted || availability === 'automatic_pending') return
-    // A bare greeting, continuation, or image/paste-only message has no text signal for the text-only title model: wait for the reply or a later turn.
-    if (!hasNamingSignal(userContent)) return
+    // A bare greeting, continuation, or paste-only message has no text signal for the title model; an image-only or
+    // vague message with attached images can still be named on first send when the title model sees those images.
+    if (!hasNamingSignal(userContent) && !(attachedImages.length > 0 && this.supportsTitleImages(scope, threadId, attachedImages))) return
     // The request starts once the send's own work has returned to the event loop: the provider reads its launch
     // settings then, not inside the turn's admission.
     const revision = this.namingRevision(threadId)
     const naming = new Promise<void>((resolve) => setImmediate(resolve)).then(() => {
       namingSignal?.throwIfAborted()
-      return this.generateTitleText({ request: userContent, images }, threadId, namingSignal, 'send')
+      return this.generateTitleText({ request: userContent, images: imageCount }, threadId, namingSignal, 'send', { images: attachedImages })
     })
     void this.queueTitleWork(threadId, async () => {
       try {
@@ -14236,14 +14292,15 @@ export class OrchestratorService extends EventEmitter {
    * one, and makes its title final: the model's title, or the one it has when the model fails or names nothing.
    */
   private async refineTitle(threadId: string, thread: Thread, availability: TitleNamingAvailability): Promise<void> {
-    const context = titleContextOf(this.getMessages(threadId))
+    const messages = this.getMessages(threadId)
+    const context = titleContextOf(messages)
     const canAskModel = availability === 'explicit' || availability === 'automatic_ready'
     let title: string | null = null
     if (context?.reply && canAskModel) {
       const revision = this.namingRevision(threadId)
       const previousTitle = thread.titleSource === 'auto' && !isDefaultThreadName(thread.name) ? thread.name : undefined
       try {
-        title = await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId)
+        title = await this.generateTitleText({ ...context, ...(previousTitle ? { previousTitle } : {}) }, threadId, undefined, undefined, { images: titleImagesOf(messages) })
       } catch (error) {
         this.warnTitleFailure(threadId, error)
       }

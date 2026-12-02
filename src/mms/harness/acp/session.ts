@@ -357,6 +357,8 @@ export interface OneShotInput {
   model: string
   system: string
   prompt: string
+  /** Bounded inline images; sent unless the agent explicitly reports `promptCapabilities.image === false` (generic ACP is gated on `=== true` in `Harness.supportsOneShotImages`). */
+  images?: readonly ChatImageAttachment[]
   signal: AbortSignal
   onActivity(): void
   /** Each part of the answer as it streams (the runner's cap). */
@@ -2541,9 +2543,11 @@ export class AcpSessions {
       }
       if (failed) throw failed
       const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
+      const promptCaps = active.info?.agentCapabilities.promptCapabilities as { image?: unknown } | undefined
+      const imageBlocks = promptCaps?.image === false ? [] : (input.images ?? []).flatMap((image) => acpImageBlock(image) ?? [])
       input.beforePrompt?.()
       prompting = true
-      const outcome: unknown = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }] })
+      const outcome: unknown = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }, ...imageBlocks] })
       // What the agent wrote just before it answered is still on its way (see `chat`).
       await new Promise<void>((resolve) => setImmediate(resolve))
       if (failed) throw failed

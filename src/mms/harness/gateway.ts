@@ -30,7 +30,7 @@ import type { CliProviderConfigPatch } from '../../shared/providerAuth'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { McpRelayRuntime, SkillsRegistrySnapshot } from '../../shared/integrations'
 import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEntry, TitleListingSaved, TitleModelListing } from '../../shared/settings'
-import type { ChatMode } from '../../shared/types'
+import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
 import { parseThinkingSuffixFromModelId } from '../../shared/modelVariants'
 import { agentModelId, upgradeSelection, type ModelPick } from '../../shared/modelSelection'
@@ -71,7 +71,7 @@ import { RuntimeFactsStore } from './facts'
 import { questionsPrompter, refusingPrompter } from './acp/permissions'
 import { admit, isPlan, opOfTask, routeFactsText, type AdmissionEntry, type AdmissionView, type NotAdmitted, type OneShotBinding, type OneShotIdentity, type OneShotPlan } from './oneShot/admission'
 import { executableKey, ONE_SHOT_INACTIVITY_MS, runPlan } from './oneShot/runner'
-import type { OneShotOp, OneShotTransport } from './oneShot/route'
+import { boundOneShotImages, type OneShotOp, type OneShotTransport } from './oneShot/route'
 import { checkPermissionMode, checkPolicy, type CheckPolicyOptions, freezePolicy, hasSpendLimit, mapNeutralTools, permissionModeRefusal, policyDigest, purposeAllowed, toolControlLevel } from './policy'
 import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } from './budget'
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
@@ -157,6 +157,12 @@ export interface HarnessGateway {
    * (`oneShot/runner.ts`) within its bounds. Never retried: the caller falls back or moves on.
    */
   oneShot(request: OneShotRequest): Promise<{ text: string }>
+  /**
+   * Whether single requests (`oneShot`) on `(instanceId, modelId)` accept inline image attachments:
+   * false for text-only routes (OpenCode `/generate`), text-only Pi/Codex/custom models, ACP agents without
+   * `promptCapabilities.image`, or when `images` contains only formats the transport drops (e.g. GIF on ACP/Antigravity).
+   */
+  supportsOneShotImages?(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean
   /**
    * Thread titles' listing per model, from cached state only (no check is started or awaited): every entry, turned
    * off and signed out ones included, each model admitted (held or best-effort) or unavailable with its reason, and
@@ -413,6 +419,8 @@ export interface OneShotRequest {
   purpose: 'title'
   system: string
   prompt: string
+  /** Inline images from the message being named; stripped when the admitted model/route does not support vision. */
+  images?: readonly ChatImageAttachment[]
   /** The text is cut to this length. */
   maxChars: number
   /** Prompt-cache affinity (a thread id), hashed before it reaches the provider. */
@@ -1872,6 +1880,26 @@ export class Harness implements HarnessGateway {
     return runtime.oneShotTransport(spec)
   }
 
+  supportsOneShotImages(instanceId: string, modelId: string, images?: readonly ChatImageAttachment[]): boolean {
+    const record = this.recordOrUndefined(instanceId)
+    if (!record) return false
+    // OpenCode's sealed one-shot uses `/generate`, which accepts only text prompts.
+    if (record.driver.kind === 'opencode') return false
+    // ACP transports (`acp`, `antigravity`) forward BMP/JPEG/PNG/WebP and drop GIF (`acpImageBlock`).
+    if ((record.driver.kind === 'acp' || record.driver.kind === 'antigravity') && images?.length && !images.some((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')) {
+      return false
+    }
+    const baseId = parseThinkingSuffixFromModelId(modelId).baseId
+    const custom = this.prefs.get(instanceId).custom.find((model) => model.id === modelId || model.id === baseId)
+    if (custom) return custom.capabilities.images
+    if (record.driver.kind === 'pi' || record.driver.kind === 'codex') {
+      return findListedModel(record.runtime.models(), modelId)?.images === true
+    }
+    if (record.driver.kind === 'claude' || record.driver.kind === 'cursor' || record.driver.kind === 'antigravity') return true
+    const prompt = this.currentFacts(instanceId)?.agentCapabilities?.promptCapabilities
+    return typeof prompt === 'object' && prompt !== null && (prompt as { image?: unknown }).image === true
+  }
+
   async oneShot(request: OneShotRequest): Promise<{ text: string }> {
     let resolved: ResolvedTurnSelection
     try {
@@ -1904,6 +1932,12 @@ export class Harness implements HarnessGateway {
     const record = this.record(resolved.instanceId)
     if (record.stopped) throw this.stopError(record, record.stopped.reason)
     this.admissionGate(record)
+    const candidateImages = record.driver.kind === 'acp' || record.driver.kind === 'antigravity'
+      ? request.images?.filter((image) => typeof image?.mimeType === 'string' && image.mimeType.toLowerCase() !== 'image/gif')
+      : request.images
+    const images = candidateImages?.length && this.supportsOneShotImages(plan.instanceId, plan.model, candidateImages)
+      ? boundOneShotImages(candidateImages)
+      : []
     const text = await runPlan({
       plan,
       transport: this.oneShotTransportOf(record, plan, request),
@@ -1912,6 +1946,7 @@ export class Harness implements HarnessGateway {
       label: this.displayName(record),
       system: request.system,
       prompt: request.prompt,
+      ...(images.length ? { images } : {}),
       maxChars: request.maxChars,
       ...(request.deadlineMs !== undefined ? { deadlineMs: request.deadlineMs } : {}),
       ...(request.signal ? { signal: request.signal } : {})

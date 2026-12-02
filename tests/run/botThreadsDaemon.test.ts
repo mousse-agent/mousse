@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../../src/mms/run/mcp/appTools'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
 import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
+import { readAgentThreadReceipt } from '../../src/mms/orchestrator/agentThreadIntent'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import { permissionModeAllows } from '../../src/shared/permissionMode'
@@ -197,6 +198,81 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
     assigned = false
     await expect(create()).rejects.toThrow('not assigned')
+  })
+
+  describe('a thread it starts in No project (projectId null), from a saved ask', () => {
+    /** A world whose bot launches saved ask `ask`, with the service's own planning and receipt. */
+    const saved = (ask: string) => {
+      const w = world({ defaultMode: 'full' })
+      const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:1`
+      w.d.orch.setBotThreads({
+        roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+        botOf: () => ({ botId: 'b1', name: 'alpha' }),
+        ownerTurn: () => ({}),
+        ownerAskLaunchAllowed: (bot, _activation, request) => bot === 'b1' && request === key
+      })
+      const create = (projectId: string | null = null) => w.orch.createThreadAsAgent({ projectId, title: 'Tidy notes', workspace: 'project', firstMessage: 'Tidy my notes.' }, { clientRequestId: key, actor: w.actor })
+      const firstMessages = (threadId: string) => w.d.orch.getMessages(threadId).filter((row) => row.role === 'user')
+      return { w, key, create, firstMessages }
+    }
+
+    it('is a standalone thread, made once: its stored launch keeps null for both, and a retry in a later run sends nothing twice', async () => {
+      const { w, key, create, firstMessages } = saved('ask-np')
+      const made = await create()
+      expect(made).toMatchObject({ projectId: null, runsIn: 'own_folder', title: 'Tidy notes', permissionMode: 'full', replayed: false, firstMessage: { sent: true } })
+      const stored = w.d.store.getThread(made.threadId)!
+      expect(stored.projectId).toBeUndefined()
+      expect(stored).toMatchObject({ createdByThreadId: w.chat.id, startedByBot: { botId: 'b1', name: 'alpha' }, hidden: true })
+      const receipt = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))
+      expect(receipt?.intent).toMatchObject({ threadId: made.threadId, projectPath: null, worktreeEnabled: false, request: { projectId: null } })
+      const first = made.firstMessage as { runId: string }
+      await w.settled(first.runId)
+      // The turn ran in the standalone thread with no project folder.
+      expect(w.d.engine.getRun(first.runId)?.status).toBe('completed')
+      w.turnRun('act-recovered')
+      const again = await create()
+      expect(again).toMatchObject({ threadId: made.threadId, projectId: null, runsIn: 'own_folder', replayed: true, firstMessage: { sent: true, runId: first.runId } })
+      expect(firstMessages(made.threadId)).toHaveLength(1)
+      // The same saved launch never becomes a project thread on a later call.
+      await expect(create(w.project.id)).rejects.toThrow(/clientRequestId/)
+    })
+
+    it('cut off before its marker, is discarded at boot and made again once under the same id by the retry', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+      const { w, key, create, firstMessages } = saved('ask-np-crash')
+      const real = w.d.engine.store.appendEvent.bind(w.d.engine.store)
+      let armed = true
+      const marker = vi.spyOn(w.d.engine.store, 'appendEvent').mockImplementation((input) => {
+        if (armed && input.type === 'agent.action' && (input.payload as { action?: string }).action === 'created_thread') {
+          armed = false
+          throw new Error('crash before the marker')
+        }
+        return real(input)
+      })
+      await expect(create()).rejects.toThrow('crash before the marker')
+      marker.mockRestore()
+      const id = readAgentThreadReceipt(w.d.engine.store.getReceipt(key))!.intent.threadId
+      expect(w.d.store.getThread(id)).toBeDefined()
+      // Boot: the half-made standalone thread is read from its stored launch and discarded, never listed.
+      ;(w.d.orch as unknown as { recoverAgentThreadCreations(): void }).recoverAgentThreadCreations()
+      expect(w.d.store.getThread(id)).toBeUndefined()
+      w.turnRun('act-after-boot')
+      const made = await create()
+      expect(made).toMatchObject({ threadId: id, projectId: null, replayed: false, firstMessage: { sent: true } })
+      expect(w.d.store.getThread(id)?.projectId).toBeUndefined()
+      await w.settled((made.firstMessage as { runId: string }).runId)
+      expect(firstMessages(id)).toHaveLength(1)
+    })
+
+    it('an unknown project ID is refused with no effect, before anything is recorded or made', async () => {
+      const { w, key, create } = saved('ask-unknown')
+      const before = w.d.store.listAllThreads().length
+      const refused = await create('no-such-project').catch((error: unknown) => error)
+      expect(refused).toBeInstanceOf(McpToolError)
+      expect(refused).toMatchObject({ code: 'mousse_conflict', details: { noEffect: true }, message: expect.stringMatching(/Project no-such-project was not found\. Use a project ID from thread_list, or projectId null for No project/) })
+      expect(w.d.engine.store.getReceipt(key)).toBeNull()
+      expect(w.d.store.listAllThreads()).toHaveLength(before)
+    })
   })
 
   it('uses the new device ceiling if it changes while a saved launch checks its project', async () => {

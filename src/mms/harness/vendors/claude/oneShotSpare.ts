@@ -55,8 +55,8 @@ export class OneShotInput implements AsyncIterable<SDKUserMessage> {
   taken = false
   private wake: (() => void) | undefined
 
-  push(text: string): void {
-    this.message = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '' }
+  push(content: SDKUserMessage['message']['content']): void {
+    this.message = { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: '' }
     this.wake?.()
   }
 

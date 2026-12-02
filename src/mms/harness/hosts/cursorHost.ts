@@ -498,7 +498,7 @@ async function oneShotMain(): Promise<void> {
     const request = JSON.parse(line) as CursorOneShotRequest
     agent = await sdk.Agent.create(cursorOneShotOptions(request, new sdk.JsonlLocalAgentStore(request.storeDir)))
     const transport = new TransportErrorReply()
-    const run = await agent.send({ text: request.text }, {
+    const run = await agent.send({ text: request.text, ...(request.images?.length ? { images: request.images } : {}) }, {
       onDelta: ({ update }) => {
         const value = update as unknown as Record<string, unknown>
         if (value.type === 'text-delta' && typeof value.text === 'string') transport.push(value.text)

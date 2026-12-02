@@ -66,7 +66,8 @@ interface BotThreadWork {
 
 /** What `thread_create` asks for, checked for shape by the tool. */
 export interface AgentThreadRequest extends BotThreadWork {
-  projectId: string
+  /** A project here, or null for No project: a standalone thread in its own folder, never a worktree. */
+  projectId: string | null
   title?: string
   /** `project`: the project's own folder. `new_worktree`: a worktree of its own, made when the thread first runs. */
   workspace: 'project' | 'new_worktree'
@@ -193,15 +194,17 @@ export interface RemoteThreadsHost {
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
 export interface AgentCreatedThread {
   threadId: string
-  projectId: string
+  /** null: No project. */
+  projectId: string | null
   title: string
   /** What was asked for and recorded on the thread. */
   workspace: 'project' | 'new_worktree'
   /**
    * Where the thread really works: on a Git project a turn that edits gets a worktree of its own, whichever workspace was
-   * asked for; on any other project it works in the project folder.
+   * asked for; on any other project it works in the project folder; with No project, in the folder its runtime keeps
+   * for a standalone thread.
    */
-  runsIn: 'own_worktree' | 'project_folder'
+  runsIn: 'own_worktree' | 'project_folder' | 'own_folder'
   /** The model the thread runs; null: the profile's default. */
   model: { instanceId: string; model: string; effort?: string } | null
   /** The mode the thread's turns run in: no wider than the creator's. */

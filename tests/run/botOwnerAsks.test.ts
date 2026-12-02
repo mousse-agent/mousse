@@ -3,7 +3,7 @@ import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
-import { McpToolError } from '../../src/mms/run/mcp/appTools'
+import { McpToolError, type AgentThreadRequest } from '../../src/mms/run/mcp/appTools'
 import { questionAsksOf } from '../../src/shared/bots/personal/questions'
 import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
@@ -15,6 +15,70 @@ let fixture: BotFixture | undefined
 afterEach(() => fixture?.close())
 
 describe('personal bot owner asks', () => {
+  it('continues the owner’s No project request after allowing use your threads', async () => {
+    const f = fixture = botFixture()
+    const memory = new BotMemoryStore({ db: f.store.db })
+    f.host.ownerAskMemory = memory
+    await f.bots.reconcileOnStartup()
+    const { botId } = await createBot(f, { name: 'Funbo', reply: 'Hello.' })
+    const text = 'Open a thread in No project and have it say hello.'
+    const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: 'open-standalone' })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const before = await start(f, activation.id)
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: activation.id, sourceKey: `bm:${message.id}`, text })
+
+    const createThread = vi.fn(async (input: AgentThreadRequest) => ({
+      threadId: 'standalone-worker', title: input.title!, projectId: input.projectId, workspace: input.workspace,
+      runsIn: 'own_folder' as const, permissionMode: 'full' as const, model: null, replayed: false,
+      firstMessage: { sent: true as const, runId: 'standalone-run', sequence: 1, queued: false, replayed: false }
+    }))
+    const { host } = fakeAppToolHost({
+      botRole: (id) => f.bots.roleOf(id),
+      listThreads: () => [],
+      listProjects: () => [{ id: 'p1', name: 'Mousse' }],
+      createThread
+    })
+    const { registry, turns, request } = appToolRegistry(f.runs, host, {
+      bots: () => ({ host: f.bots.tools }),
+      botMemory: () => ({ memory, activationOf: f.bots.tools.activationOf, ownerAsks: f.bots.tools.ownerAsks })
+    })
+    const bind = ({ payload, prepared }: typeof before) => {
+      turns.register(appTurn({ threadId: payload.threadId, runId: payload.runId, bot: prepared.authority }))
+      const lookup = (name: string) => registry.listForThread(payload.threadId, payload.runId).find((tool) => tool.name === name)
+      return { lookup, call: (name: string, args: Record<string, unknown>) => registry.call(name, args, request(payload)) }
+    }
+    const first = bind(before)
+    expect(first.lookup('thread_create')?.inputSchema.properties).not.toHaveProperty('projectId')
+    const asked = await first.call('permission_ask', { permission: { tool: 'threads' }, reason: 'Open the thread you asked for.' })
+    expect(asked.isError, asked.text).toBeFalsy()
+    await finish(f, before.payload, 'completed', { text: 'I asked to use your threads.' })
+    const permission = f.store.openAsks(botId)[0]!
+    expect(permission.title).toBe('use your threads')
+    await f.bots.service.answer(botId, permission.id, 'allow')
+
+    const after = await start(f, activation.id, 2)
+    expect(after.payload.threadId).toBe(before.payload.threadId)
+    const resumed = bind(after)
+    expect(resumed.lookup('thread_create')?.inputSchema.properties).toHaveProperty('projectId')
+    const projects = await resumed.call('thread_list', { scope: 'all', limit: 1 })
+    expect(projects.isError, projects.text).toBeFalsy()
+    expect(JSON.parse(projects.text.split('\n').slice(1, -1).join('\n')).projects).toEqual([{ id: 'p1', name: 'Mousse' }])
+    const saved = await resumed.call('asks_save', { asks: [text] })
+    expect(saved.isError, saved.text).toBeFalsy()
+    const [{ ask }] = JSON.parse(saved.text).asks
+    const launch = { kind: 'thread', projectId: null, hidden: false, title: 'Say hello', message: 'Say hello.', ask }
+    const created = await resumed.call('thread_create', launch)
+    expect(created.isError, created.text).toBeFalsy()
+    expect(JSON.parse(created.text)).toMatchObject({ project: null, link: 'mousse://thread/standalone-worker' })
+    expect(createThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: null, hidden: false, firstMessage: launch.message }), expect.anything())
+
+    const repeated = await resumed.call('thread_create', launch)
+    expect(JSON.parse(repeated.text)).toMatchObject({ threadId: 'standalone-worker', replayed: true })
+    expect(createThread).toHaveBeenCalledTimes(1)
+    expect(f.store.jobsOfOwnerAsk(botId, ask)).toHaveLength(1)
+  })
+
+
   it('carries a saved ask through a clarification and fences off its old worker after retry', async () => {
     const f = fixture = botFixture()
     const memory = new BotMemoryStore({ db: f.store.db })

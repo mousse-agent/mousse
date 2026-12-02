@@ -175,7 +175,8 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         stages: listing.stages
       })
     }),
-    tool('asks_save', false, () => 'Save asks', (args, activation, store, host) => {
+    // And so is saving the asks: the first step of owner work, which thread_create and its ask take next.
+    tool('asks_save', true, () => 'Save asks', (args, activation, store, host) => {
       if (!host.ownerAsks) return refused('unavailable', 'Saved asks are unavailable.')
       if (!Array.isArray(args.asks) || args.asks.some((ask) => typeof ask !== 'string')) return error('Give a list of asks.')
       try {

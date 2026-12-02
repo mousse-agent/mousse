@@ -33,6 +33,8 @@ export const BOT_CORE_TOOLS: readonly string[] = [
   // The open items: an ask is listed in the turn it is made and a status answer reads the list first, so neither tool
   // is a lookup away.
   'item_save', 'item_list',
+  // Saving the owner's asks: the first step of the work flow below, so never a lookup away from thread_create.
+  'asks_save',
   'remind', 'wake',
   'permission_ask', 'question_ask',
   // A card under a message: listed only in a group, Codex asked the owner instead of showing one (§15).
@@ -185,7 +187,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   },
   { id: 'files', line: 'read, list and write files by full path', tools: ['files_read', 'files_list', 'files_write'], guidance: FILES_GUIDANCE },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
-  { id: 'memory', line: 'save owner asks, list or forget memory', tools: ['memory_list', 'memory_forget', 'asks_save'], guidance: MEMORY_GUIDANCE },
+  { id: 'memory', line: 'list or forget memory', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_OFFER_TOOL], guidance: BOTS_GUIDANCE },

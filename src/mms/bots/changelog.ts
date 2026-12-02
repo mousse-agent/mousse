@@ -261,6 +261,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 48,
     date: '2026-12-01',
     text: 'On Linux and WSL 2, with your sandbox on and the network Blocked or Public web, your background and secret commands now share one network: a server one starts on 127.0.0.1 is reached by the next. Your Local servers setting says whether you may ask your owner to open one. Older notes saying sandboxed servers can\'t be reached or opened are out of date.'
+  },
+  {
+    id: 49,
+    date: '2026-12-03',
+    text: 'With "use your threads", thread_create and thread_list work in your chat too, not only in background work. When your owner asks for a thread, start one with thread_create: in a project by its ID from thread_list, or in No project with projectId null. Your own work (kind "subagent") is for work they didn\'t ask to see as a thread. Older notes that say otherwise are out of date.',
+    gone: [/read the threads group once in the conversation/i]
   }
 ]
 

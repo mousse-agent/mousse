@@ -19,7 +19,7 @@ import { AppError } from '../../src/shared/errors'
 import { upgradeSelection } from '../../src/shared/modelSelection'
 import type { LinkSubject, LinkSubjectQuery } from '../../src/mms/git/CodeHost'
 import { getDefaultSettings, normalizeBranchNamingSettings, type MousseSettings } from '../../src/shared/settings'
-import type { ChatMessage, Thread } from '../../src/shared/types'
+import type { ChatImageAttachment, ChatMessage, Thread } from '../../src/shared/types'
 import { model, snapshot } from '../providerSnapshotFixture'
 
 const MODEL = { instanceId: 'pi:openai', llmProvider: 'openai', model: 'gpt-small' }
@@ -32,8 +32,11 @@ interface OneShotRequest {
   task: string
   system: string
   prompt: string
+  images?: readonly ChatImageAttachment[]
   signal?: AbortSignal
 }
+
+const SCREENSHOT: ChatImageAttachment = { name: 'modal.png', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUg==' }
 
 /** The providers Automatic reads: snapshots that can change, each instance's models, and the scopes an entry is on in. */
 interface Providers {
@@ -44,7 +47,7 @@ interface Providers {
 
 interface Harness {
   orch: {
-    nameThreadOnFirstSend(threadId: string, content: string, images: number, restoreSignal?: AbortSignal, namingSignal?: AbortSignal, binding?: { instanceId: string; llmProvider: string; model: string; effort?: string }): void
+    nameThreadOnFirstSend(threadId: string, content: string, images: number | readonly ChatImageAttachment[], restoreSignal?: AbortSignal, namingSignal?: AbortSignal, binding?: { instanceId: string; llmProvider: string; model: string; effort?: string }): void
     nameThreadAfterTurn(threadId: string, completed: boolean): void
     askBranchName(request: { threadId: string; system: string; prompt: string }, signal?: AbortSignal): Promise<string | undefined>
     generateThreadTitle(messages: ChatMessage[], threadId?: string): Promise<string>
@@ -79,8 +82,10 @@ function setup(options: {
   scope?: ProviderScope
   mode?: 'off'
   /** The thread runs on a local server's `phi3:medium` (stored split, as the picker stores it), in memory or not. */
-  local?: { resident: boolean | undefined; via?: 'override' | 'default' | 'send' }
+  local?: { resident: boolean | undefined; via?: 'override' | 'default' | 'send'; images?: boolean }
   linkSubjects?: Record<string, LinkSubject | null>
+  /** Whether a model accepts images in `oneShot` (`HarnessGateway.supportsOneShotImages`). */
+  supportsImages?: (instanceId: string, model: string, images?: readonly ChatImageAttachment[]) => boolean
 } = {}): Harness {
   let thread: Thread = {
     id: 't1',
@@ -117,9 +122,11 @@ function setup(options: {
   let current = options.providers?.snapshots ?? []
   const probes = vi.fn(async () => current)
   // A test's stub gateway runs single requests only; Automatic's readers come with `providers`.
+  const supportsOneShotImages = options.supportsImages
   const harness = options.providers
     ? {
         oneShot,
+        ...(supportsOneShotImages ? { supportsOneShotImages } : {}),
         cachedSnapshots: () => current,
         // Admission as the gateway runs it for these models: no hidden, unable or local server's model.
         admitsOneShot: (instanceId: string, id: string) => {
@@ -134,7 +141,7 @@ function setup(options: {
           subscribe: (listener: (event: { type: string; data?: unknown }) => void) => { listeners.push(listener); return () => undefined }
         }
       }
-    : { oneShot }
+    : { oneShot, ...(supportsOneShotImages ? { supportsOneShotImages } : {}) }
   const limits = new UsageLimitTracker()
   const local = options.local
   const readLinkSubject = options.linkSubjects
@@ -151,7 +158,7 @@ function setup(options: {
           providerAuth: {
             local: {
               has: (id: string) => id === 'local-ollama',
-              facts: (_id: string, modelId: string) => (modelId === 'phi3:medium' ? { tools: 'reported', images: false } : undefined),
+              facts: (_id: string, modelId: string) => (modelId === 'phi3:medium' ? { tools: 'reported', images: local.images ?? false } : undefined),
               resident: async () => local.resident
             }
           }
@@ -417,6 +424,115 @@ describe('naming a thread', () => {
     expect(h.thread().name).toBe('Nightly review')
     expect(h.thread().titleSource).toBeUndefined()
     expect(h.oneShot).not.toHaveBeenCalled()
+  })
+
+  it('names an image-only send right away when the title model supports vision, and passes images on refine and Regenerate', async () => {
+    const h = setup({
+      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Fix modal header overlap on mobile'],
+      supportsImages: () => true
+    })
+    h.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap', titleSource: 'auto' })
+    expect(h.requests()[0]!.images).toEqual([SCREENSHOT])
+
+    h.messages.push({ id: 'u1', role: 'user', content: '', images: [SCREENSHOT], timestamp: '' }, assistant('The modal overlaps the header on narrow widths.'))
+    h.orch.nameThreadAfterTurn('t1', true)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap on mobile', titleSource: 'final' })
+    expect(h.requests()[1]!.images).toEqual([SCREENSHOT])
+
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Fix modal header overlap on mobile')
+    expect(h.requests()[2]!.images).toEqual([SCREENSHOT])
+  })
+
+  it('keeps a PNG past two leading GIFs available for ACP/Antigravity vision gating and requests', async () => {
+    const gif: ChatImageAttachment = { name: 'anim.gif', mimeType: 'image/gif', data: 'R0lGODlhAQABAAAAACw=' }
+    const attachments = [gif, gif, SCREENSHOT]
+    const h = setup({
+      answers: ['Fix modal header overlap', 'Fix modal header overlap on mobile', 'Fix modal header overlap on mobile'],
+      supportsImages: (_id, _model, images) => !images?.length || images.some((image) => image.mimeType !== 'image/gif')
+    })
+    h.orch.nameThreadOnFirstSend('t1', '', attachments)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap', titleSource: 'auto' })
+    expect(h.requests()[0]!.images).toEqual(attachments)
+
+    h.messages.push({ id: 'u1', role: 'user', content: '', images: attachments, timestamp: '' }, assistant('The modal overlaps the header.'))
+    h.orch.nameThreadAfterTurn('t1', true)
+    await h.settle()
+    expect(h.requests()[1]!.images).toEqual(attachments)
+
+    expect(await h.orch.generateThreadTitle(h.messages, 't1')).toBe('Fix modal header overlap on mobile')
+    expect(h.requests()[2]!.images).toEqual(attachments)
+  })
+
+  it('skips a blind first-send call on an image-only prompt when the title model is text-only, and names from the first reply', async () => {
+    const h = setup({
+      answers: ['Fix modal header overlap'],
+      supportsImages: () => false
+    })
+    h.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await h.settle()
+    expect(h.oneShot).not.toHaveBeenCalled()
+    expect(h.thread()).toMatchObject({ name: 'New Chat', titleSource: 'provisional' })
+
+    h.messages.push({ id: 'u1', role: 'user', content: '', images: [SCREENSHOT], timestamp: '' }, assistant('The modal overlaps the header on narrow widths.'))
+    h.orch.nameThreadAfterTurn('t1', true)
+    await h.settle()
+    expect(h.oneShot).toHaveBeenCalledTimes(1)
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap', titleSource: 'final' })
+  })
+
+  it('Automatic prefers vision-capable candidates for image prompts and never asks text-only models for image-only prompts', async () => {
+    // Claude is ranked first, Codex second; here only Codex supports images.
+    const h = setup({
+      providers: { snapshots: [ready.claude(), ready.codex()] },
+      supportsImages: (instanceId) => instanceId === 'codex',
+      answers: ['Fix modal header overlap']
+    })
+    h.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await h.settle()
+    expect(picked(h)).toEqual(['codex/gpt-6-luna'])
+    expect(h.requests()[0]!.images).toEqual([SCREENSHOT])
+    expect(h.thread()).toMatchObject({ name: 'Fix modal header overlap', titleSource: 'auto' })
+
+    // When the only vision candidate fails on an image-only send, text-only Claude is not asked blindly.
+    const visionFails = setup({
+      providers: { snapshots: [ready.claude(), ready.codex()] },
+      supportsImages: (instanceId) => instanceId === 'codex',
+      answer: () => new Error('offline')
+    })
+    visionFails.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await visionFails.settle()
+    expect(picked(visionFails)).toEqual(['codex/gpt-6-luna'])
+
+    // With text + image, vision Codex is tried first and text-only Claude is still used as fallback (without images).
+    const withText = setup({
+      providers: { snapshots: [ready.claude(), ready.codex()] },
+      supportsImages: (instanceId) => instanceId === 'codex',
+      answer: (request) => (request.selection.instanceId === 'codex' ? new Error('offline') : 'Fix sidebar spacing')
+    })
+    withText.orch.nameThreadOnFirstSend('t1', 'Fix sidebar spacing', [SCREENSHOT])
+    await withText.settle()
+    expect(picked(withText)).toEqual(['codex/gpt-6-luna', 'claude/haiku'])
+    expect(withText.requests()[0]!.images).toEqual([SCREENSHOT])
+    expect(withText.requests()[1]!.images).toBeUndefined()
+    expect(withText.thread()).toMatchObject({ name: 'Fix sidebar spacing', titleSource: 'auto' })
+  })
+
+  it('local threads forward images only when the local model reports vision support', async () => {
+    const visionLocal = setup({ local: { resident: true, images: true }, answers: ['Fix modal header'] })
+    visionLocal.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await visionLocal.settle()
+    expect(visionLocal.requests()[0]!.images).toEqual([SCREENSHOT])
+    expect(visionLocal.thread()).toMatchObject({ name: 'Fix modal header', titleSource: 'auto' })
+
+    const textLocal = setup({ local: { resident: true, images: false }, answers: ['Should not run'] })
+    textLocal.orch.nameThreadOnFirstSend('t1', '', [SCREENSHOT])
+    await textLocal.settle()
+    expect(textLocal.oneShot).not.toHaveBeenCalled()
+    expect(textLocal.thread()).toMatchObject({ name: 'New Chat', titleSource: 'provisional' })
   })
 })
 
