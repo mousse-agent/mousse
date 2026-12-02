@@ -323,7 +323,11 @@ export async function executeQuickAction(action: QuickAction, profileId: string)
     const store = requireActiveProfile(profileId)
     const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
     const draft = store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__']
-    const checkout = composerWorkspaceFor(draft, thread, store.projects).projectId
+    const workspace = composerWorkspaceFor(draft, thread, store.projects)
+    const checkout = workspace.projectId
+    if (action.kind === 'bash' && workspace.node && (thread?.node !== workspace.node || thread.projectId !== checkout)) {
+      throw new Error('Start the thread on that computer before running a command.')
+    }
     const groups = projectGroupIds(store.projects)
     if (!checkout || (groups.get(checkout) ?? checkout) !== (groups.get(action.projectId) ?? action.projectId)) {
       throw new Error('Open a thread in this project to run the action.')

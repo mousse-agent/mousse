@@ -39,6 +39,26 @@ afterEach(() => {
   })
 })
 
+it('does not open a local terminal for a project action on an unstarted remote draft', async () => {
+  const node = 'nod_remote' as import('../src/shared/net').NodeId
+  const projectId = `${node}:p`
+  const command = createQuickAction({ label: 'Run tests', kind: 'bash', payload: 'echo checked', projectId })
+  useAppStore.setState({
+    activeThreadId: 't1',
+    threads: [thread({})],
+    composerWorkspaceDrafts: { t1: { node, projectId, worktreeEnabled: false } }
+  })
+  const open = vi.spyOn(useAppStore.getState(), 'addProjectTerminalTab').mockImplementation(() => {
+    throw new Error('Opened a local terminal')
+  })
+  try {
+    await expect(executeQuickAction(command, 'default')).rejects.toThrow('Start the thread on that computer')
+    expect(open).not.toHaveBeenCalled()
+  } finally {
+    open.mockRestore()
+  }
+})
+
 describe('send-in-current-chat on a new chat', () => {
   it('makes the thread in the mode the composer shows (the project remembers Ask under a Full access default) and sends bound to it', async () => {
     const created = thread({ id: 'made', projectId: 'p', worktreeEnabled: true, settingsRevision: 2, modelOverride: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
