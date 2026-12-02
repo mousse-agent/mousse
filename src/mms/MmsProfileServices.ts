@@ -624,7 +624,11 @@ export class MmsProfileServices {
       shared.installationHome,
       this.questions,
       undefined,
-      { launch: launchOf(ANTIGRAVITY_INSTANCE_ID), saveLaunch: saveLaunchOf(ANTIGRAVITY_INSTANCE_ID) }
+      {
+        launch: launchOf(ANTIGRAVITY_INSTANCE_ID),
+        telemetryArgs: () => this.harnessImpl?.enforcedFor(ANTIGRAVITY_INSTANCE_ID).args,
+        saveLaunch: saveLaunchOf(ANTIGRAVITY_INSTANCE_ID)
+      }
     )
     this.antigravity.hooks.changed = () => this.harnessImpl?.vendorStateChanged(ANTIGRAVITY_INSTANCE_ID)
     this.antigravity.hooks.installProgress = (message) =>

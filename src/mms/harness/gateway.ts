@@ -3021,7 +3021,7 @@ export class Harness implements HarnessGateway {
       ...(settingsNotice ? { settingsNotice } : {}),
       ...(settingsFile ? { settingsFile } : {}),
       ...(runtime.modelRoute ? { canRouteModels: true as const } : {}),
-      telemetry: telemetryView(driver, config, record.env.home)
+      telemetry: runtime.supportsTelemetry?.() === false ? { setting: 'none' } : telemetryView(driver, config, record.env.home)
     }
   }
 
@@ -3664,8 +3664,6 @@ export class Harness implements HarnessGateway {
     if (patch.useOlderSettings) return this.useOlderSettings(record)
     if (patch.provider !== undefined)
       harnessFail('unsupported', `${this.displayName(record)} keeps the provider it was added with. Add another entry for another one.`, instanceId)
-    if (patch.telemetry !== undefined && !telemetrySwitch(record.driver, record.config))
-      harnessFail('unsupported', `${record.driver.label} has no telemetry switch Mousse could set.`, instanceId)
     if (patch.promptCacheHour !== undefined && !record.runtime.promptCacheHour)
       harnessFail('unsupported', `${record.driver.label} has no prompt cache setting Mousse could set.`, instanceId)
     const launch: CliProviderConfigPatch = {
@@ -3681,6 +3679,8 @@ export class Harness implements HarnessGateway {
         harnessFail('override_not_found', errorText(error), instanceId)
       }
     }
+    if (patch.telemetry !== undefined && (!telemetrySwitch(record.driver, record.config) || record.runtime.supportsTelemetry?.(patch.binaryPath) === false))
+      harnessFail('unsupported', `${record.driver.label} has no telemetry switch Mousse could set.`, instanceId)
     // The three-step write: the instance first, then its vendor mirror, then the marker. A write
     // that stops between them is finished at the next start (`reconcileRow`).
     const config = this.applyConfigPatch(record.entry.config ?? {}, patch, record.driver)

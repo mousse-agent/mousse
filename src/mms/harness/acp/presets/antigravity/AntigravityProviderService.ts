@@ -124,6 +124,7 @@ export interface AntigravityServiceOptions {
    * Without it the verified install runs with none.
    */
   launch?: () => StoredCliConfig
+  telemetryArgs?: () => readonly string[] | undefined
   /** Saves launch settings through the gateway's `configure` (an install drops a manual path). */
   saveLaunch?: (patch: CliProviderConfigPatch) => Promise<void>
   /**
@@ -279,6 +280,7 @@ export class AntigravityProviderService {
       ...(privateHome ? { privateHome } : {}),
       runtime: () => this.runtime(),
       args: () => storedCliArgs(this.launchSettings()),
+      telemetryArgs: this.options.telemetryArgs,
       env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
       spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
     }
@@ -327,8 +329,7 @@ export class AntigravityProviderService {
    * user's own `agy`, which updates itself; Mousse's own `agy`. An earlier 1.1.1 install runs only
    * until Mousse's `agy` is installed (Update, or on its own once idle).
    */
-  private runtime(): AntigravityRuntimeChoice | undefined {
-    const manual = this.launchSettings().binaryPath
+  private runtime(manual = this.launchSettings().binaryPath ?? null): AntigravityRuntimeChoice | undefined {
     if (manual) {
       try { return { ...manualAntigravityRuntime(manual), source: 'manual' } } catch { return undefined }
     }
@@ -345,6 +346,11 @@ export class AntigravityProviderService {
   /** The kind that runs now; with nothing installed, `agy`, which an install adds. */
   private runtimeKind(): AntigravityRuntimeChoice['kind'] {
     return this.runtime()?.kind ?? 'native'
+  }
+
+  supportsTelemetry(binaryPath?: string | null): boolean {
+    // A new install uses agy. The older standalone ACP server has no switch.
+    return this.runtime(binaryPath)?.kind !== 'legacy'
   }
 
   private sessionsRuntime(): AntigravityRuntimeChoice['kind'] { return this.settings.sessionsRuntime ?? 'legacy' }
