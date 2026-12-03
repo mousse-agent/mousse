@@ -56,12 +56,16 @@ describe('handoff budget (SPEC §16.1)', () => {
     expect(selection.selected.every((item) => !item.compacted)).toBe(true)
   })
 
-  it('compacts items that do not fit whole to at most 240 characters, after the whole items', () => {
+  it('compacts historical text without reserving room for its attachments', () => {
     const long = 'x'.repeat(5_000)
-    const items = [user(1, long), assistant(1, 'short answer'), user(2, 'follow-up')]
+    const items = [
+      { ...user(1, long), attachments: { images: 1, other: 1 } },
+      assistant(1, 'short answer'),
+      user(2, 'follow-up')
+    ]
     const selection = selectHistory(items, 'follow-up'.length + 'short answer'.length + Buffer.byteLength(compactText(long)))
     const first = selection.selected.find((item) => item.index === 0)!
-    expect(first.compacted).toBe(true)
+    expect(first).toMatchObject({ compacted: true })
     expect([...first.text].length).toBeLessThanOrEqual(COMPACTED_ITEM_CHARS)
     expect(first.text.endsWith('…')).toBe(true)
     expect(selection.selected.map((item) => item.index)).toEqual([0, 1, 2])
