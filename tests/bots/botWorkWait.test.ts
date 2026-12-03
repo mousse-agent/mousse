@@ -91,14 +91,16 @@ it('cancels on Stop and ends stranded work when its wait disappears', async () =
   expect(f.store.activation(workId)).toMatchObject({ status: 'failed', endReason: 'wait_gone' })
   expect(chatOf(f, botId).find(m => m.id === `bm_${workId}_ended`)?.text).toContain('Release')
 })
-it('refuses a second wait, chat waits and times outside five minutes to a week', async () => {
+it('accepts short and far-off waits, and refuses a second pending wait or one from chat', async () => {
   const { workId, chat } = await work()
   await expect(wait(chat.id)).rejects.toThrow('Use wake')
-  for (const minutes of [4, 7 * 24 * 60 + 1]) {
-    await expect(f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Later', dueAt: new Date(f.clock.now + minutes * 60_000).toISOString() })).rejects.toThrow()
+  for (const minutes of [1, 800 * 24 * 60]) {
+    const dueAt = new Date(f.clock.now + minutes * 60_000).toISOString()
+    const set = await f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Later', dueAt })
+    expect(set.dueAt).toBe(dueAt)
+    await expect(wait(workId)).rejects.toThrow('already has a wait')
+    expect(f.bots.tools.reminders.cancel(botId, set.wakeId)).toBe(true)
   }
-  await wait(workId)
-  await expect(wait(workId)).rejects.toThrow('already has a wait')
   await f.bots.service.workStop(botId, workId)
   expect(f.store.workWait(workId)?.status).toBe('cancelled')
 })
@@ -294,26 +296,18 @@ it('has no daily or waiting-row count shared with chat wakes: past the old 30 a 
   await expect(wait(workId)).resolves.toMatchObject({ wakeId: expect.any(String) })
   await expect(f.bots.tools.wakes!.add(botId, chat.id, { brief: 'Later', dueAt: new Date(f.clock.now + 3600_000).toISOString() })).resolves.toMatchObject({ wakeId: expect.any(String) })
 })
-it('counts successive work waits in the existing wake chain, uncapped; the same wait a fourth time is refused as a loop', async () => {
+it('resumes work through repeated waits with the same brief', async () => {
   const { workId, turn } = await work()
   let current = turn
-  // Past the old cap of five in a row, each wait with something new in it.
+  // Re-arm the same wait every time the work resumes.
   for (let n = 1; n <= 7; n++) {
-    const set = await wait(workId, undefined, `Check step ${n} of the release.`)
+    const set = await wait(workId, undefined, 'Check the release again.')
     expect(f.store.reminder(set.wakeId)?.chain).toBe(n)
     await finish(f, current.payload, 'completed', { text: '' })
     f.clock.now += 60 * 60_000
     await f.bots.deliverDueReminders()
     await flush()
     current = await start(f, workId, n + 1)
-    if (n === 7) {
-      // The same wait again and again with nothing new: refused on the fourth, counting only this work's waits.
-      for (let k = 0; k < 3; k++) {
-        const again = await wait(workId, undefined, 'Check the release again.')
-        f.bots.tools.reminders.cancel(botId, again.wakeId)
-      }
-      await expect(wait(workId, undefined, 'Check the release again.')).rejects.toThrow('that is a loop')
-    }
   }
 })
 it('admits ready owner work and usage resets before timed waits, then the queue', async () => {

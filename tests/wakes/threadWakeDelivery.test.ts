@@ -40,7 +40,6 @@ describe('thread wake-up delivery', () => {
       post: (thread, payload, key) => { postNote(f.engine, key, payload, thread) },
       threadState: () => ({ state: 'deleted' }),
       pullRequestState: async () => ({ none: true }),
-      personLastWroteAt: () => undefined,
       threadExists: () => true,
       now: () => now,
       setTimer: (callback) => {

@@ -887,11 +887,23 @@ describe('watch_start retried under the same key', () => {
     expect(second).toEqual({ ...first, replayed: true })
     expect(f.bots.tools.watchers!.list(botId).map((row) => row.id)).toEqual([first.watcherId])
     expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { ...input, command: 'echo other' })).toThrow(WATCH_REQUEST_OTHER_COMMAND)
-    // Another key is another command.
-    const third = f.bots.tools.watchers!.start(botId, turn.activation.id, { ...input, requestKey: 'mcp:retry-2' })
-    expect(third.watcherId).not.toBe(first.watcherId)
+    // A fresh request for the identical pending command is refused too.
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { ...input, requestKey: 'mcp:retry-2' })).toThrow('already pending')
     await finish(f, turn.payload, 'completed', { text: 'Watching.' })
     await until(() => f.bots.tools.watchers!.list(botId).length === 0)
+  })
+
+  it('restarts the same seven-day command after each stop and refuses one beyond seven days', async () => {
+    const pidFile = join(dir, 'long-watcher.pid')
+    const turn = await chat('Watch and repeat', 'm-long-watcher')
+    const minutes = 7 * 24 * 60
+    const input = { sandbox: OPEN_SANDBOX, command: command('sleep', pidFile), brief: 'Report.', minutes }
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { ...input, minutes: minutes + 1 })).toThrow('time limit')
+    for (let i = 0; i < 5; i++) {
+      const set = f.bots.tools.watchers!.start(botId, turn.activation.id, input)
+      expect(Date.parse(set.until) - f.clock.now).toBe(minutes * 60_000)
+      expect(f.bots.tools.watchers!.stop(botId, set.watcherId)).toBe(true)
+    }
   })
 
   it("one kept for the owner's card is not kept twice", async () => {
@@ -912,6 +924,7 @@ describe('watch_start retried under the same key', () => {
     const input = { sandbox: OPEN_SANDBOX, command: command('exit', join(dir, 'key-1.pid')), brief: 'Report.', requestKey: 'mcp:watch-1' }
     const one = f.bots.tools.watchers!.start(botId, first.activation.id, input)
     await finish(f, first.payload, 'completed', { text: 'Watching.' })
+    await until(() => f.bots.tools.watchers!.list(botId).length === 0)
     const second = await chat('Watch it again', 'm-key-2')
     const two = f.bots.tools.watchers!.start(botId, second.activation.id, input)
     expect(two.replayed).toBeUndefined()

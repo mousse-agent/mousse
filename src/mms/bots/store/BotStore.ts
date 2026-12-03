@@ -3314,14 +3314,6 @@ export class BotStore {
   }
 
   /**
-   * The wakes a bot set at or after `since`, cancelled ones too, with their briefs and events (loop detection): its chat's
-   * own (`workId` undefined), or the waits of one piece of work.
-   */
-  wakesSetSince(botId: string, since: string, workId?: string): Array<Pick<BotReminderRow, 'text' | 'event'>> {
-    return this.all('SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND created_at >= ? AND work_id IS ?', botId, since, workId ?? null).map(reminderOf).map(({ text, event }) => ({ text, event }))
-  }
-
-  /**
    * Where the owner last wrote to a bot: the `seq` of their newest message in its chat, or 0 when they never have. `seq`
    * orders every chat's rows together, so what came after it is known even within one millisecond.
    */
@@ -3462,12 +3454,13 @@ export class BotStore {
 
   /** A bot's reminders still to come, soonest first. */
   waitingReminders(botId: string): BotReminderRow[] {
-    return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND status = 'waiting' ORDER BY due_at, id", botId).map(reminderOf)
+    return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND status = 'waiting' ORDER BY due_at GLOB '+*', due_at, id", botId).map(reminderOf)
   }
 
   /** Every bot's reminders due at or before `at`, oldest first. */
   dueReminders(at: string): BotReminderRow[] {
-    return this.all("SELECT * FROM bot_reminders WHERE status = 'waiting' AND due_at <= ? ORDER BY due_at, id", at).map(reminderOf)
+    // ISO timestamps with years above 9999 start with '+'. Sort them after four-digit years.
+    return this.all("SELECT * FROM bot_reminders WHERE status = 'waiting' AND (due_at GLOB '+*', due_at) <= (?, ?) ORDER BY due_at GLOB '+*', due_at, id", Number(at.startsWith('+')), at).map(reminderOf)
   }
 
   /** The soonest reminder still to come, of any bot. */
@@ -3477,10 +3470,11 @@ export class BotStore {
 
   /** The `limit` soonest reminders still to come, of any bot, soonest first. */
   nextReminders(botId: string | undefined, limit: number): BotReminderRow[] {
+    const now = this.now()
     return this.all(`SELECT * FROM bot_reminders WHERE status = 'waiting'
       AND bot_id IN (SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL)
-      AND (work_id IS NULL OR due_at > ? OR work_id IN (SELECT id FROM bot_activations WHERE status = 'blocked' AND end_reason = 'waiting'))
-      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at, id LIMIT ?`, this.now(), ...(botId === undefined ? [] : [botId]), limit).map(reminderOf)
+      AND (work_id IS NULL OR (due_at GLOB '+*', due_at) > (?, ?) OR work_id IN (SELECT id FROM bot_activations WHERE status = 'blocked' AND end_reason = 'waiting'))
+      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at GLOB '+*', due_at, id LIMIT ?`, Number(now.startsWith('+')), now, ...(botId === undefined ? [] : [botId]), limit).map(reminderOf)
   }
 
   /** Moves a waiting reminder on; false when it was not waiting (delivered or cancelled meanwhile). */

@@ -68,7 +68,6 @@ import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
-import { isPersonMessage } from './run/mcp/appTools/agentMessage'
 import { EffectWorker } from './run/EffectWorker'
 import { TERMINAL_RUN_STATUSES, type DaemonEndCause, type RunRecord, type ThreadEvent } from './run/types'
 import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
@@ -1301,7 +1300,6 @@ export class MmsProfileServices {
         return !(this.threads.getThread(id)?.localOnly && !this.threads.getThread(caller)?.localOnly)
       }), from, threadId, runId),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
-      personLastWroteAt: (threadId) => [...this.orchestrator.visibleMessagesWithoutLoading(threadId)].reverse().find((message) => !message.hidden && isPersonMessage(message))?.timestamp,
       threadExists: (threadId) => Boolean(this.threads.getThread(threadId))
     })
     this.threadWakes = threadWakes

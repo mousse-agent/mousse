@@ -79,7 +79,6 @@ function newThreadWakes(): ThreadWakes {
     },
     threadState: (_from, _threadId, runId) => seeThread(runId),
     pullRequestState: (repo, number) => prRead(repo, number),
-    personLastWroteAt: () => undefined,
     threadExists: (threadId) => threadId !== 'gone',
     now: () => f.clock.now,
     setTimer: (callback) => {

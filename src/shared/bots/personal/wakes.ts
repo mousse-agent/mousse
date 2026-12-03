@@ -47,17 +47,17 @@ export type BotWakeFired =
 export type BotWakeEndReason = 'expired' | 'expired_unread' | 'pr_closed' | 'pr_merged' | 'thread_archived' | 'thread_deleted' | 'unreachable' | 'restart'
   | 'held_changed' | 'held_expired' | 'held_restart' | 'held_paused' | 'held_unpermitted' | 'held_failed'
 
-/**
- * Loop detection, the only limit on how often a bot wakes itself: since its owner last wrote, a bot sets the same wake
- * (the same brief, waiting on the same thing) at most this many times. One more is a loop with no progress and is
- * refused. There is no count of wakes in a row or in a day.
- */
-export const MAX_SAME_WAKES = 3
-/** How long a wake on an event waits for it unless the bot says otherwise, and the most it may wait. */
+/** How long a wake on an event waits for it unless the caller says otherwise. */
 export const DEFAULT_EVENT_WAKE_HOURS = 24
-export const MAX_EVENT_WAKE_HOURS = 7 * 24
 /** Most characters of the brief a bot writes for its wake. */
 export const MAX_WAKE_BRIEF_CHARS = 2_000
+
+/** A valid event deadline, including the 24-hour default. */
+export function wakeDeadline(now: number, hours = DEFAULT_EVENT_WAKE_HOURS): string | undefined {
+  const due = new Date(now + hours * 60 * 60_000)
+  if (hours > 0 && Number.isFinite(due.getTime())) return due.toISOString()
+  return undefined
+}
 
 /**
  * The id of the quiet line older versions posted in the chat for a wake-up or a thread's notice (`bm_wake_<wakeId>`,
@@ -76,13 +76,17 @@ export function watcherHow(fired: Extract<BotWakeFired, { kind: 'watcher' }>): s
 }
 
 /**
- * What makes two wakes the same for loop detection: the brief, ignoring case, spacing and punctuation, and what it
- * waits for (a time alone, or the same thread, pull request or command).
+ * What makes two pending wakes duplicates: the brief and the time or event they wait for. An event's deadline and
+ * observation baseline do not distinguish two waits on the same event.
  */
-export function wakeLoopKey(brief: string, event: BotWakeEvent | null): string {
+export function pendingWakeKey(brief: string, event: BotWakeEvent | null, dueAt: string): string {
   const words = brief.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
-  const on = !event ? 'time' : event.kind === 'thread' ? `thread:${event.threadId}` : event.kind === 'pr' ? `pr:${event.repo}#${event.number}` : `watcher:${event.command}`
-  return `${on}\n${words}`
+  if (!event) return JSON.stringify([words, 'time', dueAt])
+  switch (event.kind) {
+    case 'thread': return JSON.stringify([words, event.kind, event.threadId, event.runId])
+    case 'pr': return JSON.stringify([words, event.kind, event.repo.toLowerCase(), event.number, event.on ?? 'merged'])
+    case 'watcher': return JSON.stringify([words, event.kind, event.command, event.match, event.minutes])
+  }
 }
 
 /** "owner/repo", as a pull request's repository is named. */
@@ -227,8 +231,7 @@ export function liveSilentText(text: string): string {
  * it may end with no reply (`reply="if-needed"`, `SILENT_REPLY`), as the standing instructions say. `work`: a work
  * wait, which carries on its work instead. `late`: the time it was for, when it is said later (Mousse was off).
  */
-export function wakeInput(input: { brief: string; setAt: string; event: BotWakeEvent | null; fired: BotWakeFired | null; late?: string; chain: number; clock: (iso: string) => string; work?: boolean; wakeId?: string; thread?: boolean }): string {
-  const owner = input.thread ? 'the person' : 'your owner'
+export function wakeInput(input: { brief: string; setAt: string; event: BotWakeEvent | null; fired: BotWakeFired | null; late?: string; chain?: number; clock: (iso: string) => string; work?: boolean; wakeId?: string; thread?: boolean }): string {
   const parts: NoticePart[] = []
   const set = input.clock(input.setAt)
   const fired = input.fired
@@ -288,8 +291,8 @@ export function wakeInput(input: { brief: string; setAt: string; event: BotWakeE
   }
   parts.push(`What you wrote for yourself: ${input.brief}`)
   if (input.work) return notice({ kind: 'work_wait' }, [...parts, 'Carry on with this work in this thread, then report as usual.'])
-  parts.push(`This is wake-up ${input.chain} in a row without ${owner}. You can act in this turn yourself; the same wake-up again with no progress is refused.`)
   // A thread's wake carries the thread on (`ThreadWakes`): a turn of its own, with no reply rule of a bot's chat.
   if (input.thread) return notice({ kind: 'thread_wake', ...(input.wakeId ? { ref: input.wakeId } : {}) }, parts)
+  parts.push(`This is wake-up ${input.chain} in a row without your owner writing. You can act in this turn yourself.`)
   return notice({ kind: 'bot_wake', reply: 'if-needed', ...(input.wakeId ? { ref: input.wakeId } : {}) }, parts)
 }

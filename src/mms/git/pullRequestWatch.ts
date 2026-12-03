@@ -10,8 +10,7 @@ import {
   type PullRequestIdentity,
   type PullRequestReview,
   type PullRequestReviewDecision,
-  type PullRequestWatchEnd,
-  type PullRequestWatchMode
+  type PullRequestWatchEnd
 } from '../../shared/pullRequests'
 
 /**
@@ -22,8 +21,6 @@ import {
 
 /** The most ids a watch remembers; past it the watch ends rather than forget one and report it twice. */
 export const WATCH_ID_CAP = 20_000
-/** Consecutive comment/review-only wakes in `wake` mode before stopping to break bot-reply loops. */
-export const MAX_CONSECUTIVE_REMARK_WAKES = 10
 /** How often the whole set of line comments is read again in creation order, whatever the incremental reads saw. */
 export const RECONCILE_MS = 30 * 60_000
 /** The size of one notice, in bytes of UTF-8. */
@@ -61,8 +58,6 @@ export interface WatchState {
   failedChecks: string[]
   /** Whether `headSha` was already reported as having merge conflicts. */
   conflicting?: boolean
-  /** Consecutive comment/review-only wakes delivered in `wake` mode (resets on push, check, or conflict change). */
-  remarkWakes?: number
   reviewDecision: PullRequestReviewDecision | null
   state: 'open' | 'closed' | 'merged' | null
   /** Only remarks created at or after this are ever reported. */
@@ -201,10 +196,7 @@ export function evaluatePullRequestWatch(
   detail: PullRequestDetail,
   lineComments: readonly PullRequestComment[],
   viewer: string | null,
-  now: number,
-  options?: { mode?: PullRequestWatchMode }
 ): { changes: PullRequestChange[]; next: WatchState; ended: PullRequestWatchEnd | null } {
-  void now
   const head = detail.headSha || null
   const headMoved = state.headSha !== null && state.headSha !== head
   const outcome = checkOutcome(detail)
@@ -267,15 +259,6 @@ export function evaluatePullRequestWatch(
   remarkChanges.sort((a, b) => a.at - b.at)
   for (const item of remarkChanges) changes.push(item.change)
 
-  // In `wake` mode, cap consecutive remark-only wakes to break bot-reply loops; any push, check, conflict change, or conflict resolution resets it.
-  if (options?.mode === 'wake') {
-    const remarksOnly = changes.length > 0 && changes.every((change) => change.kind === 'comment' || change.kind === 'review')
-    const conflictResolved = !state.baseline && earlierConflicting && !conflictingNow
-    const progress = headMoved || conflictResolved || (changes.length > 0 && !remarksOnly)
-    const remarkWakes = (progress ? 0 : (state.remarkWakes ?? 0)) + (remarksOnly ? 1 : 0)
-    const ended: PullRequestWatchEnd | null = remarksOnly && remarkWakes >= MAX_CONSECUTIVE_REMARK_WAKES ? 'wake_limit' : null
-    return { changes, next: { ...next, remarkWakes }, ended }
-  }
   return { changes, next, ended: null }
 }
 
@@ -452,7 +435,7 @@ export function formatPullRequestNotice(
 export function formatPullRequestWakeLabel(
   changes: readonly PullRequestChange[],
   pr: Pick<PullRequestIdentity, 'nameWithOwner' | 'number'>,
-  ended?: 'merged' | 'closed' | 'wake_limit' | null
+  ended?: 'merged' | 'closed'
 ): string {
   const ref = `${pr.nameWithOwner}#${pr.number}`
   if (ended === 'merged' || ended === 'closed') return `Following up · ${ref} · ${ended}`
@@ -462,7 +445,6 @@ export function formatPullRequestWakeLabel(
   if (changes.some((change) => change.kind === 'conflicting')) summary.push('merge conflict')
   if (changes.some((change) => change.kind === 'review')) summary.push('review')
   if (changes.some((change) => change.kind === 'comment')) summary.push('comment')
-  if (ended === 'wake_limit') summary.push('stopped watching')
   return `Following up · ${ref}${summary.length ? ` · ${summary.join(', ')}` : ''}`
 }
 
@@ -473,7 +455,7 @@ const WAKE_CLOSING =
 export function formatPullRequestWakeNotice(
   changes: readonly PullRequestChange[],
   detail: Pick<PullRequestDetail, 'number' | 'title' | 'url' | 'headSha' | 'identity'>,
-  options: { wakeId: string; wakeLimitReached?: boolean }
+  options: { wakeId: string }
 ): string {
   const url = plainUrl(detail.url)
   const parts: NoticePart[] = [
@@ -500,11 +482,7 @@ export function formatPullRequestWakeNotice(
     if (comments.length > NOTICE_SECTION_ITEMS) lines.push(`… ${comments.length - NOTICE_SECTION_ITEMS} more on GitHub`)
     parts.push(quoted('comments', lines.join('\n')))
   }
-  parts.push(
-    options.wakeLimitReached
-      ? `Mousse stopped watching this pull request after ${MAX_CONSECUTIVE_REMARK_WAKES} comment/review-only updates in a row. Call watch_pull_request to watch it again if needed.`
-      : WAKE_CLOSING
-  )
+  parts.push(WAKE_CLOSING)
   return notice({ kind: 'thread_wake', ref: options.wakeId }, parts)
 }
 
@@ -530,7 +508,7 @@ export function watchEndedLine(reason: PullRequestWatchEnd, number: number): str
   const why: Record<PullRequestWatchEnd, string> = {
     merged: `Pull request #${number} was merged.`,
     closed: `Pull request #${number} was closed.`,
-    wake_limit: `Pull request #${number} had ${MAX_CONSECUTIVE_REMARK_WAKES} comment/review-only updates in a row.`,
+    wake_limit: `Pull request #${number} reached an older comment and review wake limit.`,
     id_cap: `Pull request #${number} has more than ${WATCH_ID_CAP.toLocaleString('en-US')} comments since the watch began.`,
     read_failures: `Pull request #${number} could not be read 8 times in a row.`,
     not_found: `Pull request #${number} was not found 3 times in a row.`,
