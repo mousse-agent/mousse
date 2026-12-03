@@ -34,6 +34,8 @@ export function cleanNickname(value: unknown): string | undefined {
 export class DeviceNicknames {
   private readonly file: string
   private cache?: DeviceNicknamesView
+  /** The file is there but could not be read: nothing is saved over it, so no nickname in it is lost. */
+  private unreadable = false
   private readonly listeners = new Set<() => void>()
 
   constructor(profileDir: string) {
@@ -52,9 +54,14 @@ export class DeviceNicknames {
           const name = cleanNickname(value)
           if (name && isId('node', node)) view.nodes[node] = name
         }
-    } catch {
-      // No file yet, or one that cannot be read: no nicknames.
+    } catch (error) {
+      // No file yet: no nicknames. One that cannot be read is read again next time, and never written over.
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+        this.unreadable = true
+        return view
+      }
     }
+    this.unreadable = false
     this.cache = view
     return view
   }
@@ -75,6 +82,7 @@ export class DeviceNicknames {
     if (node !== SELF_NICKNAME && !isId('node', node)) throw new Error('A device nickname needs a node id')
     const clean = cleanNickname(name ?? '')
     const next = this.view()
+    if (this.unreadable) throw new Error('The saved device names could not be read, so nothing was changed')
     if (node === SELF_NICKNAME) {
       if (clean) next.self = clean
       else delete next.self

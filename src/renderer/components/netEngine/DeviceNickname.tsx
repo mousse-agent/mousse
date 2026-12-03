@@ -128,6 +128,11 @@ export function DeviceNickname({
           <RotateCcwArrow size={14} aria-hidden="true" />
         </button>
       )}
+      {error && (
+        <span role="alert" className="settings-status-warn device-nickname-error">
+          {error}
+        </span>
+      )}
     </span>
   )
 }

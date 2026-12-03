@@ -1773,6 +1773,23 @@ describe('Settings → Devices, a name on this computer only', () => {
     expect(button('Use its own name, Studio')).toBeUndefined()
   })
 
+  it('says so when going back to its own name fails', async () => {
+    const d = withNicknames([device({ node: 'n1' })])
+    await mount()
+    await choose('Studio')
+    await click(button('Rename Studio on this computer'))
+    await type(field(), 'Render box')
+    await press(field(), 'Enter')
+    const request = (window as unknown as { mousse: { platformRequest: { request: (m: string, p: unknown) => Promise<unknown> } } }).mousse.platformRequest
+    const real = request.request
+    request.request = async (method, params) => {
+      if (method === 'bridge.nickname') throw new Error('Could not save the name')
+      return real(method, params)
+    }
+    await click(button('Use its own name, Studio'))
+    expect(host.querySelector('[role="alert"].device-nickname-error')?.textContent).toBe('Could not save the name')
+  })
+
   it('cancels with Escape, saving nothing', async () => {
     const d = withNicknames([device({ node: 'n1' })])
     await mount()

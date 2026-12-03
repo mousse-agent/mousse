@@ -29,7 +29,7 @@ export interface NetLocalService {
  * service. Without it both go to NetService, as before the engine.
  */
 export interface NetBridgeRoutes {
-  peers: { nodes(): Promise<unknown> }
+  peers: { nodes(): Promise<unknown>; nicknameKey?(node: NodeId | 'self'): NodeId | 'self' }
   /** The names given devices on this computer only (`bridge.nickname`, `bridge.nicknames`). */
   nicknames?: Pick<DeviceNicknames, 'set' | 'view'>
   engine: {
@@ -544,11 +544,13 @@ export function registerNetMethods(
         try {
           if (routes && method === 'bridge.nodes') return await (await routes(binding!.profileId)).peers.nodes()
           if (method === 'bridge.nickname' || method === 'bridge.nicknames') {
-            const nicknames = routes && (await routes(binding!.profileId)).nicknames
-            if (!nicknames) throw new NetError('disabled')
+            const profile = routes && (await routes(binding!.profileId))
+            const nicknames = profile?.nicknames
+            if (!profile || !nicknames) throw new NetError('disabled')
             if (method === 'bridge.nicknames') return nicknames.view()
             const { node, name } = params as { node: NodeId | 'self'; name?: string | null }
-            return nicknames.set(node, name)
+            // This computer's own id is kept as `self`, where every list looks for it.
+            return nicknames.set(profile.peers.nicknameKey?.(node) ?? node, name)
           }
           if (routes && method === 'net.update.there') {
             const { engine } = await routes(binding!.profileId)

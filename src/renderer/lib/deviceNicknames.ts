@@ -15,6 +15,8 @@ export interface DeviceNicknamesView {
  * names this computer. A daemon without nicknames answers nothing, and the computer keeps its own name.
  */
 export async function readSelfNickname(): Promise<void> {
+  // Reads can overlap (a save, a networking change): only the latest one's answer is taken.
+  const read = ++reads
   const profile = useAppStore.getState().profileId
   let view: DeviceNicknamesView | undefined
   try {
@@ -22,10 +24,11 @@ export async function readSelfNickname(): Promise<void> {
   } catch {
     return
   }
-  if (useAppStore.getState().profileId !== profile) return
+  if (read !== reads || useAppStore.getState().profileId !== profile) return
   useAppStore.getState().setSelfNickname(view?.self || undefined)
 }
 
+let reads = 0
 let following = false
 
 /** Keeps this computer's nickname current: once idle after the binding, on a networking change, and on a profile switch. */

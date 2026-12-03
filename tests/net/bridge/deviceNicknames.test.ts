@@ -3,7 +3,7 @@
  * place of the device's own name in every list this computer reads (`bridge.nodes`, the computers whose threads and
  * bots are listed, one device's name), while the list served to another computer keeps the device's own name.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -119,6 +119,26 @@ describe('a device nickname', () => {
     await call('bridge.nickname', { node: DESK, name: null })
     expect(peers.name(DESK)).toBe('Desk')
     expect(((await call('bridge.nodes')) as { nodes: PeerRow[] }).nodes[1]).not.toHaveProperty('realName')
+  })
+
+  it('given to this computer by its own id, is kept as its own name, where every list looks for it', async () => {
+    const nicknames = new DeviceNicknames(profileDir())
+    const peers = directory(nicknames)
+    await ipc(peers, nicknames)('bridge.nickname', { node: SELF, name: 'Home PC' })
+    expect(nicknames.view()).toEqual({ self: 'Home PC', nodes: {} })
+    expect(((await peers.nodes()).nodes[0] as PeerRow).name).toBe('Home PC')
+    // Two devices called Desk, this one by its nickname: each is told apart by its id.
+    nicknames.set('self', 'Desk')
+    const roster = identity({ [SELF]: 'This one', [DESK]: 'Desk' })
+    expect(deviceLabelOf(roster, DESK, (other) => peers.nicknameOf(other))).toBe(`Desk (${DESK.slice(-4)})`)
+  })
+
+  it('never saves over a file of names it could not read', () => {
+    const dir = profileDir()
+    const file = join(dir, 'device-nicknames.json')
+    writeFileSync(file, '{ not json')
+    expect(() => new DeviceNicknames(dir).set(DESK, 'Work desk')).toThrow()
+    expect(readFileSync(file, 'utf8')).toBe('{ not json')
   })
 
   it('is refused for something that is not a device id', async () => {

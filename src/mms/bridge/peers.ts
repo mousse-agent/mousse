@@ -113,16 +113,25 @@ export class PeerDirectory {
   /** The nickname this computer gave `node` (or itself, for `self`), if any. */
   nicknameOf(node: NodeId | typeof SELF_NICKNAME): string | undefined {
     try {
-      return this.options.nicknames?.get(node)
+      return this.options.nicknames?.get(this.nicknameKey(node))
     } catch {
       return undefined
+    }
+  }
+  /** Where `node`'s nickname is kept: this computer's own id is `self`. */
+  nicknameKey(node: NodeId | typeof SELF_NICKNAME): NodeId | typeof SELF_NICKNAME {
+    if (node === SELF_NICKNAME) return node
+    try {
+      return this.options.net.runtime().identity.self()?.node === node ? SELF_NICKNAME : node
+    } catch {
+      return node
     }
   }
   /** A row with its nickname as its name; a `bridge.nodes` row keeps its real name beside it. */
   private named<T extends { node: NodeId; name?: string; self?: boolean }>(row: T): T {
     const nickname = this.nicknameOf(row.self ? SELF_NICKNAME : row.node)
     if (!nickname || nickname === row.name) return row
-    return { ...row, name: nickname, ...('caps' in row && row.name ? { realName: row.name } : {}) }
+    return { ...row, name: nickname, ...('caps' in row ? { realName: row.name || 'Another computer' } : {}) }
   }
 
   /** The engine is on for this profile. */
