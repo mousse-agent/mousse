@@ -282,7 +282,7 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
             </div>
           )}
         {checkouts && checkouts.length > 1 && (
-          <ComposerCheckoutPicker checkouts={checkouts} workspace={workspace} disabled={disabled} onChange={onChange} />
+          <ComposerCheckoutPicker checkouts={checkouts} workspace={workspace} disabled={disabled} readsGit={readsGit} onChange={onChange} />
         )}
         {/* Branches and worktrees are of a Git project: shown once its folder is known to be a repository. */}
         {repo === 'yes' && <ComposerWorkspaceMenu workspace={workspace} git={git} disabled={disabled} onChange={onChange} />}
@@ -318,10 +318,11 @@ export function ComposerThreadSettings({ workspace, disabled, device, checkouts,
   )
 }
 
-function ComposerCheckoutPicker({ checkouts, workspace, disabled, onChange }: {
+function ComposerCheckoutPicker({ checkouts, workspace, disabled, readsGit, onChange }: {
   checkouts: readonly Project[]
   workspace: ComposerWorkspace
   disabled: boolean
+  readsGit: boolean
   onChange: (workspace: ComposerWorkspace) => void
 }) {
   const selected = Math.max(0, checkouts.findIndex((checkout) => checkout.id === workspace.projectId))
@@ -361,7 +362,7 @@ function ComposerCheckoutPicker({ checkouts, workspace, disabled, onChange }: {
                 <Folder size={16} aria-hidden="true" />
                 <span className="composer-workspace-checkout-row">
                   <span>{folders[checkout.id].label}</span>
-                  <CheckoutDetails checkout={checkout} />
+                  <CheckoutDetails checkout={checkout} readsGit={readsGit} />
                 </span>
                 {index === selected && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
               </button>
@@ -373,9 +374,11 @@ function ComposerCheckoutPicker({ checkouts, workspace, disabled, onChange }: {
   )
 }
 
-function CheckoutDetails({ checkout }: { checkout: Project }) {
-  const branch = useProjectGit(checkout.id).branches?.current
-  return <span className="composer-workspace-menu-hint">{shortenPathMiddle(shortPath(checkout.path), 38)}{branch ? ` · ${branch}` : ''}</span>
+function CheckoutDetails({ checkout, readsGit }: { checkout: Project; readsGit: boolean }) {
+  const unavailable = checkout.offline || checkout.notShared
+  const branch = useProjectGit(readsGit && !unavailable ? checkout.id : undefined).branches?.current
+  const detail = checkout.offline ? 'Offline' : checkout.notShared ? 'Not shared' : branch
+  return <span className="composer-workspace-menu-hint">{shortenPathMiddle(shortPath(checkout.path), 38)}{detail ? ` · ${detail}` : ''}</span>
 }
 
 /** The project folder's Git state from the shared store (the side card reads the same entry); nothing without a project. */

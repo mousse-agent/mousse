@@ -2219,7 +2219,9 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
 
   const toolbarGroups = useMemo(() => groupProjects(toolbarProjects), [toolbarProjects])
   const selectedGroup = toolbarGroups.groups.find((group) => group.id === toolbarGroups.groupOf.get(workspace.projectId ?? ''))
-  const availableCheckouts = selectedGroup?.members.filter((checkout) => !checkout.offline && !checkout.notShared)
+  // Keep the current folder visible if it becomes unavailable, so the draft can switch to an available sibling.
+  const checkoutChoices = selectedGroup?.members.filter((checkout) =>
+    checkout.id === workspace.projectId || (!checkout.offline && !checkout.notShared))
 
   const pickToolbarProject = (next: ComposerWorkspace) => {
     const group = toolbarGroups.groups.find((entry) => entry.id === next.projectId)
@@ -2695,7 +2697,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             workspace={workspace}
             disabled={workspaceLocked}
             device={composerDevice}
-            checkouts={availableCheckouts?.some((checkout) => checkout.id === workspace.projectId) ? availableCheckouts : undefined}
+            checkouts={checkoutChoices}
             onChange={pickDraftProject}
             onPrivateChange={(localOnly) =>
               setComposerWorkspaceDraft(activeThreadId, workspaceWithPrivate(workspace, localOnly, projects.filter((entry) => !entry.node), privateDefaultMs))}
