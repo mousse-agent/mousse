@@ -79,7 +79,8 @@ jobs:
       - name: Install the helpers' build libraries, GCC 14 and xvfb
         run: |
           # Ubuntu's mirrors and the toolchain PPA fail now and then (a 503, a mirror mid-sync).
-          # Try each apt step a few times before failing the job.
+          # Try each apt step a few times before failing the job. --error-on=any makes apt-get update
+          # fail when an index does not download; otherwise it exits 0 and installs from stale indexes.
           retry() {
             for attempt in 1 2 3 4; do
               "$@" && return 0
@@ -89,7 +90,7 @@ jobs:
             done
           }
           retry sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
-          retry sudo apt-get update
+          retry sudo apt-get update --error-on=any
           retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
