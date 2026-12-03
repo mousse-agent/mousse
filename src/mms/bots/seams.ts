@@ -265,7 +265,7 @@ export interface BotToolHost {
     /**
      * A message thread `threadId`, which bot `botId` started, sends the bot while it works (`message_parent`): a notice
      * turn in the bot's chat, keyed by `requestKey` so a retry replays. `tagged`: the thread did not start the bot; the
-     * person tagged the bot in the message that opened the thread's turn (`thread_send` to `bot:<id>`). Throws, with why
+     * person tagged the bot in that thread (`thread_send` to `bot:<id>`). Throws, with why
      * in words for the thread, when it can't be sent. `from`: the other computers whose person wrote that turn
      * (`run.sent_from`); each must reach the bot here (`bots_off_there`, `bot_not_shared` when not). Absent: threads here
      * can't message their bot.

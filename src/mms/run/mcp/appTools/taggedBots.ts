@@ -1,18 +1,12 @@
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import type { Nodes, Root } from 'mdast'
+import { policyOrigin } from '../../../harness/policy'
 import { BOT_TAG } from '../../../../shared/botLink'
 import { parseQualifiedId } from '../../../../shared/threadRef'
-import type { ChatMessage } from '../../../../shared/types'
 import { startedByPerson } from '../../approvalRights'
-import type { RunRecord } from '../../types'
-
-/**
- * The bots a person tagged in a thread's turn (`[@Name](mousse://bot/<id>)`, `shared/botLink.ts`): the only bots a
- * thread's agent may message (`thread_send` to `bot:<id>`) besides the bot that started its thread. A tag grants this
- * for the turn it opens alone, and only when a person started that turn: the person's own message, not one an agent,
- * a bot, a schedule or a notice wrote. Inserting or sending a tag sends the bot nothing.
- */
+import type { RunEngine } from '../../RunEngine'
+import type { AppToolHost } from './host'
 
 /** A bot a tag names: the id as the tag wrote it, and the name it was tagged by. */
 export interface TaggedBot {
@@ -47,21 +41,26 @@ export function botTagsIn(text: string): TaggedBot[] {
 }
 
 /**
- * The message a person wrote that opened run `runId`: the first visible user message of that turn, written by no
- * agent and no schedule, carrying no notice. Undefined when there is none, or the run was not a person's.
+ * Derive thread-wide reach from saved messages and runs, including after a restart. Only the person's opening
+ * message of a turn grants reach. Keep the latest tag per bot and its run so sends can check the tagging device.
  */
-function personMessageOf(run: RunRecord, origin: string, messages: readonly ChatMessage[]): ChatMessage | undefined {
-  if (run.outcome?.sentByAgent || !startedByPerson({ origin, source: run.source, sentByOwner: run.outcome?.sentByOwner === true })) return undefined
-  const first = messages.find((message) => message.role === 'user' && message.turnId === run.runId)
-  if (!first || first.origin || first.scheduled || first.subagentNotice || first.backgroundNotice || first.settleNotice || first.questionAnswers) return undefined
-  return first
-}
-
-/** The bots the person tagged in the message that opened run `run` (`origin`: its binding's), or none. */
-export function ownerTaggedBots(run: RunRecord | null | undefined, origin: string | undefined, messages: readonly ChatMessage[]): TaggedBot[] {
-  if (!run || !origin) return []
-  const message = personMessageOf(run, origin, messages)
-  return message ? botTagsIn(message.content) : []
+export function taggedBotsOf(host: Pick<AppToolHost, 'threadMessages'>, engine: RunEngine, threadId: string): Array<TaggedBot & { runId: string }> {
+  const tagged = new Map<string, TaggedBot & { runId: string }>()
+  const seenTurns = new Set<string>()
+  for (const message of host.threadMessages?.(threadId) ?? []) {
+    const { turnId } = message
+    if (message.role !== 'user' || message.hidden || !turnId || seenTurns.has(turnId)) continue
+    seenTurns.add(turnId)
+    if (message.origin || message.scheduled || message.subagentNotice || message.backgroundNotice || message.settleNotice || message.questionAnswers || message.steered || message.notSent) continue
+    const tags = botTagsIn(message.content)
+    if (!tags.length) continue
+    const run = engine.getRun(turnId)
+    if (run?.threadId !== threadId || run.outcome?.sentByAgent) continue
+    const binding = engine.bindingForRun(turnId)
+    if (!binding || !startedByPerson({ origin: policyOrigin(binding.policy), source: run.source, sentByOwner: run.outcome?.sentByOwner })) continue
+    for (const tag of tags) tagged.set(tag.botId, { ...tag, runId: turnId })
+  }
+  return [...tagged.values()]
 }
 
 /**
