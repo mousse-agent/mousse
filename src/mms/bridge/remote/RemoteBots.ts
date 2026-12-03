@@ -1457,7 +1457,8 @@ export function remoteBotMethods(options: {
       // its bot level not Off, the bot's Devices include it), and the turn is held to the narrower limit. It only
       // narrows: the calling computer was checked as it always is.
       let limit = limitOf(context)
-      for (const node of (p.from as string[] | undefined) ?? []) {
+      const writers = p.from as string[] | undefined
+      for (const node of writers ?? []) {
         admit(node, 'use')
         reachable(botId(p), { ...context, caller: { ...context.caller, node } } as RpcContext)
         let theirs: PermissionMode | null = 'ask'
@@ -1477,7 +1478,7 @@ export function remoteBotMethods(options: {
           thread: { node: context.caller.node, threadId: thread.id, title: thread.title },
           message: p.message as string,
           messageId: p.clientRequestId as string,
-          from: { limit, node: context.caller.node }
+          from: { limit, node: context.caller.node, ...(writers ? { checkedWriters: writers } : {}) }
         })
       } catch (error) {
         refusal(error)

@@ -550,6 +550,26 @@ describe('the ledger in the bot engine', () => {
     expect(turns()).toHaveLength(1)
     expect(turns()[0]!.trigger).toMatchObject({ owner: { limit: 'ask', node: STUDIO } })
   })
+
+  it('withdraws a queued tagged message when any required device loses access', async () => {
+    const studio = 'nod_00000000000000000000000002'
+    const laptop = 'nod_00000000000000000000000003'
+    f.host.deviceLevel = () => 'use'
+    f.host.deviceLimit = (_botId, node) => node === studio ? 'ask' : 'accept_edits'
+    const busy = await f.bots.enqueueChat(botId, 'wake:busy', 'Earlier notice')
+    const { payload } = await start(f, busy.id)
+    await f.bots.threadMessage(botId, 't9', { message: 'Please follow up.', title: 'Desk', requestKey: 'k2', tagged: true, from: [studio, laptop] })
+    await f.bots.threadMessage(botId, 't9', { message: 'Also check the tests.', title: 'Desk', requestKey: 'k3', tagged: true, from: [studio, laptop] })
+    const queued = f.store.laneActivations(botId, 'chat', ['queued'])
+    expect(queued.map((row) => row.idempotencyKey)).toEqual(['threadmsg:t9:k2', 'threadmsg:t9:k3'])
+
+    expect(await f.bots.service.withdrawQueued((_botId, node) => node === laptop)).toBe(2)
+    await finish(f, payload)
+    for (const row of queued) {
+      expect(f.store.activation(row.id)?.status).toBe('cancelled')
+      expect(f.store.lastMainDispatch(row.id)).toBeUndefined()
+    }
+  })
 })
 
 describe('wake-ups and thread notices stay out of the chat', () => {

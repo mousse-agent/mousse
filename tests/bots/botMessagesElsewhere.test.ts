@@ -388,6 +388,21 @@ describe("a thread's message to a bot its person tagged, on another computer (bo
       expect(turn!.trigger).toMatchObject({ owner: { limit: 'ask', node: laptop.node } })
     })
 
+    it('withdraws a queued message when the third computer loses access', async () => {
+      pc.third.set(STUDIO, { level: 'use', hidden: new Set(), limit: 'ask' })
+      const busy = await pc.f.bots.enqueueChat(alpha, 'wake:busy', 'Earlier notice')
+      const { payload } = await start(pc.f, busy.id)
+      await tellFrom('k1')
+      const [queued] = threadTurns()
+      expect(queued?.status).toBe('queued')
+
+      pc.third.get(STUDIO)!.hidden.add(alpha)
+      expect(await pc.f.bots.service.withdrawQueued((botId, node) => pc.third.get(node)?.hidden.has(botId) === true)).toBe(1)
+      await finish(pc.f, payload)
+      expect(threadTurns()[0]?.status).toBe('cancelled')
+      expect(pc.f.store.lastMainDispatch(queued!.id)).toBeUndefined()
+    })
+
     it.each([
       ['bots_off_there', { level: 'off' as BotLevel, hidden: new Set<string>(), limit: 'accept_edits' as PermissionMode }],
       ['bot_not_shared', { level: 'use' as BotLevel, hidden: new Set<string>(['ALPHA']), limit: 'accept_edits' as PermissionMode }]
