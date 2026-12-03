@@ -29,7 +29,7 @@ import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
-import { ReplyImageMessage, ReplyImageThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
@@ -2408,7 +2408,7 @@ export const MessageList = memo(function MessageList({
 
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
-    <ReplyImageThread.Provider value={threadId ?? null}>
+    <TranscriptThread.Provider value={threadId ?? null}>
     <ImageGalleryProvider images={threadImages}>
     <div
       className="an-message-list-wrap relative flex-1 min-h-0 flex flex-col"
@@ -2541,7 +2541,7 @@ export const MessageList = memo(function MessageList({
     )}
     </div>
     </ImageGalleryProvider>
-    </ReplyImageThread.Provider>
+    </TranscriptThread.Provider>
     </ToolOpenContext.Provider>
   );
 });

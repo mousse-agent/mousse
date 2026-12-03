@@ -13,8 +13,8 @@ import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
 
-/** The thread a transcript shows, for the pictures its replies name by path. */
-export const ReplyImageThread = createContext<string | null>(null);
+/** The thread a transcript shows, for files its messages name by path. */
+export const TranscriptThread = createContext<string | null>(null);
 /** The reply a text belongs to: a thread of another computer hands over a picture by the reply that shows it. */
 export const ReplyImageMessage = createContext<string | null>(null);
 
@@ -27,7 +27,7 @@ export const ReplyImageMessage = createContext<string | null>(null);
  * window; an `http:` one shows as a link. Anything else shows its alt text, marked as not shown.
  */
 export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
-  const threadId = useContext(ReplyImageThread);
+  const threadId = useContext(TranscriptThread);
   const messageId = useContext(ReplyImageMessage);
   const source = botImageSource(src);
   if (source.kind === "file") {
