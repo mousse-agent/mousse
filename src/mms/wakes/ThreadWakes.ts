@@ -146,10 +146,7 @@ export class ThreadWakes {
     if (!brief) throw new ThreadWakeError('A wake-up needs a brief: what you will do then.')
     if (brief.length > MAX_WAKE_BRIEF_CHARS) throw new ThreadWakeError(`Keep the brief to ${MAX_WAKE_BRIEF_CHARS.toLocaleString('en-US')} characters: say what to do more briefly, then try again.`)
     let event: ThreadWake['event'] = null
-    let dueAt: string
     if (input.event) {
-      const deadline = wakeDeadline(this.now(), input.hours)
-      if (!deadline) throw new ThreadWakeError('hours must be positive and give a valid date.')
       let checked: ThreadWake['event'] | { problem: string }
       if (input.event.kind === 'thread') {
         if (input.event.threadId === threadId) throw new ThreadWakeError('That is this thread. To carry on after this turn, wake at a time (inMinutes).')
@@ -159,17 +156,23 @@ export class ThreadWakes {
       }
       if ('problem' in checked) throw new ThreadWakeError(checked.problem)
       event = checked
+    }
+    const now = this.now()
+    const setAt = new Date(now).toISOString()
+    let dueAt: string
+    if (event) {
+      const deadline = wakeDeadline(now, input.hours)
+      if (!deadline) throw new ThreadWakeError('hours must be positive and give a valid date.')
       dueAt = deadline
     } else {
       const due = Date.parse(input.dueAt ?? '')
       if (!Number.isFinite(due)) throw new ThreadWakeError('A wake-up needs a time or something to wait for.')
-      if (due < this.now() - 60_000) throw new ThreadWakeError('That time has passed. Pick a time from now on.')
-      dueAt = new Date(Math.max(due, this.now())).toISOString()
+      if (due < now - 60_000) throw new ThreadWakeError('That time has passed. Pick a time from now on.')
+      dueAt = new Date(Math.max(due, now)).toISOString()
     }
-    const key = pendingWakeKey(brief, event, dueAt)
-    const pending = this.record.wakes.find((wake) => wake.threadId === threadId && pendingWakeKey(wake.brief, wake.event, wake.dueAt) === key)
+    const key = pendingWakeKey(brief, event, dueAt, setAt)
+    const pending = this.record.wakes.find((wake) => wake.threadId === threadId && pendingWakeKey(wake.brief, wake.event, wake.dueAt, wake.setAt) === key)
     if (pending) throw new ThreadWakeError(`This same wake-up is already pending (${pending.id}).`)
-    const setAt = new Date(this.now()).toISOString()
     const wake: ThreadWake = { id: `wake-${randomUUID().slice(0, 8)}`, threadId, brief, setAt, dueAt, event }
     this.record.wakes.push(wake)
     this.persist()

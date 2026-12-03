@@ -76,15 +76,16 @@ export function watcherHow(fired: Extract<BotWakeFired, { kind: 'watcher' }>): s
 }
 
 /**
- * What makes two pending wakes duplicates: the brief and the time or event they wait for. An event's deadline and
- * observation baseline do not distinguish two waits on the same event.
+ * What makes two pending wakes duplicates: the brief and the time or event they wait for. For an event, compare the
+ * requested wait duration so a retry a little later still matches the first request.
  */
-export function pendingWakeKey(brief: string, event: BotWakeEvent | null, dueAt: string): string {
+export function pendingWakeKey(brief: string, event: BotWakeEvent | null, dueAt: string, setAt: string): string {
   const words = brief.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
   if (!event) return JSON.stringify([words, 'time', dueAt])
+  const waitMs = Date.parse(dueAt) - Date.parse(setAt)
   switch (event.kind) {
-    case 'thread': return JSON.stringify([words, event.kind, event.threadId, event.runId])
-    case 'pr': return JSON.stringify([words, event.kind, event.repo.toLowerCase(), event.number, event.on ?? 'merged'])
+    case 'thread': return JSON.stringify([words, event.kind, event.threadId, event.runId, waitMs])
+    case 'pr': return JSON.stringify([words, event.kind, event.repo.toLowerCase(), event.number, event.on ?? 'merged', waitMs])
     case 'watcher': return JSON.stringify([words, event.kind, event.command, event.match, event.minutes])
   }
 }

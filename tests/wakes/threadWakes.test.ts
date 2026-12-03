@@ -171,10 +171,13 @@ describe('thread wake-ups', () => {
     const input = { brief: 'Check CI', event: { kind: 'pr' as const, repo: 'acme/app', number: 12, on: 'checks' as const } }
     for (let i = 0; i < 5; i++) {
       const scheduled = await h.wakes.add('t1', input)
+      h.clock.now += 1
       await expect(h.wakes.add('t1', input)).rejects.toThrow('already pending')
       expect(h.wakes.cancel('t1', scheduled.wakeId)).toBe(true)
     }
     await h.wakes.add('t1', input)
+    const longer = await h.wakes.add('t1', { ...input, hours: 48 })
+    expect(h.wakes.cancel('t1', longer.wakeId)).toBe(true)
     await h.wakes.add('t2', input)
     await h.wakes.add('t1', { ...input, event: { ...input.event, on: 'merged' } })
     h.setPr({ state: 'open', headSha: 'abc', checkRuns: [{ name: 'build', state: 'passing' }] })

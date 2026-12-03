@@ -13207,25 +13207,26 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.store.workWait(from)?.status === 'waiting') throw new BotEngineError('invalid_params', 'This work already has a wait. End your turn; it carries on by itself.')
     }
     const chain = this.wakeAllowance(botId, from, workWait)
+    const event = input.event ? await this.checkedWakeEvent(botId, input.event) : null
+    const now = this.now()
+    const createdAt = new Date(now).toISOString()
     let dueAt: string
-    let event: BotWakeEvent | null = null
-    if (input.event) {
-      event = await this.checkedWakeEvent(botId, input.event)
-      const deadline = wakeDeadline(this.now(), input.hours)
+    if (event) {
+      const deadline = wakeDeadline(now, input.hours)
       if (!deadline) throw new BotEngineError('invalid_params', 'hours must be positive and give a valid date.')
       dueAt = deadline
     } else {
       const due = Date.parse(input.dueAt ?? '')
       if (!Number.isFinite(due)) throw new BotEngineError('invalid_params', 'A wake-up needs a time or something to wait for.')
-      if (due < this.now() - 60_000) throw new BotEngineError('invalid_params', 'That time has passed. Pick a time from now on.')
-      dueAt = new Date(Math.max(due, this.now())).toISOString()
+      if (due < now - 60_000) throw new BotEngineError('invalid_params', 'That time has passed. Pick a time from now on.')
+      dueAt = new Date(Math.max(due, now)).toISOString()
     }
     const wakeId = `rem_${randomUUID()}`
     this.store.db.transaction(() => {
       if (workWait && (this.store.activation(from)?.status !== 'running' || this.store.workWait(from)?.status === 'waiting')) throw new BotEngineError('invalid_params', 'This work already waits or has ended. End your turn.')
       this.wakeAllowance(botId, from, workWait)
-      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt)
-      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt: this.store.now(), wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
+      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks)
+      this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ...(workWait ? { workId: from } : {}), device: this.deviceOfId(botId, from) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
@@ -13271,15 +13272,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** A matching pending wake already covers this wait, including a wake held by an older build. */
-  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string): void {
-    const key = pendingWakeKey(brief, event, dueAt)
-    const pending = this.store.waitingReminders(botId).find((wake) => wake.wake && !wake.workId &&
-      !(wake.event?.kind === 'watcher' && wake.fired) && pendingWakeKey(wake.text, wake.event, wake.dueAt) === key)
+  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[]): void {
+    const key = pendingWakeKey(brief, event, dueAt, createdAt)
+    const askKey = (bindings: unknown) => ownerAskBindingsOf(bindings).map((binding) => JSON.stringify(binding)).sort().join('\n')
+    const asks = askKey(ownerAsks)
+    const pending = this.store.waitingReminders(botId).find((wake) => wake.wake && !wake.workId && !wake.fired &&
+      pendingWakeKey(wake.text, wake.event, wake.dueAt, wake.createdAt) === key && askKey(wake.ownerAsks) === asks)
     if (pending) throw new BotEngineError('wake_pending', `This same ${event?.kind === 'watcher' ? 'background command' : 'wake-up'} is already pending (${pending.id}).`)
     if (this.store.heldChainSteps(botId).some((hold) => {
       if (hold.kind !== 'wake') return false
       const wake = hold.payload as HeldWake
-      return pendingWakeKey(wake.brief, wake.event, wake.dueAt) === key
+      return pendingWakeKey(wake.brief, wake.event, wake.dueAt, hold.createdAt) === key && askKey(wake.ownerAsks) === asks
     })) throw new BotEngineError('wake_pending', 'This same wake-up already waits for your owner.')
   }
 
@@ -13351,9 +13354,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // limit, as a backstop for a process that never reported.
     const unavailable = input.sandbox.kind === 'unavailable'
     const dueAt = new Date(this.now() + (unavailable ? HELD_LAUNCH_MS : limitMs + 2 * 60_000)).toISOString()
-    this.refusePendingWake(botId, brief, event, dueAt)
+    const createdAt = this.store.now()
+    this.refusePendingWake(botId, brief, event, dueAt, createdAt)
     const request = this.ownerMessageOf(from) ?? (setting.trigger.kind === 'work' ? setting.trigger.replyTo : undefined)
-    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt: this.store.now(), wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, device: this.deviceOfId(botId, from) })
+    this.store.insertReminder({ id: watcherId, botId, dueAt, text: brief, work: null, replyTo: request ?? null, createdAt, wake: true, event: unavailable ? { ...event, held: true } : event, chain, exchange: this.exchangeOf(setting), ownerSet: false, device: this.deviceOfId(botId, from) })
     const until = new Date(this.now() + limitMs).toISOString()
     const keep = (held: boolean) => {
       if (!receiptKey) return
