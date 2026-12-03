@@ -2,43 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "antigravity-context-usage",
-      "session": "Animatrix-84299a",
-      "machine": "Animatrix",
-      "branch": "antigravity-context-usage",
-      "paths": [
-        "src/mms/harness/acp/session.ts",
-        "src/mms/harness/drivers/acp/adapter.ts",
-        "src/mms/harness/drivers/antigravity.ts",
-        "src/mms/harness/adapter.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/components/ComposerFooter.tsx",
-        "src/renderer/components/ContextUsagePopover.tsx",
-        "src/shared/types.ts",
-        "tests/antigravityOrchestrator.test.ts",
-        "tests/renderer/composerCompactNow.test.ts"
-      ],
-      "claimedAt": "2026-12-02T08:03:16.872Z",
-      "expiresAt": "2026-12-02T10:03:16.872Z"
-    },
-    {
-      "task": "antigravity-mcp-tool-discovery",
-      "session": "Animatrix-aeb4ed",
-      "machine": "Animatrix",
-      "branch": "antigravity-mcp-tool-discovery",
-      "paths": [
-        "src/mms/run/mcp/MousseMcpServer.ts",
-        "src/mms/run/mcp/antigravityToolDiscovery.ts",
-        "src/mms/run/mcp/instructions.ts",
-        "src/mms/run/mcp/appTools/registry.ts",
-        "src/mms/harness/acp/presets/antigravity/AntigravityProviderService.ts",
-        "tests/run/mousseMcpServer.test.ts"
-      ],
-      "claimedAt": "2026-12-02T08:03:40.575Z",
-      "expiresAt": "2026-12-02T10:07:49.246Z"
-    },
-    {
       "task": "bot-checklist-open-items",
       "session": "Animatrix-cb15e9",
       "machine": "Animatrix",
@@ -78,6 +41,17 @@
       ],
       "claimedAt": "2026-12-02T19:15:54.491Z",
       "expiresAt": "2026-12-02T21:15:54.491Z"
+    },
+    {
+      "task": "mousse/mousse-regenerate-title-dedupe",
+      "session": "Animatrix-9502f6",
+      "machine": "Animatrix",
+      "branch": "mousse/mousse-regenerate-title-dedupe",
+      "paths": [
+        "src/shared/threadTitleText.ts"
+      ],
+      "claimedAt": "2026-12-03T10:25:15.487Z",
+      "expiresAt": "2026-12-03T12:25:15.487Z"
     },
     {
       "task": "new-thread-project-checkout",
