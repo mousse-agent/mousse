@@ -155,7 +155,7 @@ describe('thread addresses', () => {
     expect(notes(writer)).toEqual([])
   })
 
-  it('bot: from an ordinary thread reads only the thread record, never the bots\' store', async () => {
+  it('bot: from an ordinary thread reads the owner\'s bots by name, never a bot\'s turn', async () => {
     const activationOf = vi.fn(() => undefined)
     const list = vi.fn(() => [])
     const { send, threads } = await family({ bots: () => ({ host: { activationOf, bots: { list } } }) as never })
@@ -163,7 +163,8 @@ describe('thread addresses', () => {
     threads.set('parent', { ...threads.get('parent')!, startedByBot: { botId: 'bot-pip', name: 'Pip' } })
     expect(await denied(send('parent', { thread: 'bot:Pip', content: 'hi', intent: 'note' }))).toMatchObject({ refused: { code: 'unavailable' } })
     expect(activationOf).not.toHaveBeenCalled()
-    expect(list).not.toHaveBeenCalled()
+    // Any of the owner's bots may be named, tagged or not: the list is read, every bot in it.
+    expect(list).toHaveBeenCalledWith('')
   })
 
   it('which bots bot: may name follows the turn: a bot turn needs bot_send, its work\'s subagent too', () => {

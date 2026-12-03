@@ -110,5 +110,6 @@
   { "file": "tests/renderer/warmStartApp.test.ts", "test": "says Connecting… in its composer, with its controls out of reach", "issue": 2355, "how": "the controls lack Send message (expected [ …(5) ] to include 'Send message'), on master too" },
   { "file": "tests/bots/botPageChecks.test.ts", "test": "a symlink in the run directory cannot redirect the page write", "issue": 2444, "how": "writePageChange writes through the symlink instead of throwing, on master too", "platform": "win32" },
   { "file": "tests/bots/memory/botAvailableHistory.test.ts", "test": "guards complete names before cutting them and keeps each name on its own line", "issue": 2444, "how": "ENOENT: Windows can't create a file whose name has a line break, on master too", "platform": "win32" },
-  { "file": "tests/bots/memory/botAvailableHistory.test.ts", "test": "quotes exact openable names and escapes separators, quotes and line breaks inside each entry", "issue": 2444, "how": "ENOENT: Windows can't create a file named <draft>.md, on master too", "platform": "win32" }
+  { "file": "tests/bots/memory/botAvailableHistory.test.ts", "test": "quotes exact openable names and escapes separators, quotes and line breaks inside each entry", "issue": 2444, "how": "ENOENT: Windows can't create a file named <draft>.md, on master too", "platform": "win32" },
+  { "file": "tests/bots/botHelloCeiling.test.ts", "test": "on Codex and Pi, the chat lane stays under the ceiling", "issue": 2444, "how": "the chat lane measures 65104 characters against the 65000 ceiling, on master too" }
 ]

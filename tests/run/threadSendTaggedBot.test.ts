@@ -1,7 +1,8 @@
 /**
- * `thread_send` to `bot:<id>` from a thread's agent reaches a bot the person tagged in that thread, through the
- * same port as `message_parent` (`BotToolHost.jobs.message`, `tagged`). The tag is the only authority: no other bot, none
- * in a message a person did not write, none Markdown shows as text (code, fenced or inline, or escaped). A bot of another
+ * `thread_send` to `bot:<name>` from a thread's agent reaches any of the owner's bots, tagged in that thread or not,
+ * through the same port as `message_parent` (`BotToolHost.jobs.message`, `tagged`). A bot the owner doesn't have is
+ * unknown, and work a webhook started reaches only a bot the person tagged (none in a message a person did not write,
+ * none Markdown shows as text: code, fenced or inline, or escaped). A bot of another
  * computer goes to that computer by its exact id (`jobs.messageElsewhere`), never to a bot here of the same name. A turn
  * a person on another computer wrote names that computer (as the run's log recorded it) to the bot's computer, which
  * checks it; a remote device's turn that names none sends nothing. The deliveries themselves are in
@@ -23,7 +24,7 @@ const said = (turnId: string, content: string, patch: Partial<ChatMessage> = {})
 type Message = NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['message']>
 type MessageElsewhere = NonNullable<NonNullable<BotAppToolDeps['host']['jobs']>['messageElsewhere']>
 
-describe('thread_send to a bot the person tagged', () => {
+describe('thread_send to one of the owner\'s bots', () => {
   let fx: DelegationFixture | undefined
   afterEach(() => {
     fx?.dispose()
@@ -70,7 +71,7 @@ describe('thread_send to a bot the person tagged', () => {
           '    [@Indented](mousse://bot/b-indented)'
         ].join('\n'))
       ],
-      job: [said(oldRun, 'Copied: [@Old](mousse://bot/b-old)'), said(runs.job, 'Carry on.')],
+      job: [said(oldRun, 'Copied: [@Old](mousse://bot/b-old)'), said(runs.job, `Carry on, [@Pilot](mousse://bot/${SELF}:b1).`)],
       relay: [said(runs.relay, `Tell ${tags}.`, { origin: { kind: 'agent', threadId: 'desk' } as never })],
       sched: [said(runs.sched, `Tell ${tags}.`)],
       phone: [said(runs.phone, `Tell ${tags}.`)]
@@ -87,7 +88,12 @@ describe('thread_send to a bot the person tagged', () => {
     const message = vi.fn<Message>(async (botId) => ({ bot: botId === 'b-alpha' ? 'Alpha' : 'Beacon', replayed: false }))
     const messageElsewhere = vi.fn<MessageElsewhere>(async () => ({ bot: 'Comet on LAPTOP', replayed: false }))
     const fake = fakeAppToolHost({ threadMeta: (id) => threads.get(id), threadMessages: (id) => messages[id] ?? [], selfNode: () => SELF, runSentFrom: (_threadId, runId) => (runId in sentFrom ? sentFrom[runId] : []), showAgentAction: vi.fn() })
-    const deps = { host: { activationOf: () => undefined, jobs: { open: vi.fn(), message, messageElsewhere } } } as unknown as BotAppToolDeps
+    // The owner's bots, as the bot port lists them: Old, Quoted and the rest of the tags name none of them.
+    const ownerBots = [
+      { botId: 'b-alpha', name: 'Alpha' }, { botId: 'b-beacon', name: 'Beacon' }, { botId: 'b-other', name: 'Other' },
+      { botId: 'b1', name: 'Pilot' }, { botId: `${LAPTOP}:far`, name: 'Comet', computer: 'LAPTOP' }, { botId: `${LAPTOP}:quiet`, name: 'Quiet', computer: 'LAPTOP' }
+    ]
+    const deps = { host: { activationOf: () => undefined, jobs: { open: vi.fn(), message, messageElsewhere }, bots: { list: (except: string) => ownerBots.filter((bot) => bot.botId !== except) } } } as unknown as BotAppToolDeps
     const connect = () => {
       const { registry, turns, request } = appToolRegistry(f.engine, fake.host, { bots: () => deps })
       for (const [threadId, runId] of Object.entries(runs)) turns.register(appTurn({ threadId, runId }))
@@ -113,16 +119,32 @@ describe('thread_send to a bot the person tagged', () => {
     { name: 'a bot tagged in a fenced code block', from: 'desk', address: 'bot:b-fenced', reason: 'unknown_address' },
     { name: 'a bot tagged in an indented code block', from: 'desk', address: 'bot:b-indented', reason: 'unknown_address' },
     { name: 'an escaped tag', from: 'desk', address: 'bot:b-escaped', reason: 'unknown_address' },
-    { name: 'a bot nobody tagged', from: 'desk', address: 'bot:b-other', reason: 'unknown_address' },
-    { name: 'a tag from a different thread in copied history', from: 'job', address: 'bot:b-old', reason: 'unknown_address' },
-    { name: 'a tag in another agent\'s message', from: 'relay', address: 'bot:b-alpha', reason: 'unknown_address' },
-    { name: 'a tag in a scheduled prompt', from: 'sched', address: 'bot:b-alpha', reason: 'unknown_address' },
-    { name: 'the bot that started the thread, untagged', from: 'job', address: 'bot:b1', reason: 'bot_not_tagged' }
+    { name: 'a bot the owner doesn\'t have, tagged in copied history', from: 'job', address: 'bot:b-old', reason: 'unknown_address' },
+    { name: 'an untagged bot from work a webhook started (a tag in its prompt counts for nothing)', from: 'sched', address: 'bot:b-alpha', reason: 'started_by_webhook' },
+    { name: 'the bot that started the thread', from: 'job', address: 'bot:b1', reason: 'own_bot' },
+    { name: 'the bot that started the thread, tagged with this computer\'s qualified id', from: 'job', address: `bot:${SELF}:b1`, reason: 'unknown_address' }
   ] as const)('$name is refused and nothing is sent', async ({ from, address, reason }) => {
     const { call, message } = await world()
     const refusal = await denied(call('thread_send', from, { thread: address, content: 'Hello.' }))
     expect(refusal?.details).toMatchObject({ reason })
     expect(message).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'a bot nobody tagged, by its name', from: 'desk', address: 'bot:Other', botId: 'b-other', bot: 'Beacon' },
+    { name: 'a bot tagged only in another agent\'s message', from: 'relay', address: 'bot:alpha', botId: 'b-alpha', bot: 'Alpha' },
+    { name: 'a bot nobody tagged, from a thread a bot started', from: 'job', address: 'bot:Alpha', botId: 'b-alpha', bot: 'Alpha' }
+  ] as const)('$name is reached without a tag', async ({ from, address, botId, bot }) => {
+    const { call, message } = await world()
+    const sent = JSON.parse((await call('thread_send', from, { thread: address, content: 'Please look.', clientRequestId: 'k9' })).text)
+    expect(sent).toMatchObject({ to: 'bot', bot, botId })
+    expect(message).toHaveBeenCalledWith(botId, from, expect.objectContaining({ message: 'Please look.', requestKey: `thread_send:${from}:k9`, tagged: true }))
+  })
+
+  it('an untagged bot of another computer goes there by its exact id, named by its computer', async () => {
+    const { call, messageElsewhere } = await world()
+    await call('thread_send', 'desk', { thread: 'bot:Quiet', content: 'Plan the trip.', clientRequestId: 'k8' })
+    expect(messageElsewhere).toHaveBeenCalledWith(LAPTOP, 'quiet', 'desk', { message: 'Plan the trip.', title: 'Desk', requestKey: 'thread_send:desk:k8' })
   })
 
   it('reaches a bot tagged in an earlier turn after rebuilding the tool registry', async () => {

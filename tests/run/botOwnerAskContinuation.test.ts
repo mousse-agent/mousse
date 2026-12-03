@@ -511,7 +511,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     return { labels, turn: await w.queuedTurn('botmsg:', w.botId) }
   }
 
-  it('a handoff never reports success without moving the ask: not as a replay of a plain message, not when the recipient\'s queue is full, not joined to a held copy', async () => {
+  it('a handoff never reports success without moving the ask: not as a replay of a plain message, not when the recipient\'s queue is full, and a held copy of an old exchange neither joins nor blocks it', async () => {
     const w = await world()
     const { ui, labels, tapped } = await handoffTap(w)
     const assignee = () => (w.f.bots as unknown as { ownerAsks: { assignee(ask: string): string | undefined } }).ownerAsks.assignee(labels)
@@ -525,10 +525,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     await expect(send('Please take the stop labels.', 'k2', labels)).rejects.toThrow(/too many messages waiting/)
     expect(assignee()).toBe(ui)
     delete (w.f.host as { maxQueuedActivations?: number }).maxQueuedActivations
-    // The same words already wait for the owner's Continue: the handoff doesn't join that copy.
-    w.f.store.holdChainStep(ui, 'message', { to: w.botId, toName: 'Alpha', message: 'Over to you.', sender: { botId: ui, name: 'UIeeyyy', chain: 1 }, messageId: 'held-1', budgetFrom: w.f.store.chainBudgetFrom(ui).seq })
-    await expect(send('Over to you.', 'k3', labels)).rejects.toThrow(/wait for your owner's Continue/)
-    expect(assignee()).toBe(ui)
+    // The same words wait for the owner's Continue from an old exchange: the handoff is a new one, so it neither joins
+    // that copy nor waits behind it. It goes, and the ask moves with it.
+    w.f.store.holdChainStep(ui, 'message', { to: w.botId, toName: 'Alpha', message: 'Over to you.', sender: { botId: ui, name: 'UIeeyyy', chain: 101 }, messageId: 'held-1', budgetFrom: w.f.store.chainBudgetFrom(ui).seq })
+    expect(await send('Over to you.', 'k3', labels)).toEqual({ to: 'Alpha' })
+    expect(assignee()).toBe(w.botId)
   })
 
   it('a call a handed ask\'s turn held for the owner gives its result turn that turn\'s rule: it acts, on the work it was given', async () => {

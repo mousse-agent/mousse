@@ -168,7 +168,7 @@ describe('MCP relay at turn start', () => {
     expect(instructions).toMatch(/one-shot.*wake/i)
     expect(instructions).toMatch(/watch.*monitor_start/i)
     expect(instructions).toMatch(/notify applies only to threads.*bots.*done notice/i)
-    expect(instructions).toMatch(/tagged.*in this thread.*thread_send.*bot:<id>/i)
+    expect(instructions).toMatch(/owner's bots.*thread_send.*bot:<name>.*tagged in this thread or not/i)
   })
 
   it('the session text gains one sentence for the relay, and stays the same without it', () => {
