@@ -524,15 +524,26 @@ export function titleImagesOf(messages: readonly TitleMessage[]): ChatImageAttac
   return primary?.images?.filter((image) => Boolean(image && typeof image.mimeType === 'string' && typeof image.data === 'string' && providerTakesImage(image))) ?? []
 }
 
+function stripImageChips(text: string): string {
+  let out = ''
+  let last = 0
+  for (const chip of findSentChips(text)) {
+    if (chip.kind !== 'image') continue
+    out += text.slice(last, chip.index)
+    last = chip.index + chip.length
+  }
+  return out + text.slice(last)
+}
+
 /**
  * Whether inline images should be attached to a title request for `context`.
  * Images are always attached on first send (no reply yet) and whenever the user's text has no naming signal
- * (image-only, bare greeting, or vague prompt like "fix this"). Once a clear text request also has an assistant
- * reply, post-turn refinement and Regenerate rely on the text and reply so background text inside a screenshot
- * cannot override the user's stated goal.
+ * (image-only, image-chip-only, bare greeting, or vague prompt like "fix this"). Once a clear text request also
+ * has an assistant reply, post-turn refinement and Regenerate rely on the text and reply so background text inside
+ * a screenshot cannot override the user's stated goal.
  */
 export function shouldAttachTitleImages(context: Pick<TitleContext, 'request' | 'reply'>): boolean {
-  return !context.reply?.trim() || !hasNamingSignal(context.request)
+  return !context.reply?.trim() || !hasNamingSignal(stripImageChips(context.request))
 }
 
 export const TITLE_SYSTEM_PROMPT = [

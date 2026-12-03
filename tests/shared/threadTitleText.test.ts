@@ -167,9 +167,12 @@ describe('the prompt', () => {
     [{ request: 'bot thread + info sidecard line alignment' }, true],
     [{ request: '' }, true],
     [{ request: '', reply: 'The modal overlaps the header.' }, true],
+    [{ request: '[image 1: before.png]', reply: 'The modal overlaps the header.' }, true],
+    [{ request: 'fix this [image 1: before.png]', reply: 'The modal overlaps the header.' }, true],
     [{ request: 'fix this', reply: 'Fixed OAuth callback retries.' }, true],
     [{ request: 'hi', reply: 'How can I help?' }, true],
-    [{ request: 'bot thread + info sidecard line alignment', reply: 'Made the bot thread header 6px shorter.' }, false]
+    [{ request: 'bot thread + info sidecard line alignment', reply: 'Made the bot thread header 6px shorter.' }, false],
+    [{ request: 'bot thread + info sidecard line alignment [image 1: before.png]', reply: 'Made the bot thread header 6px shorter.' }, false]
   ] as const)('shouldAttachTitleImages(%j) === %s', (context, expected) => {
     expect(shouldAttachTitleImages(context)).toBe(expected)
   })
