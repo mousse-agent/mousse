@@ -87,7 +87,8 @@ import { useTurnSenders } from '../hooks/useTurnSenders'
 import { usePermissionRequests } from '../hooks/usePermissionRequests'
 import { usePendingQuestions } from '../hooks/usePendingQuestions'
 import { isWaitingPermissionRequest } from '../chat/components/agent-elements/tools/permission-request'
-import { usePendingRequestFocus } from '../stores/chatNavigationStore'
+import { scrollToMessage, usePendingRequestFocus } from '../stores/chatNavigationStore'
+import { clearSentReply, composerReplyFor, replyOpening, restoreUnsentReply, setComposerReply, useComposerReply, withReplyQuote, type ComposerReply } from '../lib/composerReply'
 import { ApprovalNotice, DENY_AND_SEND_LABEL } from './ApprovalNotice'
 import {
   findQuickActionCardForApproval,
@@ -392,6 +393,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   const references = usePane((s) => s.composerReferences[s.activeThreadId ?? '__blank__'] ?? EMPTY_REFERENCES)
   const removeComposerReference = usePane((s) => s.removeComposerReference)
   const clearComposerReferences = usePane((s) => s.clearComposerReferences)
+  // The message the next one replies to, kept per thread (`lib/composerReply.ts`). Reply on a message moves focus to
+  // the composer: `replyFocusKey` counts the presses.
+  const composerReply = useComposerReply(activeThreadId)
+  const [replyFocusKey, setReplyFocusKey] = useState(0)
   const setInput = useCallback((value: string | ((current: string) => string)) => {
     const state = pane.getState()
     const threadId = state.activeThreadId
@@ -1549,6 +1554,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
   )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
+  const watchOnly = isWatchOnlyThread(activeThread)
   const turnActions = useMemo<TurnActions | null>(() => {
     if (!activeThreadId) return null
     const actions = createTurnActions({
@@ -1617,9 +1623,19 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     return {
       ...actions,
       stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined),
-      ...(rollback ? { rollback } : {})
+      ...(rollback ? { rollback } : {}),
+      // Reply: the message's opening becomes this thread's reply, in place of any other, and the composer takes focus.
+      // A thread only watched takes no messages, so it offers no Reply.
+      ...(watchOnly ? {} : {
+        reply: ({ messageId, text }: { messageId: string; text: string }) => {
+          const opening = replyOpening(text)
+          if (!opening) return
+          setComposerReply(activeThreadId, { messageId, text: opening })
+          setReplyFocusKey((count) => count + 1)
+        }
+      })
     }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback])
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback, watchOnly])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -1695,6 +1711,14 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     if (!pane.getState().workspaceReady) return
     const spokenText = options?.text
     const draft = spokenText ?? input
+    // The thread's reply opens a typed message (`lib/composerReply.ts`); spoken words go without it. Set once the
+    // message is known to be an ordinary one: a composer command leaves the reply for the next message.
+    const replying = spokenText === undefined ? composerReplyFor(activeThreadId) : undefined
+    let replySent: ComposerReply | undefined
+    // Kept with the thread it was picked in, so it comes back there even when another thread is shown by then.
+    const restoreReply = () => {
+      if (replySent && activeThreadId && pane.getState().profileId === profileId) restoreUnsentReply(activeThreadId, replySent)
+    }
     // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
     // paste is text, so there it goes in the message itself.
     const inlinePastes = remoteNode ? attachedFiles.filter((attached) => attached.pastedText && !attached.path) : []
@@ -1758,6 +1782,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       keptTyped = typedSince()
       clearComposer(releaseUrls)
       if (keptTyped) setInput(keptTyped)
+      if (replySent && activeThreadId) clearSentReply(activeThreadId, replySent)
     }
     // A message that did not go comes back to the composer: ahead of what the clear kept, as the draft was; never over
     // a message typed since.
@@ -1824,6 +1849,17 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     const command = await runSlashCommand(trimmed, slashCommandEnv(attached))
     // A command's earlier answer (`/goal` alone) is about what was true then.
     if (command) setCommandInfo(null)
+    // A reply's quote opens an ordinary message, as a Markdown quote the sent bubble shows as its pill.
+    if (!command && replying) {
+      text = withReplyQuote(text, replying)
+      if (text.length > MMS_PROTOCOL_MAX_TEXT_LENGTH) {
+        setSendError(pastedTexts.length ? REMOTE_PASTE_TOO_LONG : MESSAGE_TOO_LONG)
+        return
+      }
+      replySent = replying
+    }
+    // What a steer sends: the message with its reply's quote.
+    const sentTrimmed = text.trim()
     // A retry of a send-with-Steer must take the receipt-based path even if the reply now takes direct Steer.
     let retrySteer: SteerRetry | undefined
     if (!command && activeThreadId && !isQualifiedId(activeThreadId) && sendIds.current.hasRetry) {
@@ -1869,10 +1905,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       const steerThread = activeThreadId
       const seenBefore = new Set(pane.getState().messages.map((message) => message.id))
       // It shows in the reply at once, as sent, until the copy the service writes there arrives.
-      const steerRow = steerThread && steerThread === queue.threadId ? queue.beginComposerSteer(trimmed) : null
+      const steerRow = steerThread && steerThread === queue.threadId ? queue.beginComposerSteer(sentTrimmed) : null
       let steered: OrchestratorSteerResult
       try {
-        steered = await window.mousse.orchestrator.steer(trimmed, steerThread ?? undefined)
+        steered = await window.mousse.orchestrator.steer(sentTrimmed, steerThread ?? undefined)
       } catch {
         // No answer: the steer may have reached the reply. It is not sent again (it would run twice); the thread is
         // read again, and the text comes back to the composer only if it did not arrive.
@@ -1882,6 +1918,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       if (steerRow) queue.endComposerSteer(steerRow, steered === true || steered === false)
       if (steerRow && steered === false) steerShown = steerRow
       if (steered && typeof steered === 'object' && steered.refused) {
+        restoreReply()
         if (stillVisible()) {
           setSendError(steered.message || STEER_NOT_ARRIVED)
           setInput((current) => unsentText(current, trimmed))
@@ -1894,10 +1931,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
           void settleUncertainSend({
             refresh: () => window.mousse.threads.select(steerThread),
             arrived: async () =>
-              pane.getState().messages.some((message) => message.role === 'user' && !seenBefore.has(message.id) && message.content.trim() === trimmed) ||
-              (await window.mousse.queue.list(steerThread)).some((item) => item.content.trim() === trimmed),
+              pane.getState().messages.some((message) => message.role === 'user' && !seenBefore.has(message.id) && message.content.trim() === sentTrimmed) ||
+              (await window.mousse.queue.list(steerThread)).some((item) => item.content.trim() === sentTrimmed),
             dropOptimistic: () => {}
           }).then((outcome) => {
+            if (outcome === 'missing') restoreReply()
             if (!stillVisible()) return
             if (outcome === 'missing') {
               setSendError(STEER_NOT_ARRIVED)
@@ -2124,6 +2162,7 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
       }
       browserElements.forEach((element) => state.addBrowserElementAttachment(targetThreadId, element))
       resolvedReferences.forEach((reference) => state.addComposerReference(targetThreadId, reference))
+      restoreReply()
     }
     if (typedMeanwhile) setInput(typedMeanwhile)
     // `/goal` on a new chat: the goal is set before its text is sent, so the first turn runs under it and its end decides.
@@ -2689,7 +2728,12 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               mentionScope={mentionScope}
               permission={(hidePermissionsWhileRunning && firstSendShown) || modeUnread ? undefined : { mode: shownPermissionMode, ceiling: shownCeiling.ceiling, ceilingReason: shownCeiling.reason, onSelect: (mode) => void handlePermissionSelect(mode) }}
               sendModeThreadId={activeThreadId ?? undefined}
-
+              replyFocusKey={replyFocusKey}
+              reply={composerReply && activeThreadId && !composerHeld ? {
+                text: composerReply.text,
+                onCancel: () => setComposerReply(activeThreadId, null),
+                onShow: () => scrollToMessage(composerReply.messageId)
+              } : undefined}
             />
         {newThreadSettings && (
           <ComposerThreadSettings

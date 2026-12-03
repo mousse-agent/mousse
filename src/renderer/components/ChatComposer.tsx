@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
+import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
 import type {
   BrowserElementAttachment,
   FileSearchResponse,
@@ -285,6 +286,13 @@ export interface ChatComposerProps {
   voiceSession?: VoiceChat
   /** What voice chat is doing, or null when it is not running (a bot chat's face follows it). */
   onVoiceChatStateChange?: (state: VoiceSessionState | null) => void
+  /**
+   * The message the next one replies to (`lib/composerReply.ts`): its opening shows above the text box, and × or
+   * Escape in the box cancels it.
+   */
+  reply?: ComposerReplyBarProps
+  /** Changes each time Reply is pressed on a message: the text box takes focus then. */
+  replyFocusKey?: number
 }
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
@@ -376,7 +384,9 @@ export function ChatComposer({
   sendsWhenConnected = false,
   voiceChat: voiceChatSource,
   voiceSession,
-  onVoiceChatStateChange
+  onVoiceChatStateChange,
+  reply,
+  replyFocusKey
 }: ChatComposerProps) {
   countRender('ChatComposer')
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -407,6 +417,14 @@ export function ChatComposer({
   const recalledRef = useRef<string | null>(null)
   // Two composers can be mounted at once (the local thread behind a remote one): the shown one answers.
   useCommand('composer.focus', () => composerInputRef.current?.focus(), () => !disabled && isShown(composerInputRef.current))
+  // Reply pressed on a message: the box takes focus, caret where it was, to write the reply.
+  // Only a press after this composer mounted counts: one mounted again later does not take focus for an earlier one.
+  const seenReplyFocusRef = useRef(replyFocusKey)
+  useEffect(() => {
+    if (replyFocusKey === undefined || replyFocusKey === seenReplyFocusRef.current) return
+    seenReplyFocusRef.current = replyFocusKey
+    composerInputRef.current?.focus()
+  }, [replyFocusKey])
   const backdropRef = useRef<HTMLDivElement>(null)
   const resizeDraft = useCallback(() => {
     const inputElement = composerInputRef.current
@@ -1538,6 +1556,13 @@ export function ChatComposer({
       }
       return
     }
+    // Escape cancels a reply first; the words typed (or brought back by Up) stay.
+    if (e.key === 'Escape' && plainKey && reply) {
+      e.preventDefault()
+      e.stopPropagation()
+      reply.onCancel()
+      return
+    }
     if (e.key === 'Escape' && recalledRef.current !== null && input === recalledRef.current) {
       e.preventDefault()
       e.stopPropagation()
@@ -1697,6 +1722,7 @@ export function ChatComposer({
           onInsert={() => void insertPastedText(previewing.id)}
         />
       )}
+      {reply && <ComposerReplyBar text={reply.text} onCancel={reply.onCancel} onShow={reply.onShow} />}
       {hasAttachments && (
         <div className="composer-attachments">
           <div ref={attachmentsRowRef} className="composer-attachments-scroll">

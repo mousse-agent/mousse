@@ -33,9 +33,10 @@ import { ReplyImageMessage, ReplyImageThread, THREAD_IMAGES, threadImageUrl } fr
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
+import { sentMessageWords } from "../../../lib/composerReply";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
-import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, RowSubagent, RowTools, Square } from "../../../lib/icons";
+import { ArrowShrink, CircleCheck, GitFork, History, ThinkingIcon, IconChevronDown, IconChevronRight, IconInfoCircle, IconX, MessageSquare, RefreshCw, Reply, RowSubagent, RowTools, Square } from "../../../lib/icons";
 import {
   formatResponseTime,
   formatTokens,
@@ -86,7 +87,7 @@ import {
   isCompactionRow,
   isProviderRetryRow,
   settleFinishedTurn,
-  turnAnswerText,
+  turnAnswer,
   type AssistantToolItem,
   turnFoldParts,
   partWorkTimes,
@@ -596,6 +597,32 @@ function ForkFromTurnButton({ turnId }: { turnId: string }) {
   );
 }
 
+/** What Reply on a message quotes: the message to show again and its words. */
+type ReplyTarget = { messageId: string; text: string };
+
+/** Reply: this message becomes the composer's reply (`lib/composerReply.ts`), and the composer takes focus. */
+function ReplyToMessageButton({ target }: { target: ReplyTarget }) {
+  const turnActions = useTurnActions();
+  const reply = turnActions?.reply;
+  if (!reply) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => reply(target)}
+      onPointerDown={(event) => event.stopPropagation()}
+      onMouseDown={(event) => event.stopPropagation()}
+      title="Reply"
+      aria-label="Reply"
+      className={cn(
+        "size-6 flex items-center justify-center rounded-md active:scale-[0.97] transition-[background-color,opacity,transform] duration-150 ease-out",
+        "opacity-50 bg-transparent hover:opacity-100 hover:bg-an-foreground/10",
+      )}
+    >
+      <Reply className="w-3.5 h-3.5 text-an-foreground-muted" />
+    </button>
+  );
+}
+
 /** LLM details carried on UIMessage.metadata via mousseToUIMessages(). */
 export type ResponseMetadata = {
   modelName?: string;
@@ -764,6 +791,7 @@ function MessageToolbar({
   speechKey,
   speechText,
   repeatText,
+  replyTarget,
 }: {
   text?: string;
   timestamp?: string;
@@ -785,6 +813,8 @@ function MessageToolbar({
   speechText?: string;
   /** A prompt the person wrote: its menu offers Repeat this… (an automation that sends it again). */
   repeatText?: string;
+  /** The message Reply answers; without it, or where nothing can be sent, there is no Reply. */
+  replyTarget?: ReplyTarget;
 }) {
   const [metadataOpen, setMetadataOpen] = useState(false);
   const reading = useIsReadingAloud(speechKey);
@@ -814,6 +844,7 @@ function MessageToolbar({
         <ReadAloudButton speechKey={speechKey} markdown={speechText ?? text} />
       )}
       {text && <CopyButton text={text} onCopied={onCopied} />}
+      {replyTarget && <ReplyToMessageButton target={replyTarget} />}
       {forkTurnId && <ForkFromTurnButton turnId={forkTurnId} />}
       {repeatText && <RepeatThisMenu text={repeatText} />}
       {metadata && (
@@ -2724,6 +2755,7 @@ const TurnRow = memo(function TurnRow({
         speechKey={key}
         // Like a prompt: an agent's or a bot's steer is not the person's to repeat.
         repeatText={agentOriginOfMessage(steered) !== undefined ? undefined : text}
+        replyTarget={text.trim() ? { messageId: steered.id, text: sentMessageWords(text) } : undefined}
       />
     );
   }, [showCopyToolbar, isMounted, copyActive, markCopied]);
@@ -2820,6 +2852,7 @@ const TurnRow = memo(function TurnRow({
                   onEdit={promptTurnId && editPrompt ? () => setEditingPromptId(turn.userMsg!.id) : undefined}
                   speechKey={userCopyKey}
                   repeatText={fromAgent ? undefined : text}
+                  replyTarget={text.trim() ? { messageId: turn.userMsg.id, text: sentMessageWords(text) } : undefined}
                 />
               )}
             </div>
@@ -2876,8 +2909,10 @@ const TurnRow = memo(function TurnRow({
             finishedTurnHasToolbar(turn.assistantMsgs, showCopyToolbar);
           const copyKey = `assistant-${turnKey}-all`;
           const toolbarText = showCopyToolbar ? assistantText : "";
-          // Read aloud reads the answer, not the notes the agent wrote while it worked.
-          const speechText = turnAnswerText(turn.assistantMsgs);
+          // Read aloud reads the answer, not the notes the agent wrote while it worked; Reply quotes it, once written.
+          const answer = turnAnswer(turn.assistantMsgs);
+          const speechText = answer?.text ?? "";
+          const replyTarget = answer && !isTurnStreaming ? { messageId: answer.id, text: answer.text } : undefined;
           // A finished turn of this thread can be forked from; a fork's copies of its source name no turn.
           const forkTurnId = isTurnStreaming ? undefined : (turn.userMsg as { turnId?: string } | undefined)?.turnId;
 
@@ -3292,6 +3327,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : copyActive === copyKey ? (
                 <MessageToolbar
@@ -3305,6 +3341,7 @@ const TurnRow = memo(function TurnRow({
                   speechKey={copyKey}
                   speechText={speechText}
                   forkTurnId={forkTurnId}
+                  replyTarget={replyTarget}
                 />
               ) : null}
             </div>
