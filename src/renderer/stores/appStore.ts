@@ -831,6 +831,18 @@ export function withoutLandedCopies(current: ChatMessage[], incoming: readonly C
 }
 
 /**
+ * The copies painted at send (`optimistic:` ids) in `current` whose saved message `incoming` does not bring. A
+ * replacement keeps them: the transcript it replaces was read before they were saved, and the saved message (or a
+ * failed send) retires them later.
+ */
+export function pendingOptimisticMessages(current: readonly ChatMessage[], incoming: readonly ChatMessage[]): ChatMessage[] {
+  if (!current.some((message) => message.id.startsWith('optimistic:'))) return []
+  const incomingIds = new Set(incoming.map((message) => message.id))
+  return withoutLandedCopies([...current], incoming)
+    .filter((message) => message.id.startsWith('optimistic:') && !incomingIds.has(message.id))
+}
+
+/**
  * Merge a full/paginated snapshot with live renderer state. Transcripts are append-only during
  * a session, so entries absent from an older snapshot are retained. This is important on long
  * threads where hydration can finish after user and streaming events have already arrived.
@@ -1313,7 +1325,10 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         || (snapshot.threadId === '__unbound__' && s.activeThreadId === null)
       if (!selected) {
         // A background undo must also retire cached rows before a later selection.
-        if (snapshot.replace) rememberMessages(snapshot.threadId, sortMessagesDeterministic(snapshot.messages))
+        if (snapshot.replace) {
+          const pending = pendingOptimisticMessages(takeCachedMessages(snapshot.threadId) ?? [], snapshot.messages)
+          rememberMessages(snapshot.threadId, sortMessagesDeterministic([...snapshot.messages, ...pending]))
+        }
         return s
       }
       // The rows a turn changed are merged into the page the window shows; it keeps its place and its older pages.
@@ -1334,7 +1349,7 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
       // A snapshot that repeats the transcript (a hydration or resync while a reply streams) keeps it as it is. The
       // rows kept end where the snapshot begins, so a copy of a repeated id on both sides is two rows, both kept.
       const messages = sharedMessages(s.messages, snapshot.replace
-        ? sortMessagesDeterministic([...kept, ...snapshot.messages])
+        ? sortMessagesDeterministic([...kept, ...snapshot.messages, ...pendingOptimisticMessages(s.messages.slice(kept.length), snapshot.messages)])
         : reconcileMessageSnapshot(s.messages, snapshot.messages))
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
       // A replacement is the whole transcript unless it says what is left before it to load.

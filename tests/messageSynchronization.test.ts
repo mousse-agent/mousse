@@ -90,4 +90,43 @@ describe('renderer message synchronization', () => {
     const stale = { ...live, content: 'a much' }
     expect(reconcileMessageSnapshot([live], [stale])).toEqual([live])
   })
+
+  describe('a replacement while a sent prompt is not saved yet', () => {
+    const saved: ChatMessage = { id: 'u-old', role: 'user', content: 'yes', timestamp: '2026-07-15T11:00:00.000Z' }
+    const painted: ChatMessage = { id: 'optimistic:p', role: 'user', content: 'yes', timestamp: '2026-07-15T12:00:00.000Z' }
+    const landed: ChatMessage = { ...painted, id: 'u-new', timestamp: '2026-07-15T12:00:02.000Z' }
+    const ids = () => useAppStore.getState().messages.map((message) => message.id)
+    const replace = (threadId: string, messages: ChatMessage[]) =>
+      useAppStore.getState().applyThreadMessages({ threadId, messages, replace: true }, 'message-sync')
+
+    it('keeps the prompt through an empty replacement and swaps it for its saved copy', () => {
+      useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'task', messages: [painted] })
+      replace('task', [])
+      expect(ids()).toEqual(['optimistic:p'])
+      replace('task', [landed])
+      expect(ids()).toEqual(['u-new'])
+    })
+
+    it('keeps a new copy when the replacement brings only an older saved message with the same text', () => {
+      useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'task', messages: [saved, painted] })
+      replace('task', [saved])
+      expect(ids()).toEqual(['u-old', 'optimistic:p'])
+    })
+
+    it('still drops saved messages an undo took back', () => {
+      useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'task', messages: [saved, stopped] })
+      replace('task', [])
+      expect(ids()).toEqual([])
+    })
+
+    it('keeps the prompt in the cache of a thread not shown', () => {
+      useAppStore.setState({ profileId: 'message-sync', activeThreadId: 'bg', messages: [], threads: [] })
+      useAppStore.getState().setMessages([saved, stopped, painted])
+      useAppStore.getState().switchToThread('other')
+      // The undo took back the saved rows; the prompt sent after the replacement was read stays.
+      replace('bg', [])
+      useAppStore.getState().switchToThread('bg')
+      expect(ids()).toEqual(['optimistic:p'])
+    })
+  })
 })
