@@ -57,19 +57,6 @@
       "expiresAt": "2026-12-02T21:15:54.491Z"
     },
     {
-      "task": "local-device-nickname",
-      "session": "Animatrix-590c0b",
-      "machine": "Animatrix",
-      "branch": "local-device-nickname",
-      "paths": [
-        "src/mms/bridge",
-        "src/renderer/components/netEngine",
-        "src/cli/commands/net.ts"
-      ],
-      "claimedAt": "2026-12-03T11:04:26.615Z",
-      "expiresAt": "2026-12-03T13:04:26.615Z"
-    },
-    {
       "task": "new-thread-project-checkout",
       "session": "Animatrix-bd691e",
       "machine": "Animatrix",
