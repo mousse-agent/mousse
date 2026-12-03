@@ -1,4 +1,10 @@
-import type { PullRequestCheck, PullRequestReview } from '../../shared/pullRequests'
+import {
+  isReviewAcknowledgement,
+  remarkEditedAfter,
+  type PullRequestCheck,
+  type PullRequestComment,
+  type PullRequestReview
+} from '../../shared/pullRequests'
 import { wakeCheckNames, type BotWakeEvent, type BotWakeFired } from '../../shared/bots/personal/wakes'
 
 /**
@@ -58,7 +64,10 @@ export interface WakePullRequestState {
   title?: string
   headSha?: string
   checkRuns?: Array<Pick<PullRequestCheck, 'name' | 'state' | 'completedAt'>>
-  reviews?: Array<Pick<PullRequestReview, 'id' | 'state' | 'author' | 'submittedAt'>>
+  reviews?: Array<Pick<PullRequestReview, 'id' | 'state' | 'author' | 'submittedAt' | 'editedAt'>>
+  comments?: Array<Pick<PullRequestComment, 'id' | 'author' | 'body' | 'createdAt' | 'editedAt' | 'path'>>
+  /** Signed-in viewer login for this host; used to skip the viewer's own PR comments. */
+  viewer?: string | null
   /** When it merged or closed, by the host's clock. */
   mergedAt?: string | null
   closedAt?: string | null
@@ -89,7 +98,17 @@ export async function pullRequestStateOf(deps: PullRequestStateDeps, repo: strin
     if (name.toLowerCase() !== wanted) continue
     try {
       const read = await deps.pullRequest(folder, number, fresh)
-      return { state: read.state, ...(read.title ? { title: read.title } : {}), ...(read.headSha ? { headSha: read.headSha } : {}), ...(read.checkRuns ? { checkRuns: read.checkRuns } : {}), ...(read.reviews ? { reviews: read.reviews } : {}), ...(read.mergedAt ? { mergedAt: read.mergedAt } : {}), ...(read.closedAt ? { closedAt: read.closedAt } : {}) }
+      return {
+        state: read.state,
+        ...(read.title ? { title: read.title } : {}),
+        ...(read.headSha ? { headSha: read.headSha } : {}),
+        ...(read.checkRuns ? { checkRuns: read.checkRuns } : {}),
+        ...(read.reviews ? { reviews: read.reviews } : {}),
+        ...(read.comments ? { comments: read.comments } : {}),
+        ...(read.viewer !== undefined ? { viewer: read.viewer } : {}),
+        ...(read.mergedAt ? { mergedAt: read.mergedAt } : {}),
+        ...(read.closedAt ? { closedAt: read.closedAt } : {})
+      }
     } catch (error) {
       return { problem: error instanceof Error ? error.message : String(error) }
     }
@@ -120,10 +139,57 @@ export function threadWakeEvent(event: Pick<ThreadWakeEvent, 'threadId'>, seen: 
   return { kind: 'thread', threadId: event.threadId, ...(seen.title ? { title: seen.title.slice(0, 120) } : {}), ...(seen.runId ? { runId: seen.runId } : {}) }
 }
 
+type ReviewActivityItem =
+  | { kind: 'review'; id: string; at: string; ms: number; edited: boolean; reportable: boolean; review: Pick<PullRequestReview, 'id' | 'state' | 'author' | 'submittedAt' | 'editedAt'> }
+  | { kind: 'comment'; id: string; at: string; ms: number; edited: boolean; reportable: boolean; comment: Pick<PullRequestComment, 'id' | 'author' | 'body' | 'createdAt' | 'editedAt' | 'path'> }
+
+/**
+ * Submitted reviews and conversation comments with their latest activity timestamp (`editedAt ?? submittedAt/createdAt`).
+ * Conversation comments by the signed-in viewer and CodeRabbit review-triggered acks are kept for the initial cursor
+ * (so comments already on the PR never re-trigger) but marked non-reportable so they do not wake the thread.
+ */
+function reviewActivityItems(read: WakePullRequestState): ReviewActivityItem[] {
+  const items: ReviewActivityItem[] = []
+  for (const review of read.reviews ?? []) {
+    if (!review.submittedAt || !Number.isFinite(Date.parse(review.submittedAt))) continue
+    const editedAt = remarkEditedAfter(review.submittedAt, review.editedAt)
+    const at = editedAt ?? review.submittedAt
+    items.push({
+      kind: 'review',
+      id: review.id,
+      at,
+      ms: Date.parse(at),
+      edited: Boolean(editedAt),
+      reportable: review.state === 'approved' || review.state === 'changes_requested' || review.state === 'commented',
+      review
+    })
+  }
+  const viewerUnknown = read.viewer === null
+  const viewerName = read.viewer?.toLowerCase() ?? null
+  for (const comment of read.comments ?? []) {
+    if (comment.path !== null && comment.path !== undefined) continue
+    if (!comment.createdAt || !Number.isFinite(Date.parse(comment.createdAt))) continue
+    const editedAt = remarkEditedAfter(comment.createdAt, comment.editedAt)
+    const at = editedAt ?? comment.createdAt
+    const own = viewerName !== null && comment.author.toLowerCase() === viewerName
+    items.push({
+      kind: 'comment',
+      id: comment.id,
+      at,
+      ms: Date.parse(at),
+      edited: Boolean(editedAt),
+      reportable: !viewerUnknown && !own && !isReviewAcknowledgement(comment),
+      comment
+    })
+  }
+  return items
+}
+
 /**
  * A wake on a pull request as it is kept, once it is an open pull request of one of the person's projects; or why not.
  * `whose` names the person in the refusal ("your owner's", "the person's"). A review wake keeps a cursor from GitHub's
- * own read, so only a review submitted after it wakes, whatever this computer's clock says.
+ * own read (across submitted reviews and conversation comments, including edits), so only newer activity wakes, whatever
+ * this computer's clock says.
  */
 export function pullRequestWakeEvent(event: Pick<PullRequestWakeEvent, 'repo' | 'number' | 'on'>, read: WakePullRequestState | { none: true } | { problem: string }, whose: string): PullRequestWakeEvent | { problem: string } {
   if (event.on !== undefined && !['merged', 'checks', 'review'].includes(event.on)) return { problem: 'on is merged, checks or review.' }
@@ -131,9 +197,10 @@ export function pullRequestWakeEvent(event: Pick<PullRequestWakeEvent, 'repo' | 
   if ('problem' in read) return { problem: `${event.repo}#${event.number} couldn't be read: ${read.problem}` }
   if (read.state === 'merged') return { problem: `${event.repo}#${event.number} is merged already.` }
   if (read.state === 'closed') return { problem: `${event.repo}#${event.number} is closed without merging.` }
-  const submitted = (read.reviews ?? []).filter((review) => review.submittedAt && Number.isFinite(Date.parse(review.submittedAt)))
-  const newest = submitted.reduce<string | null>((at, review) => !at || Date.parse(review.submittedAt!) > Date.parse(at) ? review.submittedAt! : at, null)
-  const reviewAfter = { at: newest, ids: submitted.filter((review) => newest && Date.parse(review.submittedAt!) === Date.parse(newest)).map((review) => review.id) }
+  const activity = reviewActivityItems(read)
+  const newest = activity.reduce<string | null>((at, item) => !at || item.ms > Date.parse(at) ? item.at : at, null)
+  const newestMs = newest ? Date.parse(newest) : Number.NaN
+  const reviewAfter = { at: newest, ids: newest ? activity.filter((item) => item.ms === newestMs).map((item) => item.id) : [] }
   return { kind: 'pr', repo: event.repo, number: event.number, ...(event.on ? { on: event.on } : {}), ...(event.on === 'review' ? { reviewAfter } : {}) }
 }
 
@@ -198,18 +265,20 @@ function awaitedPullRequestEvent(
     return timed({ ...pr, state: 'checks', headSha: read.headSha.slice(0, 7), waiting: waitingNames.length, waitingNames: wakeCheckNames(waitingNames), passed: checks.filter((check) => check.state === 'passing').length, failed: failedNames.length, failedNames: wakeCheckNames(failedNames) }, last)
   }
   if (event.on === 'review') {
-    const review = read.reviews?.filter((review) => {
-      if (!review.submittedAt || !Number.isFinite(Date.parse(review.submittedAt))) return false
-      // Older stored wakes have no GitHub cursor; retain their original cutoff until they end.
-      if (!event.reviewAfter) return Date.parse(review.submittedAt) > Date.parse(setAt)
-      if (!event.reviewAfter.at) return true
-      const time = Date.parse(review.submittedAt), cutoff = Date.parse(event.reviewAfter.at)
-      return time > cutoff || (time === cutoff && !event.reviewAfter.ids.includes(review.id))
-    })
-      .sort((a, b) => Date.parse(a.submittedAt!) - Date.parse(b.submittedAt!))
-      .find((review) => ['approved', 'changes_requested', 'commented'].includes(review.state))
-    if (review && (review.state === 'approved' || review.state === 'changes_requested' || review.state === 'commented'))
-      return timed({ ...pr, state: 'review', reviewState: review.state, reviewer: review.author }, review.submittedAt)
+    const item = reviewActivityItems(read)
+      .filter((candidate) => {
+        if (!candidate.reportable) return false
+        // Older stored wakes have no GitHub cursor; retain their original cutoff until they end.
+        if (!event.reviewAfter) return candidate.ms > Date.parse(setAt)
+        if (!event.reviewAfter.at) return true
+        const cutoff = Date.parse(event.reviewAfter.at)
+        return candidate.ms > cutoff || (candidate.ms === cutoff && !event.reviewAfter.ids.includes(candidate.id))
+      })
+      .sort((a, b) => a.ms - b.ms)[0]
+    if (item?.kind === 'review' && (item.review.state === 'approved' || item.review.state === 'changes_requested' || item.review.state === 'commented'))
+      return timed({ ...pr, state: 'review', reviewState: item.review.state, reviewer: item.review.author, ...(item.edited ? { edited: true } : {}) }, item.at)
+    if (item?.kind === 'comment')
+      return timed({ ...pr, state: 'review', reviewState: 'commented', reviewer: item.comment.author, comment: true, ...(item.edited ? { edited: true } : {}) }, item.at)
   }
   return undefined
 }

@@ -1,12 +1,14 @@
 import { clipBytes, flatten, QUOTE_MARK } from '../../shared/pullRequestSeed'
-import type {
-  LineCommentRead,
-  PullRequestCheck,
-  PullRequestComment,
-  PullRequestDetail,
-  PullRequestReview,
-  PullRequestReviewDecision,
-  PullRequestWatchEnd
+import {
+  isReviewAcknowledgement,
+  remarkEditedAfter,
+  type LineCommentRead,
+  type PullRequestCheck,
+  type PullRequestComment,
+  type PullRequestDetail,
+  type PullRequestReview,
+  type PullRequestReviewDecision,
+  type PullRequestWatchEnd
 } from '../../shared/pullRequests'
 
 /**
@@ -67,8 +69,8 @@ export interface WatchState {
 export type PullRequestChange =
   | { kind: 'checks_failed'; checks: PullRequestCheck[] }
   | { kind: 'checks_passed' }
-  | { kind: 'review'; id: string; review: PullRequestReview }
-  | { kind: 'comment'; id: string; comment: PullRequestComment }
+  | { kind: 'review'; id: string; review: PullRequestReview; edited?: boolean }
+  | { kind: 'comment'; id: string; comment: PullRequestComment; edited?: boolean }
 
 const SECOND = 1000
 
@@ -115,35 +117,67 @@ export function checkOutcome(detail: Pick<PullRequestDetail, 'checkRuns'>): Chec
 
 interface Remark {
   id: string
+  edited: boolean
   at: number
   author: string
   change: PullRequestChange | null
 }
 
-/** Reviews and comments as remarks; a draft or dismissed review, and a review that only carries line comments, are seen but never reported. */
+/** Reviews and comments as remarks; drafts, dismissed reviews, empty line-only reviews, and bot review-triggered acks are seen but never reported. */
 function remarksOf(detail: PullRequestDetail, lineComments: readonly PullRequestComment[]): Remark[] {
   const remarks = new Map<string, Remark>()
   for (const review of detail.reviews) {
     if (!review.submittedAt) continue
+    const editedAt = remarkEditedAfter(review.submittedAt, review.editedAt)
+    const activeIso = editedAt ?? review.submittedAt
+    const key = editedAt ? `${review.id}@${editedAt}` : review.id
     const reportable = review.state !== 'pending' && review.state !== 'dismissed' && (review.state !== 'commented' || review.body.trim() !== '')
-    remarks.set(review.id, { id: review.id, at: Date.parse(review.submittedAt), author: review.author, change: reportable ? { kind: 'review', id: review.id, review } : null })
+    remarks.set(`review:${review.id}`, {
+      id: key,
+      edited: Boolean(editedAt),
+      at: Date.parse(activeIso),
+      author: review.author,
+      change: reportable ? { kind: 'review', id: key, review, ...(editedAt ? { edited: true } : {}) } : null
+    })
   }
   // Line comments come only from the reads: the detail holds just the newest few hundred, and the reads, not that
-  // snapshot, are what the cursors and the creation-ordered pass keep complete.
+  // snapshot, are what the cursors and the creation-ordered pass keep complete. Deduplicate by comment id, keeping the
+  // newest edit timestamp when incremental and reconcile reads return the same comment in one tick.
+  const commentsById = new Map<string, PullRequestComment>()
   for (const comment of [...detail.comments.filter((candidate) => candidate.path === null), ...lineComments]) {
-    if (remarks.has(comment.id)) continue
-    remarks.set(comment.id, { id: comment.id, at: Date.parse(comment.createdAt), author: comment.author, change: { kind: 'comment', id: comment.id, comment } })
+    const existing = commentsById.get(comment.id)
+    if (!existing) {
+      commentsById.set(comment.id, comment)
+      continue
+    }
+    const existingEdit = remarkEditedAfter(existing.createdAt, existing.editedAt)
+    const nextEdit = remarkEditedAfter(comment.createdAt, comment.editedAt)
+    if (nextEdit && (!existingEdit || Date.parse(nextEdit) > Date.parse(existingEdit))) commentsById.set(comment.id, comment)
+  }
+  for (const comment of commentsById.values()) {
+    const editedAt = remarkEditedAfter(comment.createdAt, comment.editedAt)
+    const activeIso = editedAt ?? comment.createdAt
+    const key = editedAt ? `${comment.id}@${editedAt}` : comment.id
+    const reportable = !isReviewAcknowledgement(comment)
+    remarks.set(`comment:${comment.id}`, {
+      id: key,
+      edited: Boolean(editedAt),
+      at: Date.parse(activeIso),
+      author: comment.author,
+      change: reportable ? { kind: 'comment', id: key, comment, ...(editedAt ? { edited: true } : {}) } : null
+    })
   }
   return [...remarks.values()]
 }
 
 /**
  * Compares what the host says now with the watch's memory. The first evaluation records the checks and what was posted up
- * to the second the watch began, and reports no check; a remark posted after that second is reported even then, since the
- * first read can come late (a rate limit, a sign-out). After it: failed checks not
- * already failed on this head, a head whose checks all passed, and every new remark by someone other than `viewer`.
- * A remark is new exactly when it was created at or after the cutoff and its id is not remembered; an edit changes
- * neither, so an old remark that comes back edited, and a new one that comes back edited, both report nothing.
+ * to the second the watch began, and reports no check; a remark posted or edited after that second is reported even then,
+ * since the first read can come late (a rate limit, a sign-out). After it: failed checks not already failed on this head,
+ * a head whose checks all passed, and every new or edited remark by someone other than `viewer`.
+ * A remark is new when its activity time (`editedAt ?? createdAt`) is at or after the cutoff and its delivery key
+ * (`id`, or `id@editedAt` when edited after creation) is not remembered; an edit with a newer `editedAt` produces a new
+ * key and reports once, while an unchanged remark or a legacy `edited: true` with no `editedAt` reports nothing again.
  * `lineComments` is the union of what the reads of this tick returned.
  */
 export function evaluatePullRequestWatch(
@@ -170,12 +204,18 @@ export function evaluatePullRequestWatch(
 
   const remembered = new Set<string>(state.deliveredIds)
   for (const delivery of state.pending) for (const id of delivery.ids) remembered.add(id)
+  // If an edited version (`id@editedAt`) was already remembered, a later fallback read without `editedAt` (bare `id`) is not new.
+  const rememberedEditedBaseIds = new Set<string>()
+  for (const key of remembered) {
+    const sep = key.indexOf('@')
+    if (sep > 0) rememberedEditedBaseIds.add(key.slice(0, sep))
+  }
   const cutoff = cutoffMs(state.watchStartedAt)
   const seen = new Set<string>()
   const remarkChanges: Array<{ at: number; change: PullRequestChange }> = []
   const viewerName = viewer?.toLowerCase() ?? null
   for (const remark of remarksOf(detail, lineComments)) {
-    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id)) continue
+    if (Number.isNaN(remark.at) || remark.at < cutoff || remembered.has(remark.id) || (!remark.edited && rememberedEditedBaseIds.has(remark.id))) continue
     // Seen from now on: what was there when the watch began (the host's times have no fraction, so the whole second counts),
     // and what is skipped, so a later edit is not looked at again.
     const own = viewerName !== null && remark.author.toLowerCase() === viewerName
@@ -306,15 +346,17 @@ function checkLine(check: PullRequestCheck): string {
   return `${flatten(check.name, 120)}${url ? ` (${url})` : ''}`
 }
 
-function reviewLine(review: PullRequestReview): string {
+function reviewLine(review: PullRequestReview, edited?: boolean): string {
   const verdict = review.state === 'changes_requested' ? 'requested changes' : review.state === 'approved' ? 'approved' : 'commented'
+  const suffix = edited ? ' (edited)' : ''
   const snippet = flatten(review.body, NOTICE_SNIPPET_CHARS)
-  return `@${flatten(review.author, 80)} ${verdict}${snippet ? `: ${snippet}` : ''}`
+  return `@${flatten(review.author, 80)} ${verdict}${suffix}${snippet ? `: ${snippet}` : ''}`
 }
 
-function commentLine(comment: PullRequestComment): string {
+function commentLine(comment: PullRequestComment, edited?: boolean): string {
   const where = comment.path ? ` on ${flatten(comment.path, 300)}${comment.line !== null ? `:${comment.line}` : ''}` : ''
-  return `@${flatten(comment.author, 80)}${where} — ${flatten(comment.body, NOTICE_SNIPPET_CHARS)}`
+  const suffix = edited ? ' (edited)' : ''
+  return `@${flatten(comment.author, 80)}${where}${suffix} — ${flatten(comment.body, NOTICE_SNIPPET_CHARS)}`
 }
 
 /**
@@ -334,10 +376,10 @@ export function formatPullRequestNotice(
   const failed = changes.flatMap((change) => (change.kind === 'checks_failed' ? change.checks : []))
   if (failed.length) sections.push({ title: 'Checks failed', lines: failed.map(checkLine), quote: true })
   if (changes.some((change) => change.kind === 'checks_passed')) sections.push({ title: 'Checks', lines: ['All checks passed for this commit.'], quote: false })
-  const reviews = changes.flatMap((change) => (change.kind === 'review' ? [change.review] : []))
-  if (reviews.length) sections.push({ title: 'Reviews', lines: reviews.map(reviewLine), quote: true })
-  const comments = changes.flatMap((change) => (change.kind === 'comment' ? [change.comment] : []))
-  if (comments.length) sections.push({ title: 'Comments', lines: comments.map(commentLine), quote: true })
+  const reviews = changes.flatMap((change) => (change.kind === 'review' ? [change] : []))
+  if (reviews.length) sections.push({ title: 'Reviews', lines: reviews.map((change) => reviewLine(change.review, change.edited)), quote: true })
+  const comments = changes.flatMap((change) => (change.kind === 'comment' ? [change] : []))
+  if (comments.length) sections.push({ title: 'Comments', lines: comments.map((change) => commentLine(change.comment, change.edited)), quote: true })
 
   const bytes = (lines: readonly string[]): number => new TextEncoder().encode(lines.join('\n')).length + 1
   let used = bytes(head)

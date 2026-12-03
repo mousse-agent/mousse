@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   pullRequestIdentityKey,
+  remarkActivityTime,
   sameLinkedPullRequest,
   type LineCommentRead,
   type PullRequestComment,
@@ -463,8 +464,8 @@ export class PullRequestWatchService extends EventEmitter {
         headSha: detail.headSha || null,
         viewer,
         remarks: evaluated.changes.flatMap((change): WatchRemark[] =>
-          change.kind === 'review' ? [{ kind: 'review' as const, author: change.review.author, at: Date.parse(change.review.submittedAt ?? '') }]
-            : change.kind === 'comment' ? [{ kind: 'comment' as const, author: change.comment.author, at: Date.parse(change.comment.createdAt) }]
+          change.kind === 'review' ? [{ kind: 'review' as const, author: change.review.author, at: Date.parse(remarkActivityTime(change.review.submittedAt, change.review.editedAt) ?? '') }]
+            : change.kind === 'comment' ? [{ kind: 'comment' as const, author: change.comment.author, at: Date.parse(remarkActivityTime(change.comment.createdAt, change.comment.editedAt) ?? '') }]
               : [])
       })
     }

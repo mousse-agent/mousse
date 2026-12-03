@@ -31,7 +31,7 @@ export type BotWakeFired =
   | { kind: 'thread'; threadId: string; status: string; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'merged'; title?: string }
   | { kind: 'pr'; repo: string; number: number; state: 'checks'; passed: number; failed: number; failedNames: string[]; waiting?: number; waitingNames?: string[]; headSha?: string; title?: string }
-  | { kind: 'pr'; repo: string; number: number; state: 'review'; reviewState: 'approved' | 'changes_requested' | 'commented'; reviewer: string; title?: string }
+  | { kind: 'pr'; repo: string; number: number; state: 'review'; reviewState: 'approved' | 'changes_requested' | 'commented'; reviewer: string; edited?: boolean; comment?: boolean; title?: string }
   /**
    * A watcher: it exited (with its code), printed a matching line, reached its time limit, or was stopped because its
    * sandbox setting got stricter (`revoked`); the end of its output. `uncertain`: its output read as the sandbox failing
@@ -175,7 +175,10 @@ export function wakeFiredLabel(fired: BotWakeFired | null): string {
       if (fired.waiting) outcomes.push(`${fired.waiting} ${fired.waiting === 1 ? 'check waits' : 'checks wait'} for approval`)
       return `Following up · ${pr} · ${outcomes.length ? outcomes.join(' · ') : 'checks passed'}`
     }
-    if (fired.state === 'review') return `Following up · ${pr} · review: ${fired.reviewState.replace('_', ' ')}`
+    if (fired.state === 'review') {
+      if (fired.comment) return `Following up · ${pr} · ${fired.edited ? 'comment updated' : 'new comment'}`
+      return `Following up · ${pr} · ${fired.edited ? 'review updated' : 'review'}: ${fired.reviewState.replace('_', ' ')}`
+    }
     return `Following up · ${pr} merged`
   }
   if (fired.kind === 'thread') return `Following up · ${fired.title ? `"${fired.title}"` : 'thread'} ${fired.status === 'completed' ? 'finished' : fired.status}`
@@ -241,9 +244,15 @@ export function wakeInput(input: { brief: string; setAt: string; event: BotWakeE
     if (waitingNames.length) parts.push(quoted('checks waiting for approval', waitingNames.join('\n')))
     if ((fired.waiting ?? 0) > waitingNames.length) parts.push(`Checks waiting for approval: and ${fired.waiting! - waitingNames.length} more.`)
   } else if (fired?.kind === 'pr' && fired.state === 'review') {
-    parts.push(`${what} you set at ${set}: pull request ${fired.repo}#${fired.number} has a new review. State: ${fired.reviewState.replace('_', ' ')}.`)
-    if (fired.title) parts.push(quoted('pull request title', fired.title))
-    parts.push(quoted('reviewer login', fired.reviewer))
+    if (fired.comment) {
+      parts.push(`${what} you set at ${set}: pull request ${fired.repo}#${fired.number} has ${fired.edited ? 'an updated comment' : 'a new comment'}.`)
+      if (fired.title) parts.push(quoted('pull request title', fired.title))
+      parts.push(quoted('comment author', fired.reviewer))
+    } else {
+      parts.push(`${what} you set at ${set}: pull request ${fired.repo}#${fired.number} has ${fired.edited ? 'an updated review' : 'a new review'}. State: ${fired.reviewState.replace('_', ' ')}.`)
+      if (fired.title) parts.push(quoted('pull request title', fired.title))
+      parts.push(quoted('reviewer login', fired.reviewer))
+    }
   } else if (fired?.kind === 'pr') {
     parts.push(`${what} you set at ${set}: pull request ${fired.repo}#${fired.number} merged.`)
     if (fired.title) parts.push(quoted('pull request title', fired.title))

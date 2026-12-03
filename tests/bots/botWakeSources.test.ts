@@ -3,8 +3,8 @@
  * a pull request through the owner's project of that repository, and how a bot names a pull request.
  */
 import { describe, expect, it } from 'vitest'
-import { pullRequestStateOf, pullRequestWakeHappened, wakeThreadState, type WakePullRequestState, type WakeThreadDeps } from '../../src/mms/bots/wakeSources'
-import { pullRequestOf } from '../../src/shared/bots/personal/wakes'
+import { pullRequestStateOf, pullRequestWakeEvent, pullRequestWakeHappened, wakeThreadState, type WakePullRequestState, type WakeThreadDeps } from '../../src/mms/bots/wakeSources'
+import { pullRequestOf, wakeFiredLabel, wakeInput } from '../../src/shared/bots/personal/wakes'
 
 describe('a thread as a wake sees it', () => {
   const deps = (over: Partial<WakeThreadDeps> = {}): WakeThreadDeps => ({
@@ -115,7 +115,64 @@ describe('how a bot names a pull request', () => {
 })
 
 
-it('preserves current-head checks and submitted reviews through the project reader', async () => {
-  const detail = { state: 'open' as const, headSha: 'new-head', checkRuns: [{ name: 'test', state: 'pending' as const, url: null }], reviews: [{ id: 'review', state: 'approved' as const, author: 'reviewer', submittedAt: '2026-11-16T10:00:00Z' }] }
+it('preserves current-head checks, submitted reviews, comments, and viewer through the project reader', async () => {
+  const detail = {
+    state: 'open' as const,
+    headSha: 'new-head',
+    checkRuns: [{ name: 'test', state: 'pending' as const, url: null }],
+    reviews: [{ id: 'review', state: 'approved' as const, author: 'reviewer', submittedAt: '2026-11-16T10:00:00Z', editedAt: '2026-11-16T10:05:00Z' }],
+    comments: [{ id: 'c1', author: 'coderabbitai', body: 'All clear', createdAt: '2026-11-16T09:50:00Z', editedAt: '2026-11-16T10:06:00Z', path: null }],
+    viewer: 'me'
+  }
   expect(await pullRequestStateOf({ folders: () => ['/app'], repository: async () => 'acme/app', pullRequest: async () => detail }, 'acme/app', 12)).toMatchObject(detail)
+})
+
+describe('review wakes detect edited reviews and PR comments while skipping own comments and bot acks', () => {
+  const ACK_BODY = '<!-- This is an auto-generated reply by CodeRabbit -->\n<details><summary>✅ Actions performed</summary>\n\nFull review triggered.\n</details>'
+  const initialRead: WakePullRequestState = {
+    state: 'open',
+    title: 'Compact offline list',
+    viewer: 'owner',
+    reviews: [{ id: 'r0', state: 'commented', author: 'kim', submittedAt: '2026-12-03T06:05:00Z' }],
+    comments: [
+      { id: 'c_bot', author: 'coderabbitai', body: 'Walkthrough in progress', createdAt: '2026-12-03T06:07:34Z', path: null },
+      { id: 'c_own', author: 'owner', body: '@coderabbitai review', createdAt: '2026-12-03T06:08:49Z', path: null }
+    ]
+  }
+  const event = pullRequestWakeEvent({ repo: 'acme/app', number: 2603, on: 'review' }, initialRead, "the person's")
+  if ('problem' in event) throw new Error(event.problem)
+
+  it('seeds reviewAfter across both reviews and conversation comments', () => {
+    expect(event.reviewAfter).toEqual({ at: '2026-12-03T06:08:49Z', ids: ['c_own'] })
+  })
+
+  it.each<[string, Partial<WakePullRequestState>, { kind: string; edited?: boolean; comment?: boolean; reviewer?: string; at?: number } | undefined]>([
+    ['unchanged PR does not wake', {}, undefined],
+    ['viewer posting another comment does not wake', { comments: [...initialRead.comments!, { id: 'c_own2', author: 'Owner', body: 'ping', createdAt: '2026-12-03T06:10:00Z', path: null }] }, undefined],
+    ['viewer lookup failure (viewer: null) skips conversation comments so own comments cannot wake', { viewer: null, comments: [...initialRead.comments!, { id: 'c_own2', author: 'owner', body: 'ping', createdAt: '2026-12-03T06:10:00Z', path: null }] }, undefined],
+    ['CodeRabbit review-triggered ack does not wake', { comments: [...initialRead.comments!, { id: 'c_ack', author: 'coderabbitai', body: ACK_BODY, createdAt: '2026-12-03T06:10:00Z', path: null }] }, undefined],
+    ['pre-existing CodeRabbit summary edited after wake fires with edit time', { comments: [{ ...initialRead.comments![0]!, body: 'No actionable findings.', editedAt: '2026-12-03T06:14:13Z' }, initialRead.comments![1]!] }, { kind: 'pr', edited: true, comment: true, reviewer: 'coderabbitai', at: Date.parse('2026-12-03T06:14:13Z') }],
+    ['new non-viewer comment after wake fires', { comments: [...initialRead.comments!, { id: 'c_new', author: 'coderabbitai', body: 'Action not completed', createdAt: '2026-12-03T06:17:41Z', path: null }] }, { kind: 'pr', comment: true, reviewer: 'coderabbitai', at: Date.parse('2026-12-03T06:17:41Z') }],
+    ['pre-existing review edited after wake fires with edit time', { reviews: [{ ...initialRead.reviews![0]!, editedAt: '2026-12-03T06:12:00Z' }] }, { kind: 'pr', edited: true, reviewer: 'kim', at: Date.parse('2026-12-03T06:12:00Z') }]
+  ])('%s', (_name, patch, expected) => {
+    const happened = pullRequestWakeHappened(event, { ...initialRead, ...patch }, '2026-12-03T06:09:00Z')
+    if (!expected) {
+      expect(happened).toBeUndefined()
+      return
+    }
+    expect(happened).toBeDefined()
+    expect(happened!.at).toBe(expected.at)
+    expect(happened!.fired).toMatchObject({ kind: expected.kind, reviewer: expected.reviewer, ...(expected.edited ? { edited: true } : {}), ...(expected.comment ? { comment: true } : {}) })
+  })
+
+  it('formats wake labels and notices for updated comments and updated reviews', () => {
+    const commentFired = { kind: 'pr' as const, repo: 'acme/app', number: 2603, state: 'review' as const, reviewState: 'commented' as const, reviewer: 'coderabbitai', comment: true, edited: true, title: 'Compact offline list' }
+    expect(wakeFiredLabel(commentFired)).toBe('Following up · acme/app#2603 · comment updated')
+    const noticeText = wakeInput({ thread: true, brief: 'Read CodeRabbit', setAt: '2026-12-03T06:09:00Z', event, fired: commentFired, chain: 1, clock: () => '06:09' })
+    expect(noticeText).toContain('pull request acme/app#2603 has an updated comment.')
+    expect(noticeText).toContain('coderabbitai')
+
+    const reviewFired = { kind: 'pr' as const, repo: 'acme/app', number: 2603, state: 'review' as const, reviewState: 'changes_requested' as const, reviewer: 'kim', edited: true }
+    expect(wakeFiredLabel(reviewFired)).toBe('Following up · acme/app#2603 · review updated: changes requested')
+  })
 })
