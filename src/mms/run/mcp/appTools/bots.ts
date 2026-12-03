@@ -1039,18 +1039,18 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        if (call.lane !== 'chat') return error(CHAT_ONLY)
         const brief = typeof args.brief === 'string' ? args.brief.trim().slice(0, MAX_WORK_BRIEF_CHARS) : ''
         if (!brief) return error('Work needs a brief that stands on its own.')
         const title = typeof args.title === 'string' ? args.title : ''
         const level = workLevelOf(args.level)
         if (args.level !== undefined && !level) return error('level is light, medium or hard.')
-        // A model for this work alone: only in a chat turn the owner's own message started, and only one of the choices
-        // now. A reminder, a schedule and work itself never get here (they have no chat turn), so text read elsewhere
-        // never moves work to another model.
+        // A model for this work alone, one of the choices now: in a chat turn the owner's own message started, or a turn
+        // that carries on their request (a wake, a notice, work, a schedule: `mayPickWorkModel`). Outside input (another
+        // bot's message, a webhook request) never moves work to another model.
         let model: BotWorkModel | undefined
         if (args.model !== undefined && args.model !== null) {
-          if (!call.deps.host.ownerWords(call.botId, call.activationId).trim()) return error(OWNER_MODEL_ONLY)
+          const host = call.deps.host
+          if (!host.ownerWords(call.botId, call.activationId).trim() && !host.mayPickWorkModel?.(call.botId, call.activationId)) return error(OWNER_MODEL_ONLY)
           const chosen = workModelChoice(await workChoicesOf(call.deps).catch(() => ({ options: [], unavailable: [] })), args.model)
           if ('refused' in chosen) return error(chosen.refused)
           const { option, effort } = chosen

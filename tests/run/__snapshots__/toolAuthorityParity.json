@@ -2062,7 +2062,7 @@
   ],
   "dispatch": {
    "thread_create": "held",
-   "thread_create subagent": "lacks failed: Only your chat hands out, stops and adds to work, and sets wake-ups. In a run, do the work yourself and say in your report what should happen next.",
+   "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
    "thread_create thread-b": "held",
    "thread_create thread-private": "held",
@@ -2300,7 +2300,7 @@
   ],
   "dispatch": {
    "thread_create": "held",
-   "thread_create subagent": "lacks failed: Only your chat hands out, stops and adds to work, and sets wake-ups. In a run, do the work yourself and say in your report what should happen next.",
+   "thread_create subagent": "lacks failed: Work needs a brief that stands on its own.",
    "thread_create thread": "held",
    "thread_create thread-b": "held",
    "thread_create thread-private": "held",

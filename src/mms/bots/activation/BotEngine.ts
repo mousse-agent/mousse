@@ -183,6 +183,7 @@ import { BotCounterScope, BotSpendScope, type ActivationLimits } from '../store/
 import { isConnectionFailure, type BotConnectivity } from './connectivity'
 import { BotScheduleError, type BotScheduleBook, type BotScheduleEntry } from '../../scheduled/botJobs'
 import { isSilentOutput, MISSED_OCCURRENCES_CAP } from '../../scheduled/computeNextRun'
+import { webhookOccurrenceKey } from '../../scheduled/ScheduledJobStore'
 import { tellMeNotifies } from '../../../shared/automations'
 import type { RunLevel } from '../../../shared/automationInbox'
 import { statusLineOf } from '../activity/statusLine'
@@ -3920,7 +3921,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // needs a grant.
       // A run's main turn holds what its start allows (`BOT_TURN_KINDS`): reminders and background commands (detached),
       // asking, waiting and messaging other bots, each as its row says.
-      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId) }
+      botTools: { workWaiting: row.lane === 'run' && rights.workWait, escalate: true, consult: definition.context.length > 0, memory: true, scheduled: row.lane === 'run' && row.trigger.kind === 'schedule', frontDesk: row.lane === 'chat', viewAttachments: row.lane === 'chat' && this.host.harness.catalog?.toolImages(selection.instanceId, selection.model), watcherStart: row.lane === 'chat' || rights.watchStart, timers: row.lane === 'run' && rights.remind, threads: 'all', profiler: true, themes: true, owner: true, images: this.imagePick(row.botId) !== null, applets: true, subagents: row.lane === 'run' && rights.subagents, workStart: row.lane === 'run' && rights.workStart && !this.webhookRooted(row), questions: row.lane === 'chat' || rights.asksOwner, cards: true, bots: row.lane === 'chat' || rights.botSend, catalogue: this.catalogueOf(selection.instanceId) }
     })
     const compiled = compileWith(effective, grant.digest)
     if (!compiled.ok) return this.block(row, 'policy_unenforceable', compiled.error.reason ?? compiled.error.message)
@@ -11141,6 +11142,33 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
+   * Whether a webhook request started the chain turn `row` belongs to: a scheduled run a request delivered, or work one
+   * started (followed up its `from` chain). Such a turn hands out no work: the request's text is not the owner's.
+   */
+  webhookRooted(row: BotActivationRow, depth = 0): boolean {
+    if (row.trigger.kind === 'schedule') return row.idempotencyKey.startsWith(`sched:${row.botId}:${row.trigger.scheduleId}:${webhookOccurrenceKey('')}`)
+    if (row.trigger.kind !== 'work') return false
+    const parent = this.store.activation(row.trigger.from)
+    if (!parent || parent.botId !== row.botId) return false
+    return depth >= 16 || this.webhookRooted(parent, depth + 1)
+  }
+
+  /**
+   * Whether outside input started the chain turn `row` belongs to: a webhook request (`webhookRooted`), another bot's
+   * message that handed over no saved ask, a start no build names, or work one of those started. Such a turn never starts
+   * a saved ask's work or names a model for work. Every other turn acts under the owner's own setup: their message, tap,
+   * wake, schedule, or work one of those started.
+   */
+  outsideRooted(row: BotActivationRow, depth = 0): boolean {
+    if (row.provenance === 'unknown') return true
+    if (row.provenance === 'botmsg') return row.lane !== 'chat' || !row.idempotencyKey || this.handoffOfKey(row.botId, row.idempotencyKey) === undefined
+    if (row.trigger.kind !== 'work') return this.webhookRooted(row)
+    const parent = this.store.activation(row.trigger.from)
+    if (!parent || parent.botId !== row.botId) return false
+    return depth >= 16 || this.outsideRooted(parent, depth + 1)
+  }
+
+  /**
    * The exact words a typed tap approved as ask `ask`'s first work, for turn `from`: a start choice's line, when the ask
    * was saved from that tapped answer, or a handed-on ask's words as its choice showed them (`OwnerAsks.handoffText`).
    * Undefined for anything else (the owner's own words bind nothing here).
@@ -11303,6 +11331,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (!ask) {
         if (owner) throw new Error('Save this message’s asks with asks_save first, then use the returned ask.')
+        // Work a run hands on is part of the run's own job, not a new launch of the ask it works for.
+        if (input.kind === 'work' && row.lane === 'run') return undefined
         if (scope.limited) throw new Error(this.notAssignedText(botId, from, undefined, scope))
         return undefined
       }
@@ -11336,8 +11366,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (other !== ask && ((other && this.ownerAsks.currentThread(botId, other) === input.destination) || this.store.openJobOn(botId, input.destination)))
           throw new Error(`That thread works on ${other ? `saved ask ${other}` : 'another job'}. To tell it about this ask, send intent "note": a note changes nothing there and starts nothing. ${current ? `This ask works in thread ${current}: send its work there.` : 'Start this ask in a thread of its own.'}`)
       }
-      // The ask's first launch: the owner's message, their tap on its question, or the turn their tap handed it to.
-      const mayStart = owner || (input.retryFrom === undefined && scope.asks.has(ask) && (row.provenance === 'owner_tap' || scope.bindings.get(ask)?.handoff !== undefined))
+      // The ask's first launch (or a retry of an attempt that failed): the owner's message, or any turn the ask is bound to
+      // (their tap on its question, a wake or a notice issued for it, the turn their tap handed it to) under the owner's
+      // original request, with no second word from them. Never a chain that outside input started (`outsideRooted`).
+      const mayStart = owner || (scope.asks.has(ask) && !this.outsideRooted(row))
       // Work a typed tap approved (a start choice's line, a handed-on ask's words) starts with exactly those words: the
       // first effect never carries other work under that ask.
       const approved = owner ? undefined : this.approvedFirstWork(botId, from, ask, scope)
@@ -12212,6 +12244,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     profile: (botId) => this.profileFacts(botId),
     setModel: (botId, activationId, scope, choice) => this.setModel(botId, activationId, scope, choice),
     ownerWords: (botId, activationId) => this.ownerWords(botId, activationId),
+    // A turn that carries on the owner's request (a wake, a notice, work, a schedule) names the model they asked for; the
+    // bot's greeting answers no request, and outside input never moves work to another model.
+    mayPickWorkModel: (botId, activationId) => {
+      const row = this.store.activation(activationId)
+      return row?.botId === botId && row.provenance !== 'first_message' && !this.outsideRooted(row)
+    },
     saveOwnerName: (botId, activationId, name) => this.saveOwnerName(botId, activationId, name),
     rows: (botId) => this.ownerSlots(botId),
     mcpServers: (botId, lane) => this.mcpServerList(botId, lane),
@@ -12904,9 +12942,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   async startWork(botId: string, from: string, input: { title: string; brief: string; key: string; level?: BotWorkLevel; model?: BotWorkModel; slot?: string }): Promise<BotWorkStarted> {
     const brief = input.brief.trim()
     if (!brief) throw new BotEngineError('invalid_params', 'thread_create (kind "subagent") needs a brief.')
-    // Only a turn whose start may hand out work (`BOT_TURN_KINDS`): the chat, never a run or a start no build names.
+    // Only a turn whose start may hand out work (`BOT_TURN_KINDS`): the chat, work and scheduled runs, never a run started
+    // by hand, a start no build names, or a chain a webhook request started (`webhookRooted`).
     const setting = this.store.activation(from)
-    if (!setting || setting.botId !== botId || !turnRightsOf(setting).workStart) throw new BotEngineError('invalid_params', "You can't hand out work from here. Do it yourself, or say in your reply what should be done.")
+    if (!setting || setting.botId !== botId || !turnRightsOf(setting).workStart || this.webhookRooted(setting)) throw new BotEngineError('invalid_params', "You can't hand out work from here. Do it yourself, or say in your reply what should be done.")
     const title = input.title.replace(/\s+/g, ' ').trim().slice(0, MAX_WORK_TITLE_CHARS) || summarise(brief)
     // A custom slot the owner set up for jobs like this one: it needs no words of the owner's, since the owner made it
     // for this. One the bot doesn't have starts nothing, and the bot is told which it has.
@@ -13156,8 +13195,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const setting = this.store.activation(from)
     const rights = setting && setting.botId === botId ? turnRightsOf(setting) : undefined
     if (setting && !rights?.remind) throw new BotEngineError('invalid_params', "You can't set a reminder from here. Say in your reply what you would be reminded of.")
-    // A reminder's work is work handed out: only where the turn may start work (never a run: it does the job itself).
-    if (work && rights && !rights.workStart) throw new BotEngineError('invalid_params', 'A run hands out no work, so its reminder carries no work: set it without work, and say in your report what should happen then.')
+    // A reminder's work is work handed out: only where the turn may start work (`BOT_TURN_KINDS`, `webhookRooted`).
+    if (work && rights && (!rights.workStart || this.webhookRooted(setting!))) throw new BotEngineError('invalid_params', 'This run hands out no work, so its reminder carries no work: set it without work, and say in your report what should happen then.')
     if (work && setting && unattendedChatTurn(setting))
       throw new BotEngineError('invalid_params', 'This turn can continue only its assigned work. Set a wake for that work.')
     const replyTo = this.ownerMessageOf(from) ?? null
