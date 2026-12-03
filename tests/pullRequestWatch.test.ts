@@ -20,7 +20,6 @@ import {
   formatPullRequestWakeNotice,
   hostTimestamp,
   initialWatchState,
-  MAX_CONSECUTIVE_REMARK_WAKES,
   NOTICE_PR_BYTES,
   prepareDeliveries,
   RECONCILE_MS,
@@ -97,11 +96,11 @@ const detail = (patch: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
 
 /** A watch that has taken its baseline on `base`. */
 function baselined(base: PullRequestDetail = detail(), lineComments: PullRequestComment[] = []): WatchState {
-  return evaluatePullRequestWatch(initialWatchState(START), base, lineComments, 'me', START).next
+  return evaluatePullRequestWatch(initialWatchState(START), base, lineComments, 'me').next
 }
 
 const evaluate = (state: WatchState, next: PullRequestDetail, lines: PullRequestComment[] = [], viewer: string | null = 'me') =>
-  evaluatePullRequestWatch(state, next, lines, viewer, START + 60_000)
+  evaluatePullRequestWatch(state, next, lines, viewer)
 
 const kinds = (changes: PullRequestChange[]) => changes.map((change) => change.kind)
 
@@ -148,8 +147,7 @@ describe('the baseline', () => {
         comments: [comment('C1', { path: null, line: null, createdAt: T(3) })]
       }),
       lines,
-      'me',
-      START
+      'me'
     )
     // The review and the comment came after the watch began, so a late first read still reports them; no check is reported.
     expect(changeIds(first.changes)).toEqual(['C1', 'R1'])
@@ -163,7 +161,7 @@ describe('the baseline', () => {
 
   it('does not lose a remark made after the watch was turned on when the first read comes ten minutes late', () => {
     const late = comment('late', { createdAt: T(300) })
-    const first = evaluatePullRequestWatch(initialWatchState(START), detail(), [late], 'me', START + 600_000)
+    const first = evaluatePullRequestWatch(initialWatchState(START), detail(), [late], 'me')
     expect(changeIds(first.changes)).toEqual(['late'])
   })
 })
@@ -351,35 +349,6 @@ describe('ending', () => {
     }
   })
 
-  it('in wake mode, caps consecutive remark-only updates and resets on push, check, or conflict progress', () => {
-    let state = baselined()
-    for (let index = 0; index < MAX_CONSECUTIVE_REMARK_WAKES - 1; index++) {
-      const result = evaluatePullRequestWatch(state, detail(), [comment(`c${index}`, { createdAt: T(10 + index) })], 'me', START + 60_000, { mode: 'wake' })
-      expect(result.ended).toBeNull()
-      state = result.next
-    }
-    // A check passing resets the consecutive remark counter.
-    const progress = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')] }), [], 'me', START + 60_000, { mode: 'wake' })
-    expect(progress.next.remarkWakes).toBe(0)
-    state = progress.next
-
-    // Conflict resolution (conflicting -> clean) resets remarkWakes; transient unknown does not.
-    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [], 'me', START + 60_000, { mode: 'wake' }).next
-    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'conflicting' }), [comment('c_conflict', { createdAt: T(50) })], 'me', START + 60_000, { mode: 'wake' }).next
-    expect(state.remarkWakes).toBe(1)
-    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'unknown' }), [], 'me', START + 60_000, { mode: 'wake' }).next
-    expect(state.remarkWakes).toBe(1)
-    state = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')], mergeState: 'clean' }), [], 'me', START + 60_000, { mode: 'wake' }).next
-    expect(state.remarkWakes).toBe(0)
-
-    for (let index = 0; index < MAX_CONSECUTIVE_REMARK_WAKES; index++) {
-      const result = evaluatePullRequestWatch(state, detail({ checkRuns: [check('ci', 'passing')] }), [comment(`d${index}`, { createdAt: T(100 + index) })], 'me', START + 60_000, { mode: 'wake' })
-      if (index < MAX_CONSECUTIVE_REMARK_WAKES - 1) expect(result.ended).toBeNull()
-      else expect(result.ended).toBe('wake_limit')
-      state = result.next
-    }
-  })
-
   it('reports merge conflicts once per head, ignores unknown while computing, and formats wake notices', () => {
     let state = baselined(detail({ mergeState: 'clean' }))
     const conflict = evaluate(state, detail({ mergeState: 'conflicting' }))
@@ -450,8 +419,7 @@ describe('reads', () => {
       initialWatchState(START),
       detail({ comments: [comment('D1', { path: null, line: null, createdAt: T(0) })] }),
       [comment('I1', { createdAt: T(0) }), comment('R1', { createdAt: T(0) })],
-      'me',
-      START
+      'me'
     )
     expect(result.changes).toEqual([])
     expect([...result.next.deliveredIds].sort()).toEqual(['D1', 'I1', 'R1'])

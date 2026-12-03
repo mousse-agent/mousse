@@ -300,11 +300,12 @@ describe('reminders', () => {
     expect(f.store.reminder(one.reminderId)).toMatchObject({ status: 'cancelled' })
   })
 
-  it('refuses a time that has passed or is too far, and a reminder with no text', async () => {
+  it('accepts reminders years away, and refuses past times and empty text', async () => {
     const turn = await chat('Remind me', 'm1')
     const add = (dueAt: number, text = 'x') => () => f.bots.tools.reminders.add(botId, turn.activation.id, { dueAt: new Date(dueAt).toISOString(), text })
     expect(add(f.clock.now - 10 * 60_000)).toThrow('has passed')
-    expect(add(f.clock.now + 400 * 24 * 60 * 60_000)).toThrow('a year ahead')
+    const future = f.clock.now + 800 * 24 * 60 * 60_000
+    expect(add(future)()).toMatchObject({ dueAt: new Date(future).toISOString() })
     expect(add(f.clock.now + 60_000, '  ')).toThrow('needs its text')
   })
 

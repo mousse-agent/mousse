@@ -785,8 +785,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     const frozen = await watch(1)
     expect(JSON.parse(String(w.f.store.get('SELECT owner_asks_json FROM bot_reminders WHERE id = ?', frozen.wakeId)!.owner_asks_json)))
       .toEqual([expect.objectContaining({ ask: login.ask, attempt: w.f.bots.tools.ownerAsks!.attempt(w.botId, login.ask), thread: login.threadId })])
+    await expect(watch(1)).rejects.toThrow('already pending')
     const older = await watch(2)
     w.f.store.run('UPDATE bot_reminders SET owner_asks_json = NULL WHERE id = ?', older.wakeId)
+    const bound = await watch(2)
+    expect(w.f.bots.tools.reminders.cancel(w.botId, bound.wakeId)).toBe(true)
     // Later the login run ends, its work moves to a new thread, and a docs ask takes the old thread over.
     w.f.clock.now += 5 * 60_000
     w.end(login.firstRun, 'completed')

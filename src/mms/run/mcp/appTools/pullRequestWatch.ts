@@ -1,5 +1,4 @@
 import { pullRequestOf } from '../../../../shared/bots/personal/wakes'
-import { MAX_CONSECUTIVE_REMARK_WAKES } from '../../../git/pullRequestWatch'
 import { PullRequestWatchError, type PullRequestWatchService } from '../../../git/PullRequestWatchService'
 import type { AppToolHost } from './host'
 import { json, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
@@ -33,8 +32,7 @@ export function pullRequestWatchTools(host: AppToolHost): MousseTool[] {
         'Continuously watch an open pull request for this thread, linking it if needed.',
         'Mousse wakes this thread (<mousse_notice kind="thread_wake">) on failed checks, all checks passing, new or edited reviews and PR comments from others (including review bots that edit a summary comment, skipping review-triggered acknowledgement replies), merge conflicts, and once on merge or close.',
         'Handle existing comments first: only changes after the watch starts wake you.',
-        'After calling this, end your turn. The watch stays on across wakes and restarts until you call unwatch_pull_request, the PR merges or closes, the thread is stopped or archived, or ' +
-          `${MAX_CONSECUTIVE_REMARK_WAKES} comment/review-only updates occur in a row.`,
+        'After calling this, end your turn. The watch stays on across wakes and restarts until you call unwatch_pull_request, the PR merges or closes, or the thread is stopped or archived.',
         'Pass pr as "owner/repo#12" or its GitHub URL, or omit it to watch the PR already linked to this thread (or open for its branch).'
       ].join(' '),
       inputSchema: {

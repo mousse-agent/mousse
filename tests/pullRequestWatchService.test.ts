@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { GitHubCodeHost } from '../src/mms/git/GitHubCodeHost'
-import { PullRequestWatchError, PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE, MAX_WATCHED_THREADS } from '../src/mms/git/PullRequestWatchService'
-import { MAX_CONSECUTIVE_REMARK_WAKES, type WatchState } from '../src/mms/git/pullRequestWatch'
+import { PullRequestWatchError, PullRequestWatchService, PR_WATCH_BACKGROUND_PREFIX, WATCH_SIDECAR_FILE } from '../src/mms/git/PullRequestWatchService'
+import { type WatchState } from '../src/mms/git/pullRequestWatch'
 import type { ThreadWakePayload } from '../src/mms/run/types'
 import type { PullRequestWatchMode, ThreadPullRequestLink } from '../src/shared/pullRequests'
 import type { Thread } from '../src/shared/types'
@@ -306,9 +306,9 @@ describe('PullRequestWatchService', () => {
       expect(h.gh.prViews()).toBe(8)
     })
 
-    it('refuses a watch past the cap on watched threads', () => {
+    it('admits 500 watched threads and refuses the next one', () => {
       h = setup({ threads: [] })
-      for (let index = 0; index < MAX_WATCHED_THREADS; index++) {
+      for (let index = 0; index < 500; index++) {
         h.addThread(`w${index}`)
         h.service.setMode(`w${index}`, 'notify')
       }
@@ -1032,23 +1032,20 @@ describe('PullRequestWatchService', () => {
       expect(h.service.activeAgentWatch('t1')).toBeNull()
     })
 
-    it('stops watching after MAX_CONSECUTIVE_REMARK_WAKES remark-only updates in a row', async () => {
+    it('keeps waking on comment-only updates past the old stop', async () => {
       h = setup()
       await h.service.startAgentWatch('t1')
       await h.service.tick()
       const updatedEvents: Array<{ changes: string[]; remarks?: unknown[] }> = []
       h.service.on('updated', (event) => updatedEvents.push(event))
-      for (let i = 0; i < MAX_CONSECUTIVE_REMARK_WAKES; i++) {
+      for (let i = 0; i < 12; i++) {
         h.gh.conversation.push({ id: `IC_${i}`, login: 'reviewer', association: 'MEMBER', body: `note ${i}`, createdAt: stamp(T0 + (i + 1) * 60_000) })
         await h.tick()
       }
-      expect(h.wakes).toHaveLength(MAX_CONSECUTIVE_REMARK_WAKES)
-      expect(h.wakes.at(-1)!.payload.text).toContain(`stopped watching this pull request after ${MAX_CONSECUTIVE_REMARK_WAKES}`)
-      expect(h.service.status('t1')).toMatchObject({ state: 'ended', ended: { reason: 'wake_limit' } })
-      expect(h.service.activeAgentWatch('t1')).toBeNull()
-      // Final remark at the wake limit still emits its remark update before `ended:wake_limit`.
-      expect(updatedEvents.filter((event) => event.changes.includes('comment'))).toHaveLength(MAX_CONSECUTIVE_REMARK_WAKES)
-      expect(updatedEvents.at(-1)?.changes).toEqual(['ended:wake_limit'])
+      expect(h.wakes).toHaveLength(12)
+      expect(h.wakes.at(-1)!.payload.text).toContain('note 11')
+      expect(h.service.status('t1')).toMatchObject({ state: 'watching', mode: 'wake' })
+      expect(updatedEvents.filter((event) => event.changes.includes('comment'))).toHaveLength(12)
     })
 
     it('stopAgentWatch stops wake mode without disturbing a user notify watch, and replays wake deliveries across restart', async () => {

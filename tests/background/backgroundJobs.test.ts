@@ -13,7 +13,7 @@
 import { EventEmitter } from 'node:events'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BackgroundJobService, ENDED_JOB_KEEP_MS, MAX_ENDED_JOBS_PER_OWNER, MONITOR_BATCH_MS } from '../../src/mms/background/BackgroundJobService'
+import { BackgroundJobService, MONITOR_BATCH_MS } from '../../src/mms/background/BackgroundJobService'
 import { MonitorInputError, ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
 import { BotWatchers, type WatcherEnd, type WatcherSpec } from '../../src/mms/bots/watchers'
 import { terminalPage } from '../../src/mms/terminals/terminalText'
@@ -95,10 +95,17 @@ describe('a thread\'s monitors and a bot\'s commands on one service', () => {
     s.watchers.start(s.watcher('rem_1', { match: 'build (passed|failed)' }))
     const [monitor, command] = s.children
     monitor!.print('one\ntwo\n')
-    command!.print('step 1\nbuild passed in 12s\nnever read\n')
+    // The match comes well after character 500, on a line split across chunks.
+    const prefix = 'log '.repeat(1500)
+    command!.print(`step 1\n${prefix}`)
+    command!.print('build passed in 12s\nnever read\n')
     vi.advanceTimersByTime(MONITOR_BATCH_MS)
     expect(s.posted.map((entry) => entry.payload.events)).toEqual([['one', 'two']])
-    expect(s.ends).toEqual([{ id: 'rem_1', end: { kind: 'match', line: 'build passed in 12s' }, tail: 'step 1\nbuild passed in 12s\nnever read\n' }])
+    expect(s.ends).toEqual([{
+      id: 'rem_1',
+      end: { kind: 'match', line: `${prefix}build passed in 12s` },
+      tail: expect.stringMatching(/build passed in 12s\nnever read\n$/)
+    }])
     expect(s.killed).toContain(`${command!.pid} SIGTERM`)
     // The monitor runs on, and keeps its thread Working.
     expect(s.monitors.has('t1')).toBe(true)
@@ -118,7 +125,30 @@ describe('a thread\'s monitors and a bot\'s commands on one service', () => {
     expect(s.working.at(-1)).toEqual(['t1', false])
   })
 
-  it('a bot\'s command\'s output stays readable after it ends, paged, for six hours and the last five of each owner', () => {
+  it('matches a complete 256,000-character line with overlapping repeats using the safe matcher', () => {
+    const s = setup()
+    const match = '^a*a*b$'
+    s.watchers.start(s.watcher('rem_1', { match }))
+    const nativeTest = RegExp.prototype.test
+    const spy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (this: RegExp, input) {
+      // Fail immediately if the unsafe execution path comes back, without hanging the test runner.
+      if (this.source === match) throw new Error('Watcher used the native backtracking matcher')
+      return nativeTest.call(this, input)
+    })
+    try {
+      const prefix = 'a'.repeat(255_999)
+      const child = s.children[0]!
+      child.print(`${prefix}c\n`)
+      expect(s.watchers.has('rem_1')).toBe(true)
+      child.print(prefix.slice(0, 64_000))
+      child.print(`${prefix.slice(64_000)}b\n`)
+      expect(s.ends[0]?.end).toEqual({ kind: 'match', line: `${prefix}b` })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a bot\'s command\'s output stays readable after it ends, paged, for the last hundred of each owner', () => {
     const s = setup()
     s.watchers.start(s.watcher('rem_long'))
     s.children[0]!.print(Array.from({ length: 300 }, (_, n) => `line ${n + 1}`).join('\n') + '\n')
@@ -131,13 +161,13 @@ describe('a thread\'s monitors and a bot\'s commands on one service', () => {
     // Another bot reads nothing of it.
     expect(s.watchers.output('bot2', 'rem_long')).toBeUndefined()
     // A thread's jobs ending don't push the bot's out: retention counts per owner.
-    for (let n = 0; n < MAX_ENDED_JOBS_PER_OWNER + 2; n++) {
+    for (let n = 0; n < 102; n++) {
       const view = s.monitors.startBackground({ threadId: 't1', description: `build ${n}`, command: 'make', cwd: '/repo' })
       s.monitors.stop('t1', view.id)
     }
     expect(s.watchers.output('bot1', 'rem_long')).toBeDefined()
-    // The bot's own later ones do, past five.
-    for (let n = 0; n < MAX_ENDED_JOBS_PER_OWNER - 1; n++) {
+    // The bot's own later jobs displace the oldest after one hundred.
+    for (let n = 0; n < 99; n++) {
       s.watchers.start(s.watcher(`rem_${n}`))
       s.watchers.stop(`rem_${n}`)
     }
@@ -145,9 +175,6 @@ describe('a thread\'s monitors and a bot\'s commands on one service', () => {
     s.watchers.start(s.watcher('rem_last'))
     s.watchers.stop('rem_last')
     expect(s.watchers.output('bot1', 'rem_long')).toBeUndefined()
-    // And after six hours, none is kept.
-    vi.advanceTimersByTime(ENDED_JOB_KEEP_MS)
-    expect(s.watchers.output('bot1', 'rem_last')).toBeUndefined()
   })
 })
 
@@ -275,13 +302,13 @@ describe('kept output of ended jobs', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('goes when its six hours are up, with nothing ending or read meanwhile', () => {
+  it('goes when seven days are up, with nothing ending or read meanwhile', () => {
     const s = setup()
     s.watchers.start(s.watcher('rem_1'))
     s.children[0]!.print('x'.repeat(10_000))
     s.children[0]!.exit(0)
     expect(s.jobs.keptOutput()).toEqual({ jobs: 1, chars: 10_000 })
-    vi.advanceTimersByTime(ENDED_JOB_KEEP_MS - 60_000)
+    vi.advanceTimersByTime(7 * 24 * 60 * 60_000 - 60_000)
     expect(s.jobs.keptOutput().jobs).toBe(1)
     vi.advanceTimersByTime(60_000)
     expect(s.jobs.keptOutput()).toEqual({ jobs: 0, chars: 0 })
