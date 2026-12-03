@@ -71,7 +71,6 @@ import { MousseAgentChatShell } from '../chat/components/MousseAgentChatShell'
 import { createTurnActions, type TurnActions } from '../chat/components/agent-elements/turn-actions'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { SubagentParentBar } from './SubagentParentBar'
-import { SubagentComposerBanner } from './SubagentComposerBanner'
 import { findSubagentEntry, isSubagentStartingOptimistically } from './subagentStatus'
 import { useSubagents } from '../hooks/useSubagents'
 import { useBackgroundWork } from '../hooks/useBackgroundWork'
@@ -2654,6 +2653,10 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
             onError={setSendError}
           />
         )}
+        {/* Background work: a capsule floating just above the composer; it takes no room in the stack. */}
+        {!newChat && activeThreadId && (
+          <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
+        )}
             <ChatComposer
               connecting={threadLoading || undefined}
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
@@ -2719,10 +2722,6 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
-                <SubagentComposerBanner threadId={activeThreadId} />
-                {!newChat && activeThreadId && (
-                  <BackgroundWorkRow key={activeThreadId} threadId={activeThreadId} subagents={threadSubagents} work={backgroundWork} onStopAll={() => void handleStop()} />
-                )}
               </>}
               searchMentions={searchMentions}
               mentionScope={mentionScope}

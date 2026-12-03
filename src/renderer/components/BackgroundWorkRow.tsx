@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type ComponentType, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Activity, Bell, ChevronDown, ChevronRight, Clock, Stop, Terminal, X } from '../lib/icons'
 import { isRunningSubagent, type SubagentSummary } from '../../shared/subagents'
 import {
@@ -14,12 +14,17 @@ import { formatElapsed, isCardRunning } from '../chat/components/agent-elements/
 import { CopyIconButton } from '../chat/components/agent-elements/tools/copy-icon-button'
 import { codeHighlighter } from '../chat/components/agent-elements/code-highlighter'
 import { linePieces } from '../chat/components/agent-elements/code-colours'
-import { lineageModelLabel, lineageSubagentName, nativeSubagentLabel } from './sideCard/lineageLogic'
+import { lineageModelLabel, lineageStatusLabel, lineageSubagentName, nativeSubagentLabel } from './sideCard/lineageLogic'
 import { subagentBadgeTone, subagentIconId, type SubagentBadgeTone } from './subagentStatus'
 import { SubagentAvatar, useThreadProviderId } from './SubagentAvatar'
 import { useNativeSubagents } from '../hooks/useNativeSubagents'
 import { useNativeSubagentViewStore } from '../stores/nativeSubagentViewStore'
 import { openSubagentThread } from '../lib/sideThreadActions'
+import { useSubagents } from '../hooks/useSubagents'
+import { samePlainData, useAppStore } from '../stores/appStore'
+import { BANNER_MAX_DEPTH, collectNeedingInput, type NeedingInput } from './subagentBannerLogic'
+import { BackgroundWorkIsland } from './BackgroundWorkIsland'
+import './subagentComposerBanner.css'
 import './backgroundWorkRow.css'
 
 /** What a line's leading mark is: a subagent's provider circle, or the kind of work it is. */
@@ -39,8 +44,14 @@ export interface BackgroundLine {
   /** The command or script it runs, shown in full under its title. Only work items have one; none of them opens. */
   command?: string
   lastLine?: string
+  /** What it is doing or waits for, under its title: a subagent's state, a wake-up's time, a monitor's address. */
+  note?: string
   /** When it started (ms), for the running time a subagent line shows. */
   since?: number
+  /** A wake-up due at a time: when it was set and when it is due (ms), for its countdown. */
+  due?: { from: number; at: number }
+  /** A subagent that asks a question, or has one asked below it: it waits on you. */
+  asks?: true
   /** Opens its own view: a subagent's thread, a native subagent's page. */
   open?: () => void
   /** Stops only it; none for a native subagent, which only its agent (or the thread's Stop) can end. */
@@ -118,6 +129,7 @@ export function backgroundLines(
         kind: 'Subagent',
         tooltip: `Open ${lineageSubagentName(subagent)}`,
         mark: { kind: 'avatar', providerId: subagentIconId(subagent.provider, inherited), tone: subagentBadgeTone(subagent) },
+        note: lineageStatusLabel(subagent, Date.now()),
         ...(detail ? { detail } : {}),
         ...(since !== undefined ? { since } : {}),
         ...(actions.openSubagent ? { open: () => actions.openSubagent!(subagent.childThreadId) } : {}),
@@ -132,22 +144,31 @@ export function backgroundLines(
         kind: 'Native subagent',
         tooltip: `Watch ${lineageSubagentName(card)}`,
         mark: { kind: 'avatar', providerId: subagentIconId(card.provider, inherited), tone: subagentBadgeTone(card) },
+        note: 'Working',
         ...(detail ? { detail } : {}),
         ...(card.createdAt !== null ? { since: card.createdAt } : {}),
         ...(actions.openNative ? { open: () => actions.openNative!(card.toolCallId) } : {})
       }
     }),
-    ...(work?.items ?? []).map((item): BackgroundLine => ({
-      key: item.id,
-      title: item.description,
-      kind: KIND_WORDS[item.kind],
-      mark: { kind: KIND_MARKS[item.kind] },
-      tooltip: item.kind === 'wake'
+    ...(work?.items ?? []).map((item): BackgroundLine => {
+      const wakes = item.kind === 'wake'
         ? (item.waitsFor ? (item.until ? `Wakes ${item.waitsFor}, or at ${when(item.until)} at the latest` : `Wakes ${item.waitsFor}`) : `Wakes at ${when(item.until)}`)
-        : [item.url, `Ends by ${clock(item.until)} at the latest`].filter(Boolean).join('\n'),
-      ...(item.command ? { command: item.command } : {}),
-      stop: () => actions.stopItem(item.id)
-    })),
+        : undefined
+      const from = msOf(item.startedAt)
+      const at = msOf(item.until)
+      return {
+        key: item.id,
+        title: item.description,
+        kind: KIND_WORDS[item.kind],
+        mark: { kind: KIND_MARKS[item.kind] },
+        tooltip: wakes ?? [item.url, `Ends by ${clock(item.until)} at the latest`].filter(Boolean).join('\n'),
+        ...(wakes ? { note: wakes } : item.url ? { note: item.url } : {}),
+        // Only a wake-up due at a time counts down: one waiting for an event may come any time before its `until`.
+        ...(item.kind === 'wake' && !item.waitsFor && from !== undefined && at !== undefined && at > from ? { due: { from, at } } : {}),
+        ...(item.command ? { command: item.command } : {}),
+        stop: () => actions.stopItem(item.id)
+      }
+    }),
     ...(work?.providerWork && !native.length
       ? [{
           key: PROVIDER_BACKGROUND_ID,
@@ -155,6 +176,7 @@ export function backgroundLines(
           kind: 'Command',
           mark: { kind: 'command' as const },
           tooltip: 'Background agents or shells the agent started',
+          note: 'Background agents or shells',
           stop: () => actions.stopItem(PROVIDER_BACKGROUND_ID)
         }]
       : [])
@@ -170,13 +192,18 @@ export function stripCounts(work: ThreadBackgroundWork | undefined, runningSubag
   return runningNative && work?.providerWork ? { ...counts, commands: Math.max(0, counts.commands - 1) } : counts
 }
 
-/**
- * What the closed row names after its count: the work that reported last, by its description (never the line it
- * printed), or the one thing that runs; nothing when several run and none has reported.
- */
-export function rowNames(lines: readonly BackgroundLine[], work: ThreadBackgroundWork | undefined): string | undefined {
-  const reported = work?.latest ? work.items.find((item) => item.id === work.latest!.id) : undefined
-  return reported?.description || (lines.length === 1 ? lines[0]!.title : undefined)
+/** "4 running, 1 wake-up": what runs, then the wake-ups still to come; "1 wake-up set" when only wake-ups are. */
+export function runningCount(counts: BackgroundCounts): string {
+  const running = counts.subagents + counts.commands + counts.monitors
+  const wakes = counts.wakes ? `${counts.wakes} ${counts.wakes === 1 ? 'wake-up' : 'wake-ups'}` : ''
+  if (!running) return wakes ? `${wakes} set` : ''
+  return wakes ? `${running} running, ${wakes}` : `${running} running`
+}
+
+/** The line the island shows first: the work that reported last, else the first line. */
+export function firstLineKey(lines: readonly BackgroundLine[], work: ThreadBackgroundWork | undefined): string | undefined {
+  const reported = work?.latest ? lines.find((line) => line.key === work.latest!.id) : undefined
+  return (reported ?? lines[0])?.key
 }
 
 /** Most provider circles stacked at the start of the closed row. */
@@ -243,8 +270,6 @@ export function useBackgroundWorkNow(enabled: boolean): number {
 
 interface BackgroundWorkRowViewProps {
   headline: string
-  /** The work the line names after its count (`rowNames`). */
-  names?: string
   lines: readonly BackgroundLine[]
   open: boolean
   onToggle: () => void
@@ -254,12 +279,12 @@ interface BackgroundWorkRowViewProps {
 }
 
 /**
- * Top of the composer while the thread waits on background work: the provider circles of its subagents (or a mark for
- * what runs), one line counting what it waits on and naming the work that reported last, Details (the list: subagents
- * open their thread or page, commands show in full, everything else has its own Stop) and Stop (all of it, as the
- * thread's Stop). Nothing on the closed row moves; it changes only when the work does.
+ * Above a bot's composer while its commands run (a thread shows the island, BackgroundWorkIsland): the provider circles
+ * of its subagents (or a mark for what runs), one line counting what it waits on, Details (the list: subagents open
+ * their thread or page, commands show in full, everything else has its own Stop) and Stop (all of it). Nothing on the
+ * closed row moves; it changes only when the work does.
  */
-export function BackgroundWorkRowView({ headline, names, lines, open, onToggle, onStopAll, now }: BackgroundWorkRowViewProps) {
+export function BackgroundWorkRowView({ headline, lines, open, onToggle, onStopAll, now }: BackgroundWorkRowViewProps) {
   const avatars = lines.filter((line) => line.mark.kind === 'avatar')
   const shown = avatars.slice(0, STACK_LIMIT)
   const extra = avatars.length - shown.length
@@ -276,10 +301,7 @@ export function BackgroundWorkRowView({ headline, names, lines, open, onToggle, 
           ) : (
             <span className="background-work-pulse" data-idle={onlyWakes || undefined} aria-hidden="true" />
           )}
-          <span className="background-work-text" title={names ? `${headline}\n${names}` : headline}>
-            {headline}
-            {names && <span className="background-work-latest"> · {names}</span>}
-          </span>
+          <span className="background-work-text" title={headline}>{headline}</span>
           <span className="background-work-toggle" aria-hidden="true">
             <span className="background-work-toggle-word">Details</span>
             <ChevronDown size={14} className="background-work-chevron" aria-hidden="true" />
@@ -335,8 +357,49 @@ export function BackgroundWorkRowView({ headline, names, lines, open, onToggle, 
 }
 
 /**
- * The row for a thread, from its subagents (Mousse's and its runtime's own), and the background work the daemon
- * pushed; nothing while none runs.
+ * Every question asked below the thread, each opening the thread where it is answered: a subagent of the thread that
+ * asks says so on its own line, and each question asked deeper down gets a line of its own just after the subagent of
+ * the thread it hangs under, so two questions under one subagent are both there.
+ */
+export function withQuestions(lines: readonly BackgroundLine[], asking: readonly NeedingInput[], open: (threadId: string) => void): BackgroundLine[] {
+  return lines.flatMap((line) => {
+    const questions = asking.filter((entry) => line.key === `subagent:${entry.under}`)
+    if (!questions.length) return [line]
+    const where = (entry: NeedingInput) => (entry.computer ? ` on ${entry.computer}` : '')
+    const own = questions.find((entry) => entry.via === null)
+    const below = questions.filter((entry) => entry.via !== null).map((entry): BackgroundLine => ({
+      key: `question:${entry.childThreadId}`,
+      title: entry.title,
+      kind: 'Subagent',
+      tooltip: `Open ${entry.title}`,
+      mark: { kind: 'avatar', providerId: entry.provider || (line.mark.kind === 'avatar' ? line.mark.providerId : ''), tone: 'attention' },
+      note: `Has a question${where(entry)}, via ${entry.via}`,
+      asks: true,
+      open: () => open(entry.openId)
+    }))
+    const marked: BackgroundLine = own
+      ? { ...line, asks: true, note: `Has a question${where(own)}`, tooltip: `Open ${own.title}`, open: () => open(own.openId) }
+      : line
+    return [marked, ...below]
+  })
+}
+
+/** Keeps the lists of the subagents still going below `threadId` fresh, so a question deep in the tree reaches the island. */
+function WatchBelow({ threadId, depth }: { threadId: string; depth: number }) {
+  const subagents = useSubagents(threadId)
+  if (depth >= BANNER_MAX_DEPTH) return null
+  return (
+    <>
+      {subagents.filter(isRunningSubagent).map((subagent) => (
+        <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={depth + 1} />
+      ))}
+    </>
+  )
+}
+
+/**
+ * The island above a thread's composer, from its subagents (Mousse's and its runtime's own, and the questions asked
+ * below them), and the background work the daemon pushed; nothing while none runs.
  */
 export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   threadId: string
@@ -345,6 +408,13 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   onStopAll: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const heldAsking = useRef<NeedingInput[]>([])
+  const asking = useAppStore((state) => {
+    const next = collectNeedingInput(state.subagentsByParent, threadId)
+    if (samePlainData(heldAsking.current, next)) return heldAsking.current
+    heldAsking.current = next
+    return next
+  })
   const native = useNativeSubagents(threadId)
   const inheritedProvider = useThreadProviderId(threadId)
   const showNative = useNativeSubagentViewStore((state) => state.show)
@@ -352,25 +422,34 @@ export function BackgroundWorkRow({ threadId, subagents, work, onStopAll }: {
   const counts = stripCounts(work, subagents.filter(isRunningSubagent).length, runningNative)
   const headline = backgroundHeadline(counts)
   const lines = headline
-    ? backgroundLines(subagents, work, {
+    ? withQuestions(backgroundLines(subagents, work, {
         stopSubagent: (childThreadId) => void window.mousse.orchestrator.abort(childThreadId),
         stopItem: (id) => void window.mousse.threads.stopBackground(threadId, id),
         openSubagent: (childThreadId) => void openSubagentThread(childThreadId),
         openNative: (toolCallId) => showNative({ threadId, toolCallId })
-      }, { native, inheritedProvider })
+      }, { native, inheritedProvider }), asking, (id) => void openSubagentThread(id))
     : []
-  const now = useBackgroundWorkNow(open && lines.some((line) => line.since !== undefined))
-  if (!headline) return null
-  const names = rowNames(lines, work)
+  const timed = (line: BackgroundLine) => line.since !== undefined || line.due !== undefined
+  // The clock runs only while a time shows: the open list's, the closed island's one line, or a countdown ring.
+  const now = useBackgroundWorkNow(open ? lines.some(timed) : (lines.length === 1 && timed(lines[0]!)) || lines.some((line) => line.due))
+  if (!headline || !lines.length) return null
+  const first = firstLineKey(lines, work)
   return (
-    <BackgroundWorkRowView
-      headline={headline}
-      {...(names ? { names } : {})}
-      lines={lines}
-      open={open}
-      onToggle={() => setOpen((value) => !value)}
-      onStopAll={onStopAll}
-      now={now}
-    />
+    <>
+      {subagents.filter(isRunningSubagent).map((subagent) => (
+        <WatchBelow key={subagent.childThreadId} threadId={subagent.childThreadId} depth={2} />
+      ))}
+      <BackgroundWorkIsland
+        headline={headline}
+        count={runningCount(counts)}
+        lines={lines}
+        {...(first ? { firstKey: first } : {})}
+        open={open}
+        onToggle={() => setOpen((value) => !value)}
+        onClose={() => setOpen(false)}
+        onStopAll={onStopAll}
+        now={now}
+      />
+    </>
   )
 }

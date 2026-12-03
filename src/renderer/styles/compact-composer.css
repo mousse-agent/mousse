@@ -157,27 +157,9 @@
 .mousse-chat-shell[data-composer-motion]:not(:has(.composer:focus-within)) .composer-input {
   overflow-y: hidden;
 }
-/* The background-work row ("Waiting on 1 subagent") folds away with the input while Details is closed. */
-.mousse-chat-shell[data-composer-compact]:not(:has(.composer:focus-within)):not(:has(.composer-input:not(:placeholder-shown))) .background-work:not([data-open]) {
-  height: 0;
-  padding-block: 0;
-  border-bottom-width: 0;
-  overflow: hidden;
-  opacity: 0;
-}
-.mousse-chat-shell[data-composer-motion]:not(:has(.composer:focus-within)) .background-work {
-  interpolate-size: allow-keywords;
-  overflow: hidden;
-  transition:
-    height 200ms ease-out,
-    padding-block 200ms ease-out,
-    border-bottom-width 200ms ease-out,
-    opacity 200ms ease-out;
-}
 @media (prefers-reduced-motion: reduce) {
   .mousse-chat-shell[data-composer-motion] .composer-input,
-  .mousse-chat-shell[data-composer-motion] .composer-input-wrap,
-  .mousse-chat-shell[data-composer-motion] .background-work {
+  .mousse-chat-shell[data-composer-motion] .composer-input-wrap {
     transition: none;
   }
 }

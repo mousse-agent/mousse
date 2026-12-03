@@ -1,20 +1,27 @@
 // @vitest-environment jsdom
 /**
- * The composer's status row of a thread's background work (issue #1605): what its line says, what Details lists and
- * what each Stop stops. The data is what the daemon pushes (`thread.backgroundWork`) plus the thread's running subagents.
+ * The island above a thread's composer while it waits on background work (issue #1605): what it shows, what its list
+ * holds and what each Stop stops. The data is what the daemon pushes (`thread.backgroundWork`) plus the thread's running subagents.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BackgroundWorkRow, backgroundLines, rowNames } from '../../src/renderer/components/BackgroundWorkRow'
+import { BackgroundWorkRow, backgroundLines, firstLineKey, runningCount } from '../../src/renderer/components/BackgroundWorkRow'
+import { ISLAND_TURN_MS, lineRing, lineTime } from '../../src/renderer/components/BackgroundWorkIsland'
 import { PROVIDER_BACKGROUND_ID, backgroundCounts, backgroundHeadline, type BackgroundWorkItem, type ThreadBackgroundWork } from '../../src/shared/backgroundWork'
 import type { SubagentSummary } from '../../src/shared/subagents'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { openSubagentThread } from '../../src/renderer/lib/sideThreadActions'
+
+vi.mock('../../src/renderer/lib/sideThreadActions', () => ({ openSubagentThread: vi.fn(async () => undefined) }))
 
 // The command's colours are a matter of looks (checked in the app); here it shows as plain text.
 vi.mock('../../src/renderer/chat/components/agent-elements/code-highlighter', () => ({
   codeHighlighter: { highlight: () => null, getThemes: () => ['github-light', 'github-dark'] }
 }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+// jsdom may have no PointerEvent; React reads only the event's type.
+const pointer = (type: string) => new (window.PointerEvent ?? MouseEvent)(type, { bubbles: true })
 
 const item = (id: string, kind: BackgroundWorkItem['kind'], description = id): BackgroundWorkItem => ({
   id, kind, description, startedAt: '2026-11-20T10:00:00.000Z', until: '2026-11-20T10:30:00.000Z'
@@ -76,36 +83,64 @@ describe('Details', () => {
   })
 })
 
-describe('what the closed row names', () => {
-  const line = (title: string) => ({ key: title, title, kind: 'Command', tooltip: '', mark: { kind: 'command' as const } })
+describe('the island\'s first line', () => {
+  const line = (key: string) => ({ key, title: key, kind: 'Command', tooltip: '', mark: { kind: 'command' as const } })
   const reported = (items: BackgroundWorkItem[], id: string): ThreadBackgroundWork => ({ ...work(items), latest: { id, line: 'Permission denied', at: '2026-11-20T10:05:00.000Z' } })
   it.each([
-    // [what runs, the lines, what the row names]
-    ['the work that reported last, by its description, never the line it printed',
-      reported([item('bg-1', 'background', 'Measure folder sizes'), item('bg-2', 'background', 'Run the tests')], 'bg-1'), ['Measure folder sizes', 'Run the tests'], 'Measure folder sizes'],
-    ['the one thing that runs when nothing reported', work([]), ['API reviewer'], 'API reviewer'],
-    ['the one thing that runs when what reported has ended', reported([], 'bg-gone'), ['API reviewer'], 'API reviewer'],
-    ['nothing when several run and none reported', work([item('bg-1', 'background'), item('bg-2', 'background')]), ['bg-1', 'bg-2'], undefined]
-  ])('%s', (_case, threadWork, titles, names) => {
-    expect(rowNames(titles.map(line), threadWork)).toBe(names)
+    // [what runs, the lines, the line shown first]
+    ['the work that reported last', reported([item('bg-1', 'background'), item('bg-2', 'background')], 'bg-2'), ['bg-1', 'bg-2'], 'bg-2'],
+    ['the first line when nothing reported', work([item('bg-1', 'background')]), ['sub', 'bg-1'], 'sub'],
+    ['the first line when what reported has ended', reported([], 'bg-gone'), ['sub'], 'sub'],
+    ['nothing when nothing runs', work([]), [], undefined]
+  ])('%s', (_case, threadWork, keys, first) => {
+    expect(firstLineKey(keys.map(line), threadWork)).toBe(first)
+  })
+
+  it.each([
+    [{ subagents: 2, commands: 1, monitors: 0, wakes: 1 }, '3 running, 1 wake-up'],
+    [{ subagents: 0, commands: 0, monitors: 1, wakes: 0 }, '1 running'],
+    [{ subagents: 0, commands: 0, monitors: 0, wakes: 2 }, '2 wake-ups set']
+  ])('the open list counts %j as "%s"', (counts, text) => {
+    expect(runningCount(counts)).toBe(text)
   })
 })
 
-describe('the row', () => {
+describe('a wake-up\'s countdown', () => {
+  it('counts down to a wake-up due at a time; one that waits for an event has none', () => {
+    const now = Date.parse('2026-11-20T10:22:00.000Z')
+    const [timed, onEvent] = backgroundLines([], work([
+      { ...item('wake-1', 'wake', 'Check the deploy'), startedAt: '2026-11-20T10:00:00.000Z', until: '2026-11-20T11:00:00.000Z' },
+      { ...item('wake-2', 'wake', 'Read the review'), waitsFor: 'when acme/app#12 is reviewed' }
+    ]), { stopSubagent: vi.fn(), stopItem: vi.fn() })
+    expect(lineTime(timed!, now)).toBe('in 38m')
+    expect(lineRing(timed!, now).left).toBeCloseTo(38 / 60)
+    expect(lineTime(onEvent!, now)).toBeNull()
+    expect(lineRing(onEvent!, now).left).toBeUndefined()
+  })
+})
+
+describe('the island', () => {
   let host: HTMLDivElement
   let root: Root
   const writeText = vi.fn(async () => undefined)
+  const stopBackground = vi.fn()
   const threadWork: ThreadBackgroundWork = {
     ...work([
       { ...item('bg-1', 'background', 'Measure folder sizes'), command: 'du -sh * | sort -h' },
       { ...item('mon-1', 'command', 'CI for PR 12'), command: 'gh pr checks 12 --watch' },
       item('kw-1', 'keep_working', 'review')
     ]),
-    latest: { id: 'bg-1', line: 'du: cannot read directory: Permission denied', at: '2026-11-20T10:05:00.000Z' }
+    latest: { id: 'mon-1', line: 'du: cannot read directory: Permission denied', at: '2026-11-20T10:05:00.000Z' }
   }
 
   beforeEach(() => {
-    ;(window as unknown as { mousse: unknown }).mousse = { orchestrator: { abort: vi.fn() }, threads: { stopBackground: vi.fn() } }
+    stopBackground.mockClear()
+    ;(window as unknown as { mousse: unknown }).mousse = {
+      orchestrator: { abort: vi.fn() },
+      threads: { stopBackground },
+      // The lists below the thread's subagents, read to find questions asked deeper down: as the store holds them.
+      subagents: { list: async (id: string) => useAppStore.getState().subagentsByParent[id] ?? [], onUpdated: () => () => undefined }
+    }
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     host = document.createElement('div')
     document.body.appendChild(host)
@@ -115,18 +150,45 @@ describe('the row', () => {
   afterEach(() => {
     act(() => root.unmount())
     host.remove()
+    vi.useRealTimers()
   })
 
-  const lineOf = (title: string) => [...host.querySelectorAll('li')].find((li) => li.querySelector('.background-work-title')?.textContent === title)!
+  const island = () => host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')
+  const shown = () => island()!.textContent
+  const lineOf = (title: string) => [...host.querySelectorAll('li')].find((li) => li.querySelector('.bgi-line-title')?.textContent === title)!
+  const render = async (onStopAll: () => void = () => undefined, subagents: SubagentSummary[] = []) => {
+    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents, work: threadWork, onStopAll })))
+  }
 
-  it('names the work, not what it printed; Details shows each command in full with Copy', async () => {
-    await act(async () => root.render(createElement(BackgroundWorkRow, { threadId: 't1', subagents: [], work: threadWork, onStopAll: () => undefined })))
-    const summary = host.querySelector('button[aria-expanded]')!
-    expect(summary.textContent).toContain('Waiting on 1 command and 2 monitors · Measure folder sizes')
+  it('shows the work that reported last, by name and never what it printed, then the next line every few seconds', async () => {
+    vi.useFakeTimers()
+    await render()
+    expect(island()!.getAttribute('aria-label')).toContain('Waiting on 1 command and 2 monitors')
+    expect(shown()).toContain('CI for PR 12')
     expect(host.textContent).not.toContain('Permission denied')
-    expect(host.textContent).not.toContain('du -sh')
+    expect(host.textContent).not.toContain('gh pr checks')
 
-    act(() => { (summary as HTMLElement).click() })
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    expect(shown()).toContain('review')
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    expect(shown()).toContain('Measure folder sizes')
+  })
+
+  it('holds its line while pointed at', async () => {
+    vi.useFakeTimers()
+    await render()
+    act(() => { island()!.dispatchEvent(pointer('pointerover')) })
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS * 3) })
+    expect(shown()).toContain('CI for PR 12')
+    act(() => { island()!.dispatchEvent(pointer('pointerout')) })
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    expect(shown()).toContain('review')
+  })
+
+  it('opens into the list: each command in full with Copy, each line with its own Stop, and Stop all', async () => {
+    const onStopAll = vi.fn()
+    await render(onStopAll)
+    act(() => { island()!.click() })
     expect(lineOf('Measure folder sizes').textContent).toContain('du -sh * | sort -h')
     expect(lineOf('CI for PR 12').textContent).toContain('gh pr checks 12 --watch')
     // A hold runs no command: nothing to show or copy.
@@ -135,6 +197,130 @@ describe('the row', () => {
 
     await act(async () => { lineOf('Measure folder sizes').querySelector<HTMLElement>('button[aria-label="Copy command"]')!.click() })
     expect(writeText).toHaveBeenCalledWith('du -sh * | sort -h')
+
+    act(() => { lineOf('CI for PR 12').querySelector<HTMLElement>('button[aria-label="Stop CI for PR 12"]')!.click() })
+    expect(stopBackground).toHaveBeenCalledWith('t1', 'mon-1')
+    act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Stop all')!.click() })
+    expect(onStopAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('turns again after it was opened and closed while pointed at', async () => {
+    vi.useFakeTimers()
+    await render()
+    act(() => { island()!.dispatchEvent(pointer('pointerover')) })
+    act(() => { island()!.click() })
+    act(() => { host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!.click() })
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    expect(shown()).toContain('review')
+  })
+
+  const titles = () => [...host.querySelectorAll('.bgi-line-title')].map((title) => title.textContent)
+
+  it('takes several subagents as one turn, and lists three with the rest behind "N more"', async () => {
+    vi.useFakeTimers()
+    await render(undefined, ['a', 'b', 'c', 'd', 'e'].map((id) => subagent(id, 'working')))
+    const seen = new Set<string>()
+    for (let turn = 0; turn < 6; turn++) {
+      seen.add(shown()!)
+      act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS) })
+    }
+    // Four turns, not eight: the work's three lines and one for all five subagents.
+    expect(seen.size).toBe(4)
+    expect([...seen].find((text) => text.includes('5 subagents'))).toContain('Working')
+    expect([...seen].some((text) => text.includes('Sub a'))).toBe(false)
+
+    act(() => { island()!.click() })
+    expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', '2 more subagents', 'Measure folder sizes', 'CI for PR 12', 'review'])
+    act(() => { [...host.querySelectorAll('button')].find((button) => button.textContent?.includes('2 more subagents'))!.click() })
+    expect(titles()).toEqual(['Sub a', 'Sub b', 'Sub c', 'Sub d', 'Sub e', 'Measure folder sizes', 'CI for PR 12', 'review'])
+  })
+
+  it('holds on every question, its own or asked deeper down, and each opens the thread that asks', async () => {
+    vi.useFakeTimers()
+    vi.mocked(openSubagentThread).mockClear()
+    const subs = ['a', 'b', 'c', 'd'].map((id) => subagent(id, id === 'd' ? 'needs_input' : 'working'))
+    // Two of Sub a's own subagents ask too: both reach the island, each on a line of its own.
+    useAppStore.setState({ subagentsByParent: { t1: subs, a: [subagent('a1', 'needs_input'), subagent('a2', 'needs_input')] } })
+    await render(undefined, subs)
+    expect(shown()).toContain('3 subagents')
+    expect(shown()).toContain('Have questions')
+    act(() => { vi.advanceTimersByTime(ISLAND_TURN_MS * 3) })
+    expect(shown()).toContain('Have questions')
+
+    act(() => { island()!.click() })
+    expect(titles().slice(0, 3)).toEqual(['Sub a1', 'Sub a2', 'Sub d'])
+    expect(lineOf('Sub a1').textContent).toContain('Has a question, via Sub a')
+    expect(lineOf('Sub d').textContent).toContain('Has a question')
+    act(() => { lineOf('Sub a1').querySelector<HTMLElement>('button[aria-label="Open Sub a1"]')!.click() })
+    act(() => { lineOf('Sub a2').querySelector<HTMLElement>('button[aria-label="Open Sub a2"]')!.click() })
+    expect(vi.mocked(openSubagentThread).mock.calls).toEqual([['a1'], ['a2']])
+    useAppStore.setState({ subagentsByParent: {} })
+  })
+
+  it('says a new question to a screen reader once, not each turn of the closed island', async () => {
+    vi.useFakeTimers()
+    const status = () => host.querySelector('[role="status"]')!.textContent
+    await render()
+    expect(status()).toBe('')
+    const subs = [subagent('a', 'working'), subagent('d', 'needs_input')]
+    useAppStore.setState({ subagentsByParent: { t1: subs } })
+    await render(undefined, subs)
+    expect(status()).toBe('Sub d has a question')
+    expect(host.querySelector('.bgi [role="status"]')).toBeNull()
+    useAppStore.setState({ subagentsByParent: {} })
+  })
+
+  it('with one question, is about that alone: the pill opens it in one click, and its arrow opens the list', async () => {
+    vi.mocked(openSubagentThread).mockClear()
+    const subs = [subagent('a', 'working'), subagent('d', 'needs_input')]
+    useAppStore.setState({ subagentsByParent: { t1: subs } })
+    await render(undefined, subs)
+    const pill = host.querySelector<HTMLElement>('button[aria-label^="Sub d: Has a question"]')!
+    expect(pill.textContent).not.toContain('CI for PR 12')
+    act(() => { pill.click() })
+    expect(openSubagentThread).toHaveBeenCalledWith('d')
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+
+    act(() => { island()!.click() })
+    expect(titles()[0]).toBe('Sub d')
+    useAppStore.setState({ subagentsByParent: {} })
+  })
+
+  it('closes on a click outside it or on Escape', async () => {
+    await render()
+    act(() => { island()!.click() })
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).not.toBeNull()
+    act(() => { document.body.dispatchEvent(pointer('pointerdown')) })
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+
+    act(() => { island()!.click() })
+    const inside = host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!
+    inside.focus()
+    act(() => { inside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+  })
+
+  it('keeps keyboard focus with it: opening moves focus into the list, so Escape works, and closing moves it back', async () => {
+    await render()
+    island()!.focus()
+    act(() => { island()!.click() })
+    expect(document.activeElement).toBe(host.querySelector('button[aria-label="Hide details"]'))
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(host.querySelector('ul[aria-label="What runs in the background"]')).toBeNull()
+    expect(document.activeElement).toBe(island())
+
+    act(() => { island()!.click() })
+    act(() => { host.querySelector<HTMLElement>('button[aria-label="Hide details"]')!.click() })
+    expect(document.activeElement).toBe(island())
+
+    // A click outside closes it and leaves focus where that click put it.
+    const elsewhere = document.createElement('button')
+    document.body.appendChild(elsewhere)
+    act(() => { island()!.click() })
+    elsewhere.focus()
+    act(() => { elsewhere.dispatchEvent(pointer('pointerdown')) })
+    expect(document.activeElement).toBe(elsewhere)
+    elsewhere.remove()
   })
 })
 
