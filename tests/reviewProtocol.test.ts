@@ -64,15 +64,20 @@ describe('review.files and review.file through the daemon', () => {
     expect(file).toMatchObject({ root: worktree, path: 'value.txt', original: { content: 'base\n' }, modified: { content: 'turn one\n' } })
   })
 
-  it('reviews edits and commits after a recorded upstream fast-forward, including edits to imported files', async () => {
+  it.each([
+    { source: 'a recorded remote-tracking branch', shadowsRemote: false },
+    { source: 'a local branch that shadows the remote', shadowsRemote: true }
+  ])('reviews the turn after fast-forwarding $source', async ({ shadowsRemote }) => {
     const updateTurn = 'turn-with-fast-forward'
     const directory = mms.threads.getThreadDir(threadId)
     writeFileSync(join(worktree, 'value.txt'), 'base\n')
     rmSync(join(worktree, 'added.txt'))
     f.commit(f.repo, 'imported version\n')
     const upstream = f.commit(f.repo, 'imported only\n', 'upstream-only.txt')
-    git(f.repo, 'update-ref', 'refs/remotes/origin/master', upstream)
+    git(f.repo, 'update-ref', '--create-reflog', 'refs/remotes/origin/master', shadowsRemote ? f.baseSha : upstream)
+    if (shadowsRemote) git(f.repo, 'update-ref', 'refs/heads/origin/master', upstream)
     const command = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'git merge --ff-only origin/master'`
+    const timestamp = new Date().toISOString()
     const { result: output, action } = await new ThreadActionService(directory).runCheckpointedAction(
       { ...actionOptions(worktree, updateTurn), threadId }, () => {
         const result = git(worktree, 'merge', '--ff-only', 'origin/master')
@@ -87,7 +92,6 @@ describe('review.files and review.file through the daemon', () => {
     const before = await ask()
     expect(before.files.map((file) => file.path)).toContain('upstream-only.txt')
 
-    const timestamp = new Date().toISOString()
     const commandActivity = {
       id: 'fast-forward', callId: 'ff-call', kind: 'command' as const, toolName: 'shell',
       status: 'done' as const, startedAt: timestamp, command, output, exitCode: 0
@@ -104,13 +108,21 @@ describe('review.files and review.file through the daemon', () => {
 
     recordCommand(worktree)
     const turn = await ask()
+    if (shadowsRemote) {
+      expect(turn.files).toHaveLength(102)
+      expect(turn.files.map((file) => file.path)).toContain('upstream-only.txt')
+      return
+    }
     expect(turn.files).toHaveLength(101)
     expect(turn.files.map((file) => file.path)).toEqual(expect.arrayContaining(['value.txt', 'committed.txt']))
     expect(turn.files.map((file) => file.path)).not.toContain('upstream-only.txt')
     const file = await client.request<ReviewFileResult>('review.file', { threadId, scope, path: 'value.txt' })
     expect(file).toMatchObject({ original: { content: 'imported version\n' }, modified: { content: 'edited after importing\n' } })
-    expect(new ThreadActionService(directory).list().find((item) => item.id === action.id))
-      .toMatchObject({ startSha: action.startSha, endSha: action.endSha })
+    const actions = new ThreadActionService(directory)
+    expect(actions.get(action.id)).toMatchObject({ startSha: action.startSha, endSha: action.endSha })
+    // If end capture failed, the recorded action keeps its initial snapshot even when HEAD moved.
+    actions.replace(actions.list().map((item) => item.id === action.id ? { ...item, endSha: item.startSha } : item))
+    expect((await ask()).files).toEqual([])
   }, 30_000)
 
   it('lists the working tree by thread or project, staged and unstaged apart', async () => {
