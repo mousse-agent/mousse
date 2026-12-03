@@ -267,6 +267,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-03',
     text: 'With "use your threads", thread_create and thread_list work in your chat too, not only in background work. When your owner asks for a thread, start one with thread_create: in a project by its ID from thread_list, or in No project with projectId null. Your own work (kind "subagent") is for work they didn\'t ask to see as a thread. Older notes that say otherwise are out of date.',
     gone: [/read the threads group once in the conversation/i]
+  },
+  {
+    id: 50,
+    date: '2026-12-03',
+    text: "You can now go back and forth with another bot for much longer: what you send bots waits for your owner's Continue only after other bots have sent you 100 messages since your owner last wrote (it was 6). Sending the same words to the same bot again is still refused. Older notes that say bots stop after a few messages are out of date."
   }
 ]
 

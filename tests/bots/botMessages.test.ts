@@ -255,14 +255,17 @@ describe('bots can\'t loop on each other', () => {
       // The row of turns without the owner is still counted on each turn.
       expect(got.activation.trigger).toMatchObject({ fromBot: { chain: sent } })
     }
-    // Each bot answered until it had had its share: the last one, Alpha, had six.
+    // Each bot answered until it had had its share: the last one, Alpha, had the limit.
     expect(from).toBe(alpha)
     expect(sent).toBe(2 * MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER - 1)
     await finish(f, got.payload, 'completed', { text: 'I stopped here.' })
-    // The owner chooses Continue in Alpha's chat: what waited reaches Plusy.
-    const before = messageRows(plusy).length
+    // The owner chooses Continue in Alpha's chat: what waited reaches Plusy. (The chat page holds the newest rows only,
+    // so the held message is found by its words, not by counting.)
+    const waited = `Answer ${sent + 1}: a new finding.`
+    const plusyGot = () => messageRows(plusy).map((row) => botMessageFrom(row)?.message)
+    expect(plusyGot()).not.toContain(waited)
     expect(await f.bots.service.answerChainHold(alpha, f.bots.service.list().bots.find((bot) => bot.id === alpha)!.chainHold!.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
-    expect(messageRows(plusy)).toHaveLength(before + 1)
+    expect(plusyGot()).toContain(waited)
     // The owner writes to Alpha: it may tell Plusy again.
     const again = await chat(alpha, 'Go on, tell Plusy.', 'm2')
     expect(await send(alpha, again.activation.id, 'Plusy', 'Here is where things stand.')).toEqual({ to: 'Plusy' })

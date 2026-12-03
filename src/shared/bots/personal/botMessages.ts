@@ -15,10 +15,12 @@ export const BOT_SEND_TOOL = 'bot_send'
 
 /**
  * The ping-pong guard: once a bot has had this many messages from other bots since its owner last wrote, with no person
- * in between, it sends no more to bots until its owner writes. Two bots answering each other stop after three rounds
- * each; a bot the owner asks to tell many bots something is not held back, since it receives nothing to send them.
+ * in between, it sends no more to bots until its owner writes. It is set high so bots can work a task through together,
+ * and only a runaway exchange stops: two bots answering each other pause after 100 rounds each. The same words to the
+ * same bot again are refused at once (a loop), whatever this count. A bot the owner asks to tell many bots something is
+ * not held back, since it receives nothing to send them.
  */
-export const MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER = 6
+export const MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER = 100
 /** Most characters of one message. */
 export const MAX_BOT_MESSAGE_CHARS = 2_000
 
