@@ -184,6 +184,19 @@
       "expiresAt": "2026-12-03T13:13:24.524Z"
     },
     {
+      "task": "thread-shows-scheduled-jobs",
+      "session": "Animatrix-5d9eab",
+      "machine": "Animatrix",
+      "branch": "thread-shows-scheduled-jobs",
+      "paths": [
+        "src/shared/backgroundWork.ts",
+        "src/mms/orchestrator",
+        "src/mms/run/mcp/appTools/schedules.ts"
+      ],
+      "claimedAt": "2026-12-03T19:47:19.494Z",
+      "expiresAt": "2026-12-03T21:47:19.494Z"
+    },
+    {
       "task": "wake-launch-saved-ask-and-turn-tools",
       "session": "Animatrix-193333",
       "machine": "Animatrix",
